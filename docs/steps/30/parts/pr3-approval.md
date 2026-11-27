@@ -1,0 +1,161 @@
+# Step 30, hashing and approval: pins of servers and tools, the held tool's question, the trust question's servers, and the guards
+
+The third pull request of step 30 ([answered.md](../answered.md), "The design, before building", points 2, 3.1, 3.6, 4 and 5): what a server's and a tool's pins are of, how each stands against them, the question a held tool puts to a person, a project's servers in the trust question and `cineris permissions trust`, which running servers no longer stand, the guards A, B and C for the `cineris mcp` subcommands, and the project's MCP files as protected paths. It starts no server: the lifecycle, the configuration and the commands are other parts, and this one gives them the judgements and the seams they call.
+
+## What was built
+
+- **The hashes** (`cineris-mcp`'s `hash`). A server's pin is of its whole entry, in a fixed order, each field named before its value and each list counted, a literal by its hash (`server_parts`); a tool's of its definition as the server sent it, its known fields only, compact with every object's keys sorted (`tool_canonical`, `tool_shown`). `cineris-mcp` cannot see `cineris-policy` (01-workspace), so it gives the parts and the core makes the `Definition`.
+- **`Hold`** (`cineris_mcp::tool::Hold { New, Changed }`), in `crates/cineris-mcp/src/tool.rs`, where the registry's part puts its `McpTool`: **defined here with exactly the shape its brief gives, as that part's code was not on this branch.** The two files meet at integration.
+- **The protocol** (`cineris-protocol`): `TrustResourceKind::McpTool` (`mcp_tool`), and the approval detail `ApprovalDetail::ToolDefinition(Box<ToolDefinitionDetail>)` (`tool_definition`) with the open enum `ToolHold` (`new`, `changed`). Boxed, so that `ApprovalRequest` keeps its size (`cineris-tui`'s `Asks` is held to it by `clippy::large_enum_variant`). The generated schema and declarations are written again.
+- **Standing** (`cineris-core`'s `mcp::standing`, behind `mcp`): a server's standing (approved, turned off, changed, needs approval, untrusted, unjudged); each tool's (approved, or held new or changed); and which running servers no longer stand, with why (trust lowered, removed, turned off, changed, unapproved).
+- **One adapter for the stores** (`crates/cineris-core/src/mcp/stores.rs`): every read and write MCP makes of `pins.toml` and `trust.toml`, so that the signed approvals, built alongside, change MCP in that one file. Reads: `user_pins(&PinStore)`, `project_trust(&TrustStore, &ProjectKey)`. **Writes are two calls, propose then commit:** `Stores::propose(Change) -> Proposal` (`Change::PinUsers(defs)`, `PinProjects(defs)`, `UnpinUsers(kind, name)`; the proposal holds what it writes, `writes() -> Vec<PinWrite>`, and a `summary` in words), made when the question is put and carried by it; and `Stores::commit(&Proposal) -> Result<(), NotCommitted>` (`Moved`, `Failed(why)`), on the person's yes and nothing else. **The planned switch, in that file alone:** `propose` calls `PinStore::propose(PinChange::Pin(def) | PinChange::Unpin(kind, name))` and `TrustStore::propose(key, TrustChange::Approve { defs, git } | DropPins { … })` and keeps their `Proposal { statement, summary, … }`; `commit` calls `commit(&Proposal, &Signature, &Verifier)`, whose `Moved` becomes `NotCommitted::Moved` (the held tool's call is then refused and asked about again, as a tool changed meanwhile is); the reads pass the session's verifier (`PinStore::pins(Option<&Verifier>)`, `TrustStore::project(key, Option<&Verifier>)`), so that only what verifies is approved, and with none (Esc, headless) nothing of a project's MCP is and its servers do not start. The held tool's question carries the proposal (`ToolDefinitionDetail::pins`, and its `summary` in `reasons`); with signing it carries the store's proposal in structured form, an addition, and the answer one signature, an addition to `ApprovalResponse`, which `HeldTools::approve` passes to `commit`. Today the yes is a plain `allow_once` and the adapter writes as the stores allow now. The trust question's yes and `permissions trust` pin MCP servers through the shared trust paths (`assemble::kept_answer`, `Core::trust_project_with`), which the signed step changes for every kind at once.
+- **The held tools** (`mcp::held`): the session's table of held tools, and the pin a yes writes, by the hash shown, only while the tool is still held as it was shown; the user's in `pins.toml` (`PinStore::pin`), a project's with its trust (`TrustStore::approve`). No store and no file of MCP's own.
+- **The held tool's question** (`policy`, the policy layer, not the engine's rules): a call whose `ext` effect names a held tool is put to a person before the engine at every level, `unrestricted` included, as one question with the `tool_definition` detail, offering `allow_once` and `deny` alone, to `user` clients alone (`Clients::ask_people`); the engine is asked first only for a refusal of its own, which stands unasked; a yes pins and runs the call once, the engine's question about it, if any, answered with it; with nobody to ask, the call is refused with `cineris mcp approve NAME` and kept as a denial.
+- **The trust question's servers** (`assemble::look`, `kept_answer`, `trusted_unkept`; `mcp::trust`): a project's servers, turned on and not approved as they are now, listed whole (`cineris_config::schema::shown_for_consent`, new: one text as the trust question shows it), with what each is given in words; a yes pins each by the hash of the entry shown; keep leaves them for the core's run; a yes the store cannot keep approves them for the session (`ForTheRun::servers`).
+- **`cineris permissions trust --mcp-server NAME=HASH`** (`cineris-cli`'s `args`, `commands`; `Core::project_mcp_servers`, `Core::trust_project_with` taking `Approving`), the entry's hash, beside `--extension` and `--hook`, by the same rules: a yes at a terminal, or with no terminal each named with the hash shown; a name not shown or another hash refuses the trust whole.
+- **Guard A** (`cineris_policy::approving`): the fallback knows the topic `mcp`, its `add`, `import`, `approve` and `remove` approving, and `--mcp-server`, `--url`, `--header` and `--env` taking values; the table gains the refused lines.
+- **Guard B** (`cineris_sandbox::session`): `mcp` in `NO_SESSION`.
+- **Guard C** (`cineris-cli`'s new `by_hash`): `Answer`, `approved`, `asked` and `not_done` moved out of `ext.rs`, behaviour unchanged, its test with them.
+- **The protected paths** (the owner's yes of 2026-11-27): `.mcp.json`, `.cursor/mcp.json` and `.vscode/mcp.json` at the workspace root, in `cineris_policy::lease::PROTECTED_IN_WORKSPACE`, so the engine, the sandbox's grant and look, and an extension's `fs.write` all hold them.
+- **Docs:** [06](../../../architecture/06-permissions-and-sandbox.md) (the levels, "A held tool of an MCP server", "As built in step 30: MCP servers, pinned", the user's pins, protected paths, guards A, B and C), [13-mcp.md](../../../architecture/13-mcp.md) ("Safety"), [11-rpc-protocol.md](../../../architecture/11-rpc-protocol.md) (the new detail and kind), [security.md](../../../security.md) section 3.
+
+### Folded in from the independent review of the design (the maintainers, 2026-11-27)
+
+1. **The held tool's question** is the core's, in its policy layer, before the engine: no new `Effect`, nothing in a tool's `run`, no change to the engine's rules; two answers only, approve this definition and run this call once, or no. 06's levels say a held tool is asked at every level, `unrestricted` included.
+2. **Search** shows a held tool by name only: the registry's part's; this part relies on it and registers held tools beside approved ones.
+3. **Two-step approval by command** (`cineris mcp add|import|approve`): the commands' part's; below, under "What the commands' part must add". `permissions trust --mcp-server NAME=HASH` binds the entry's hash.
+4. **The trust question names what a project's server takes:** each variable of the user's its `env` takes ("your `$GITHUB_TOKEN` as `GH`"), and for a remote one the host and each variable of the user's its headers send there ("It sends your `$TRACKER_AUTH` to `tracker.example.com` as the header `Authorization`"). The configuration's part restricts a project's headers to derived variable names.
+5. **The socket** (Review 28's finding 3): another harness's raw client can answer the trust question, and so approve a project's servers, or a held tool's question, where nothing confines commands. Closed by step 28's fixes' part B, not merged when this was built; [security.md](../../../security.md) section 3 states it as a residual until then.
+6. **No working-folder judgement here:** the configuration's part starts a server in the workspace only in a trusted project.
+
+## Interfaces added
+
+In `cineris-mcp`:
+
+```rust
+pub mod hash {
+    pub const TOOL_FIELDS: [&str; 6];
+    pub fn server_parts(server: &ServerDefinition) -> Vec<String>;
+    pub fn tool_canonical(tool: &ToolDefinition) -> String;
+    pub fn tool_shown(tool: &ToolDefinition) -> Json;
+    pub fn tool_pin_name(server: &str, tool: &str) -> String; // "server/tool"
+}
+pub mod tool {
+    pub enum Hold { New, Changed }
+}
+```
+
+In `cineris-protocol`: `TrustResourceKind::McpTool`; `ApprovalDetail::ToolDefinition(Box<ToolDefinitionDetail>)`; `pub struct ToolDefinitionDetail { pub tool: String, pub definition: Value, pub hash: String, pub held: ToolHold, pub arguments: Value, pub pins: Vec<PinWrite> }`; `pub struct PinWrite { pub kind: TrustResourceKind, pub name: String, pub hash: String, pub project: Option<ProjectKey> }`; `open_enum ToolHold { New => "new", Changed => "changed" }`.
+
+In `cineris-config`: `pub fn schema::shown_for_consent(text: &str) -> String`.
+
+In `cineris-core` (public):
+
+```rust
+pub mod mcp {                        // behind the feature `mcp`
+    pub struct Given { pub servers: Vec<ServerDefinition>, pub tools: Vec<GivenTool> }
+    pub struct GivenTool { pub server: String, pub definition: ToolDefinition, pub tool: Arc<dyn Tool> }
+}
+CoreOptions::mcp: mcp::Given         // a test's seam; empty by default
+Core::mcp_relisted(&self, session: &SessionId, server: &ServerDefinition, tools: &[ToolDefinition]) -> Result<(), OpError> // #[doc(hidden)], a test's
+Core::project_mcp_servers(&self, project: &Project) -> Result<Vec<ProjectMcpServer>, OpError>
+Core::trust_project_with(&self, project: &Project, approving: &Approving) -> Result<Trusted, OpError> // was (…, &[ProjectExtension], &[ProjectHookCommand])
+pub struct Approving { pub extensions: Vec<ProjectExtension>, pub hooks: Vec<ProjectHookCommand>, pub servers: Vec<ProjectMcpServer> }
+pub struct ProjectMcpServer { pub name: String, pub detail: String, pub changed: bool, /* definition */ } // .hash()
+Trusted::servers: Vec<String>
+```
+
+In `cineris-core` (the crate's own, for the lifecycle's and the configuration's parts):
+
+```rust
+// mcp
+pub(crate) fn servers(loaded: &Loaded, given: &Given) -> Vec<ServerDefinition>; // THE SEAM for the configuration's part
+pub(crate) fn register_given(given, servers, registry, held, pins) -> Vec<String>;
+// mcp::standing
+pub(crate) fn server_definition(server: &ServerDefinition) -> Definition;           // mcp_server
+pub(crate) fn tool_definition(server: &str, tool: &ToolDefinition) -> Definition;   // mcp_tool
+pub(crate) struct Pins<'a> { user: Option<&'a UserPins>, trusted: bool, project: Option<&'a ProjectTrust>, for_the_run: &'a [Definition] }
+pub(crate) enum ServerStanding { Approved, TurnedOff, Changed, NeedsApproval, Untrusted, Unjudged } // .may_start()
+pub(crate) fn server_standing(server: &ServerDefinition, pins: &Pins<'_>) -> ServerStanding;
+pub(crate) enum ToolStanding { Approved, Held(Hold) }
+pub(crate) fn tool_standing(server: &ServerDefinition, definition: &Definition, pins: &Pins<'_>) -> ToolStanding;
+pub(crate) struct JudgedTool { definition: Definition, shown: Json, standing: ToolStanding }
+pub(crate) fn tools(server: &ServerDefinition, tools: &[ToolDefinition], pins: &Pins<'_>) -> Vec<JudgedTool>;
+pub(crate) struct Running { name: String, origin: Origin, started: Definition } // Running::of(&ServerDefinition)
+pub(crate) enum Leaving { TrustLowered, Removed, TurnedOff, Changed, Unapproved } // .told(name)
+pub(crate) fn no_longer_standing(running: &[Running], now: &[ServerDefinition], pins: &Pins<'_>) -> Vec<(String, Leaving)>;
+// mcp::held
+pub(crate) struct HeldTools;  // new(Stores), judged(server, origin, &[JudgedTool]), stopped(server), held(name), propose(&HeldTool) -> Proposal, approve(&HeldTool, &Proposal) -> Approval
+pub(crate) enum Approval { Pinned, Already, ChangedMeanwhile, NotKept(String) }
+// mcp::stores (crates/cineris-core/src/mcp/stores.rs: the adapter the signed approvals change)
+pub(crate) fn user_pins(store: &PinStore) -> Option<UserPins>;
+pub(crate) fn project_trust(store: &TrustStore, key: &ProjectKey) -> Option<ProjectTrust>;
+pub(crate) struct Stores { user: Option<PinStore>, project: Option<(TrustStore, ProjectKey)> }
+pub(crate) enum Change { PinUsers(Vec<Definition>), PinProjects(Vec<Definition>), UnpinUsers(TrustResourceKind, String) }
+pub(crate) struct Proposal { /* change, project */ summary: Vec<String> }  // writes() -> Vec<PinWrite>
+pub(crate) enum NotCommitted { Moved, Failed(String) }
+impl Stores { fn propose(&self, change: Change) -> Proposal; fn commit(&self, proposal: &Proposal) -> Result<(), NotCommitted> }
+// mcp::trust
+pub(crate) fn asked(servers: &[ServerDefinition], stored: &ProjectTrust, confined: bool) -> Asked; // { resources, pins }
+pub(crate) fn detail(server: &ServerDefinition, changed: bool, confined: bool) -> String;
+// policy
+EnginePolicy::held_tools(&self) -> &Arc<HeldTools>   // the session's table
+PolicyParts::held: Arc<HeldTools>                    // made in assemble, with the state directory's stores
+```
+
+`TrustQuestion::servers` and `ForTheRun::servers` (`Vec<Definition>`) are new fields.
+
+## What the other parts must add
+
+**The configuration's part** (`pr1-process-config`): fill `crate::mcp::servers` from `[mcp.servers]` and a project's `.mcp.json` (the user's and the project's kept apart, `Origin` set), keeping the handed-in `Given::servers`. Until it does, the trust question, `permissions trust` and a session know only the servers a test hands in.
+
+**The lifecycle's part** (`pr5-lifecycle`):
+
+- Start only a server whose `server_standing(…).may_start()`; keep `Running::of(server)` of each started.
+- On each listing of a server's tools, `held_tools().judged(&name, origin, &standing::tools(server, &listed, &pins))` beside registering every tool (held ones too, shown by name only in search); on a stop, `held_tools().stopped(&name)`.
+- At each turn's start, and in `reload::apply` where it finds `lowered` (`crates/cineris-core/src/reload.rs`, `let lowered = …`), call `no_longer_standing(&running, &servers_now, &pins_now)`, stop each named, take its source out of the registry, and tell the model `Leaving::told(name)` before the next request. Read `pins.toml` and `trust.toml` afresh for `pins_now`.
+- Replace `CoreOptions::mcp`'s `tools` and `Core::mcp_relisted` with its own way in, or keep them as tests' seams.
+- The terminal UI's trust dialog labels an `mcp_server` resource `mcp` (it did before this part), and its line under the answers says keep leaves *extensions* off until the next start: the core keeps a project's hooks and MCP servers listed the same way (not now, for the run), so that line should say so of them too.
+- **Draw the `tool_definition` detail in `cineris-tui`**: today the dialog says "This build cannot show what the call would do." for it (its `_` arm), with the `reasons` line naming the tool. A held tool is reachable only once the lifecycle registers servers, so the dialog must show the definition by then; and add a conformance scenario (`cineris_testkit::conformance`) for the request once an MCP tool can be called over RPC.
+
+**The commands' part** (`pr7-config-commands`):
+
+- `cineris mcp add|list|inspect|import|approve|remove` in `args::SUBCOMMANDS` and `help`, each classified in `nested::standing` (`add`, `import`, `approve`, `remove` approve; `list` and `inspect` safe), and the safe lines `cineris mcp list` and `cineris mcp inspect NAME` moved into `cineris_policy::approving::CASES` (they are tested by the fallback alone today, `approving::tests::the_fallback_reads_the_mcp_actions_that_approve_and_those_that_read`, since the CLI's grammar reads any `cineris mcp` line as the application's prompt and refuses it).
+- `crate::not_under_a_session(name, "mcp add")` (and `import`, `approve`, `remove`, `inspect`) before anything is read, with a break each, as `ext`'s.
+- Approval through `crate::by_hash::{asked, not_done, Answer}`, `--hash H`, **two steps** (the review of the design): first the entry shown and a yes bound to the entry's hash, **nothing started before it**; then the server started confined, its tools shown, and a second yes bound to the tools' hash (one hash for what was shown), which pins the server and every tool shown (`Stores::propose(Change::PinUsers(vec![server_definition(…), tool_definition(…)…]))`, `PinProjects` for a project's, then `commit` on the yes). `import` takes only other clients' files from the user's home, never a project's.
+- `remove` unpins the server and its tools (`Stores::propose(Change::UnpinUsers(..))`, then `commit` on the yes: every store call of the commands goes through the adapter too); a project's tool pin cannot be dropped alone until the method step 28's fixes add to drop one project pin is on `main` (it was not when this was built).
+
+## Tests, by rule
+
+| Rule | Tests |
+|---|---|
+| No two different entries share a pin (a word moved between the program and its arguments, an empty list against an absent one, a header against an env entry, each field) | `cineris-mcp hash::tests::no_two_different_entries_have_the_same_parts` |
+| A literal is pinned by its hash, never in clear | `hash::tests::a_literal_is_hashed_and_never_in_the_parts` |
+| A tool's pin is of its known fields, sorted; what acts unseen is a change | `hash::tests::a_tools_canonical_form_is_its_known_fields_sorted`, `a_change_the_model_would_not_see_is_a_change` |
+| The user's server needs its pin (no trust on first use); a project's needs trust and its pin; a turned-off one never starts | `cineris-core mcp::standing::tests::the_users_server_starts_only_when_pinned_as_it_is`, `a_projects_server_starts_only_trusted_and_pinned_as_it_is`; `cineris-core::it mcp_held::the_users_server_with_no_pin_is_not_started` |
+| A tool is held unless pinned as it is, in the right store | `mcp::standing::tests::a_tool_is_held_unless_pinned_as_it_is` |
+| Leaving with trust, and on removal, turning off, change or unpinning (Review 28's findings 4 and 5) | `mcp::standing::tests::a_running_server_leaves_with_its_trust_or_its_approval` |
+| A yes pins by the hash shown, only while held as shown; a project's with its trust; through the one adapter | `mcp::held::tests::a_yes_pins_by_the_hash_shown_and_only_while_it_is_what_is_held`, `a_projects_tool_is_pinned_with_its_trust`; `mcp::stores::tests::a_proposal_writes_what_it_names_once_committed` |
+| The held tool's question: its detail in full, two choices, pinned only after the yes, the next call the engine's | `cineris-core::it mcp_held::a_held_tool_is_asked_of_a_person_and_pinned_by_the_hash_shown` |
+| No rule (`allow ext docs/*`) and no level (`unrestricted`) answers it; a no pins nothing | `mcp_held::no_rule_and_no_level_answers_a_held_tool` |
+| A rule's refusal stands unasked | `mcp_held::a_rule_that_refuses_a_held_tool_refuses_it_unasked` |
+| Headless refuses, with `cineris mcp approve NAME` | `mcp_held::with_nobody_to_ask_a_held_tool_is_refused_with_how_to_approve_it` |
+| A tool changed between the question and the answer is not pinned, and its call not run | `mcp_held::a_tool_changed_while_it_is_asked_about_is_not_pinned` |
+| A project's server in the trust question, whole, pinned by the yes | `mcp_held::a_projects_server_is_in_the_trust_question_and_pinned_by_its_yes`; `mcp::trust::tests::a_projects_server_is_shown_whole_with_what_it_is_given`, `a_remote_server_says_what_it_sends_and_where`, `only_a_projects_servers_not_approved_as_they_are_are_asked_about` |
+| `--mcp-server NAME=HASH` is parsed, and named only as shown | `cineris-cli::bin/cineris args::tests::ext_reads_its_subcommands_and_says_what_each_takes`, `commands::tests::a_projects_extensions_are_named_by_the_hashes_shown` |
+| Guard A: `mcp add|import|approve|remove` refused, behind runners and in a shell's line; `list` and `inspect` safe in the fallback | `approving::CASES` (read three ways), `cineris-policy approving::tests::the_fallback_reads_the_mcp_actions_that_approve_and_those_that_read` |
+| Guard B: `mcp` runs no session | `cineris-sandbox session::tests::a_process_of_cineris_runs_sessions_unless_it_is_a_subcommand_that_runs_none` |
+| Guard C: unchanged behaviour | `cineris-cli::bin/cineris by_hash::tests::a_yes_is_the_persons_at_a_terminal_and_the_shown_hash_without_one` (moved), and `ext`'s system tests |
+| `mcp_tool` is a pin kind of its own | `cineris-policy::it pins::an_mcp_tool_is_pinned_under_its_own_kind` (and the unknown-kind test now uses `mcp_prompt`) |
+| The project's MCP files are protected paths, at every level the table says | `cineris-policy::it bypasses::a_sensitive_path_is_never_written_unasked`, `at_read_only_a_sensitive_path_is_refused`, `at_unrestricted_a_sensitive_path_is_left_to_the_holder_and_rules_still_hold`; `cineris-core ext::protected::tests::every_protected_path_and_what_is_below_it_is_refused_and_nothing_beside_it` |
+
+**The breaks:** `mutations/step-30-pr3-approval.breaks`, 34 of them. Nine breaks of earlier steps were moved to the code as it is now (`step-12-redecide`'s `an-answer-kept-without-its-accesses` and `an-answer-kept-by-the-turn-alone`, `step-13a`'s `denial-not-recorded`, `step-13a`'s `denial-told-as-allow` given its occurrence, `step-28`'s `pinned-trusted-project-not-asked-about-its-extensions`, `pinned-keep-asks-again-in-the-core`, `a-trusted-project-is-not-asked-about-a-new-hook`, `pinned-unkept-yes-says-the-rules-alone` and `the-loops-own-stop-leaves-its-hooks-going`), and two of `step-28`'s to `by_hash.rs` (`hash-given-not-compared`, `hash-does-not-approve-without-a-terminal`).
+
+## Left open, and decided differently
+
+- **One question, not two.** The brief had the held question's yes go on "to the ordinary permission decision (which asks by default)"; the review of the design made it "approve this definition and run this call once". So the yes answers the engine's question too, its reasons shown in the same request, and a call the engine allows outright still asks the held question. A rule's refusal stands without the question (asking a person to approve a tool whose call is refused anyway would be a question with no use).
+- **No `write` in this step** (the review of the design, point 5): a server's pin leaves out `Launch::Local::write`, which the shared interface still has, and the trust question says a confined server writes only a temporary folder of its own. If the configuration's part takes the field out of the interface, the hash and the question need no change but their `..` pattern; the tests that build a `Launch::Local` set it `false`.
+- **A yes the store cannot keep** runs the call once, as the person said, and leaves the tool held, with a notice: as an approval that cannot be recorded allows the call once.
+- **A supervisor** is never put a held tool's question (`ask_people`); no test of its own shows it, as no grant can be given on the wire today; the replaced arguments' tests hold the same seam.
+- **The method to drop one project pin** (step 28's fixes) was not on this branch: nothing here needs it; the commands' part's `remove` of a project's tool does.
+- **Untested on Windows:** nothing here is Windows-only; every test runs on both systems in CI.
