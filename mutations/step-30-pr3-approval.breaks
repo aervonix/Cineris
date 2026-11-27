@@ -234,14 +234,23 @@ replace: let _ = &question.servers;
 caught-by:
     cineris-core::it mcp_held::a_projects_server_is_in_the_trust_question_and_pinned_by_its_yes
 
-[break] a-servers-key-is-shown-unmasked
-rule: A project's server is shown whole, with what the secret filter's formats know masked.
+[break] a-servers-entry-is-not-shown
+rule: A project's server is shown whole in the trust question: its entry, on one line.
 file: crates/cineris-core/src/mcp/trust.rs
-in: shown
-find: in_code(&shown_for_consent(text))
-replace: in_code(text)
+in: detail
+find: in_code(&inline(&proposed.entry))
+replace: in_code("")
 caught-by:
     cineris-core mcp::trust::tests::a_projects_server_is_shown_whole_with_what_it_is_given
+    cineris-core::it mcp_held::a_projects_server_is_in_the_trust_question_and_pinned_by_its_yes
+
+[break] a-servers-entry-is-not-the-projects
+rule: The entry the trust question shows is the project's own, as its files give it, by the configuration's consent rule.
+file: crates/cineris-core/src/mcp/trust.rs
+find: entry: server.for_consent()
+replace: entry: toml::Value::Table(toml::Table::new())
+caught-by:
+    cineris-core::it mcp_held::a_projects_server_is_in_the_trust_question_and_pinned_by_its_yes
 
 [break] a-servers-confinement-is-misstated
 rule: The trust question says whether a server's program is confined as the session would start it.
