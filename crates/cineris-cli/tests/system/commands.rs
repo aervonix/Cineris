@@ -516,6 +516,66 @@ fn sys_setup_skill_folders_off_says_when_the_profile_keeps_them_read() {
     );
 }
 
+/// `permissions trust` shows a project's MCP servers as the trust question
+/// does (since step 30), and with no terminal to ask at approves one only
+/// by its name and the hash of the entry shown (`--mcp-server NAME=HASH`):
+/// without it the rules are trusted and the server is left unapproved, and
+/// with another hash nothing is (the full review of step 30's third part).
+#[test]
+fn sys_permissions_trust_approves_a_projects_mcp_server_only_with_the_flag_where_none_can_ask() {
+    let machine = Machine::new("sys_trust_mcp_servers");
+    let config = machine.workspace.join(".cineris");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        "[mcp.servers.docs]\ncommand = \"docs-mcp\"\nargs = [\"--root\", \".\"]\n",
+    )
+    .unwrap();
+    let trust_file = machine.dirs().state.unwrap().join("trust.toml");
+    let pinned = || std::fs::read_to_string(&trust_file).unwrap_or_default();
+
+    let plain = machine.run(&["permissions", "trust"]);
+    plain.expect_code(0);
+    assert!(
+        plain.stdout.contains("Its MCP servers") && plain.stdout.contains("command = \"docs-mcp\""),
+        "{}",
+        shown(&plain)
+    );
+    assert!(
+        plain.stderr.contains("left unapproved")
+            && plain.stderr.contains("`--mcp-server NAME=HASH`"),
+        "{}",
+        shown(&plain)
+    );
+    assert!(!pinned().contains("kind = \"mcp_server\""), "{}", pinned());
+
+    let hash = shown_hash(&plain.stdout, "`docs`, from");
+    let wrong = machine.run(&["permissions", "trust", "--mcp-server", "docs=0000"]);
+    wrong.expect_code(2);
+    assert!(!pinned().contains("kind = \"mcp_server\""), "{}", pinned());
+    let named = format!("docs={hash}");
+    let flagged = machine.run(&["permissions", "trust", "--mcp-server", &named]);
+    flagged.expect_code(0);
+    assert!(
+        flagged.stdout.contains("Approved its MCP servers: `docs`."),
+        "{}",
+        shown(&flagged)
+    );
+    let file = pinned();
+    assert!(
+        file.contains("kind = \"mcp_server\"") && file.contains("name = \"docs\""),
+        "{file}"
+    );
+    // Approved as it is, it is not offered again.
+    let again = machine.run(&["permissions", "trust"]);
+    again.expect_code(0);
+    assert!(
+        !again.stdout.contains("Its MCP servers"),
+        "{}",
+        shown(&again)
+    );
+}
+
 /// With no terminal to ask at, `ext add`, `remove` and `disable` act only
 /// on the hash of what they show (the owner's answer to the early review
 /// of step 28's third pull request): `add` shows what the script

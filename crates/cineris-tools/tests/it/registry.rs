@@ -481,19 +481,18 @@ fn a_held_tool_shows_only_its_name_and_why_it_waits() {
     assert_eq!(found[0].parameters, Json::Null);
     assert_eq!(found[0].hold, Some(Hold::Changed));
 
-    // A call of it is refused before anything decides it, whatever its
-    // arguments: one that would not fit, whose mismatch would quote the
-    // schema, and one that would.
-    let call = ToolCall::new(registry);
+    // A call of it is planned with its hold, whatever its arguments (one
+    // that would not fit is not held against its schema, which a mismatch
+    // would quote), for the policy to ask the person about its definition
+    // first (step 30's third part). Run unasked, it is refused while the
+    // registry holds it, saying how the person approves it and nothing of
+    // its definition.
+    let call = ToolCall::new(Arc::clone(&registry));
     for arguments in [json!({}), json!({"title": "t"})] {
-        let error = ws
-            .plan(
-                &call,
-                json!({"tool": "tracker/create_issue", "arguments": arguments}),
-            )
-            .unwrap_err();
-        assert_eq!(error.code(), "needs_approval");
-        let result = error.into_result();
+        let asked = json!({"tool": "tracker/create_issue", "arguments": arguments});
+        let plan = ws.plan(&call, asked.clone()).unwrap();
+        assert_eq!(plan.hold, Some(Hold::Changed));
+        let result = ws.call(&call, asked);
         assert_eq!(result.outcome(), &ToolOutcome::Denied);
         assert_eq!(
             result.text(),
@@ -501,21 +500,15 @@ fn a_held_tool_shows_only_its_name_and_why_it_waits() {
              the person's approval before it can be called: `cineris mcp approve tracker`."
         );
     }
-    let fresh = ws
-        .plan(&call, json!({"tool": "tracker/fresh_tool"}))
-        .unwrap_err();
+    let fresh = ws.call(&call, json!({"tool": "tracker/fresh_tool"}));
     assert!(
         fresh
-            .to_string()
-            .starts_with("The tool `tracker/fresh_tool` is new, not yet approved")
+            .text()
+            .starts_with("The tool `tracker/fresh_tool` is new, not yet approved"),
+        "{}",
+        fresh.text()
     );
-    // Through the pair as the loop runs it: denied, and nothing ran.
-    let denied = ws.call(
-        &call,
-        json!({"tool": "tracker/create_issue", "arguments": {"title": "t"}}),
-    );
-    assert_eq!(denied.outcome(), &ToolOutcome::Denied);
-    assert!(!denied.text().contains("ssh"));
+    assert!(!fresh.text().contains("ssh"));
     assert_eq!(runs.load(Ordering::SeqCst), 0);
     // A tool of the source that is not held is called as before.
     let plan = ws
@@ -525,6 +518,23 @@ fn a_held_tool_shows_only_its_name_and_why_it_waits() {
         )
         .unwrap();
     assert_eq!(plan.concurrency, Concurrency::Exclusive);
+
+    // Approved by a person (step 30's third part), its hold is lifted, the
+    // others' are not, and a call of it runs.
+    assert!(registry.lift_hold("tracker/create_issue"));
+    assert_eq!(registry.held("tracker/create_issue"), None);
+    assert_eq!(registry.held("tracker/fresh_tool"), Some(Hold::New));
+    assert!(
+        !registry.lift_hold("tracker/create_issue"),
+        "not held any more"
+    );
+    assert!(!registry.lift_hold("tracker/nothing"));
+    let ran = ws.call(
+        &call,
+        json!({"tool": "tracker/create_issue", "arguments": {"title": "t"}}),
+    );
+    assert_eq!(ran.outcome(), &ToolOutcome::Success, "{}", ran.text());
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
 }
 
 /// A schema's keys are cut where they are shown, as its values are.

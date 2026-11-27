@@ -471,6 +471,9 @@ fn the_fallback_reads_the_mcp_actions_that_approve_and_those_that_read() {
         // A flag's value is not the help.
         "cineris mcp add --env -h x -- y",
         "cineris mcp approve --hash -h",
+        "cineris mcp add t --url -h",
+        "cineris mcp add t --header -h",
+        "cineris permissions trust --mcp-server -h",
         "cineris mcp import",
         "cineris mcp approve docs",
         "cineris mcp approve docs --hash ab12",

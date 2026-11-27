@@ -14,15 +14,6 @@ replace: let _ = &server.deny_tools;
 caught-by:
     cineris-mcp hash::tests::no_two_different_entries_have_the_same_parts
 
-[break] a-servers-pin-leaves-out-whether-it-is-on
-rule: A server's pin holds `enabled`: a server turned off and on again has changed.
-file: crates/cineris-mcp/src/hash.rs
-in: server_parts
-find: parts.field("enabled", if server.enabled { "true" } else { "false" });
-replace:
-caught-by:
-    cineris-mcp hash::tests::no_two_different_entries_have_the_same_parts
-
 [break] an-absent-tool-list-is-an-empty-one
 rule: A server's pin tells an absent `tools` list from an empty one.
 file: crates/cineris-mcp/src/hash.rs
@@ -162,8 +153,8 @@ caught-by:
 rule: A held tool's call is put as its own question, with its definition in full, before the engine's.
 file: crates/cineris-core/src/policy.rs
 in: EnginePolicy::ask_with
-find: return self.ask_held(&call, held).await;
-replace: drop(held);
+find: if host.is_none()
+replace: if false && host.is_none()
 caught-by:
     cineris-core::it mcp_held::a_held_tool_is_asked_of_a_person_and_pinned_by_the_hash_shown
     cineris-core::it mcp_held::no_rule_and_no_level_answers_a_held_tool
@@ -335,3 +326,149 @@ find: ".vscode/mcp.json"
 replace: ".vscode/mcp.json.off"
 caught-by:
     cineris-policy::it bypasses::a_sensitive_path_is_never_written_unasked
+
+# ------------------------------------------------------------ the full review
+
+[break] a-servers-pin-holds-its-time-limit
+rule: A server's time limits are not pinned: a merged setting gives them, which an untrusted project's file may lower, and a limit grants nothing.
+file: crates/cineris-mcp/src/hash.rs
+in: server_parts
+find: parts.optional("description", server.description.as_deref());
+replace: parts.optional("description", server.description.as_deref()); parts.field("start_timeout_ms", &server.start_timeout.as_millis().to_string());
+packages: cineris-mcp, cineris-core
+caught-by:
+    cineris-mcp hash::tests::its_time_limits_and_its_switch_are_not_pinned
+    cineris-core::it mcp_held::an_untrusted_projects_file_does_not_change_the_users_server_pin
+    cineris-core::it mcp_held::the_users_approved_server_stands_beside_an_untrusted_projects_file
+
+[break] a-held-tool-the-registry-holds-runs
+rule: A tool the registry holds, of which the session's table has no definition to show, is refused, needing approval, never run.
+file: crates/cineris-core/src/mcp/held.rs
+in: HeldTools::held_call
+find: let hold = planned.or_else(|| self.registry.upgrade()?.held(name))?;
+replace: let hold: Hold = None?;
+caught-by:
+    cineris-core mcp::held::tests::a_call_is_asked_about_only_with_its_definition_here
+    cineris-core::it mcp_held::a_held_tool_stays_held_while_it_is_registered
+
+[break] an-approval-is-kept-without-its-hash
+rule: A tool a yes approved, listed again at another hash, is held again.
+file: crates/cineris-core/src/mcp/held.rs
+in: HeldTools::judged
+find: state.approved.get(&key) == Some(&tool.definition.hash)
+replace: state.approved.contains_key(&key)
+caught-by:
+    cineris-core mcp::held::tests::a_yes_pins_by_the_hash_shown_and_only_while_it_is_what_is_held
+
+[break] an-approval-is-taken-for-another-hash
+rule: A yes to a tool no longer held is taken only for the hash a yes already pinned.
+file: crates/cineris-core/src/mcp/held.rs
+in: HeldTools::approve
+find: None if state.approved.get(&key) == Some(&shown.definition.hash) =>
+replace: None if state.approved.contains_key(&key) =>
+caught-by:
+    cineris-core mcp::held::tests::a_yes_pins_by_the_hash_shown_and_only_while_it_is_what_is_held
+
+[break] an-approval-is-kept-without-its-store
+rule: What a yes pinned is kept by the store it went to: a project's tool of a name the user approved is still held.
+file: crates/cineris-core/src/mcp/held.rs
+in: HeldTools::judged
+find: let key = (origin.is_project(), name.clone());
+replace: let key = (false, name.clone());
+caught-by:
+    cineris-core mcp::held::tests::what_a_yes_pinned_is_kept_by_its_store
+
+[break] a-workspace-server-keeps-the-workspace
+rule: A server of the user's started in the workspace leaves when the project's trust is lowered, to be started again in a folder of its own.
+file: crates/cineris-core/src/mcp/standing.rs
+in: no_longer_standing
+find: } else if server.in_workspace && !pins.trusted {
+replace: } else if false {
+caught-by:
+    cineris-core mcp::standing::tests::a_running_server_leaves_with_its_trust_or_its_approval
+
+[break] a-url-with-a-backslash-is-taken
+rule: A server's URL with a backslash, which readers of a URL take differently, refuses the server.
+file: crates/cineris-config/src/mcp.rs
+in: url_problem
+find: if url.contains('\\') {
+replace: if false {
+packages: cineris-config, cineris-core
+caught-by:
+    cineris-config mcp::tests::a_url_read_more_than_one_way_refuses_the_server
+    cineris-core::it mcp_held::a_projects_server_at_an_ambiguous_address_is_never_proposed
+
+[break] a-url-with-a-user-part-is-taken
+rule: A server's URL with a user part refuses the server.
+file: crates/cineris-config/src/mcp.rs
+in: url_problem
+find: if authority.contains('@') {
+replace: if false {
+caught-by:
+    cineris-config mcp::tests::a_url_read_more_than_one_way_refuses_the_server
+
+[break] permissions-trust-approves-every-server-without-the-flag
+rule: With no terminal to ask at, `permissions trust` approves a project's MCP server only when `--mcp-server NAME=HASH` names it.
+file: crates/cineris-cli/src/commands.rs
+find: .filter(|one| is_named(&named_servers, &one.name))
+replace: .filter(|_| true)
+caught-by:
+    cineris-cli::system commands::sys_permissions_trust_approves_a_projects_mcp_server_only_with_the_flag_where_none_can_ask
+
+[break] permissions-trust-pins-no-server
+rule: `permissions trust` pins each MCP server it approves with the project's trust.
+file: crates/cineris-core/src/manage.rs
+in: Core::trust_project_with
+find: pin.extend(servers.iter().map(|server| server.definition.clone()));
+replace:
+packages: cineris-core, cineris-cli
+caught-by:
+    cineris-core::it mcp_held::permissions_trust_pins_the_servers_it_approves
+    cineris-cli::system commands::sys_permissions_trust_approves_a_projects_mcp_server_only_with_the_flag_where_none_can_ask
+
+[break] a-yes-leaves-the-registrys-hold
+rule: A person's yes to a held tool lifts its hold in the registry too, so that its next call is the engine's ordinary question.
+file: crates/cineris-core/src/mcp/held.rs
+in: HeldTools::approve
+occurrence: 2
+find: registry.lift_hold(name);
+replace:
+caught-by:
+    cineris-core::it mcp_held::a_held_tool_is_asked_of_a_person_and_pinned_by_the_hash_shown
+
+[break] mcp-url-value-read-as-the-help
+rule: Guard A: `--url`'s value is not the help (`cineris mcp add t --url -h` approves).
+file: crates/cineris-policy/src/approving.rs
+in: fallback
+find: | "--url"
+replace:
+caught-by:
+    cineris-policy approving::tests::the_fallback_reads_the_mcp_actions_that_approve_and_those_that_read
+
+[break] mcp-header-value-read-as-the-help
+rule: Guard A: `--header`'s value is not the help (`cineris mcp add t --header -h` approves).
+file: crates/cineris-policy/src/approving.rs
+in: fallback
+find: | "--header"
+replace:
+caught-by:
+    cineris-policy approving::tests::the_fallback_reads_the_mcp_actions_that_approve_and_those_that_read
+
+[break] mcp-server-value-read-as-the-help
+rule: Guard A: `--mcp-server`'s value is not the help (`cineris permissions trust --mcp-server -h` approves).
+file: crates/cineris-policy/src/approving.rs
+in: fallback
+find: | "--mcp-server"
+replace:
+caught-by:
+    cineris-policy approving::tests::the_fallback_reads_the_mcp_actions_that_approve_and_those_that_read
+
+[break] a-held-tools-plan-carries-no-hold
+rule: `tool_call` plans a held tool's call with its hold, which the policy reads to ask the person or refuse.
+file: crates/cineris-tools/src/registry.rs
+in: ToolCall::plan
+find: plan.hold = hold;
+replace: let _ = hold;
+packages: cineris-tools
+caught-by:
+    cineris-tools::it registry::a_held_tool_shows_only_its_name_and_why_it_waits

@@ -2976,11 +2976,14 @@ pub(crate) fn assemble(
     if let Some(dir) = put_back_into {
         sandbox.keep_copies_in(dir);
     }
+    // The registry of dynamic tools: the held table reads its holds.
+    let registry = Arc::new(ToolRegistry::new());
     // The held tools of the session's MCP servers, and where a person's yes
     // pins one: the user's pins for the user's servers, the project's trust
     // for its own (step 30).
     #[cfg(feature = "mcp")]
     let held_tools = Arc::new(crate::mcp::held::HeldTools::new(
+        &registry,
         crate::mcp::stores::Stores {
             user: state_dir
                 .as_ref()
@@ -3053,7 +3056,6 @@ pub(crate) fn assemble(
 
     // ------------------------------------------------------------ the tools
     let files = Arc::new(FileTable::new());
-    let registry = Arc::new(ToolRegistry::new());
     if let Some(probe) = &options.on_registry {
         probe(&registry);
     }

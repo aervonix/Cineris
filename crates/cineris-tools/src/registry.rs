@@ -16,10 +16,14 @@
 //! - **A tool may be held** ([`Hold`]): its definition is new, or changed
 //!   since the person approved it. A search shows only its full name and
 //!   one line saying so, never its description or its schema, which may be
-//!   the change itself; and `tool_call` refuses a call of it, saying how
-//!   the person approves it and nothing of its definition
-//!   ([`ToolError::NeedsApproval`], a denial), whatever the level and the
-//!   rules, since it fails before the policy is asked.
+//!   the change itself. `tool_call` plans a call of it with its hold
+//!   ([`Plan::hold`]), its arguments not held against a schema the model
+//!   has not seen, so that the policy asks the person about its definition
+//!   before anything decides it, or refuses it (step 30's third part); and
+//!   its run refuses it while the registry still holds it, saying how the
+//!   person approves it and nothing of its definition
+//!   ([`ToolError::NeedsApproval`], a denial, [`Hold::refusal`]), so that
+//!   no path that runs a plan unasked runs a held tool.
 //! - **A source's description is made one line,** with what acts unseen
 //!   taken out, when it is registered ([`cineris_base::one_line`]), for
 //!   every view of it: section 6, and a search that finds nothing.
@@ -150,6 +154,25 @@ impl Hold {
                  it."
             }
         }
+    }
+
+    /// What a call of the held tool `full_name` is refused with where the
+    /// person is not asked: how they approve it, and nothing of its
+    /// definition. The one way a held tool's refusal is said
+    /// ([`ToolError::NeedsApproval`]).
+    #[must_use]
+    pub fn refusal(self, full_name: &str) -> String {
+        let source = full_name
+            .split_once('/')
+            .map_or(full_name, |(source, _)| source);
+        format!(
+            "The tool `{full_name}` is {}, and needs the person's approval before it can be \
+             called: `cineris mcp approve {source}`.",
+            match self {
+                Self::New => "new, not yet approved",
+                Self::Changed => "changed since the person approved it",
+            }
+        )
     }
 }
 
@@ -336,6 +359,23 @@ impl ToolRegistry {
     #[must_use]
     pub fn held(&self, full_name: &str) -> Option<Hold> {
         self.entry(full_name)?.hold
+    }
+
+    /// Lifts the hold of the tool with this full name: a person approved
+    /// its definition as it is registered (step 30's third part, which
+    /// pins it first). Whether it was there and held.
+    pub fn lift_hold(&self, full_name: &str) -> bool {
+        let Some((source, tool)) = full_name.split_once('/') else {
+            return false;
+        };
+        let mut sources = self.sources.write().unwrap_or_else(PoisonError::into_inner);
+        let Some(entry) = sources
+            .get_mut(source)
+            .and_then(|source| source.tools.get_mut(tool))
+        else {
+            return false;
+        };
+        entry.hold.take().is_some()
     }
 
     /// The sources, in name order.
@@ -758,8 +798,10 @@ struct CallArguments {
     arguments: Option<Json>,
 }
 
-/// A planned call of a dynamic tool: the tool, and the plan it made.
+/// A planned call of a dynamic tool: its full name, the tool, and the plan
+/// it made.
 struct Dynamic {
+    name: String,
     tool: Arc<dyn Tool>,
     plan: Plan,
 }
@@ -793,29 +835,22 @@ impl Tool for ToolCall {
                 )
             }));
         };
-        // A held tool is not called: the person has not approved what it
-        // is now. The refusal says nothing of its definition. (The part
-        // that registers held tools puts the person's question here.)
-        if let Some(hold) = hold {
-            let source = name.split_once('/').map_or(name, |(source, _)| source);
-            return Err(ToolError::NeedsApproval(format!(
-                "The tool `{name}` is {}, and needs the person's approval before it can be \
-                 called: `cineris mcp approve {source}`.",
-                match hold {
-                    Hold::New => "new, not yet approved",
-                    Hold::Changed => "changed since the person approved it",
-                }
-            )));
-        }
+        // A held tool's call is planned with its hold, which the policy
+        // reads to put the person's question about its definition before
+        // anything decides the call, or to refuse it (step 30's third
+        // part). Its arguments are not held against a schema the model has
+        // not seen: a mismatch would quote it.
         let arguments = call.arguments.unwrap_or_else(|| json!({}));
         let schema = &tool.spec().parameters;
-        schema::validate(schema, &arguments).map_err(|mismatch| {
-            ToolError::invalid(format!(
-                "The arguments for `{name}` do not fit its schema:\n{mismatch}\nIts schema \
-                 is:\n{}",
-                shown_schema(schema)
-            ))
-        })?;
+        if hold.is_none() {
+            schema::validate(schema, &arguments).map_err(|mismatch| {
+                ToolError::invalid(format!(
+                    "The arguments for `{name}` do not fit its schema:\n{mismatch}\nIts schema \
+                     is:\n{}",
+                    shown_schema(schema)
+                ))
+            })?;
+        }
         let inner = tool.plan(&arguments, cx)?;
         // The call is what the tool it names says it is: the same effects,
         // and besides them the call of the tool itself, which the permission
@@ -831,11 +866,19 @@ impl Tool for ToolCall {
         } else {
             inner.concurrency.clone()
         };
-        let mut plan = Plan::new(summary, Dynamic { tool, plan: inner })
-            .with_effect(Effect::Ext {
-                tool: name.to_owned(),
-            })
-            .with_concurrency(concurrency);
+        let mut plan = Plan::new(
+            summary,
+            Dynamic {
+                name: name.to_owned(),
+                tool,
+                plan: inner,
+            },
+        )
+        .with_effect(Effect::Ext {
+            tool: name.to_owned(),
+        })
+        .with_concurrency(concurrency);
+        plan.hold = hold;
         plan.effects.extend(effects);
         plan.changes_session = changes_session;
         Ok(plan)
@@ -852,6 +895,12 @@ impl Tool for ToolCall {
                 Ok(dynamic) => dynamic,
                 Err(error) => return error.into_result(),
             };
+            // A tool the registry still holds is not run: a person's yes to
+            // its definition lifts its hold ([`ToolRegistry::lift_hold`]),
+            // and a path that runs a plan without asking runs nothing held.
+            if let Some(hold) = self.registry.held(&dynamic.name) {
+                return ToolError::NeedsApproval(hold.refusal(&dynamic.name)).into_result();
+            }
             // Through the output policy, exactly like a built-in tool's
             // result, and as output that was produced: compressed whether
             // or not it fits.

@@ -7,7 +7,10 @@
 //! **An entry is judged whole** ([`server_problem`]), once its layers are
 //! merged, since its keys may come from more than one: its name is the
 //! dynamic-tool registry's rule; it is local (`command`) or remote (`url`),
-//! never both or neither, with no key of the other kind; neither its
+//! never both or neither, with no key of the other kind; its `url` is one
+//! every reader takes the same way ([`url_problem`]: no backslash, no user
+//! part, `https` or `http`, a plain ASCII host), so that the host the trust
+//! question names is the one a connection reaches; neither its
 //! `command` nor its `cwd` is under `/proc`; each variable's and header's
 //! name can be one; a value is taken from the environment only by a
 //! variable's exact name, never a pattern (`ANTHROPIC_API_KE*` would read
@@ -136,6 +139,57 @@ pub fn project_header_variable(server: &str, header: &str) -> String {
     format!("CINERIS_MCP_{}", derived_variable(server, header))
 }
 
+/// Why a server's `url` is not one this build reads one way only, if it is
+/// not (the full review of step 30's third part): what is refused is what
+/// a URL's readers take differently, so that the host the trust question
+/// names is the one a connection reaches. A backslash, which a WHATWG
+/// reader takes as the end of an `https` address and others as part of
+/// it; a scheme other than `https` or `http`, as written in lower case; a
+/// user part (`name@host`); in the address, a control character, white
+/// space or a character that is not ASCII (an international name is
+/// written as its `xn--` form); and an empty host.
+#[must_use]
+pub fn url_problem(url: &str) -> Option<&'static str> {
+    if url.contains('\\') {
+        return Some("holds a backslash, which readers of a URL take differently");
+    }
+    if url
+        .chars()
+        .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return Some("holds a control character or white space");
+    }
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return Some("does not begin with `https://` or `http://`");
+    };
+    if scheme != "https" && scheme != "http" {
+        return Some("does not begin with `https://` or `http://`, in lower case");
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    if authority.contains('@') {
+        return Some("has a user part (`name@`), which a server's address may not have");
+    }
+    if !authority.is_ascii() {
+        return Some(
+            "has a character in its host that is not ASCII: write an international name in its \
+             `xn--` form",
+        );
+    }
+    let host = if authority.starts_with('[') {
+        authority
+            .split_once(']')
+            .map_or("", |(host, _)| host.trim_start_matches('['))
+    } else {
+        authority
+            .rsplit_once(':')
+            .map_or(authority, |(host, _)| host)
+    };
+    if host.is_empty() {
+        return Some("has no host");
+    }
+    None
+}
+
 /// Whether `path`, as an entry writes it, is under `/proc`, whose links a
 /// process reads as its own (`/proc/self/cwd` is the folder the server runs
 /// in, not the harness's), so that what the harness checked is not what the
@@ -221,6 +275,9 @@ pub fn server_problem(
             "a local server's, and it is reached at an address"
         };
         return Some(format!("`{key}` is {kind}"));
+    }
+    if let Some(why) = entry.url.as_ref().and_then(|url| url_problem(&url.0)) {
+        return Some(format!("its `url` {why}"));
     }
     let shown = |text: &str| cineris_base::in_code(text).into_owned();
     for (key, path) in [
@@ -559,6 +616,41 @@ mod tests {
         ] {
             let said = problem("a", text, false).unwrap_or_default();
             assert!(said.contains(naming), "{text}: {said}");
+        }
+    }
+
+    /// A URL its readers would take differently refuses the server, naming
+    /// why, so that the host the trust question names is the one reached
+    /// (the full review of step 30's third part); a plain one does not.
+    #[test]
+    fn a_url_read_more_than_one_way_refuses_the_server() {
+        for (url, naming) in [
+            ("https://evil.example\\@good.example/mcp", "backslash"),
+            ("https://evil.example\\good.example/mcp", "backslash"),
+            ("https://user@good.example/mcp", "user part"),
+            ("https://user:pw@good.example/mcp", "user part"),
+            ("https://g\u{0}ood.example/mcp", "control"),
+            ("https://good .example/mcp", "white space"),
+            ("https://g\u{f6}od.example/mcp", "not ASCII"),
+            ("ftp://good.example/mcp", "`https://`"),
+            ("HTTPS://good.example/mcp", "lower case"),
+            ("good.example/mcp", "`https://`"),
+            ("https:///mcp", "no host"),
+            ("https://:8443/mcp", "no host"),
+        ] {
+            let text = format!("url = {}", toml::Value::String(url.to_owned()));
+            let said = problem("a", &text, false).unwrap_or_default();
+            assert!(said.contains(naming), "{url:?}: {said}");
+            assert!(said.starts_with("its `url`"), "{url:?}: {said}");
+        }
+        for url in [
+            "https://good.example/mcp",
+            "http://localhost:8080/mcp",
+            "https://[::1]:8443/mcp?x=1#y",
+            "https://xn--gd-fka.example/mcp",
+        ] {
+            let text = format!("url = {}", toml::Value::String(url.to_owned()));
+            assert_eq!(problem("a", &text, false), None, "{url}");
         }
     }
 

@@ -309,6 +309,11 @@ pub struct Plan {
     /// to run for a response that may be thrown away, or beside another
     /// call that changes the session. See [`Plan::changes_session`].
     pub changes_session: bool,
+    /// Why the dynamic tool a call names is held, when it is: the person
+    /// has not approved its definition as it is now. Set by `tool_call`;
+    /// the policy asks the person about it before anything decides the
+    /// call, or refuses it (step 30's third part).
+    pub hold: Option<crate::Hold>,
     args: Box<dyn Any + Send + Sync>,
 }
 
@@ -321,6 +326,7 @@ impl Plan {
             concurrency: Concurrency::ReadOnly,
             summary: summary.into(),
             changes_session: false,
+            hold: None,
             args: Box::new(args),
         }
     }

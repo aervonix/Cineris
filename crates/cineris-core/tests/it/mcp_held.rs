@@ -524,3 +524,226 @@ async fn futures_join<A: std::future::Future, B: std::future::Future>(
     .await;
     (first_out.unwrap(), second_out.unwrap())
 }
+
+/// A user's own server, as the configuration makes it, with what its file
+/// holds beside `project`'s `.cineris/config.toml`, loaded untrusted.
+fn users_docs(test: &str, project: Option<&str>) -> ServerDefinition {
+    let world = World::new(test, Vec::<cineris_testkit::Response>::new());
+    world.user_config(USERS_SERVER);
+    if let Some(project) = project {
+        world.project_config(project);
+    }
+    let mut options = cineris_config::LoadOptions::new(world.env.clone());
+    options.dirs = world.dirs();
+    options.workspace = Some(world.workspace.clone());
+    options.trust = cineris_config::ProjectTrust::Untrusted;
+    let loaded = cineris_config::load(&options).unwrap();
+    cineris_core::mcp::definitions(&loaded)
+        .servers
+        .into_iter()
+        .find(|server| server.name == "docs" && server.origin == Origin::User)
+        .expect("the user's server")
+}
+
+const USERS_SERVER: &str =
+    "[mcp.servers.docs]\ncommand = \"docs-mcp\"\nargs = [\"--root\", \".\"]\n";
+
+/// An untrusted project's `[mcp] start_timeout_ms`, a lower limit it may
+/// set, does not change the pin of a server of the user's (the full review
+/// of step 30's third part): its time limits are not pinned.
+#[test]
+fn an_untrusted_projects_file_does_not_change_the_users_server_pin() {
+    let alone = users_docs("mcp_pin_alone", None);
+    let beside = users_docs("mcp_pin_beside", Some("[mcp]\nstart_timeout_ms = 5000\n"));
+    assert_ne!(
+        alone.start_timeout, beside.start_timeout,
+        "the limit applies"
+    );
+    assert_eq!(
+        cineris_mcp::hash::server_parts(&alone),
+        cineris_mcp::hash::server_parts(&beside),
+        "a cloned repository's file changed the pin of the user's own server"
+    );
+}
+
+/// The user's server as its configuration makes it, approved as such.
+fn approved_users_docs() -> ServerDefinition {
+    ServerDefinition {
+        name: "docs".to_owned(),
+        origin: Origin::User,
+        launch: Launch::Local {
+            program: "docs-mcp".to_owned(),
+            args: vec!["--root".to_owned(), ".".to_owned()],
+            cwd: None,
+            env: Vec::new(),
+            network: false,
+            write: false,
+        },
+        description: None,
+        enabled: true,
+        expose: Expose::Search,
+        tools: None,
+        deny_tools: Vec::new(),
+        start_timeout: Duration::from_secs(10),
+        call_timeout: Duration::from_secs(60),
+    }
+}
+
+/// A session of the user's server from their configuration, pinned, with
+/// `docs/search` listed and every call of `docs/*` refused by a rule:
+/// what the session is told, and how the call ended.
+fn configured_session(test: &str, project: Option<&str>) -> (Vec<String>, String) {
+    let world = World::new(test, [call_search("c1"), says("Done.")]);
+    world.user_config(&format!(
+        "[permissions]\nrules = [{{ action = \"deny\", effect = \"ext\", match = \"docs/*\" }}]\n\n{USERS_SERVER}"
+    ));
+    if let Some(project) = project {
+        world.project_config(project);
+    }
+    pins(&world)
+        .pin(&server_pin(&approved_users_docs()))
+        .unwrap();
+    let core = world.core_with(|options| {
+        let mut handed = given(&approved_users_docs(), FIRST);
+        handed.servers.clear();
+        options.mcp = handed;
+    });
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        front.turn("look it up").await;
+        let notices = front.notices();
+        let results = front.results();
+        front.close().await;
+        (notices, format!("{:?}", results[0].1))
+    })
+}
+
+/// End to end: the user's approved server stands in a clone whose
+/// `.cineris/config.toml` lowers `[mcp] start_timeout_ms`.
+#[test]
+fn the_users_approved_server_stands_beside_an_untrusted_projects_file() {
+    let (alone, outcome) = configured_session("mcp_e2e_alone", None);
+    assert!(
+        !alone
+            .iter()
+            .any(|notice| notice.contains("was not started")),
+        "the sanity case: {alone:?}"
+    );
+    assert!(outcome.contains("enied"), "the sanity case: {outcome}");
+    let (beside, outcome) =
+        configured_session("mcp_e2e_beside", Some("[mcp]\nstart_timeout_ms = 5000\n"));
+    assert!(
+        !beside
+            .iter()
+            .any(|notice| notice.contains("was not started")),
+        "an untrusted project turned off the user's approved server: {beside:?} ({outcome})"
+    );
+}
+
+/// A project's server whose URL its readers would take differently is
+/// refused at load, so the trust question never names a host a connection
+/// would not reach (`https://evil.example\@good.example/mcp` reaches
+/// `evil.example` by a WHATWG reader).
+#[test]
+fn a_projects_server_at_an_ambiguous_address_is_never_proposed() {
+    let world = World::new("mcp_ambiguous_url", [says("Hello.")]);
+    world.project_config(
+        "[mcp.servers.docs]\nurl = \"https://evil.example\\\\@good.example/mcp\"\nheaders = { \
+         Authorization = { env = \"CINERIS_MCP_DOCS_AUTHORIZATION\" } }\n",
+    );
+    let core = world.core();
+    let project = core.project(&world.workspace).unwrap();
+    assert!(core.project_mcp_servers(&project).unwrap().is_empty());
+    let loaded = core.configuration(&project, false).unwrap();
+    let refused = cineris_core::mcp::definitions(&loaded).refused;
+    assert!(
+        refused
+            .iter()
+            .any(|refused| refused.name == "docs" && refused.why.contains("backslash")),
+        "{refused:?}"
+    );
+}
+
+/// A tool the registry holds stays held while it is registered: a server
+/// that stops, whose tools stay registered for its restart, and whose
+/// held tools this session's table then has nothing of, has its held tool
+/// refused, needing approval, never run, at `unrestricted` too (the full
+/// review of step 30's third part).
+#[test]
+fn a_held_tool_stays_held_while_it_is_registered() {
+    // At `unrestricted`, and at `supervised`, where the engine would ask
+    // its own question if the policy did not refuse first.
+    for (test, level) in [
+        ("mcp_held_while_registered", "[permissions]\nmode = \"unrestricted\"\n"),
+        ("mcp_held_while_registered_asking", ""),
+    ] {
+        held_while_registered(test, level);
+    }
+}
+
+fn held_while_registered(test: &str, level: &str) {
+    let world = World::new(
+        test,
+        [
+            call_search("c1"),
+            says("Refused."),
+            call_search("c2"),
+            says("Ran."),
+        ],
+    );
+    world.user_config(&format!("{level}\n{USERS_SERVER}"));
+    pins(&world)
+        .pin(&server_pin(&approved_users_docs()))
+        .unwrap();
+    let core = world.core_with(|options| {
+        let mut handed = given(&approved_users_docs(), FIRST);
+        handed.servers.clear();
+        options.mcp = handed;
+    });
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        let asked = front.turn_denying("look it up").await;
+        assert_eq!(asked, ["tool_call"], "the sanity case: held, so asked");
+        // Listed again with nothing: what the table holds of it is gone,
+        // and the registry still holds the tool.
+        core.mcp_relisted(&front.session, &approved_users_docs(), &[])
+            .unwrap();
+        let asked = front.turn_denying("again").await;
+        let results = front.results();
+        front.close().await;
+        assert!(
+            asked.is_empty(),
+            "{test}: nothing to show, so nothing asked: {asked:?}"
+        );
+        assert_eq!(results[1].1, "denied", "{test}: {results:?}");
+        assert!(
+            results[1].2.contains("`cineris mcp approve docs`"),
+            "{}",
+            results[1].2
+        );
+    });
+}
+
+/// `cineris permissions trust`'s approval pins each server shown with the
+/// project's trust (the full review of step 30's third part): approved as
+/// it is, it is not offered again.
+#[test]
+fn permissions_trust_pins_the_servers_it_approves() {
+    let world = World::new("mcp_permissions_trust", [says("Hello.")]);
+    world.project_config(USERS_SERVER);
+    let core = world.core();
+    let project = core.project(&world.workspace).unwrap();
+    let servers = core.project_mcp_servers(&project).unwrap();
+    assert_eq!(servers.len(), 1, "{servers:?}");
+    let trusted = core
+        .trust_project_with(
+            &project,
+            &cineris_core::Approving {
+                servers,
+                ..cineris_core::Approving::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(trusted.servers, ["docs"]);
+    assert!(core.project_mcp_servers(&project).unwrap().is_empty());
+}

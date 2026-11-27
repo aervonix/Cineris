@@ -195,19 +195,24 @@ pub(crate) struct Running {
     pub(crate) origin: Origin,
     /// Its entry's definition, as it was started.
     pub(crate) started: Definition,
+    /// Whether it was started in the workspace, which a server is only in
+    /// a trusted project (`docs/steps/30/answered.md`, point 3.1).
+    pub(crate) in_workspace: bool,
 }
 
 impl Running {
-    /// `server`, started as it is now.
+    /// `server`, started as it is now; `in_workspace`, whether it was
+    /// started in the workspace.
     #[cfg_attr(
         not(test),
         allow(dead_code, reason = "the lifecycle's, in a later part of step 30")
     )]
-    pub(crate) fn of(server: &ServerDefinition) -> Self {
+    pub(crate) fn of(server: &ServerDefinition, in_workspace: bool) -> Self {
         Self {
             name: server.name.clone(),
             origin: server.origin,
             started: server_definition(server),
+            in_workspace,
         }
     }
 }
@@ -230,6 +235,10 @@ pub(crate) enum Leaving {
     /// Its entry is as it was, and is no longer approved: its pin was taken
     /// away, or the store that holds it cannot be read.
     Unapproved,
+    /// It is the user's, and was started in the workspace, which it had
+    /// only because the project was trusted: it is started again in a
+    /// folder of its own (the full review of step 30's third part).
+    LeavesTheWorkspace,
 }
 
 impl Leaving {
@@ -249,6 +258,10 @@ impl Leaving {
                 "its entry changed, and is not started again until the change is approved"
             }
             Self::Unapproved => "it is no longer approved",
+            Self::LeavesTheWorkspace => {
+                "it ran in the workspace, which it had only while this project was trusted; it \
+                 is started again in a folder of its own at its next use"
+            }
         };
         format!("The MCP server `{name}` was stopped, and its tools are gone: {why}.")
     }
@@ -258,8 +271,10 @@ impl Leaving {
 /// configuration defines now, and `pins`, as they are now: each with why.
 /// A project's server goes when the session no longer trusts the project;
 /// any server goes when its entry is removed, turned off, changed since it
-/// started, or no longer approved. The user's servers stand whatever the
-/// project's trust.
+/// started, or no longer approved. A server of the user's stands whatever
+/// the project's trust, but one started in the workspace, which it had only
+/// because the project was trusted, leaves with that trust, to be started
+/// again in a folder of its own.
 #[cfg_attr(
     not(test),
     allow(dead_code, reason = "the lifecycle's, in a later part of step 30")
@@ -274,6 +289,8 @@ pub(crate) fn no_longer_standing(
         .filter_map(|server| {
             let leaving = if server.origin.is_project() && !pins.trusted {
                 Leaving::TrustLowered
+            } else if server.in_workspace && !pins.trusted {
+                Leaving::LeavesTheWorkspace
             } else {
                 match now.iter().find(|entry| {
                     entry.name == server.name
@@ -532,7 +549,7 @@ mod tests {
             .trust
             .trust(&stores.key, "~/w", &[server_definition(&theirs)], false)
             .unwrap();
-        let running = [Running::of(&mine), Running::of(&theirs)];
+        let running = [Running::of(&mine, false), Running::of(&theirs, true)];
         let now = [mine.clone(), theirs.clone()];
         let pins = Pins {
             user: Some(&user),
@@ -587,6 +604,15 @@ mod tests {
             no_longer_standing(&running, &now, &after),
             [("mine".to_owned(), Leaving::Unapproved)]
         );
+        // The user's server started in the workspace, which it had only
+        // while the project was trusted, leaves with that trust, to start
+        // again in a folder of its own; one started apart stays.
+        let in_workspace = [Running::of(&mine, true)];
+        assert_eq!(
+            no_longer_standing(&in_workspace, &now, &lowered),
+            [("mine".to_owned(), Leaving::LeavesTheWorkspace)]
+        );
+        assert!(no_longer_standing(&in_workspace, &now, &pins).is_empty());
         let told = Leaving::TrustLowered.told("theirs");
         assert!(
             told.contains("`theirs`") && told.contains("no longer trusted"),
