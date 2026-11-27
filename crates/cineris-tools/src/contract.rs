@@ -462,6 +462,7 @@ impl std::fmt::Debug for Plan {
             .field("effects", &self.effects)
             .field("concurrency", &self.concurrency)
             .field("changes_session", &self.changes_session)
+            .field("hold", &self.hold)
             .finish_non_exhaustive()
     }
 }

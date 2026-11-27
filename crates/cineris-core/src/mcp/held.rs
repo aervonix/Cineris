@@ -205,19 +205,9 @@ impl HeldTools {
             Ok(()) => {}
             // The stores changed under the proposal: asked again.
             Err(NotCommitted::Moved) => return Approval::ChangedMeanwhile,
-            Err(NotCommitted::Failed(why)) => {
-                // The call runs this once, as the person said: its hold in
-                // the registry goes, and this table keeps it held, so that
-                // its next call is asked again.
-                if self
-                    .held(name)
-                    .is_some_and(|now| now.definition == shown.definition)
-                    && let Some(registry) = self.registry.upgrade()
-                {
-                    registry.lift_hold(name);
-                }
-                return Approval::NotKept(why);
-            }
+            // Not pinned, so still held here and in the registry, which
+            // lifts a hold only for a pin: the call is not run.
+            Err(NotCommitted::Failed(why)) => return Approval::NotKept(why),
         }
         let mut state = self.state();
         // Listed again while the pin was written: what is held now is

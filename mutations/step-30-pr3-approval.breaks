@@ -430,7 +430,6 @@ caught-by:
 rule: A person's yes to a held tool lifts its hold in the registry too, so that its next call is the engine's ordinary question.
 file: crates/cineris-core/src/mcp/held.rs
 in: HeldTools::approve
-occurrence: 2
 find: registry.lift_hold(name);
 replace:
 caught-by:
@@ -472,3 +471,12 @@ replace: let _ = hold;
 packages: cineris-tools
 caught-by:
     cineris-tools::it registry::a_held_tool_shows_only_its_name_and_why_it_waits
+
+[break] a-yes-not-kept-runs-the-call
+rule: A yes the store cannot keep runs nothing: the tool is still held, in the registry too, and its next call is asked again.
+file: crates/cineris-core/src/policy.rs
+in: EnginePolicy::ask_held
+find: Ok(crate::mcp::held::Approval::NotKept(why)) => {
+replace: Ok(crate::mcp::held::Approval::NotKept(_)) => {} Ok(crate::mcp::held::Approval::NotKept(why)) if false => {
+caught-by:
+    cineris-core::it mcp_held::a_yes_the_store_cannot_keep_runs_nothing_and_is_asked_again

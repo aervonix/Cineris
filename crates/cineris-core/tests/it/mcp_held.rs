@@ -227,6 +227,67 @@ fn a_held_tool_is_asked_of_a_person_and_pinned_by_the_hash_shown() {
     });
 }
 
+/// A yes the store cannot keep pins nothing and runs nothing, the tool
+/// still held: its next call is asked about again.
+#[test]
+fn a_yes_the_store_cannot_keep_runs_nothing_and_is_asked_again() {
+    let world = World::new(
+        "mcp_held_not_kept",
+        [
+            call_search("c1"),
+            says("Not run."),
+            call_search("c2"),
+            says("Asked again."),
+        ],
+    );
+    let docs = server("docs", Origin::User);
+    pins(&world).pin(&server_pin(&docs)).unwrap();
+    // A folder where the store's lock goes: a write cannot be made.
+    let lock = StateDir::from_dirs(&world.dirs())
+        .unwrap()
+        .pins_file()
+        .with_extension("toml.lock");
+    // The pin above left the lock's file there.
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir_all(&lock).unwrap();
+    let core = world.core_with(|options| options.mcp = given(&docs, FIRST));
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        front.prompt("look it up").await;
+        let (id, request) = front.approval().await;
+        assert!(matches!(request.detail, ApprovalDetail::ToolDefinition(_)));
+        front.answer(&id, ApprovalChoice::AllowOnce).unwrap();
+        front.turns(1).await;
+        let results = front.results();
+        assert_eq!(results[0].1, "denied", "{results:?}");
+        assert!(
+            results[0]
+                .2
+                .contains("could not be kept, so the call was not run"),
+            "{}",
+            results[0].2
+        );
+        // Held still: its next call is the held question again.
+        front.prompt("again").await;
+        let (id, request) = front.approval().await;
+        assert!(
+            matches!(request.detail, ApprovalDetail::ToolDefinition(_)),
+            "{:?}",
+            request.detail
+        );
+        front.answer(&id, ApprovalChoice::Deny).unwrap();
+        front.turns(2).await;
+        front.close().await;
+    });
+    assert!(
+        pins(&world)
+            .pins()
+            .unwrap()
+            .get(&TrustResourceKind::McpTool, "docs/search")
+            .is_none()
+    );
+}
+
 /// No rule and no level answers a held tool: an allow of the server's
 /// every tool, and `unrestricted`, still ask; a no refuses the call and
 /// pins nothing.
@@ -674,7 +735,10 @@ fn a_held_tool_stays_held_while_it_is_registered() {
     // At `unrestricted`, and at `supervised`, where the engine would ask
     // its own question if the policy did not refuse first.
     for (test, level) in [
-        ("mcp_held_while_registered", "[permissions]\nmode = \"unrestricted\"\n"),
+        (
+            "mcp_held_while_registered",
+            "[permissions]\nmode = \"unrestricted\"\n",
+        ),
         ("mcp_held_while_registered_asking", ""),
     ] {
         held_while_registered(test, level);
