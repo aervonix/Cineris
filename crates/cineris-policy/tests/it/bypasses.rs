@@ -466,7 +466,7 @@ fn a_repository_cannot_grant_itself_anything() {
 
 /// The paths that always go to the user: whoever can write one can run
 /// code later, or reach a secret.
-const SENSITIVE: [&str; 31] = [
+const SENSITIVE: [&str; 34] = [
     // Git's hooks and configuration, in the workspace's repository and in
     // any other.
     "/work/app/.git/hooks/pre-commit",
@@ -486,6 +486,11 @@ const SENSITIVE: [&str; 31] = [
     // The project's own Cineris files.
     "/work/app/.cineris/config.toml",
     "/work/app/.cineris/extensions/x/main.js",
+    // The project's MCP servers, as other clients' files define them
+    // (since step 30).
+    "/work/app/.mcp.json",
+    "/work/app/.cursor/mcp.json",
+    "/work/app/.vscode/mcp.json",
     // What a shell reads when it starts.
     "/work/app/.bashrc",
     "/work/app/.zshrc",
@@ -573,6 +578,16 @@ fn a_sensitive_path_is_never_written_unasked() {
         assert_eq!(said(&crate::write(&engine, "/work/app/src/main.rs")), Allow);
         assert_eq!(said(&crate::write(&engine, "/work/app/src/HEADER")), Allow);
         assert_eq!(said(&crate::write(&engine, "/work/app/.gitignore")), Allow);
+        // An editor's other settings, and a `.mcp.json` below the root,
+        // which no client reads as the project's.
+        assert_eq!(
+            said(&crate::write(&engine, "/work/app/.vscode/settings.json")),
+            Allow
+        );
+        assert_eq!(
+            said(&crate::write(&engine, "/work/app/docs/.mcp.json")),
+            Allow
+        );
         assert_eq!(
             said(&crate::write(&engine, "/work/app/.github/README.md")),
             Allow

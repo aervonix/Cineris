@@ -1296,6 +1296,62 @@ pub struct ToolDetail {
     pub arguments: Value,
 }
 
+/// The detail of the question about a call of an MCP server's tool that is
+/// held for a person (since step 30): one new since its server was
+/// approved, or changed since it was. It is put whatever the rules say, at
+/// every level, and only a person answers it: a yes approves this
+/// definition, pinned by `hash`, and runs this one call; a no refuses the
+/// call. Only `allow_once` and `deny` are offered.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ToolDefinitionDetail {
+    /// The tool's full name, `server/tool`.
+    pub tool: String,
+    /// Its definition as the server sent it (its name, title, description,
+    /// schemas and annotations): the server's own text, nothing cleaned,
+    /// for a front end to show whole, with what acts unseen made visible.
+    pub definition: Value,
+    /// The hash a yes pins the definition by.
+    pub hash: String,
+    /// Whether it is new or changed.
+    pub held: ToolHold,
+    /// The arguments this call would run with: through `tool_call`, the
+    /// ones it passes on to the tool.
+    pub arguments: Value,
+    /// The pins a yes writes, in order: the change proposed, which the yes
+    /// commits and nothing else. Once approvals are signed, the question
+    /// carries the store's proposal (its statement and summary) beside or
+    /// in place of this, and the answer one signature of it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pins: Vec<PinWrite>,
+}
+
+/// A pin an answer writes (since step 30): of what kind, its name and the
+/// hash it pins, and where.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PinWrite {
+    /// What kind of thing is pinned.
+    pub kind: TrustResourceKind,
+    /// Its name: a tool's `server/tool`.
+    pub name: String,
+    /// The hash pinned.
+    pub hash: String,
+    /// The project whose trust holds it. Absent: the user's own pins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectKey>,
+}
+
+open_enum! {
+    /// Why an MCP server's tool is held for a person (since step 30).
+    pub enum ToolHold {
+        /// Never approved: new since its server was approved.
+        New => "new",
+        /// Approved at another hash: changed since.
+        Changed => "changed",
+    }
+}
+
 open_union! {
     /// Exactly what an approval would let happen.
     pub enum ApprovalDetail [kind] {
@@ -1307,6 +1363,9 @@ open_union! {
         Target(TargetDetail) => "target",
         /// A call to an extension or MCP tool.
         Tool(ToolDetail) => "tool",
+        /// A call to an MCP server's tool held for a person, with its
+        /// definition (since step 30).
+        ToolDefinition(Box<ToolDefinitionDetail>) => "tool_definition",
     }
 }
 
@@ -1439,6 +1498,8 @@ open_enum! {
         Extension => "extension",
         /// An MCP server.
         McpServer => "mcp_server",
+        /// One tool of an MCP server, named `server/tool` (since step 30).
+        McpTool => "mcp_tool",
         /// Learned or shared commands used for the safe list.
         Commands => "commands",
         /// Git reading the repository's own configuration, which can name

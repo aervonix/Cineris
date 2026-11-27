@@ -51,8 +51,8 @@ Commands:
   list         This project's trust, and the approvals stored for it
   revoke ID…   Remove stored approvals, by the ids that list shows
   trust        Trust this project, or approve the change of its rules;
-               it shows the project's extensions and hooks, if it has
-               any, and asks whether to approve them too
+               it shows the project's extensions, hooks and MCP servers,
+               if it has any, and asks whether to approve them too
   untrust      Take this project's trust away
   forget       Forget this project's trust, or that you said never to
                trust it: the next session there asks again
@@ -62,6 +62,7 @@ Options:
                          approve the extension NAME as it is shown, with
                          the hash it is shown with. Again for each one
   --hook NAME=HASH       The same, for one of the project's hooks
+  --mcp-server NAME=HASH The same, for one of the project's MCP servers
   At a terminal the question decides; a name or hash given that is not
   one shown refuses the trust, there too.
 

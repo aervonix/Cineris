@@ -125,7 +125,9 @@ export type ApprovalDetail = ({
     kind: "target";
   } & TargetDetail) | ({
     kind: "tool";
-  } & ToolDetail);
+  } & ToolDetail) | ({
+    kind: "tool_definition";
+  } & ToolDefinitionDetail);
 
 /** One stored approval. */
 export type ApprovalId = string;
@@ -1277,6 +1279,18 @@ export interface PermissionsRevokeParams {
   session_id: SessionId;
 }
 
+/** A pin an answer writes (since step 30): of what kind, its name and the hash it pins, and where. */
+export interface PinWrite {
+  /** The hash pinned. */
+  hash: string;
+  /** What kind of thing is pinned. */
+  kind: TrustResourceKind;
+  /** Its name: a tool's `server/tool`. */
+  name: string;
+  /** The project whose trust holds it. Absent: the user's own pins. */
+  project?: ProjectKey | null;
+}
+
 /** The plan for the current work: a task list that the agent keeps and the user can see and change. */
 export interface Plan {
   /** The tasks, in order. */
@@ -2246,11 +2260,30 @@ export interface ToolCallPart {
   raw?: RawJson | null;
 }
 
+/** The detail of the question about a call of an MCP server's tool that is held for a person (since step 30): one new since its server was approved, or changed since it was. It is put whatever the rules say, at every level, and only a person answers it: a yes approves this definition, pinned by `hash`, and runs this one call; a no refuses the call. Only `allow_once` and `deny` are offered. */
+export interface ToolDefinitionDetail {
+  /** The arguments this call would run with: through `tool_call`, the ones it passes on to the tool. */
+  arguments: unknown;
+  /** Its definition as the server sent it (its name, title, description, schemas and annotations): the server's own text, nothing cleaned, for a front end to show whole, with what acts unseen made visible. */
+  definition: unknown;
+  /** The hash a yes pins the definition by. */
+  hash: string;
+  /** Whether it is new or changed. */
+  held: ToolHold;
+  /** The pins a yes writes, in order: the change proposed, which the yes commits and nothing else. Once approvals are signed, the question carries the store's proposal (its statement and summary) beside or in place of this, and the answer one signature of it. */
+  pins?: Array<PinWrite>;
+  /** The tool's full name, `server/tool`. */
+  tool: string;
+}
+
 /** The detail of an approval for an extension or MCP tool. */
 export interface ToolDetail {
   /** The arguments the tool would be called with. */
   arguments: unknown;
 }
+
+/** Why an MCP server's tool is held for a person (since step 30). */
+export type ToolHold = "new" | "changed" | (string & {});
 
 /** How a tool call ended. Every started call ends with exactly one result. */
 export type ToolOutcome = "success" | "error" | "denied" | "interrupted" | (string & {});
@@ -2330,7 +2363,7 @@ export interface TrustResource {
 }
 
 /** A kind of project resource that can run code or grant permissions. */
-export type TrustResourceKind = "rules" | "hook" | "extension" | "mcp_server" | "commands" | "repository" | "settings" | (string & {});
+export type TrustResourceKind = "rules" | "hook" | "extension" | "mcp_server" | "mcp_tool" | "commands" | "repository" | "settings" | (string & {});
 
 /** The answer to `trust/request`. */
 export interface TrustResponse {

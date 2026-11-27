@@ -115,7 +115,14 @@ fn an_approved_projects_gate_holds_whatever_its_file_does_to_it() {
     let key = core.project(&world.workspace).unwrap();
     let hooks = core.project_hook_commands(&key).unwrap();
     assert_eq!(hooks.len(), 1, "{hooks:?}");
-    core.trust_project_with(&key, &[], &hooks).unwrap();
+    core.trust_project_with(
+        &key,
+        &cineris_core::Approving {
+            hooks: hooks.clone(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
 
     // Approved as it is: the gate refuses the read, and nothing is asked.
     let (outcome, text, asked) = read_once(&world, not_now());
@@ -250,7 +257,14 @@ fn trusting_a_project_again_takes_away_the_approvals_shown_as_removed() {
     let key = core.project(&world.workspace).unwrap();
     let hooks = core.project_hook_commands(&key).unwrap();
     assert_eq!(hooks.len(), 2, "{hooks:?}");
-    core.trust_project_with(&key, &[], &hooks).unwrap();
+    core.trust_project_with(
+        &key,
+        &cineris_core::Approving {
+            hooks: hooks.clone(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let gone = Definition::of(TrustResourceKind::Extension, "tracker", ["gone"]);
     trust_store(&world)
         .approve(&project_key(&world), std::slice::from_ref(&gone), false)
@@ -298,7 +312,7 @@ fn trusting_a_project_again_takes_away_the_approvals_shown_as_removed() {
         removed[1].detail
     );
     let (trusted, dropped) = core
-        .trust_project_dropping(&key, &[], &[], &removed)
+        .trust_project_dropping(&key, &cineris_core::Approving::default(), &removed)
         .unwrap();
     assert!(trusted.was_trusted);
     assert_eq!(dropped, 2);
@@ -328,7 +342,14 @@ fn a_projects_held_gates_leave_with_its_trust() {
     let core = world.core();
     let key = core.project(&world.workspace).unwrap();
     let hooks = core.project_hook_commands(&key).unwrap();
-    core.trust_project_with(&key, &[], &hooks).unwrap();
+    core.trust_project_with(
+        &key,
+        &cineris_core::Approving {
+            hooks: hooks.clone(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
     world.project_config(&gate("\"read\"", "observe = true"));
     let core = world.core();
     world.run(async {
@@ -381,7 +402,14 @@ fn sys_a_projects_hook_command_stops_with_its_trust() {
     let core = world.core();
     let key = core.project(&world.workspace).unwrap();
     let hooks = core.project_hook_commands(&key).unwrap();
-    core.trust_project_with(&key, &[], &hooks).unwrap();
+    core.trust_project_with(
+        &key,
+        &cineris_core::Approving {
+            hooks: hooks.clone(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
     world.run(async {
         let (front, asked) = open_answering(&world, &core, yes()).await;
         assert!(asked.is_empty(), "{asked:?}");
@@ -578,7 +606,14 @@ fn sys_an_unreadable_trust_store_holds_a_projects_gates_until_it_is_read() {
     let core = world.core();
     let key = core.project(&world.workspace).unwrap();
     let hooks = core.project_hook_commands(&key).unwrap();
-    core.trust_project_with(&key, &[], &hooks).unwrap();
+    core.trust_project_with(
+        &key,
+        &cineris_core::Approving {
+            hooks: hooks.clone(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let told = |front: &Front, words: &str| {
         front.drain();
         front
@@ -665,7 +700,14 @@ fn sys_a_projects_hook_run_going_on_stops_when_its_trust_is_taken_away() {
     let core = world.core();
     let key = core.project(&world.workspace).unwrap();
     let hooks = core.project_hook_commands(&key).unwrap();
-    core.trust_project_with(&key, &[], &hooks).unwrap();
+    core.trust_project_with(
+        &key,
+        &cineris_core::Approving {
+            hooks: hooks.clone(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
     world.run(async {
         let (front, asked) = open_answering(&world, &core, yes()).await;
         assert!(asked.is_empty(), "{asked:?}");

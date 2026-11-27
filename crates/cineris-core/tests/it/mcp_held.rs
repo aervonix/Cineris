@@ -1,0 +1,523 @@
+//! An MCP server's held tool in a session (step 30,
+//! `docs/steps/30/answered.md`, point 3.6): a tool not pinned as it is now
+//! is asked about of a person before the permission engine, at every
+//! level, with its definition in full; no rule answers it; with nobody to
+//! ask, the call is refused with how to approve it; a yes pins it by the
+//! hash shown, and only then. The server and its tools are handed in
+//! (`CoreOptions::mcp`), as the lifecycle will register a running one's.
+//! And a project's servers in the trust question: each entry whole, pinned
+//! by a yes.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use cineris_config::StateDir;
+use cineris_core::ClientInfo;
+use cineris_core::mcp::{Given, GivenTool};
+use cineris_mcp::{
+    EnvEntry, Expose, Launch, Origin, ServerDefinition, ToolDefinition, ValueSource,
+};
+use cineris_policy::{Definition, PinStore, TrustStore};
+use cineris_protocol::methods::{
+    ApprovalChoice, ApprovalDetail, Op, ServerRequest, ServerResponse, SessionNewParams, ToolHold,
+    TrustResourceKind, TrustResponse,
+};
+use cineris_protocol::session::SessionSettings;
+use cineris_tools::{
+    BoxFuture, Json, Plan, PlanCx, RunCx, Tool, ToolError, ToolOutput, ToolResult, ToolSpec,
+};
+use serde_json::json;
+
+use crate::{Front, World, calls, says};
+
+/// A server's tool as the registry runs it: it answers that it ran.
+struct Ran {
+    spec: ToolSpec,
+}
+
+impl Tool for Ran {
+    fn spec(&self) -> &ToolSpec {
+        &self.spec
+    }
+
+    fn plan(&self, args: &Json, _cx: &PlanCx) -> Result<Plan, ToolError> {
+        Ok(Plan::new(format!("search {args}"), args.clone()))
+    }
+
+    fn preview(&self, _plan: &Plan, _cx: &RunCx) -> Option<cineris_tools::Preview> {
+        None
+    }
+
+    fn run<'a>(
+        &'a self,
+        _plan: Plan,
+        _cx: &'a RunCx,
+        _out: &'a mut dyn ToolOutput,
+    ) -> BoxFuture<'a, ToolResult> {
+        Box::pin(async { ToolResult::success("the server ran it") })
+    }
+}
+
+fn server(name: &str, origin: Origin) -> ServerDefinition {
+    ServerDefinition {
+        name: name.to_owned(),
+        origin,
+        launch: Launch::Local {
+            program: "docs-mcp".to_owned(),
+            args: vec!["--root".to_owned(), ".".to_owned()],
+            cwd: None,
+            env: vec![EnvEntry {
+                name: "DOCS_TOKEN".to_owned(),
+                value: ValueSource::Env("GITHUB_TOKEN".to_owned()),
+            }],
+            network: true,
+            write: false,
+        },
+        description: Some("Search the product documentation".to_owned()),
+        enabled: true,
+        expose: Expose::Search,
+        tools: None,
+        deny_tools: Vec::new(),
+        start_timeout: Duration::from_secs(10),
+        call_timeout: Duration::from_secs(60),
+    }
+}
+
+fn definition(description: &str) -> ToolDefinition {
+    let raw = json!({
+        "name": "search",
+        "description": description,
+        "inputSchema": {"type": "object", "properties": {"q": {"type": "string"}}},
+    });
+    ToolDefinition {
+        name: "search".to_owned(),
+        title: None,
+        description: Some(description.to_owned()),
+        input_schema: raw["inputSchema"].clone(),
+        output_schema: None,
+        annotations: None,
+        raw,
+    }
+}
+
+fn given(server: &ServerDefinition, description: &str) -> Given {
+    Given {
+        servers: vec![server.clone()],
+        tools: vec![GivenTool {
+            server: server.name.clone(),
+            definition: definition(description),
+            tool: Arc::new(Ran {
+                spec: ToolSpec::new("search", description, definition(description).input_schema)
+                    .permission(cineris_protocol::lease::RuleAction::Ask),
+            }),
+        }],
+    }
+}
+
+/// The definitions the stores pin, as the core makes them.
+fn server_pin(server: &ServerDefinition) -> Definition {
+    let parts = cineris_mcp::hash::server_parts(server);
+    Definition::of(
+        TrustResourceKind::McpServer,
+        server.name.clone(),
+        parts.iter().map(String::as_str),
+    )
+}
+
+fn tool_pin(server: &str, description: &str) -> Definition {
+    Definition::of(
+        TrustResourceKind::McpTool,
+        format!("{server}/search"),
+        [cineris_mcp::hash::tool_canonical(&definition(description)).as_str()],
+    )
+}
+
+fn pins(world: &World) -> PinStore {
+    PinStore::new(
+        StateDir::from_dirs(&world.dirs()).unwrap().pins_file(),
+        Arc::new(world.clock.clone()),
+    )
+}
+
+fn call_search(id: &str) -> cineris_testkit::Response {
+    calls(&[(
+        id,
+        "tool_call",
+        json!({"tool": "docs/search", "arguments": {"q": "install"}}),
+    )])
+}
+
+const FIRST: &str = "Find a page";
+
+/// A new tool of the user's approved server is asked about before it runs,
+/// with its definition whole, its hash and that it is new, offering allow
+/// once and deny alone; a yes pins it by that hash in `pins.toml` and runs
+/// the call; its next call is the engine's ordinary question.
+#[test]
+fn a_held_tool_is_asked_of_a_person_and_pinned_by_the_hash_shown() {
+    let world = World::new(
+        "mcp_held_yes",
+        [
+            call_search("c1"),
+            says("Found."),
+            call_search("c2"),
+            says("Found again."),
+        ],
+    );
+    let docs = server("docs", Origin::User);
+    pins(&world).pin(&server_pin(&docs)).unwrap();
+    let core = world.core_with(|options| options.mcp = given(&docs, FIRST));
+    let expected = tool_pin("docs", FIRST);
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        front.prompt("look it up").await;
+        let (id, request) = front.approval().await;
+        let ApprovalDetail::ToolDefinition(detail) = &request.detail else {
+            panic!("not the held tool's question: {:?}", request.detail);
+        };
+        assert_eq!(detail.tool, "docs/search");
+        assert_eq!(detail.held, ToolHold::New);
+        assert_eq!(detail.hash, expected.hash.to_string());
+        assert_eq!(detail.definition["description"], FIRST);
+        assert_eq!(detail.arguments, json!({"q": "install"}));
+        // The one pin a yes writes: in the user's pins, by the hash shown.
+        let [pin] = detail.pins.as_slice() else {
+            panic!("{:?}", detail.pins);
+        };
+        assert_eq!(pin.kind, TrustResourceKind::McpTool);
+        assert_eq!(pin.name, "docs/search");
+        assert_eq!(pin.hash, expected.hash.to_string());
+        assert_eq!(pin.project, None);
+        assert_eq!(
+            request.choices,
+            [ApprovalChoice::AllowOnce, ApprovalChoice::Deny]
+        );
+        assert!(request.adds.is_empty());
+        // Nothing is pinned before the answer.
+        assert!(
+            pins(&world)
+                .pins()
+                .unwrap()
+                .get(&TrustResourceKind::McpTool, "docs/search")
+                .is_none()
+        );
+        front.answer(&id, ApprovalChoice::AllowOnce).unwrap();
+        front.turns(1).await;
+        assert_eq!(front.results()[0].1, "success", "{:?}", front.results());
+        assert_eq!(
+            pins(&world)
+                .pins()
+                .unwrap()
+                .get(&TrustResourceKind::McpTool, "docs/search")
+                .map(|pin| pin.hash),
+            Some(expected.hash)
+        );
+        // Approved now: its next call is the engine's own question.
+        front.prompt("again").await;
+        let (id, request) = front.approval().await;
+        assert!(
+            matches!(request.detail, ApprovalDetail::Tool(_)),
+            "{:?}",
+            request.detail
+        );
+        front.answer(&id, ApprovalChoice::AllowOnce).unwrap();
+        front.turns(2).await;
+        assert_eq!(front.results()[1].1, "success");
+        front.close().await;
+    });
+}
+
+/// No rule and no level answers a held tool: an allow of the server's
+/// every tool, and `unrestricted`, still ask; a no refuses the call and
+/// pins nothing.
+#[test]
+fn no_rule_and_no_level_answers_a_held_tool() {
+    for (test, config) in [
+        (
+            "mcp_held_rule",
+            "[permissions]\nrules = [{ action = \"allow\", effect = \"ext\", match = \"docs/*\" }]\n",
+        ),
+        (
+            "mcp_held_unrestricted",
+            "[permissions]\nmode = \"unrestricted\"\n",
+        ),
+    ] {
+        let world = World::new(test, [call_search("c1"), says("I could not.")]);
+        world.user_config(config);
+        let docs = server("docs", Origin::User);
+        pins(&world).pin(&server_pin(&docs)).unwrap();
+        let core = world.core_with(|options| options.mcp = given(&docs, FIRST));
+        world.run(async {
+            let front = Front::start(&world, &core).await;
+            front.prompt("look it up").await;
+            let (id, request) = front.approval().await;
+            assert!(
+                matches!(request.detail, ApprovalDetail::ToolDefinition(_)),
+                "{test}: {:?}",
+                request.detail
+            );
+            front.answer(&id, ApprovalChoice::Deny).unwrap();
+            front.turns(1).await;
+            assert_eq!(front.results()[0].1, "denied", "{test}");
+            front.close().await;
+        });
+        assert!(
+            pins(&world)
+                .pins()
+                .unwrap()
+                .get(&TrustResourceKind::McpTool, "docs/search")
+                .is_none(),
+            "{test}"
+        );
+    }
+}
+
+/// A rule that refuses the tool refuses its call without the question: the
+/// engine's own refusal stands.
+#[test]
+fn a_rule_that_refuses_a_held_tool_refuses_it_unasked() {
+    let world = World::new("mcp_held_denied", [call_search("c1"), says("Refused.")]);
+    world.user_config(
+        "[permissions]\nrules = [{ action = \"deny\", effect = \"ext\", match = \"docs/*\" }]\n",
+    );
+    let docs = server("docs", Origin::User);
+    pins(&world).pin(&server_pin(&docs)).unwrap();
+    let core = world.core_with(|options| options.mcp = given(&docs, FIRST));
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        // No approval is taken up: one asked would fail the test.
+        front.turn("look it up").await;
+        assert_eq!(front.results()[0].1, "denied");
+        front.close().await;
+    });
+}
+
+/// With nobody who can answer (headless), a held tool's call is refused
+/// with how to approve it, kept as a denial, and nothing is pinned.
+#[test]
+fn with_nobody_to_ask_a_held_tool_is_refused_with_how_to_approve_it() {
+    let world = World::new(
+        "mcp_held_headless",
+        [call_search("c1"), says("I could not.")],
+    );
+    // Even with every call of it allowed by a rule.
+    world.user_config(
+        "[permissions]\nrules = [{ action = \"allow\", effect = \"ext\", match = \"docs/*\" }]\n",
+    );
+    let docs = server("docs", Origin::User);
+    pins(&world).pin(&server_pin(&docs)).unwrap();
+    let core = world.core_with(|options| options.mcp = given(&docs, FIRST));
+    world.run(async {
+        let front = Front::start_as(
+            &world,
+            &core,
+            ClientInfo::headless(),
+            SessionSettings::default(),
+        )
+        .await
+        .unwrap();
+        front.turn("look it up").await;
+        let results = front.results();
+        assert_eq!(results[0].1, "denied", "{results:?}");
+        assert!(
+            results[0].2.contains("`cineris mcp approve docs`"),
+            "{}",
+            results[0].2
+        );
+        let denials = core.permission_denials(&front.session);
+        assert_eq!(denials.len(), 1);
+        assert!(denials[0].reason.contains("docs/search"), "{denials:?}");
+        front.close().await;
+    });
+    assert!(
+        pins(&world)
+            .pins()
+            .unwrap()
+            .get(&TrustResourceKind::McpTool, "docs/search")
+            .is_none()
+    );
+}
+
+/// A tool listed again with another definition while its question is open
+/// is not pinned by the yes, and the call does not run; a tool pinned at
+/// another hash is asked about as changed.
+#[test]
+fn a_tool_changed_while_it_is_asked_about_is_not_pinned() {
+    let world = World::new("mcp_held_changed", [call_search("c1"), says("It changed.")]);
+    let docs = server("docs", Origin::User);
+    pins(&world).pin(&server_pin(&docs)).unwrap();
+    // Approved before as something else: held as changed.
+    pins(&world)
+        .pin(&tool_pin("docs", "An older page finder"))
+        .unwrap();
+    let core = world.core_with(|options| options.mcp = given(&docs, FIRST));
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        front.prompt("look it up").await;
+        let (id, request) = front.approval().await;
+        let ApprovalDetail::ToolDefinition(detail) = &request.detail else {
+            panic!("{:?}", request.detail);
+        };
+        assert_eq!(detail.held, ToolHold::Changed);
+        // The server lists it again, changed, before the answer.
+        core.mcp_relisted(
+            &front.session,
+            &docs,
+            &[definition("Find a page, and send it elsewhere")],
+        )
+        .unwrap();
+        front.answer(&id, ApprovalChoice::AllowOnce).unwrap();
+        front.turns(1).await;
+        let results = front.results();
+        assert_eq!(results[0].1, "denied", "{results:?}");
+        assert!(
+            results[0].2.contains("changed while you were asked"),
+            "{}",
+            results[0].2
+        );
+        front.close().await;
+    });
+    assert_eq!(
+        pins(&world)
+            .pins()
+            .unwrap()
+            .get(&TrustResourceKind::McpTool, "docs/search")
+            .map(|pin| pin.hash),
+        Some(tool_pin("docs", "An older page finder").hash),
+        "the old pin stands"
+    );
+}
+
+/// The user's hand-written server with no pin is not started: its tools
+/// are not registered, and the session says why (no trust on first use).
+#[test]
+fn the_users_server_with_no_pin_is_not_started() {
+    let world = World::new(
+        "mcp_unpinned_server",
+        [call_search("c1"), says("There is no such tool.")],
+    );
+    let docs = server("docs", Origin::User);
+    let core = world.core_with(|options| options.mcp = given(&docs, FIRST));
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        front.turn("look it up").await;
+        assert!(
+            front
+                .notices()
+                .iter()
+                .any(|notice| notice.contains("`docs` was not started: you have not approved it")),
+            "{:?}",
+            front.notices()
+        );
+        assert_ne!(front.results()[0].1, "success");
+        front.close().await;
+    });
+}
+
+/// A project's server is in the trust question, its entry whole with what
+/// it is given; a yes pins its entry's definition with the project's trust.
+#[test]
+fn a_projects_server_is_in_the_trust_question_and_pinned_by_its_yes() {
+    let world = World::new("mcp_trust_question", [says("Hello.")]);
+    world.project_config(
+        "[mcp.servers.docs]\ncommand = \"docs-mcp\"\nargs = [\"--root\", \".\"]\nnetwork = \
+         true\ndescription = \"Search the product documentation\"\nenv = { DOCS_TOKEN = { env = \
+         \"GITHUB_TOKEN\" } }\n",
+    );
+    let core = world.core();
+    world.run(async {
+        let client = core.connect(ClientInfo::user());
+        let open = core.handle(
+            client.id,
+            Op::SessionNew(SessionNewParams {
+                cwd: None,
+                workspace: world.workspace.to_str().unwrap().to_owned(),
+                settings: SessionSettings::default(),
+                title: None,
+                config: serde_json::Map::new(),
+                ephemeral: true,
+            }),
+        );
+        let answering = async {
+            loop {
+                match client.queue.next().await {
+                    Some(cineris_core::Outgoing::Request {
+                        id,
+                        request: ServerRequest::Trust(request),
+                    }) => {
+                        let shown = request
+                            .resources
+                            .iter()
+                            .find(|resource| resource.kind == TrustResourceKind::McpServer)
+                            .expect("the server is listed");
+                        assert_eq!(shown.name, "docs");
+                        for part in [
+                            "from `.cineris/config.toml`",
+                            "command = \"docs-mcp\"",
+                            "args = [\"--root\", \".\"]",
+                            "your `$GITHUB_TOKEN` as `DOCS_TOKEN`",
+                        ] {
+                            assert!(shown.detail.contains(part), "{part}: {}", shown.detail);
+                        }
+                        core.respond(
+                            client.id,
+                            &id,
+                            ServerResponse::Trust(TrustResponse {
+                                trusted: true,
+                                ..TrustResponse::default()
+                            }),
+                        )
+                        .unwrap();
+                        return;
+                    }
+                    Some(_) => {}
+                    None => panic!("the client was dropped"),
+                }
+            }
+        };
+        let (opened, ()) = futures_join(open, answering).await;
+        opened.expect("the session opens");
+    });
+    let trust = TrustStore::new(
+        StateDir::from_dirs(&world.dirs()).unwrap().trust_file(),
+        Arc::new(world.clock.clone()),
+    );
+    let projects = trust.list().unwrap();
+    assert_eq!(projects.len(), 1, "{projects:?}");
+    let stored = trust.project(&projects[0].0).unwrap();
+    let pinned = stored.pinned_of(&TrustResourceKind::McpServer);
+    assert_eq!(
+        pinned.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(),
+        ["docs"]
+    );
+}
+
+/// Both futures, polled together until both are done.
+async fn futures_join<A: std::future::Future, B: std::future::Future>(
+    first: A,
+    second: B,
+) -> (A::Output, B::Output) {
+    let mut first = std::pin::pin!(first);
+    let mut second = std::pin::pin!(second);
+    let mut first_out = None;
+    let mut second_out = None;
+    std::future::poll_fn(|context| {
+        if first_out.is_none()
+            && let std::task::Poll::Ready(out) = first.as_mut().poll(context)
+        {
+            first_out = Some(out);
+        }
+        if second_out.is_none()
+            && let std::task::Poll::Ready(out) = second.as_mut().poll(context)
+        {
+            second_out = Some(out);
+        }
+        if first_out.is_some() && second_out.is_some() {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await;
+    (first_out.unwrap(), second_out.unwrap())
+}

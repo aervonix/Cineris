@@ -2,14 +2,11 @@
 //! 28's third pull request; `docs/architecture/12-extensions.md`, "As built
 //! in step 28: managing extensions").
 //!
-//! The core decides; this prints and asks. A question is put only at a
-//! terminal, as `cineris permissions trust` puts its own: a yes (`y` or
-//! `yes`) approves, anything else, an empty line included, does not. With
-//! no terminal to ask at, only `--hash H` approves, and only what has that
-//! hash: what was shown (the owner's answer to the early review of step
-//! 28's third pull request, which took `--yes` away: a bare yes named
-//! nothing, and the hash names what was shown). A `--hash` given at a
-//! terminal must be the hash too, and the question is still asked.
+//! The core decides; this prints and asks, by the hash shown
+//! (`crate::by_hash`, shared with `cineris mcp`): a question is put only at
+//! a terminal, as `cineris permissions trust` puts its own, and with no
+//! terminal to ask at only `--hash H` approves, and only what has that
+//! hash: what was shown.
 //!
 //! **Under a session's command** each of `add`, `remove` and `disable` is
 //! refused before anything is read (`cineris_sandbox::session`).
@@ -19,7 +16,6 @@
 //! extension is approved only as it was evaluated, and there is nothing to
 //! evaluate it with.
 
-use std::io::{self, IsTerminal};
 #[cfg(feature = "scripts")]
 use std::path::Path;
 use std::sync::Arc;
@@ -35,6 +31,7 @@ use cineris_core::{
 use cineris_protocol::ErrorKind;
 
 use crate::args::ExtCommand;
+use crate::by_hash::{Answer, asked, not_done};
 use crate::exit;
 
 /// A finished subcommand: its exit code.
@@ -83,85 +80,6 @@ fn project(name: &str, core: &Core) -> Result<Project, Done> {
         say(name, &said);
     }
     core.project(&here.root).map_err(|error| fail(name, &error))
-}
-
-/// What the person answered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Answer {
-    Yes,
-    No,
-    /// A `--hash` was given that is not the hash of what was shown, or
-    /// where there is none to name it by: nothing is asked or done.
-    HashDiffers,
-}
-
-/// Whether the person approved what was shown with the hash `shown`: a
-/// `--hash` given must be it, wherever it is given; then at a terminal only
-/// the question decides, and with no terminal to ask at the hash given is
-/// the approval, nothing read.
-fn approved(
-    at_terminal: bool,
-    given: Option<&str>,
-    shown: Option<&str>,
-    answer: impl FnOnce() -> io::Result<String>,
-) -> Answer {
-    match (given, shown) {
-        (Some(given), Some(shown)) if !given.trim().eq_ignore_ascii_case(shown) => {
-            Answer::HashDiffers
-        }
-        (Some(_), None) => Answer::HashDiffers,
-        _ if at_terminal => {
-            if answer()
-                .is_ok_and(|line| matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
-            {
-                Answer::Yes
-            } else {
-                Answer::No
-            }
-        }
-        (Some(_), Some(_)) => Answer::Yes,
-        (None, _) => Answer::No,
-    }
-}
-
-/// Asks `question` at the terminal, or takes the hash given where there is
-/// none; and whether there was a terminal.
-fn asked(question: &str, given: Option<&str>, shown: Option<&str>) -> (Answer, bool) {
-    let at_terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
-    let answer = approved(at_terminal, given, shown, || {
-        out(&format!("{question} [y/N] "));
-        let mut line = String::new();
-        io::stdin().read_line(&mut line).map(|_| line)
-    });
-    (answer, at_terminal)
-}
-
-/// What is said when the answer was not a yes: `what` is what was not
-/// done, `how` the flag that does it with no terminal.
-fn not_done(
-    answer: Answer,
-    at_terminal: bool,
-    given: Option<&str>,
-    shown: Option<&str>,
-    what: &str,
-) -> String {
-    match (answer, shown) {
-        (Answer::HashDiffers, Some(shown)) => format!(
-            "{what}: --hash {} is not the hash of what is shown ({shown})",
-            crate::visible(given.unwrap_or_default())
-        ),
-        (Answer::HashDiffers, None) => {
-            format!(
-                "{what}: it has no hash to name it by here, so only a yes at a terminal does it"
-            )
-        }
-        _ if at_terminal => what.to_owned(),
-        (_, Some(shown)) => format!(
-            "{what}: with no terminal to ask at, `--hash {shown}` does it, naming exactly what is \
-             shown"
-        ),
-        (_, None) => format!("{what}: with no terminal to ask at, nothing can say yes to it"),
-    }
 }
 
 /// A current-thread runtime, for what the core evaluates and writes.

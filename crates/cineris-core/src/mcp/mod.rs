@@ -10,16 +10,35 @@
 //! | `process` | A started server's tree, its three pipes and its staged end. |
 //! | [`env`] | [`server_env`]: the explicit list of variables a server is given. |
 //! | [`definitions`] | [`definitions`](definitions::definitions): the user's servers and a project's kept-apart ones, as `cineris-mcp`'s definitions. |
+//! | `standing` | Whether a server may start, whether a tool is held, and which running servers no longer stand. |
+//! | `held` | The session's held tools, and the pin a person's yes writes. |
+//! | `trust` | A project's servers in the trust question, in words. |
+//! | `stores` | Every read and write of the user's pins and the project's trust that MCP makes: the one place the signed approvals change. |
+//! | `given` | [`Given`]: servers and tools a test hands in, judged as the lifecycle will judge a running server's. |
+//!
+//! **No pin is written without a person** (no trust on first use). A
+//! server's entry is pinned as `mcp_server`, its whole entry hashed
+//! (`cineris_mcp::hash::server_parts`); each of its tools as `mcp_tool`,
+//! `server/tool`, the definition the server sent hashed. The user's in
+//! `pins.toml`, a project's with its trust in `trust.toml`: no store of
+//! MCP's own.
 //!
 //! Nothing here starts a server in a session yet: the lifecycle that does
 //! is a later part of step 30.
 
 pub mod definitions;
 pub mod env;
+mod given;
+pub(crate) mod held;
 mod process;
 pub mod spawn;
+pub(crate) mod standing;
+pub(crate) mod stores;
+pub(crate) mod trust;
 
 pub use definitions::{Definitions, Refused, definitions};
 pub use env::{EnvParts, ServerEnv, server_env};
+pub(crate) use given::{register_given, servers};
+pub use given::{Given, GivenTool};
 pub use process::{LINES_QUEUED, MAX_LINE, OUTPUT_QUEUED, QUEUED_BYTES, STAGE_GRACE, STDERR_KEPT};
 pub use spawn::{Confinement, ServerSpawner, SpawnerOptions};

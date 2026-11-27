@@ -809,7 +809,15 @@ fn a_projects_hooks_reach_a_session_only_through_trust() {
         "{}",
         listed.detail
     );
-    let trusted = core.trust_project_with(&key, &[], &hooks).unwrap();
+    let trusted = core
+        .trust_project_with(
+            &key,
+            &cineris_core::Approving {
+                hooks,
+                ..cineris_core::Approving::default()
+            },
+        )
+        .unwrap();
     assert_eq!(trusted.hooks, ["lint"]);
     assert!(core.project_hook_commands(&key).unwrap().is_empty());
     world.run(async {

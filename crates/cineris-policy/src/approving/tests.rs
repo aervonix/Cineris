@@ -447,3 +447,35 @@ fn the_keys_a_terminal_is_told_to_type_are_joined() {
     assert_eq!(typed("wtype", &words("ci n")), "cin");
     assert_eq!(typed("tmux", &words("new -d")), "");
 }
+
+/// `cineris mcp`'s four actions that write a server's entry or pin it and
+/// its tools are refused by the fallback, and its two that only read are
+/// not (since step 30). The CLI's grammar has no `mcp` subcommand yet, and
+/// reads these lines as the application's prompt, which it refuses: the
+/// lines that only read join the one table ([`CASES`]) when the commands
+/// do.
+#[test]
+fn the_fallback_reads_the_mcp_actions_that_approve_and_those_that_read() {
+    for safe in [
+        "cineris mcp list",
+        "cin mcp inspect docs",
+        "cineris mcp add --help",
+        "cineris mcp approve -h",
+    ] {
+        assert!(!refuses(safe, Posix), "{safe}");
+    }
+    for approves in [
+        "cineris mcp add x -- npx y",
+        "cineris mcp add x -- npx -h",
+        // A flag's value is not the help.
+        "cineris mcp add --env -h x -- y",
+        "cineris mcp approve --hash -h",
+        "cineris mcp import",
+        "cineris mcp approve docs",
+        "cineris mcp remove docs --hash ab12",
+    ] {
+        assert!(refuses(approves, Posix), "{approves}");
+    }
+    let said = reason(&refused("cineris mcp import", Posix, None).unwrap());
+    assert!(said.contains("`cineris mcp import`"), "{said}");
+}

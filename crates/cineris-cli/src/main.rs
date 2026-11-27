@@ -33,6 +33,7 @@
 
 mod args;
 mod attach;
+mod by_hash;
 mod commands;
 mod exit;
 mod export;

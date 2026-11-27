@@ -369,22 +369,42 @@ fn a_kind_this_build_does_not_know_is_kept_and_written_back() {
     scratch.file(
         "state/pins.toml",
         format!(
-            "version = 1\n\n[[pin]]\nkind = \"mcp_tool\"\nname = \"docs/search\"\nhash = \
+            "version = 1\n\n[[pin]]\nkind = \"mcp_prompt\"\nname = \"docs/review\"\nhash = \
              \"{hash}\"\nat = \"2026-11-13T10:00:00Z\"\n"
         ),
     );
     let store = store(&scratch);
     let pins = store.pins().unwrap();
     assert_eq!(pins.list().len(), 1);
-    assert_eq!(pins.list()[0].kind.as_str(), "mcp_tool");
+    assert_eq!(pins.list()[0].kind.as_str(), "mcp_prompt");
     assert!(!pins.list()[0].kind.is_known());
     let tracker = extension("tracker", "v1");
     let after = store.pin(&tracker).unwrap();
     assert_eq!(after.list().len(), 2);
     let text = std::fs::read_to_string(store.path()).unwrap();
-    assert!(text.contains("kind = \"mcp_tool\""), "{text}");
+    assert!(text.contains("kind = \"mcp_prompt\""), "{text}");
     assert!(text.contains(&hash), "{text}");
     assert_eq!(store.pins().unwrap(), after);
+}
+
+/// An MCP server's tool is pinned under its own kind (since step 30),
+/// known to this build, beside its server's pin of the same name, and
+/// stands by its hash.
+#[test]
+fn an_mcp_tool_is_pinned_under_its_own_kind() {
+    let scratch = cineris_testkit::scratch!("pins_mcp_tool");
+    let store = store(&scratch);
+    let tool = Definition::of(TrustResourceKind::McpTool, "docs/search", ["v1"]);
+    let server = Definition::of(TrustResourceKind::McpServer, "docs/search", ["v1"]);
+    store.pin(&tool).unwrap();
+    let pins = store.pins().unwrap();
+    assert!(pins.list()[0].kind.is_known());
+    assert_eq!(pins.list()[0].kind.as_str(), "mcp_tool");
+    assert_eq!(pins.standing(&tool), Standing::Approved);
+    // A server of that name is another thing.
+    assert_eq!(pins.standing(&server), Standing::New);
+    let changed = Definition::of(TrustResourceKind::McpTool, "docs/search", ["v2"]);
+    assert_eq!(pins.standing(&changed), Standing::Changed);
 }
 
 /// Every write leaves a file only its owner can open, a file made by hand
