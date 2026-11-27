@@ -38,7 +38,7 @@ pub(crate) mod trust;
 
 pub use definitions::{Definitions, Refused, definitions};
 pub use env::{EnvParts, ServerEnv, server_env};
-pub(crate) use given::{register_given, servers};
 pub use given::{Given, GivenTool};
+pub(crate) use given::{register_given, servers};
 pub use process::{LINES_QUEUED, MAX_LINE, OUTPUT_QUEUED, QUEUED_BYTES, STAGE_GRACE, STDERR_KEPT};
 pub use spawn::{Confinement, ServerSpawner, SpawnerOptions};
