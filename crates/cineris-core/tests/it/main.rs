@@ -71,6 +71,7 @@ mod lifecycle;
 mod mcp_servers;
 #[cfg(not(feature = "scripts"))]
 mod no_engine;
+mod mcp_sources;
 mod plan;
 mod provider;
 mod put_back;
