@@ -9,9 +9,16 @@
 //! server says at the moment of the answer: a tool listed again with
 //! another definition while the question was open is not pinned
 //! ([`Approval::ChangedMeanwhile`]).
+//!
+//! **The registry's own hold counts too** (the full review of step 30's
+//! third part): a tool the registry holds and this table has no definition
+//! of (its server stopped and its tools stay registered for its restart,
+//! or it was registered by another way in) is refused, needing approval,
+//! never run: [`HeldTools::held_call`]. No path runs a tool the registry
+//! holds without a person's yes to the definition shown.
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use cineris_mcp::Hold;
 use cineris_mcp::Origin;
@@ -53,28 +60,50 @@ pub(crate) enum Approval {
     NotKept(String),
 }
 
+/// How a call of a dynamic tool stands against what is held.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum HeldCall {
+    /// Held, and its definition is here: the question is put about it.
+    Asked(HeldTool),
+    /// The call's plan or the registry holds it, and this table has no
+    /// definition of it to show: refused, needing approval by the person's
+    /// own command, as `tool_call`'s run refuses it ([`Hold::refusal`]).
+    Refused {
+        /// Why, with how the person approves it.
+        reason: String,
+    },
+}
+
 /// The held tools of a session's running servers, by full name.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct HeldTools {
     state: Mutex<State>,
     stores: Stores,
+    /// The session's registry: its own hold of a tool counts too. Held
+    /// weakly: the registry holds the extensions' tools, which hold the
+    /// session's policy, which holds this table, and a strong hold here
+    /// would keep a closed session's parts, its log open among them.
+    registry: Weak<cineris_tools::ToolRegistry>,
 }
 
 #[derive(Debug, Default)]
 struct State {
     held: BTreeMap<String, HeldTool>,
-    /// What a person's yes pinned in this session, by full name: a listing
-    /// judged against a reading of the stores from before it does not hold
-    /// it again.
-    approved: BTreeMap<String, cineris_base::ContentHash>,
+    /// What a person's yes pinned in this session, by the store it went to
+    /// (a project's, or the user's) and the full name: a listing judged
+    /// against a reading of the stores from before it does not hold it
+    /// again at that very hash.
+    approved: BTreeMap<(bool, String), cineris_base::ContentHash>,
 }
 
 impl HeldTools {
-    /// Held tools pinned, on a person's yes, in `stores`.
-    pub(crate) fn new(stores: Stores) -> Self {
+    /// Held tools pinned, on a person's yes, in `stores`; `registry` is the
+    /// session's, whose own hold of a tool counts too.
+    pub(crate) fn new(registry: &Arc<cineris_tools::ToolRegistry>, stores: Stores) -> Self {
         Self {
             state: Mutex::default(),
             stores,
+            registry: Arc::downgrade(registry),
         }
     }
 
@@ -94,7 +123,8 @@ impl HeldTools {
                 continue;
             };
             let name = &tool.definition.name;
-            if state.approved.get(name) == Some(&tool.definition.hash) {
+            let key = (origin.is_project(), name.clone());
+            if state.approved.get(&key) == Some(&tool.definition.hash) {
                 continue;
             }
             state.held.insert(
@@ -122,8 +152,10 @@ impl HeldTools {
         })
     }
 
-    /// Forgets what is held of `server`: it stopped.
-    pub(crate) fn stopped(&self, server: &str) {
+    /// Forgets what is held of `server`: its source left the registry. A
+    /// server that stops and whose tools stay registered, for its restart
+    /// at their next use, keeps what is held of it.
+    pub(crate) fn unregistered(&self, server: &str) {
         let prefix = format!("{server}/");
         self.state()
             .held
@@ -135,17 +167,33 @@ impl HeldTools {
         self.state().held.get(name).cloned()
     }
 
+    /// How a call of the dynamic tool `name`, planned with `planned` (its
+    /// plan's hold, `cineris_tools::Plan::hold`), stands: asked about, when
+    /// this table holds its definition; refused, when the plan or the
+    /// registry holds it and this table has nothing of it to show; `None`
+    /// when nothing holds it.
+    pub(crate) fn held_call(&self, name: &str, planned: Option<Hold>) -> Option<HeldCall> {
+        if let Some(held) = self.held(name) {
+            return Some(HeldCall::Asked(held));
+        }
+        let hold = planned.or_else(|| self.registry.upgrade()?.held(name))?;
+        Some(HeldCall::Refused {
+            reason: hold.refusal(name),
+        })
+    }
+
     /// Commits `proposal`, what the question about `shown` proposed, the
     /// held tool as a person was shown it and said yes to, if it is still
     /// what is held of that name: by the hash shown. It writes a store: call
     /// it on the blocking pool.
     pub(crate) fn approve(&self, shown: &HeldTool, proposal: &Proposal) -> Approval {
         let name = &shown.definition.name;
+        let key = (shown.origin.is_project(), name.clone());
         {
             let state = self.state();
             match state.held.get(name) {
                 Some(now) if now.definition == shown.definition => {}
-                None if state.approved.get(name) == Some(&shown.definition.hash) => {
+                None if state.approved.get(&key) == Some(&shown.definition.hash) => {
                     return Approval::Already;
                 }
                 _ => return Approval::ChangedMeanwhile,
@@ -157,7 +205,19 @@ impl HeldTools {
             Ok(()) => {}
             // The stores changed under the proposal: asked again.
             Err(NotCommitted::Moved) => return Approval::ChangedMeanwhile,
-            Err(NotCommitted::Failed(why)) => return Approval::NotKept(why),
+            Err(NotCommitted::Failed(why)) => {
+                // The call runs this once, as the person said: its hold in
+                // the registry goes, and this table keeps it held, so that
+                // its next call is asked again.
+                if self
+                    .held(name)
+                    .is_some_and(|now| now.definition == shown.definition)
+                    && let Some(registry) = self.registry.upgrade()
+                {
+                    registry.lift_hold(name);
+                }
+                return Approval::NotKept(why);
+            }
         }
         let mut state = self.state();
         // Listed again while the pin was written: what is held now is
@@ -168,8 +228,13 @@ impl HeldTools {
             .is_some_and(|now| now.definition == shown.definition)
         {
             state.held.remove(name);
+            // The tool registered beside it is the one shown, listed with
+            // it: its hold in the registry goes too.
+            if let Some(registry) = self.registry.upgrade() {
+                registry.lift_hold(name);
+            }
         }
-        state.approved.insert(name.clone(), shown.definition.hash);
+        state.approved.insert(key, shown.definition.hash);
         Approval::Pinned
     }
 }
@@ -185,6 +250,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    fn registry() -> Arc<cineris_tools::ToolRegistry> {
+        Arc::new(cineris_tools::ToolRegistry::new())
+    }
 
     fn judged(name: &str, text: &str, standing: ToolStanding) -> JudgedTool {
         JudgedTool {
@@ -203,10 +272,13 @@ mod tests {
         let scratch = cineris_testkit::Scratch::outside("cineris-core-unit", "mcp_held_yes");
         let clock: SharedClock = Arc::new(FakeClock::starting_at("2026-11-27T10:00:00Z").unwrap());
         let pins = PinStore::new(scratch.path().join("pins.toml"), clock);
-        let held = HeldTools::new(Stores {
-            user: Some(pins.clone()),
-            project: None,
-        });
+        let held = HeldTools::new(
+            &registry(),
+            Stores {
+                user: Some(pins.clone()),
+                project: None,
+            },
+        );
         let first = judged("docs/search", "v1", ToolStanding::Held(Hold::New));
         held.judged(
             "docs",
@@ -259,14 +331,95 @@ mod tests {
             &[judged("docs/search", "v2", ToolStanding::Held(Hold::New))],
         );
         assert!(held.held("docs/search").is_none());
-        // A server that stops takes its held tools with it.
+        // Listed again at another hash after its yes: held again, as
+        // changed (the full review of the third part).
         held.judged(
             "docs",
             Origin::User,
-            &[judged("docs/other", "o", ToolStanding::Held(Hold::Changed))],
+            &[judged(
+                "docs/search",
+                "v3",
+                ToolStanding::Held(Hold::Changed),
+            )],
         );
-        held.stopped("docs");
-        assert!(held.held("docs/other").is_none());
+        let again = held
+            .held("docs/search")
+            .expect("held again at another hash");
+        assert_eq!(again.hold, Hold::Changed);
+        // Its server stops while that is asked about, and its source leaves
+        // the registry: the yes to it is no yes to the earlier pin.
+        held.unregistered("docs");
+        assert!(held.held("docs/search").is_none());
+        assert_eq!(
+            held.approve(&again, &held.propose(&again)),
+            Approval::ChangedMeanwhile
+        );
+        assert_eq!(
+            pins.pins()
+                .unwrap()
+                .get(&TrustResourceKind::McpTool, "docs/search")
+                .unwrap()
+                .hash,
+            shown.definition.hash,
+            "the earlier pin stands"
+        );
+    }
+
+    /// What a yes pinned is kept by the store it went to: a project's tool
+    /// of the same name and hash as one of the user's approved is still
+    /// held (the full review of the third part).
+    #[test]
+    fn what_a_yes_pinned_is_kept_by_its_store() {
+        let scratch = cineris_testkit::Scratch::outside("cineris-core-unit", "mcp_held_stores");
+        let clock: SharedClock = Arc::new(FakeClock::starting_at("2026-11-27T10:00:00Z").unwrap());
+        let pins = PinStore::new(scratch.path().join("pins.toml"), clock);
+        let held = HeldTools::new(
+            &registry(),
+            Stores {
+                user: Some(pins),
+                project: None,
+            },
+        );
+        let tool = judged("docs/search", "v1", ToolStanding::Held(Hold::New));
+        held.judged("docs", Origin::User, std::slice::from_ref(&tool));
+        let shown = held.held("docs/search").unwrap();
+        assert_eq!(
+            held.approve(&shown, &held.propose(&shown)),
+            Approval::Pinned
+        );
+        held.judged("docs", Origin::ProjectConfig, std::slice::from_ref(&tool));
+        assert!(
+            held.held("docs/search").is_some(),
+            "a project's is another pin"
+        );
+        // The user's own, listed again at that hash, stays approved.
+        held.judged("docs", Origin::User, std::slice::from_ref(&tool));
+        assert!(held.held("docs/search").is_none());
+    }
+
+    /// A call is asked about when this table holds the tool's definition,
+    /// and is nothing of the table's when neither it nor the registry holds
+    /// it (a tool the registry holds with nothing here is refused: the
+    /// core's rig shows it).
+    #[test]
+    fn a_call_is_asked_about_only_with_its_definition_here() {
+        let held = HeldTools::new(&registry(), Stores::default());
+        assert_eq!(held.held_call("docs/search", None), None);
+        // Planned held, with nothing here to show: refused, saying how.
+        let Some(HeldCall::Refused { reason }) = held.held_call("docs/search", Some(Hold::New))
+        else {
+            panic!("not refused");
+        };
+        assert!(reason.contains("`cineris mcp approve docs`"), "{reason}");
+        held.judged(
+            "docs",
+            Origin::User,
+            &[judged("docs/search", "v1", ToolStanding::Held(Hold::New))],
+        );
+        assert!(matches!(
+            held.held_call("docs/search", Some(Hold::New)),
+            Some(HeldCall::Asked(_))
+        ));
     }
 
     /// A project's tool is pinned with the project's trust, never in the
@@ -280,10 +433,13 @@ mod tests {
         let trust = TrustStore::new(scratch.path().join("trust.toml"), clock);
         let key = ProjectKey::new("k");
         trust.trust(&key, "~/w", &[], false).unwrap();
-        let held = HeldTools::new(Stores {
-            user: Some(pins.clone()),
-            project: Some((trust.clone(), key.clone())),
-        });
+        let held = HeldTools::new(
+            &registry(),
+            Stores {
+                user: Some(pins.clone()),
+                project: Some((trust.clone(), key.clone())),
+            },
+        );
         let tool = judged("docs/search", "v1", ToolStanding::Held(Hold::New));
         held.judged("docs", Origin::ProjectMcpJson, std::slice::from_ref(&tool));
         let shown = held.held("docs/search").unwrap();
@@ -300,7 +456,7 @@ mod tests {
             [("docs/search".to_owned(), tool.definition.hash)]
         );
 
-        let nowhere = HeldTools::new(Stores::default());
+        let nowhere = HeldTools::new(&registry(), Stores::default());
         nowhere.judged("docs", Origin::User, &[tool]);
         let shown = nowhere.held("docs/search").unwrap();
         assert!(matches!(

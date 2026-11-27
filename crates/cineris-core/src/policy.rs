@@ -1278,6 +1278,14 @@ impl Policy for EnginePolicy {
         // taken without asking (step 30).
         #[cfg(feature = "mcp")]
         if let Some(held) = self.held_of(call) {
+            let held = match held {
+                crate::mcp::held::HeldCall::Asked(held) => held,
+                crate::mcp::held::HeldCall::Refused { reason } => {
+                    return Decision::Deny {
+                        reason: Some(reason),
+                    };
+                }
+            };
             return match self.outcome(call) {
                 Outcome::Deny { reason } => Decision::Deny {
                     reason: Some(reason),
@@ -1429,7 +1437,12 @@ impl EnginePolicy {
             if host.is_none()
                 && let Some(held) = self.held_of(&call)
             {
-                return self.ask_held(&call, held).await;
+                return match held {
+                    crate::mcp::held::HeldCall::Asked(held) => self.ask_held(&call, held).await,
+                    crate::mcp::held::HeldCall::Refused { reason } => Verdict::Deny {
+                        note: Some(reason),
+                    },
+                };
             }
             // Decided again: an answer to an earlier question of the round
             // may have settled this one.
@@ -1718,9 +1731,9 @@ impl EnginePolicy {
 
     /// The held tool `call` calls, if it calls one: by the `ext` effect
     /// that names it, `server/tool`.
-    fn held_of(&self, call: &PlannedCall<'_>) -> Option<crate::mcp::held::HeldTool> {
+    fn held_of(&self, call: &PlannedCall<'_>) -> Option<crate::mcp::held::HeldCall> {
         call.plan.effects.iter().find_map(|effect| match effect {
-            Effect::Ext { tool } => self.held.held(tool),
+            Effect::Ext { tool } => self.held.held_call(tool, call.plan.hold),
             _ => None,
         })
     }

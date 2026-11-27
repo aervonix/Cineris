@@ -16,6 +16,12 @@
 //!   value (a variable's or a header's) is given as its own hash, never in
 //!   clear: what changes it changes the pin, and the parts hold no
 //!   credential.
+//! - **What grants nothing, and is not the entry's own, is left out:**
+//!   whether it is turned on (a server turned off is not started, whatever
+//!   is pinned, and turned on again is what was approved) and its time
+//!   limits, which a merged setting gives (`[mcp] start_timeout_ms`, which
+//!   a project's file may lower without trust), so that neither a project's
+//!   file nor a profile changes the pin of a server of the user's.
 //! - **A tool's definition is what the server sent,** its known fields only
 //!   (`name`, `title`, `description`, `inputSchema`, `outputSchema`,
 //!   `annotations`), as compact JSON with every object's keys sorted
@@ -80,7 +86,6 @@ pub fn server_parts(server: &ServerDefinition) -> Vec<String> {
             parts.entries("headers", headers);
         }
     }
-    parts.field("enabled", if server.enabled { "true" } else { "false" });
     parts.field(
         "expose",
         match server.expose {
@@ -97,14 +102,8 @@ pub fn server_parts(server: &ServerDefinition) -> Vec<String> {
     }
     parts.list("deny_tools", server.deny_tools.iter().map(String::as_str));
     parts.optional("description", server.description.as_deref());
-    parts.field(
-        "start_timeout_ms",
-        &server.start_timeout.as_millis().to_string(),
-    );
-    parts.field(
-        "call_timeout_ms",
-        &server.call_timeout.as_millis().to_string(),
-    );
+    // Its time limits are not pinned: they grant nothing, and a merged
+    // setting gives them (the full review of step 30's third part).
     parts.0
 }
 
@@ -299,13 +298,12 @@ mod tests {
         }
         changed.push(("cwd", cwd));
         type Flip = fn(&mut ServerDefinition);
-        let flips: [(&str, Flip); 3] = [
+        let flips: [(&str, Flip); 2] = [
             ("network", |one| {
                 if let Launch::Local { network, .. } = &mut one.launch {
                     *network = true;
                 }
             }),
-            ("enabled", |one| one.enabled = false),
             ("expose", |one| one.expose = Expose::Direct),
         ];
         for (what, flip) in flips {
@@ -316,12 +314,6 @@ mod tests {
         let mut described = base.clone();
         described.description = Some(String::new());
         changed.push(("description", described));
-        let mut timed = base.clone();
-        timed.call_timeout = Duration::from_secs(61);
-        changed.push(("call timeout", timed));
-        let mut started = base.clone();
-        started.start_timeout = Duration::from_secs(11);
-        changed.push(("start timeout", started));
         let mut origin = base.clone();
         origin.origin = Origin::ProjectMcpJson;
         changed.push(("origin", origin));
@@ -363,6 +355,21 @@ mod tests {
             seen.push((what, parts));
         }
         assert_eq!(server_parts(&base), server_parts(&base.clone()));
+    }
+
+    /// What grants nothing and is not the entry's own is not pinned: its
+    /// time limits, which a merged setting gives (`[mcp] start_timeout_ms`,
+    /// which an untrusted project's file may lower), and whether it is
+    /// turned on, which is judged before its pin (the full review of step
+    /// 30's third part).
+    #[test]
+    fn its_time_limits_and_its_switch_are_not_pinned() {
+        let base = local("npx", &["-y", "docs-mcp"]);
+        let mut other = base.clone();
+        other.start_timeout = Duration::from_secs(5);
+        other.call_timeout = Duration::from_secs(1);
+        other.enabled = false;
+        assert_eq!(server_parts(&base), server_parts(&other));
     }
 
     /// A literal is in the parts by its hash: a change to it changes them,

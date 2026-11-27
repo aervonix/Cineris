@@ -165,7 +165,7 @@ pub(crate) fn register_given(
             server.description.as_deref().unwrap_or_default(),
             registered,
         ) {
-            held.stopped(&server.name);
+            held.unregistered(&server.name);
             told.push(format!(
                 "The MCP server `{name}`'s tools were not registered: {failure}."
             ));

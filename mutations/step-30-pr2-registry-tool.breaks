@@ -455,16 +455,15 @@ caught-by:
 # --- The full review ----------------------------------------------------------------
 
 [break] a-held-tool-is-called
-rule: `tool_call` refuses a call of a held tool before the permission engine is asked, whatever its arguments, the level and the rules.
+rule: `tool_call`'s run refuses a tool the registry still holds, whatever its arguments, so that no path that runs a plan unasked runs a held tool (the policy asks or refuses first: step 30's third part).
 file: crates/cineris-tools/src/registry.rs
-in: ToolCall::plan
-find: if let Some(hold) = hold {
-replace: if let Some(hold) = hold.filter(|_| false) {
-packages: cineris-tools, cineris-mcp, cineris-core
+in: ToolCall::run
+find: if let Some(hold) = self.registry.held(&dynamic.name) {
+replace: if let Some(hold) = self.registry.held(&dynamic.name).filter(|_| false) {
+packages: cineris-tools, cineris-mcp
 caught-by:
     cineris-tools::it registry::a_held_tool_shows_only_its_name_and_why_it_waits
     cineris-mcp::it tool::a_held_tools_call_is_refused_and_never_reaches_the_server
-    cineris-core::it mcp_sources::a_held_tools_call_never_reaches_its_server_whatever_would_allow_it
 
 [break] a-held-tools-refusal-is-an-error
 rule: The refusal of a held tool's call is a denial.
