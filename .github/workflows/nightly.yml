@@ -4,7 +4,8 @@
 # request runs, the mutation driver's test against the real cargo, the
 # check of every break's `caught-by` against the tests that exist,
 # coverage-guided fuzzing of the stream decoders, the outline extractors
-# and the RPC server's decoder, the sandbox's tests on
+# and the RPC server's decoder, the MCP client against `rmcp`'s server in
+# both eras, the sandbox's tests on
 # a kernel with the partial Landlock (ABI 4), a turn run by the
 # TypeScript client of the RPC protocol, and the core's tests in a build
 # without the script engine. Later
@@ -235,6 +236,25 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
+  # Our MCP client against a server we did not write: `rmcp`'s, in both
+  # eras of the protocol, run in process over in-memory pipes
+  # (docs/testing-and-ci.md, "Not blocking"). The tests are a package of
+  # their own, `interop/`, outside the workspace and built from its own
+  # lockfile, so that `rmcp` is in no build of the product and in none of
+  # the blocking checks. On Linux only: nothing in it is the system's. A
+  # failing case is a finding about the client, and prints the exchange
+  # that shows it. No cache.
+  mcp-interop:
+    if: ${{ !inputs.force_failure }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - name: The MCP client against rmcp's server, both eras
+        run: cargo run --locked --quiet --package xtask -- interop
+
   # The sandbox's confinement tests on Ubuntu 22.04, whose kernel has
   # Landlock ABI 4: the partial case, which enforces with the signal gap
   # named and which no other runner or machine of ours has
@@ -319,7 +339,7 @@ jobs:
   # session's own nightly run on its branch must not add to the main
   # branch's issue.
   report:
-    needs: [dependencies, release, properties, break-names, fuzz, partial-landlock, ts-client, no-engine]
+    needs: [dependencies, release, properties, break-names, fuzz, mcp-interop, partial-landlock, ts-client, no-engine]
     if: ${{ failure() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
