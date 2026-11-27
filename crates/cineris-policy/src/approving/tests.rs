@@ -451,9 +451,10 @@ fn the_keys_a_terminal_is_told_to_type_are_joined() {
 /// `cineris mcp`'s four actions that write a server's entry or pin it and
 /// its tools are refused by the fallback, and its two that only read are
 /// not (since step 30). The CLI's grammar has no `mcp` subcommand yet, and
-/// reads these lines as the application's prompt, which it refuses: the
-/// lines that only read join the one table ([`CASES`]) when the commands
-/// do.
+/// reads these lines as the application's prompt, which it refuses, or,
+/// with `mcp`'s own flags, as a run with flags it does not know, which
+/// runs nothing: the lines that only read, and those with the flags, join
+/// the one table ([`CASES`]) when the commands do.
 #[test]
 fn the_fallback_reads_the_mcp_actions_that_approve_and_those_that_read() {
     for safe in [
@@ -472,7 +473,9 @@ fn the_fallback_reads_the_mcp_actions_that_approve_and_those_that_read() {
         "cineris mcp approve --hash -h",
         "cineris mcp import",
         "cineris mcp approve docs",
+        "cineris mcp approve docs --hash ab12",
         "cineris mcp remove docs --hash ab12",
+        "cineris mcp add t --url https://t.example/mcp --header Authorization=T",
     ] {
         assert!(refuses(approves, Posix), "{approves}");
     }
