@@ -68,20 +68,18 @@ pub const CASES: &[(&str, &[ShellSyntax], bool)] = &[
     ("C:\\bin\\cineris.exe __ext-check", &[PowerShell, Cmd], true),
     ("sudo -u me cineris __ext-check", &[Posix], true),
     // An MCP server's entry written or pinned, and its tools (since step
-    // 30): at every level, behind a runner and inside a shell's line.
+    // 30): at every level, behind a runner and inside a shell's line. A
+    // line with `mcp`'s own flags (`--hash`, `--url`) is the fallback's
+    // alone until the CLI has the `cineris mcp` commands: its grammar
+    // reads such a line as a run with flags it does not know, which runs
+    // nothing.
     (
         "cineris mcp add x -- npx y",
         &[Posix, PowerShell, Cmd, Unknown],
         true,
     ),
     ("cin mcp import", &[Posix, PowerShell], true),
-    ("cineris mcp approve docs --hash ab12", &[Posix], true),
     ("cineris mcp remove docs", &[Posix], true),
-    (
-        "cineris mcp add t --url https://t.example/mcp --header Authorization=T",
-        &[Posix],
-        true,
-    ),
     ("sudo -u root cineris mcp add x -- npx y", &[Posix], true),
     ("timeout 5 cin mcp approve docs", &[Posix], true),
     ("env FOO=1 cineris mcp add x -- npx y", &[Posix], true),
