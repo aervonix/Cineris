@@ -1439,9 +1439,9 @@ impl EnginePolicy {
             {
                 return match held {
                     crate::mcp::held::HeldCall::Asked(held) => self.ask_held(&call, held).await,
-                    crate::mcp::held::HeldCall::Refused { reason } => Verdict::Deny {
-                        note: Some(reason),
-                    },
+                    crate::mcp::held::HeldCall::Refused { reason } => {
+                        Verdict::Deny { note: Some(reason) }
+                    }
                 };
             }
             // Decided again: an answer to an earlier question of the round
@@ -1897,11 +1897,19 @@ impl EnginePolicy {
         let approval = tokio::task::spawn_blocking(move || table.approve(&shown, &proposal)).await;
         match approval {
             Ok(crate::mcp::held::Approval::Pinned | crate::mcp::held::Approval::Already) => {}
-            Ok(crate::mcp::held::Approval::NotKept(why)) => self.hooks.tell(format!(
-                "The tool `{}` was approved for this call, and its approval could not be kept, \
-                 so it is asked about again at its next call: {why}",
-                cineris_base::in_code(&name)
-            )),
+            // Not pinned, the tool is still held, in the registry too, whose
+            // hold `tool_call`'s run refuses: a hold lifted with no pin
+            // behind it would let a later call run unasked once the
+            // session's table has nothing of the tool to show.
+            Ok(crate::mcp::held::Approval::NotKept(why)) => {
+                return Verdict::Deny {
+                    note: Some(format!(
+                        "The tool `{}` was approved, and its approval could not be kept, so the \
+                         call was not run. It is asked about again at its next call: {why}",
+                        cineris_base::in_code(&name)
+                    )),
+                };
+            }
             Ok(crate::mcp::held::Approval::ChangedMeanwhile) | Err(_) => {
                 return Verdict::Deny {
                     note: Some(format!(
