@@ -1,0 +1,328 @@
+# Step 30's third part: hashing, pins and approval of MCP servers and tools,
+# the trust question's servers, and the guards (docs/steps/30/answered.md,
+# points 2 to 5; docs/steps/30/parts/pr3-approval.md). Each rule broken one
+# at a time.
+
+# ------------------------------------------------------------ the hashes
+
+[break] a-servers-pin-leaves-out-its-denied-tools
+rule: A server's pin is of its whole entry: a project that drops a tool from its `deny_tools` has changed it.
+file: crates/cineris-mcp/src/hash.rs
+in: server_parts
+find: parts.list("deny_tools", server.deny_tools.iter().map(String::as_str));
+replace: let _ = &server.deny_tools;
+caught-by:
+    cineris-mcp hash::tests::no_two_different_entries_have_the_same_parts
+
+[break] a-servers-pin-leaves-out-whether-it-is-on
+rule: A server's pin holds `enabled`: a server turned off and on again has changed.
+file: crates/cineris-mcp/src/hash.rs
+in: server_parts
+find: parts.field("enabled", if server.enabled { "true" } else { "false" });
+replace:
+caught-by:
+    cineris-mcp hash::tests::no_two_different_entries_have_the_same_parts
+
+[break] an-absent-tool-list-is-an-empty-one
+rule: A server's pin tells an absent `tools` list from an empty one.
+file: crates/cineris-mcp/src/hash.rs
+in: server_parts
+find: None => parts.field("tools", "none")
+replace: None => parts.list("tools", std::iter::empty())
+caught-by:
+    cineris-mcp hash::tests::no_two_different_entries_have_the_same_parts
+
+[break] a-literal-is-in-the-parts-in-clear
+rule: A literal value given to a server is in its pin's parts by its hash, never in clear.
+file: crates/cineris-mcp/src/hash.rs
+find: .push(ContentHash::of(secret.expose().as_bytes()).to_hex());
+replace: .push(secret.expose().to_owned());
+caught-by:
+    cineris-mcp hash::tests::a_literal_is_hashed_and_never_in_the_parts
+
+[break] a-tools-unknown-fields-are-pinned
+rule: A tool's pin is of its known fields only; another field the server sends is left out.
+file: crates/cineris-mcp/src/hash.rs
+in: tool_shown
+find: .filter(|(key, _)| TOOL_FIELDS.contains(&key.as_str()))
+replace: .filter(|_| true)
+caught-by:
+    cineris-mcp hash::tests::a_tools_canonical_form_is_its_known_fields_sorted
+
+[break] a-tools-annotations-are-not-pinned
+rule: A tool's pin holds its annotations: a change to them is a change.
+file: crates/cineris-mcp/src/hash.rs
+in: TOOL_FIELDS
+find: "annotations"
+replace: "_annotations"
+caught-by:
+    cineris-mcp hash::tests::a_change_the_model_would_not_see_is_a_change
+
+# ------------------------------------------------------------ standing
+
+[break] the-users-server-is-trusted-on-first-use
+rule: The user's server with no pin needs approval and is not started (no trust on first use).
+file: crates/cineris-core/src/mcp/standing.rs
+in: server_standing
+find: Some(Standing::New | Standing::Untrusted) => ServerStanding::NeedsApproval
+replace: Some(Standing::New | Standing::Untrusted) => ServerStanding::Approved
+packages: cineris-core
+caught-by:
+    cineris-core mcp::standing::tests::the_users_server_starts_only_when_pinned_as_it_is
+    cineris-core::it mcp_held::the_users_server_with_no_pin_is_not_started
+
+[break] a-projects-server-starts-untrusted
+rule: A project's server starts only while the session trusts the project.
+file: crates/cineris-core/src/mcp/standing.rs
+in: server_standing
+find: if !pins.trusted { return ServerStanding::Untrusted; }
+replace:
+caught-by:
+    cineris-core mcp::standing::tests::a_projects_server_starts_only_trusted_and_pinned_as_it_is
+
+[break] a-changed-tool-is-callable
+rule: A tool pinned at another hash is held as changed, not callable.
+file: crates/cineris-core/src/mcp/standing.rs
+in: tool_standing
+find: Some(Standing::Changed) => ToolStanding::Held(Hold::Changed),
+replace: Some(Standing::Changed) => ToolStanding::Approved,
+caught-by:
+    cineris-core mcp::standing::tests::a_tool_is_held_unless_pinned_as_it_is
+    cineris-core::it mcp_held::a_tool_changed_while_it_is_asked_about_is_not_pinned
+
+[break] a-projects-tool-is-approved-untrusted
+rule: Nothing of a project's is approved while the session does not trust the project.
+file: crates/cineris-core/src/mcp/standing.rs
+in: tool_standing
+find: .filter(|_| pins.trusted)
+replace:
+caught-by:
+    cineris-core mcp::standing::tests::a_tool_is_held_unless_pinned_as_it_is
+
+[break] a-projects-server-outlives-its-trust
+rule: A running project's server leaves when the session no longer trusts the project (Review 28's finding 5).
+file: crates/cineris-core/src/mcp/standing.rs
+in: no_longer_standing
+find: let leaving = if server.origin.is_project() && !pins.trusted {
+replace: let leaving = if false {
+caught-by:
+    cineris-core mcp::standing::tests::a_running_server_leaves_with_its_trust_or_its_approval
+
+[break] a-changed-entry-keeps-running
+rule: A running server whose entry changed since it started leaves (Review 28's finding 4).
+file: crates/cineris-core/src/mcp/standing.rs
+in: no_longer_standing
+find: Some(entry) if server_definition(entry) != server.started => Leaving::Changed,
+replace: Some(entry) if entry.name != server.name => Leaving::Changed,
+caught-by:
+    cineris-core mcp::standing::tests::a_running_server_leaves_with_its_trust_or_its_approval
+
+[break] a-turned-off-entry-keeps-running
+rule: A running server whose entry was turned off leaves (Review 28's finding 4).
+file: crates/cineris-core/src/mcp/standing.rs
+in: no_longer_standing
+find: Some(entry) if !entry.enabled => Leaving::TurnedOff,
+replace:
+caught-by:
+    cineris-core mcp::standing::tests::a_running_server_leaves_with_its_trust_or_its_approval
+
+# ------------------------------------------------------------ the held tool's pin
+
+[break] a-tool-changed-meanwhile-is-pinned
+rule: A yes pins a held tool only while it is held as it was shown: one listed again with another definition is not pinned.
+file: crates/cineris-core/src/mcp/held.rs
+in: HeldTools::approve
+find: Some(now) if now.definition == shown.definition => {}
+replace: Some(_) => {}
+caught-by:
+    cineris-core mcp::held::tests::a_yes_pins_by_the_hash_shown_and_only_while_it_is_what_is_held
+    cineris-core::it mcp_held::a_tool_changed_while_it_is_asked_about_is_not_pinned
+
+[break] a-projects-tool-is-pinned-as-the-users
+rule: A project's tool is pinned with the project's trust, never in the user's pins.
+file: crates/cineris-core/src/mcp/held.rs
+in: HeldTools::propose
+find: if held.origin.is_project() {
+replace: if false {
+caught-by:
+    cineris-core mcp::held::tests::a_projects_tool_is_pinned_with_its_trust
+
+# ------------------------------------------------------------ the held tool's question
+
+[break] a-held-tool-is-decided-by-the-rules
+rule: A held tool is asked about whatever the rules and the level say: no allow rule and no level answers it.
+file: crates/cineris-core/src/policy.rs
+in: decide
+find: if let Some(held) = self.held_of(call) {
+replace: if let Some(held) = self.held_of(call).filter(|_| false) {
+caught-by:
+    cineris-core::it mcp_held::no_rule_and_no_level_answers_a_held_tool
+
+[break] a-held-tool-is-asked-the-ordinary-question
+rule: A held tool's call is put as its own question, with its definition in full, before the engine's.
+file: crates/cineris-core/src/policy.rs
+in: EnginePolicy::ask_with
+find: return self.ask_held(&call, held).await;
+replace: drop(held);
+caught-by:
+    cineris-core::it mcp_held::a_held_tool_is_asked_of_a_person_and_pinned_by_the_hash_shown
+    cineris-core::it mcp_held::no_rule_and_no_level_answers_a_held_tool
+    cineris-core::it mcp_held::with_nobody_to_ask_a_held_tool_is_refused_with_how_to_approve_it
+
+[break] a-held-tools-question-hides-what-its-yes-writes
+rule: A held tool's question carries the change its yes commits: the pin, where and by which hash.
+file: crates/cineris-core/src/policy.rs
+in: EnginePolicy::ask_held
+find: pins: proposal.writes()
+replace: pins: Vec::new()
+caught-by:
+    cineris-core::it mcp_held::a_held_tool_is_asked_of_a_person_and_pinned_by_the_hash_shown
+
+[break] a-held-tool-is-pinned-on-a-no
+rule: A held tool is pinned only after a person's yes: a no pins nothing.
+file: crates/cineris-core/src/policy.rs
+in: EnginePolicy::ask_held
+find: let allowed = !by_supervisor
+replace: let allowed = true || !by_supervisor
+caught-by:
+    cineris-core::it mcp_held::no_rule_and_no_level_answers_a_held_tool
+
+[break] a-held-tool-is-pinned-by-what-is-listed-at-the-answer
+rule: A yes pins the definition as it was shown, and a tool changed meanwhile is not run.
+file: crates/cineris-core/src/policy.rs
+in: EnginePolicy::ask_held
+find: Ok(crate::mcp::held::Approval::ChangedMeanwhile) | Err(_) => {
+replace: Ok(crate::mcp::held::Approval::ChangedMeanwhile) | Err(_) if false => {
+caught-by:
+    cineris-core::it mcp_held::a_tool_changed_while_it_is_asked_about_is_not_pinned
+
+[break] a-held-tool-with-nobody-to-ask-waits
+rule: With nobody who can answer, a held tool's call is refused, with how to approve it.
+file: crates/cineris-core/src/policy.rs
+in: EnginePolicy::ask_held
+find: if asked.is_empty() && !waits {
+replace: if false {
+caught-by:
+    cineris-core::it mcp_held::with_nobody_to_ask_a_held_tool_is_refused_with_how_to_approve_it
+
+[break] a-held-tools-question-offers-every-choice
+rule: A held tool's question offers only allow once and deny.
+file: crates/cineris-core/src/policy.rs
+in: EnginePolicy::ask_held
+find: choices: vec![ApprovalChoice::AllowOnce, ApprovalChoice::Deny]
+replace: choices: vec![ApprovalChoice::AllowOnce, ApprovalChoice::AllowSession, ApprovalChoice::Deny]
+caught-by:
+    cineris-core::it mcp_held::a_held_tool_is_asked_of_a_person_and_pinned_by_the_hash_shown
+
+# ------------------------------------------------------------ the trust question
+
+[break] a-projects-server-is-not-in-the-trust-question
+rule: A project's server not approved as it is now is in the trust question.
+file: crates/cineris-core/src/assemble.rs
+in: look
+find: resources.extend(servers.resources);
+replace: drop(servers.resources);
+caught-by:
+    cineris-core::it mcp_held::a_projects_server_is_in_the_trust_question_and_pinned_by_its_yes
+
+[break] the-trust-questions-yes-pins-no-server
+rule: The trust question's yes pins each server listed, by the hash of the entry shown.
+file: crates/cineris-core/src/assemble.rs
+in: kept_answer
+find: pin.extend(question.servers.iter().cloned());
+replace: let _ = &question.servers;
+caught-by:
+    cineris-core::it mcp_held::a_projects_server_is_in_the_trust_question_and_pinned_by_its_yes
+
+[break] a-servers-key-is-shown-unmasked
+rule: A project's server is shown whole, with what the secret filter's formats know masked.
+file: crates/cineris-core/src/mcp/trust.rs
+in: shown
+find: in_code(&shown_for_consent(text))
+replace: in_code(text)
+caught-by:
+    cineris-core mcp::trust::tests::a_projects_server_is_shown_whole_with_what_it_is_given
+
+[break] a-servers-confinement-is-misstated
+rule: The trust question says whether a server's program is confined as the session would start it.
+file: crates/cineris-core/src/mcp/trust.rs
+in: detail
+find: words.push(if confined {
+replace: words.push(if !confined {
+caught-by:
+    cineris-core mcp::trust::tests::a_projects_server_is_shown_whole_with_what_it_is_given
+
+[break] a-servers-host-is-not-named
+rule: A remote server's headers are said with the host they go to, without the address's user part.
+file: crates/cineris-core/src/mcp/trust.rs
+in: host_of
+find: .rsplit_once('@')
+replace: .rsplit_once('\u{0}')
+caught-by:
+    cineris-core mcp::trust::tests::a_remote_server_says_what_it_sends_and_where
+
+# ------------------------------------------------------------ the guards
+
+[break] mcp-approve-is-not-approving
+rule: Guard A: `cineris mcp approve` is refused at every level, as `add`, `import` and `remove` are.
+file: crates/cineris-policy/src/approving.rs
+find: ("mcp", Some(&["add", "import", "approve", "remove"]))
+replace: ("mcp", Some(&["add", "import", "remove"]))
+caught-by:
+    cineris-policy approving::tests::the_fallback_refuses_exactly_the_tables_refused_lines
+    cineris-policy approving::tests::the_fallback_reads_the_mcp_actions_that_approve_and_those_that_read
+
+[break] mcp-is-not-a-topic
+rule: Guard A: `cineris mcp list` and `inspect` only read, and are not refused by the fallback.
+file: crates/cineris-policy/src/approving.rs
+in: TOPICS
+find: "mcp"
+replace: "mcp-off"
+caught-by:
+    cineris-policy approving::tests::the_fallback_reads_the_mcp_actions_that_approve_and_those_that_read
+
+[break] mcp-env-value-read-as-the-help
+rule: Guard A: `--env`'s value is not the help (`cineris mcp add --env -h x` approves).
+file: crates/cineris-policy/src/approving.rs
+in: fallback
+find: | "--env"
+replace:
+caught-by:
+    cineris-policy approving::tests::the_fallback_reads_the_mcp_actions_that_approve_and_those_that_read
+
+[break] mcp-runs-sessions
+rule: Guard B: a process of `cineris mcp …` runs no session, so what it starts is not a session's command.
+file: crates/cineris-sandbox/src/session.rs
+in: NO_SESSION
+find: "mcp"
+replace: "mcp-off"
+caught-by:
+    cineris-sandbox session::tests::a_process_of_cineris_runs_sessions_unless_it_is_a_subcommand_that_runs_none
+
+# ------------------------------------------------------------ the stores and the protected paths
+
+[break] a-tools-pin-is-of-another-kind
+rule: An MCP server's tool is pinned under its own kind, `mcp_tool`.
+file: crates/cineris-protocol/src/methods.rs
+find: McpTool => "mcp_tool",
+replace: McpTool => "mcp_tools",
+packages: cineris-policy
+caught-by:
+    cineris-policy::it pins::an_mcp_tool_is_pinned_under_its_own_kind
+
+[break] mcp-json-is-not-protected
+rule: The project's `.mcp.json` is a protected path: the model does not write a server's definition unasked.
+file: crates/cineris-policy/src/lease.rs
+find: ".mcp.json"
+replace: ".mcp.json.off"
+caught-by:
+    cineris-policy::it bypasses::a_sensitive_path_is_never_written_unasked
+    cineris-policy::it bypasses::at_read_only_a_sensitive_path_is_refused
+
+[break] vscode-mcp-json-is-not-protected
+rule: The project's `.vscode/mcp.json` is a protected path.
+file: crates/cineris-policy/src/lease.rs
+find: ".vscode/mcp.json"
+replace: ".vscode/mcp.json.off"
+caught-by:
+    cineris-policy::it bypasses::a_sensitive_path_is_never_written_unasked

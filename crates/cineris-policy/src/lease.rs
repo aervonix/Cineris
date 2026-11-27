@@ -533,7 +533,8 @@ pub fn standing_lease(
 /// (`docs/architecture/06-permissions-and-sandbox.md`, "Protected paths").
 ///
 /// - Git's hooks and configuration: git runs the programs they name.
-/// - The project's own Cineris files.
+/// - The project's own Cineris files, and the files of other MCP clients
+///   that define its MCP servers (since step 30).
 /// - The files a shell reads when it starts, and `direnv`'s.
 /// - What a CI service runs for the repository, with the repository's
 ///   secrets.
@@ -544,13 +545,19 @@ pub fn standing_lease(
 /// does. It leaves the rest of `.git` writable there, because `git commit`
 /// must write it; the engine asks about every write a tool or a command
 /// line names anywhere in a `.git` directory.
-pub const PROTECTED_IN_WORKSPACE: [&str; 26] = [
+pub const PROTECTED_IN_WORKSPACE: [&str; 29] = [
     ".git/hooks",
     ".git/config",
     ".git/config.worktree",
     ".git/commondir",
     ".git/info",
     ".cineris",
+    // The project's MCP servers, as other clients' files define them: a
+    // server the model wrote would be proposed as the project's (since
+    // step 30, the owner's yes of 2026-11-27).
+    ".mcp.json",
+    ".cursor/mcp.json",
+    ".vscode/mcp.json",
     ".bashrc",
     ".bash_profile",
     ".bash_login",

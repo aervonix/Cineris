@@ -335,6 +335,11 @@ pub struct CoreOptions {
     /// registers and removes a source in it as an MCP server's lifecycle
     /// does. `None`: nothing is told.
     pub on_registry: Option<RegistryProbe>,
+    /// MCP servers and their tools handed in, judged as configured ones are
+    /// (`crate::mcp::Given`): a test's seam, until the lifecycle starts
+    /// servers. Empty by default.
+    #[cfg(feature = "mcp")]
+    pub mcp: crate::mcp::Given,
 }
 
 /// A test's look at a session's registry of dynamic tools
@@ -408,6 +413,8 @@ impl CoreOptions {
             fetcher: None,
             ext_session_budget: None,
             on_registry: None,
+            #[cfg(feature = "mcp")]
+            mcp: crate::mcp::Given::default(),
         }
     }
 }

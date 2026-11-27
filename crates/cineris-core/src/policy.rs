@@ -54,6 +54,8 @@ use cineris_protocol::methods::{
     ApprovalChoice, ApprovalDetail, ApprovalRequest, ApprovalResponse, CommandDetail, DiffDetail,
     ServerRequest, ServerResponse, TargetDetail, ToolDetail,
 };
+#[cfg(feature = "mcp")]
+use cineris_protocol::methods::{ToolDefinitionDetail, ToolHold};
 use cineris_protocol::{CallId, ItemId, TurnId};
 use cineris_session::KeepGate;
 use cineris_tools::{BoxFuture, Effect, NetworkTarget, ReadGate};
@@ -393,6 +395,10 @@ pub(crate) struct EnginePolicy {
     /// at whether its files changed, and gives the engine the learned
     /// rules that follow from them when they did (`crate::knowledge`).
     before_command: std::sync::OnceLock<Arc<dyn Fn() + Send + Sync>>,
+    /// The held tools of the session's MCP servers: a call of one is put
+    /// to a person before the permission engine is asked (step 30).
+    #[cfg(feature = "mcp")]
+    held: Arc<crate::mcp::held::HeldTools>,
 }
 
 impl std::fmt::Debug for EnginePolicy {
@@ -430,6 +436,9 @@ pub(crate) struct PolicyParts {
     pub(crate) stops_from_questions: bool,
     pub(crate) waits_for_a_client: bool,
     pub(crate) sandboxed: bool,
+    /// The held tools of the session's MCP servers (step 30).
+    #[cfg(feature = "mcp")]
+    pub(crate) held: Arc<crate::mcp::held::HeldTools>,
 }
 
 /// The project's files were looked at for a command, which is not
@@ -472,6 +481,8 @@ impl EnginePolicy {
             stopped_by_the_loop: Mutex::new(StoppedTurns::default()),
             denials: Mutex::new(Vec::new()),
             before_command: std::sync::OnceLock::new(),
+            #[cfg(feature = "mcp")]
+            held: parts.held,
         }
     }
 
@@ -602,26 +613,37 @@ impl EnginePolicy {
     /// now.
     fn was_allowed(&self, call: &PlannedCall<'_>, question: &Question) -> bool {
         let allowed = self.allowed.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(earlier) = allowed.iter().find(|allowed| allowed.item == *call.item) else {
-            return false;
-        };
-        earlier.question == *question && Some(&earlier.accesses) == accesses(call).as_ref()
+        let accesses = accesses(call);
+        allowed.iter().any(|earlier| {
+            earlier.item == *call.item
+                && earlier.question == *question
+                && Some(&earlier.accesses) == accesses.as_ref()
+        })
     }
 
     /// Remembers that a person allowed `question` for `call`, dropping
     /// what was allowed in earlier turns.
     fn remember_allowed(&self, call: &PlannedCall<'_>, question: Question) {
+        self.remember_all_allowed(call, vec![question]);
+    }
+
+    /// Remembers that one answer of a person's allowed each of `questions`
+    /// for `call` (a held tool's, and the engine's that it answered),
+    /// dropping what was allowed of it before and in earlier turns.
+    fn remember_all_allowed(&self, call: &PlannedCall<'_>, questions: Vec<Question>) {
         let Some(accesses) = accesses(call) else {
             return;
         };
         let mut allowed = self.allowed.lock().unwrap_or_else(PoisonError::into_inner);
         allowed.retain(|allowed| allowed.turn == *call.turn && allowed.item != *call.item);
-        allowed.push(Allowed {
-            turn: call.turn.clone(),
-            item: call.item.clone(),
-            accesses,
-            question,
-        });
+        for question in questions {
+            allowed.push(Allowed {
+                turn: call.turn.clone(),
+                item: call.item.clone(),
+                accesses: accesses.clone(),
+                question,
+            });
+        }
     }
 
     /// The calls refused so far because nobody could be asked.
@@ -694,7 +716,19 @@ impl EnginePolicy {
     /// The answer when nobody can be asked: of the loop's own call when
     /// `loops`, or of an extension's host call, whose stop its host makes.
     fn nobody(&self, call: &PlannedCall<'_>, question: &Question, loops: bool) -> Verdict {
-        let reason = question.refusal();
+        self.refused_unasked(call, question.refusal(), question.reasons.join("; "), loops)
+    }
+
+    /// [`nobody`](Self::nobody)'s answer, with what the model is told
+    /// (`reason`) and why the call needed an answer (`why`, kept with the
+    /// denial).
+    fn refused_unasked(
+        &self,
+        call: &PlannedCall<'_>,
+        reason: String,
+        why: String,
+        loops: bool,
+    ) -> Verdict {
         self.denials
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -703,7 +737,7 @@ impl EnginePolicy {
                 call_id: call.call_id.clone(),
                 tool: call.spec.name.clone(),
                 summary: call.plan.summary.clone(),
-                reason: question.reasons.join("; "),
+                reason: why,
             });
         if self.fail_on_denial {
             // The turn stops, as the loop's `Stop` ends it, and its hooks
@@ -1239,6 +1273,19 @@ impl Policy for EnginePolicy {
         if let Some(reason) = self.stopped(call) {
             return Decision::Stop { reason };
         }
+        // A held tool of an MCP server is a person's to approve, whatever
+        // the rules say and at every level; only a refusal of theirs is
+        // taken without asking (step 30).
+        #[cfg(feature = "mcp")]
+        if let Some(held) = self.held_of(call) {
+            return match self.outcome(call) {
+                Outcome::Deny { reason } => Decision::Deny {
+                    reason: Some(reason),
+                },
+                _ if self.was_allowed(call, &held_question(&held)) => Decision::Allow,
+                _ => Decision::Ask,
+            };
+        }
         match self.outcome(call) {
             Outcome::Allow { read_only: true } => Decision::AllowReadOnly,
             Outcome::Allow { read_only: false } => Decision::Allow,
@@ -1375,6 +1422,14 @@ impl EnginePolicy {
         Box::pin(async move {
             if let Some(reason) = self.stopped(&call) {
                 return Verdict::Stop { reason };
+            }
+            // A held tool of an MCP server: a person approves its definition
+            // first, and that question is the call's (step 30).
+            #[cfg(feature = "mcp")]
+            if host.is_none()
+                && let Some(held) = self.held_of(&call)
+            {
+                return self.ask_held(&call, held).await;
             }
             // Decided again: an answer to an earlier question of the round
             // may have settled this one.
@@ -1610,6 +1665,246 @@ impl EnginePolicy {
                 }
             }
         })
+    }
+}
+
+/// The question a held tool's call is put as, for remembering that a
+/// person allowed it: its reason names the tool and the hash shown, so a
+/// definition held anew is another question.
+#[cfg(feature = "mcp")]
+fn held_question(held: &crate::mcp::held::HeldTool) -> Question {
+    let name = cineris_base::in_code(&held.definition.name);
+    let hash = held.definition.hash;
+    Question {
+        reasons: vec![match held.hold {
+            cineris_mcp::Hold::New => format!(
+                "The tool `{name}` of the MCP server `{}` is new: its definition has not been \
+                 approved. A yes approves it as shown, by its hash {hash}, and runs this call.",
+                cineris_base::in_code(&held.server)
+            ),
+            cineris_mcp::Hold::Changed => format!(
+                "The tool `{name}` of the MCP server `{}` has changed since you approved it. A \
+                 yes approves it as shown, by its hash {hash}, and runs this call.",
+                cineris_base::in_code(&held.server)
+            ),
+        }],
+        lifts: Vec::new(),
+        storable: false,
+        managed: false,
+    }
+}
+
+/// The arguments a held tool's call would run it with: through
+/// `tool_call`, the ones it passes on to the tool.
+#[cfg(feature = "mcp")]
+fn held_arguments(call: &PlannedCall<'_>) -> serde_json::Value {
+    if call.spec.name == "tool_call" {
+        call.arguments
+            .get("arguments")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}))
+    } else {
+        call.arguments.clone()
+    }
+}
+
+#[cfg(feature = "mcp")]
+impl EnginePolicy {
+    /// The held tools of the session's MCP servers: what the lifecycle puts
+    /// a listed server's tools in (`HeldTools::judged`).
+    pub(crate) fn held_tools(&self) -> &Arc<crate::mcp::held::HeldTools> {
+        &self.held
+    }
+
+    /// The held tool `call` calls, if it calls one: by the `ext` effect
+    /// that names it, `server/tool`.
+    fn held_of(&self, call: &PlannedCall<'_>) -> Option<crate::mcp::held::HeldTool> {
+        call.plan.effects.iter().find_map(|effect| match effect {
+            Effect::Ext { tool } => self.held.held(tool),
+            _ => None,
+        })
+    }
+
+    /// Puts a held tool's call to a person (step 30): the definition in
+    /// full, its hash, and whether it is new or changed, with the call's
+    /// arguments. **Before the permission engine, at every level**: no rule,
+    /// stored approval or supervisor's grant answers it; only a `user`
+    /// client's answer counts, and with none to ask the call is refused
+    /// with how to approve the tool. The engine is asked first only for a
+    /// refusal of its own, which stands unasked. Only "allow once" and
+    /// "deny" are offered: a yes pins the definition by the hash shown and
+    /// runs this call, which is also the engine's question about it, if it
+    /// had one, answered; a tool listed with another definition while the
+    /// question was open is not pinned, and the call is refused.
+    async fn ask_held(&self, call: &PlannedCall<'_>, held: crate::mcp::held::HeldTool) -> Verdict {
+        let engine = match self.outcome(call) {
+            Outcome::Deny { reason } => return Verdict::Deny { note: Some(reason) },
+            Outcome::Ask(question) => Some(question),
+            Outcome::Allow { .. } => None,
+        };
+        let asked_as = held_question(&held);
+        let name = held.definition.name.clone();
+        let subscribers = self.sink.subscribers();
+        // The session's users alone: a supervisor is never put it.
+        let people = |clients: Vec<u64>| -> Vec<u64> {
+            clients
+                .into_iter()
+                .filter(|client| {
+                    self.clients
+                        .info(crate::clients::ClientId(*client))
+                        .is_some_and(|info| {
+                            info.role == cineris_protocol::methods::ClientRole::User
+                        })
+                })
+                .collect()
+        };
+        let asked = people(self.clients.approvers(&subscribers));
+        let waits = self.waits_for_a_client && subscribers.is_empty();
+        if asked.is_empty() && !waits {
+            return self.refused_unasked(
+                call,
+                format!(
+                    "The tool `{}` was not run: it is held until a person approves its \
+                     definition, and nobody here can. Approve it in your own terminal with \
+                     `cineris mcp approve {}`, which shows it.",
+                    cineris_base::in_code(&name),
+                    cineris_base::in_code(&held.server)
+                ),
+                asked_as.reasons.join("; "),
+                true,
+            );
+        }
+        cineris_base::hook::await_point!(BEFORE_THE_APPROVAL_IS_OPEN);
+        // What the yes writes, proposed now: the question carries it, and
+        // the yes commits this proposal and nothing else.
+        let proposal = self.held.propose(&held);
+        let hooked = call.hooks;
+        let request = ApprovalRequest {
+            session_id: call.session.clone(),
+            turn_id: call.turn.clone(),
+            call_id: call.call_id.clone(),
+            tool: call.spec.name.clone(),
+            summary: call.plan.summary.clone(),
+            detail: ApprovalDetail::ToolDefinition(Box::new(ToolDefinitionDetail {
+                tool: name.clone(),
+                definition: held.shown.clone(),
+                hash: held.definition.hash.to_string(),
+                held: match held.hold {
+                    cineris_mcp::Hold::New => ToolHold::New,
+                    cineris_mcp::Hold::Changed => ToolHold::Changed,
+                },
+                arguments: held_arguments(call),
+                pins: proposal.writes(),
+            })),
+            choices: vec![ApprovalChoice::AllowOnce, ApprovalChoice::Deny],
+            reasons: asked_as
+                .reasons
+                .iter()
+                .chain(&proposal.summary)
+                .chain(engine.iter().flat_map(|question| question.reasons.iter()))
+                .cloned()
+                .chain(
+                    hooked
+                        .map(cineris_agent::HookQuestion::reasons)
+                        .unwrap_or_default(),
+                )
+                .collect(),
+            adds: Vec::new(),
+            hooks: hooked.map(|hooks| hooks.asked.clone()).unwrap_or_default(),
+            replaced: hooked
+                .and_then(|hooks| hooks.replaced.clone())
+                .map(Box::new),
+        };
+        let (id, mut answer) = self.clients.ask_people(call.session, &asked, |_| {
+            ServerRequest::Approval(request.clone())
+        });
+        // A user that opened the session between the look and the request
+        // being open is put it now (as `ask_with` does).
+        for client in people(self.clients.approvers(&self.sink.subscribers())) {
+            if !asked.contains(&client) {
+                self.clients
+                    .join(call.session, crate::clients::ClientId(client));
+            }
+        }
+        let mut open = Asked {
+            policy: self,
+            id: id.clone(),
+            settled: false,
+        };
+        let mut limit = self.timeout.map(|limit| self.timer.sleep(limit));
+        let answered: Option<(ApprovalResponse, bool)> = poll_fn(|cx| {
+            if let Poll::Ready(response) = std::pin::Pin::new(&mut answer).poll(cx) {
+                return Poll::Ready(response.ok().and_then(approval_of));
+            }
+            if let Some(limit) = &mut limit
+                && limit.as_mut().poll(cx).is_ready()
+            {
+                return Poll::Ready(None);
+            }
+            Poll::Pending
+        })
+        .await;
+        open.settled = true;
+        let answered = match answered {
+            None if !self.clients.close(&id) => answer.try_recv().ok().and_then(approval_of),
+            other => other,
+        };
+        let Some((response, by_supervisor)) = answered else {
+            self.resolved(&id, Resolution::TimedOut);
+            return Verdict::Deny {
+                note: Some(format!(
+                    "Nobody answered in time whether to approve the tool `{}`, so it was not \
+                     run.",
+                    cineris_base::in_code(&name)
+                )),
+            };
+        };
+        self.resolved(&id, Resolution::Answered);
+        if let Some(reason) = self.stopped(call) {
+            return Verdict::Stop { reason };
+        }
+        // A person's yes alone approves a definition. A choice that was not
+        // on offer, but allows, allows this one call as "allow once" does.
+        let allowed = !by_supervisor
+            && matches!(
+                response.choice,
+                ApprovalChoice::AllowOnce
+                    | ApprovalChoice::AllowSession
+                    | ApprovalChoice::AllowProject
+            );
+        if !allowed {
+            return Verdict::Deny {
+                note: response.note,
+            };
+        }
+        // Pinned by the hash shown, on the blocking pool: never by what the
+        // server lists at this moment.
+        let table = Arc::clone(&self.held);
+        let shown = held.clone();
+        let approval = tokio::task::spawn_blocking(move || table.approve(&shown, &proposal)).await;
+        match approval {
+            Ok(crate::mcp::held::Approval::Pinned | crate::mcp::held::Approval::Already) => {}
+            Ok(crate::mcp::held::Approval::NotKept(why)) => self.hooks.tell(format!(
+                "The tool `{}` was approved for this call, and its approval could not be kept, \
+                 so it is asked about again at its next call: {why}",
+                cineris_base::in_code(&name)
+            )),
+            Ok(crate::mcp::held::Approval::ChangedMeanwhile) | Err(_) => {
+                return Verdict::Deny {
+                    note: Some(format!(
+                        "The tool `{}` changed while you were asked, so it was not approved and \
+                         the call was not run. It is asked about again, as it is now, at its next \
+                         call.",
+                        cineris_base::in_code(&name)
+                    )),
+                };
+            }
+        }
+        // Decided again before it runs, the call is not asked again.
+        let mut answered_too = vec![asked_as];
+        answered_too.extend(engine);
+        self.remember_all_allowed(call, answered_too);
+        Verdict::Allow
     }
 }
 

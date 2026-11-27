@@ -120,6 +120,9 @@ pub struct Trusted {
     /// The names of the project's hooks approved with it, as they were
     /// shown (since step 28).
     pub hooks: Vec<String>,
+    /// The names of the project's MCP servers approved with it, as they
+    /// were shown (since step 30).
+    pub servers: Vec<String>,
 }
 
 /// One of a project's extensions that `cineris permissions trust` can
@@ -182,6 +185,42 @@ pub struct ProjectRemoved {
     /// gated where that is known, and that a yes takes its approval away.
     pub detail: String,
     definition: Definition,
+}
+
+/// One of a project's MCP servers that `cineris permissions trust` can
+/// approve with the project (since step 30): what the trust question shows
+/// of it, its entry whole, and the definition approving it pins, kind
+/// `mcp_server`, the hash of the entry shown.
+#[derive(Debug, Clone)]
+pub struct ProjectMcpServer {
+    /// Its name.
+    pub name: String,
+    /// Its entry and what it is given, in words: the trust question's own
+    /// text.
+    pub detail: String,
+    /// Whether it was approved before, as something else.
+    pub changed: bool,
+    definition: Definition,
+}
+
+impl ProjectMcpServer {
+    /// The hash approving it pins: what `--mcp-server NAME=HASH` names.
+    #[must_use]
+    pub fn hash(&self) -> ContentHash {
+        self.definition.hash
+    }
+}
+
+/// What `cineris permissions trust` approves with a project, each as it was
+/// shown: its extensions, its hooks and its MCP servers.
+#[derive(Debug, Clone, Default)]
+pub struct Approving {
+    /// From [`Core::project_extensions`].
+    pub extensions: Vec<ProjectExtension>,
+    /// From [`Core::project_hook_commands`].
+    pub hooks: Vec<ProjectHookCommand>,
+    /// From [`Core::project_mcp_servers`].
+    pub servers: Vec<ProjectMcpServer>,
 }
 
 impl Core {
@@ -450,7 +489,7 @@ impl Core {
     /// When the project's configuration is invalid, or the trust store
     /// cannot be read or written.
     pub fn trust_project(&self, project: &Project) -> Result<Trusted, OpError> {
-        self.trust_project_with(project, &[], &[])
+        self.trust_project_with(project, &Approving::default())
     }
 
     /// What trusting the project would turn the sandbox off with, in the
@@ -585,10 +624,67 @@ impl Core {
             .collect())
     }
 
-    /// [`trust_project`](Self::trust_project), approving `extensions` and
-    /// `hooks` with it (from [`project_extensions`](Self::project_extensions)
-    /// and [`project_hook_commands`](Self::project_hook_commands), which the
-    /// person was shown): each pinned as it was read to be shown.
+    /// The project's MCP servers that trusting it could approve (since step
+    /// 30): those turned on and not approved as they are now, each as the
+    /// trust question lists it, its entry whole. Nothing is approved, and
+    /// nothing is started.
+    ///
+    /// # Errors
+    ///
+    /// When the workspace cannot be resolved, its configuration loaded, or
+    /// the trust store read.
+    #[cfg(feature = "mcp")]
+    pub fn project_mcp_servers(&self, project: &Project) -> Result<Vec<ProjectMcpServer>, OpError> {
+        let loaded = self.load_trusted(project)?;
+        let servers = crate::mcp::trust::proposed(&loaded);
+        if servers.is_empty() {
+            return Ok(Vec::new());
+        }
+        let stored = self
+            .trust_store()?
+            .project(&project.key)
+            .map_err(|failure| error(ErrorKind::Internal, "store_failed", failure.to_string()))?;
+        let root = self.resolver(&project.root)?.root().clone();
+        // Whether a server's program would be confined, which what it is
+        // shown as says.
+        let confined = crate::assemble::programs_confined(
+            &self.inner,
+            &loaded,
+            &root,
+            self.state_dir().as_ref(),
+        );
+        let asked = crate::mcp::trust::asked(&servers, &stored, confined);
+        Ok(asked
+            .resources
+            .into_iter()
+            .zip(asked.pins)
+            .map(|(resource, definition)| ProjectMcpServer {
+                name: resource.name,
+                detail: resource.detail,
+                changed: resource.changed,
+                definition,
+            })
+            .collect())
+    }
+
+    /// A build without MCP starts no server, and approves none.
+    ///
+    /// # Errors
+    ///
+    /// Never.
+    #[cfg(not(feature = "mcp"))]
+    pub fn project_mcp_servers(
+        &self,
+        _project: &Project,
+    ) -> Result<Vec<ProjectMcpServer>, OpError> {
+        Ok(Vec::new())
+    }
+
+    /// [`trust_project`](Self::trust_project), approving with it what
+    /// `approving` holds (from [`project_extensions`](Self::project_extensions),
+    /// [`project_hook_commands`](Self::project_hook_commands) and
+    /// [`project_mcp_servers`](Self::project_mcp_servers), which the person
+    /// was shown): each pinned as it was read to be shown.
     ///
     /// # Errors
     ///
@@ -596,9 +692,13 @@ impl Core {
     pub fn trust_project_with(
         &self,
         project: &Project,
-        extensions: &[ProjectExtension],
-        hooks: &[ProjectHookCommand],
+        approving: &Approving,
     ) -> Result<Trusted, OpError> {
+        let Approving {
+            extensions,
+            hooks,
+            servers,
+        } = approving;
         let rules = self.pinned(project)?;
         // What an untrusted load holds back is what trust now turns on.
         let settings =
@@ -618,6 +718,7 @@ impl Core {
                 .map(|extension| extension.definition.clone()),
         );
         pin.extend(hooks.iter().map(|hook| hook.definition.clone()));
+        pin.extend(servers.iter().map(|server| server.definition.clone()));
         let git = in_git_at(&project.root);
         if was_trusted {
             store.approve(&project.key, &pin, git).map_err(failed)?;
@@ -640,6 +741,7 @@ impl Core {
                 .map(|extension| extension.name.clone())
                 .collect(),
             hooks: hooks.iter().map(|hook| hook.name.clone()).collect(),
+            servers: servers.iter().map(|server| server.name.clone()).collect(),
         })
     }
 
@@ -713,11 +815,10 @@ impl Core {
     pub fn trust_project_dropping(
         &self,
         project: &Project,
-        extensions: &[ProjectExtension],
-        hooks: &[ProjectHookCommand],
+        approving: &Approving,
         removed: &[ProjectRemoved],
     ) -> Result<(Trusted, usize), OpError> {
-        let trusted = self.trust_project_with(project, extensions, hooks)?;
+        let trusted = self.trust_project_with(project, approving)?;
         if removed.is_empty() || !trusted.was_trusted {
             return Ok((trusted, 0));
         }

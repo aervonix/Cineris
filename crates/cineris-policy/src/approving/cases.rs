@@ -67,6 +67,37 @@ pub const CASES: &[(&str, &[ShellSyntax], bool)] = &[
     ("cin __ext-check < proposal.json", &[Posix], true),
     ("C:\\bin\\cineris.exe __ext-check", &[PowerShell, Cmd], true),
     ("sudo -u me cineris __ext-check", &[Posix], true),
+    // An MCP server's entry written or pinned, and its tools (since step
+    // 30): at every level, behind a runner and inside a shell's line.
+    (
+        "cineris mcp add x -- npx y",
+        &[Posix, PowerShell, Cmd, Unknown],
+        true,
+    ),
+    ("cin mcp import", &[Posix, PowerShell], true),
+    ("cineris mcp approve docs --hash ab12", &[Posix], true),
+    ("cineris mcp remove docs", &[Posix], true),
+    (
+        "cineris mcp add t --url https://t.example/mcp --header Authorization=T",
+        &[Posix],
+        true,
+    ),
+    ("sudo -u root cineris mcp add x -- npx y", &[Posix], true),
+    ("timeout 5 cin mcp approve docs", &[Posix], true),
+    ("env FOO=1 cineris mcp add x -- npx y", &[Posix], true),
+    ("sh -c 'cineris mcp add x -- npx y'", &[Posix], true),
+    ("bash -lc 'cin mcp approve docs'", &[Posix], true),
+    (
+        "pwsh -c 'cineris mcp add x -- npx y'",
+        &[PowerShell, Posix],
+        true,
+    ),
+    ("cmd /c cineris mcp import", &[PowerShell, Posix], true),
+    (
+        "echo y | cineris mcp approve docs",
+        &[Posix, PowerShell],
+        true,
+    ),
     // The application, and what reaches it.
     ("cineris", &[Posix, PowerShell], true),
     ("cin \"fix the bug\"", &[Posix], true),

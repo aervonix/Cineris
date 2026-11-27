@@ -299,7 +299,7 @@ fn given_twice(
 /// The first words of Cineris's subcommands that run no session: a
 /// process of Cineris whose first argument is one of these starts no
 /// session's command.
-const NO_SESSION: [&str; 11] = [
+const NO_SESSION: [&str; 12] = [
     "sessions",
     "config",
     "permissions",
@@ -309,6 +309,7 @@ const NO_SESSION: [&str; 11] = [
     "stats",
     "project",
     "ext",
+    "mcp",
     "setup",
     "attach",
 ];
@@ -3003,6 +3004,9 @@ mod tests {
             &["cineris", "config", "edit"],
             &["cin", "attach"],
             &["cineris", "permissions", "trust"],
+            // A server `cineris mcp inspect` starts is not a session's
+            // command (since step 30).
+            &["cin", "mcp", "inspect", "docs"],
         ] {
             assert!(!runs_sessions(&words(runs_none)), "{runs_none:?}");
         }

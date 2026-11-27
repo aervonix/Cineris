@@ -547,17 +547,20 @@ pub(crate) enum PermissionsCommand {
     List,
     /// `revoke ID…`
     Revoke { ids: Vec<String> },
-    /// `trust [--extension NAME=HASH]… [--hook NAME=HASH]…`: trust this
-    /// project, or approve the change of its rules; and its extensions and
-    /// hooks, shown, on a yes at a terminal, or, where there is none to ask
-    /// at, each one named with the hash it is shown with (since step 28;
-    /// by hash since the owner's answer to the third pull request's early
-    /// review).
+    /// `trust [--extension NAME=HASH]… [--hook NAME=HASH]… [--mcp-server
+    /// NAME=HASH]…`: trust this project, or approve the change of its
+    /// rules; and its extensions, hooks and MCP servers, shown, on a yes at
+    /// a terminal, or, where there is none to ask at, each one named with
+    /// the hash it is shown with (since step 28; by hash since the owner's
+    /// answer to the third pull request's early review; MCP servers since
+    /// step 30, by the hash of the entry shown).
     Trust {
         /// `--extension NAME=HASH`, each.
         extensions: Vec<(String, String)>,
         /// `--hook NAME=HASH`, each.
         hooks: Vec<(String, String)>,
+        /// `--mcp-server NAME=HASH`, each.
+        mcp_servers: Vec<(String, String)>,
     },
     /// `untrust`
     Untrust,
@@ -1044,6 +1047,7 @@ fn subcommand(topic: Topic, parser: &mut Parser) -> Result<Command, UsageError> 
             let mut ids = Vec::new();
             let mut extensions = Vec::new();
             let mut hooks = Vec::new();
+            let mut mcp_servers = Vec::new();
             while let Some(argument) = parser.next()? {
                 match argument {
                     Arg::Value(id) if action == "revoke" => ids.push(id.string()?),
@@ -1052,6 +1056,9 @@ fn subcommand(topic: Topic, parser: &mut Parser) -> Result<Command, UsageError> 
                     }
                     Arg::Long("hook") if action == "trust" => {
                         hooks.push(named_hash("--hook", &text(parser)?)?);
+                    }
+                    Arg::Long("mcp-server") if action == "trust" => {
+                        mcp_servers.push(named_hash("--mcp-server", &text(parser)?)?);
                     }
                     Arg::Short('h') | Arg::Long("help") => return Ok(Command::Help(topic)),
                     other => return Err(unexpected(&other)),
@@ -1066,6 +1073,7 @@ fn subcommand(topic: Topic, parser: &mut Parser) -> Result<Command, UsageError> 
                 "trust" => Ok(Command::Permissions(PermissionsCommand::Trust {
                     extensions,
                     hooks,
+                    mcp_servers,
                 })),
                 "untrust" => Ok(Command::Permissions(PermissionsCommand::Untrust)),
                 "forget" => Ok(Command::Permissions(PermissionsCommand::Forget)),
@@ -1724,11 +1732,14 @@ mod tests {
                 "--extension",
                 "probe=ab12",
                 "--hook",
-                "a=b=cd"
+                "a=b=cd",
+                "--mcp-server",
+                "docs=ef34"
             ]),
             Ok(Command::Permissions(PermissionsCommand::Trust {
                 extensions: vec![("probe".to_owned(), "ab12".to_owned())],
                 hooks: vec![("a=b".to_owned(), "cd".to_owned())],
+                mcp_servers: vec![("docs".to_owned(), "ef34".to_owned())],
             }))
         );
         assert_eq!(parse_words(&["ext", "-h"]), Ok(Command::Help(Topic::Ext)));

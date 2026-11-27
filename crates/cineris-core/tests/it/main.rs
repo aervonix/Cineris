@@ -72,6 +72,8 @@ mod mcp_servers;
 mod mcp_sources;
 #[cfg(not(feature = "scripts"))]
 mod no_engine;
+#[cfg(feature = "mcp")]
+mod mcp_held;
 mod plan;
 mod provider;
 mod put_back;

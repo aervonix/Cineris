@@ -10,7 +10,8 @@
 //! which reads the same command line the same way:
 //!
 //! - the subcommands that approve, trust, keep credentials or answer:
-//!   `ext add|remove|disable`, `permissions trust|untrust|revoke|forget`,
+//!   `ext add|remove|disable`, `mcp add|import|approve|remove` (since step
+//!   30), `permissions trust|untrust|revoke|forget`,
 //!   `project accept|add|edit|promote|disable|delete`, `auth login|logout`,
 //!   `stats reset`, `setup`, `serve` and `attach`; and the internal
 //!   `__sandbox`, `__tree-guard` and `__ext-check`;
@@ -306,7 +307,7 @@ const RUN_WORDS: usize = 128;
 const MENTIONS: usize = 64;
 
 /// The subcommands, by their first word.
-const TOPICS: [&str; 12] = [
+const TOPICS: [&str; 13] = [
     "sessions",
     "config",
     "permissions",
@@ -316,6 +317,7 @@ const TOPICS: [&str; 12] = [
     "stats",
     "project",
     "ext",
+    "mcp",
     "setup",
     "serve",
     "attach",
@@ -323,8 +325,11 @@ const TOPICS: [&str; 12] = [
 
 /// The subcommands that approve, trust or answer: all of a topic's actions
 /// (`None`), or those named. A topic with actions not named here only reads.
-const APPROVING: [(&str, Option<&[&str]>); 8] = [
+/// `mcp`'s four write a server's entry or pin it and its tools (since step
+/// 30); its `list` and `inspect` only read.
+const APPROVING: [(&str, Option<&[&str]>); 9] = [
     ("ext", Some(&["add", "remove", "disable"])),
+    ("mcp", Some(&["add", "import", "approve", "remove"])),
     (
         "permissions",
         Some(&["trust", "untrust", "revoke", "forget"]),
@@ -348,7 +353,7 @@ const INTERNAL: [&str; 3] = ["__sandbox", "__tree-guard", "__ext-check"];
 
 /// The topics whose action is the next word: with that word not known, so
 /// is what runs.
-const WITH_ACTIONS: [&str; 7] = [
+const WITH_ACTIONS: [&str; 8] = [
     "sessions",
     "config",
     "permissions",
@@ -356,6 +361,7 @@ const WITH_ACTIONS: [&str; 7] = [
     "stats",
     "project",
     "ext",
+    "mcp",
 ];
 
 /// A run's flags that take a value apart from them.
@@ -411,6 +417,10 @@ fn fallback(rest: &[String], open: bool, exact: bool) -> Standing {
                     "--hash"
                         | "--extension"
                         | "--hook"
+                        | "--mcp-server"
+                        | "--url"
+                        | "--header"
+                        | "--env"
                         | "--purpose"
                         | "--command"
                         | "--cwd"

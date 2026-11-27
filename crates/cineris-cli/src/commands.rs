@@ -752,6 +752,7 @@ pub(crate) fn permissions(command: PermissionsCommand, name: &'static str) -> Do
             PermissionsCommand::Trust {
                 extensions: named_extensions,
                 hooks: named_hooks,
+                mcp_servers: named_servers,
             } => {
                 // Its extensions are shown as the trust question shows
                 // them, each with its hash, and approved only on a yes at a
@@ -767,51 +768,82 @@ pub(crate) fn permissions(command: PermissionsCommand, name: &'static str) -> Do
                 // Its hook commands, shown and approved with its
                 // extensions, as the trust question lists them (step 28).
                 let hooks = core.project_hook_commands(&project).map_err(fail)?;
-                let mut approved = (Vec::new(), Vec::new());
-                if !extensions.is_empty() || !hooks.is_empty() {
+                // Its MCP servers, each entry whole, as the trust question
+                // lists them (step 30): nothing is started.
+                let servers = core.project_mcp_servers(&project).map_err(fail)?;
+                // Each kind: what it is called, its flag, what was named
+                // with the flag, and each one shown: its name, its words
+                // and its hash.
+                let row = |name: &str, detail: &str, hash: String| {
+                    (name.to_owned(), detail.to_owned(), hash)
+                };
+                type Kind<'a> = (
+                    &'a str,
+                    &'a str,
+                    &'a [(String, String)],
+                    Vec<(String, String, String)>,
+                );
+                let kinds: [Kind<'_>; 3] = [
+                    (
+                        "extensions",
+                        "--extension",
+                        &named_extensions,
+                        extensions
+                            .iter()
+                            .map(|one| row(&one.name, &one.detail, one.hash().to_string()))
+                            .collect(),
+                    ),
+                    (
+                        "hooks",
+                        "--hook",
+                        &named_hooks,
+                        hooks
+                            .iter()
+                            .map(|one| row(&one.name, &one.detail, one.hash().to_string()))
+                            .collect(),
+                    ),
+                    (
+                        "MCP servers",
+                        "--mcp-server",
+                        &named_servers,
+                        servers
+                            .iter()
+                            .map(|one| row(&one.name, &one.detail, one.hash().to_string()))
+                            .collect(),
+                    ),
+                ];
+                let listed: Vec<&str> = kinds
+                    .iter()
+                    .filter(|(_, _, _, shown)| !shown.is_empty())
+                    .map(|(what, _, _, _)| *what)
+                    .collect();
+                let mut approving = cineris_core::Approving::default();
+                if !listed.is_empty() {
                     let mut listing = String::new();
-                    if !extensions.is_empty() {
-                        listing.push_str(
-                            "Its extensions, which trusting them would let run, as they are \
-                             now:\n",
-                        );
-                    }
-                    for extension in &extensions {
-                        // The author's words on a line of their own.
-                        listing
-                            .push_str(&format!("  {}\n", extension.detail.replace('\n', "\n    ")));
-                        listing.push_str(&format!("    Its hash is {}.\n", extension.hash()));
-                    }
-                    if !hooks.is_empty() {
-                        listing.push_str(
-                            "Its hooks, which trusting them would let run, as they are now:\n",
-                        );
-                    }
-                    for hook in &hooks {
-                        listing.push_str(&format!("  {}\n", hook.detail.replace('\n', "\n    ")));
-                        listing.push_str(&format!("    Its hash is {}.\n", hook.hash()));
+                    for (what, _, _, shown) in kinds.iter().filter(|kind| !kind.3.is_empty()) {
+                        listing.push_str(&format!(
+                            "Its {what}, which trusting them would let run, as they are now:\n"
+                        ));
+                        for (_, detail, hash) in shown {
+                            // The author's words on a line of their own.
+                            listing.push_str(&format!("  {}\n", detail.replace('\n', "\n    ")));
+                            listing.push_str(&format!("    Its hash is {hash}.\n"));
+                        }
                     }
                     out!("{listing}");
-                    let what = match (extensions.is_empty(), hooks.is_empty()) {
-                        (false, true) => "extensions",
-                        (true, false) => "hooks",
-                        _ => "extensions and hooks",
+                    let what = match listed.as_slice() {
+                        [one] => (*one).to_owned(),
+                        [first, second] => format!("{first} and {second}"),
+                        _ => "extensions, hooks and MCP servers".to_owned(),
                     };
                     // Each one named must be one shown, at the hash shown,
                     // wherever it is named: otherwise nothing is trusted.
-                    let shown_extensions: Vec<(String, String)> = extensions
-                        .iter()
-                        .map(|one| (one.name.clone(), one.hash().to_string()))
-                        .collect();
-                    let shown_hooks: Vec<(String, String)> = hooks
-                        .iter()
-                        .map(|one| (one.name.clone(), one.hash().to_string()))
-                        .collect();
-                    for (flag, named, shown) in [
-                        ("--extension", &named_extensions, &shown_extensions),
-                        ("--hook", &named_hooks, &shown_hooks),
-                    ] {
-                        if let Some(why) = named_not_shown(flag, named, shown) {
+                    for (_, flag, named, shown) in &kinds {
+                        let shown: Vec<(String, String)> = shown
+                            .iter()
+                            .map(|(name, _, hash)| (name.clone(), hash.clone()))
+                            .collect();
+                        if let Some(why) = named_not_shown(flag, named, &shown) {
                             context.say(&format!("the project was not trusted: {why}"));
                             return Err(exit::USAGE);
                         }
@@ -823,26 +855,35 @@ pub(crate) fn permissions(command: PermissionsCommand, name: &'static str) -> Do
                         let yes = io::stdin().read_line(&mut line).is_ok()
                             && matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes");
                         if yes {
-                            approved = (extensions, hooks);
+                            approving = cineris_core::Approving {
+                                extensions,
+                                hooks,
+                                servers,
+                            };
                         }
                     } else {
                         let is_named = |named: &[(String, String)], name: &str| {
                             named.iter().any(|(one, _)| one == name)
                         };
-                        approved = (
-                            extensions
+                        approving = cineris_core::Approving {
+                            extensions: extensions
                                 .into_iter()
                                 .filter(|one| is_named(&named_extensions, &one.name))
                                 .collect(),
-                            hooks
+                            hooks: hooks
                                 .into_iter()
                                 .filter(|one| is_named(&named_hooks, &one.name))
                                 .collect(),
-                        );
+                            servers: servers
+                                .into_iter()
+                                .filter(|one| is_named(&named_servers, &one.name))
+                                .collect(),
+                        };
                     }
-                    let left = shown_extensions.len() + shown_hooks.len()
-                        - approved.0.len()
-                        - approved.1.len();
+                    let left = kinds.iter().map(|kind| kind.3.len()).sum::<usize>()
+                        - approving.extensions.len()
+                        - approving.hooks.len()
+                        - approving.servers.len();
                     if left > 0 {
                         context.say(&format!(
                             "{left} of the project's {what} were left unapproved: `{} \
@@ -851,8 +892,9 @@ pub(crate) fn permissions(command: PermissionsCommand, name: &'static str) -> Do
                             if at_terminal {
                                 ""
                             } else {
-                                ", or approves each with `--extension NAME=HASH` or `--hook \
-                                 NAME=HASH`, naming it with the hash it is shown with"
+                                ", or approves each with `--extension NAME=HASH`, `--hook \
+                                 NAME=HASH` or `--mcp-server NAME=HASH`, naming it with the hash \
+                                 it is shown with"
                             }
                         ));
                     }
@@ -890,7 +932,7 @@ pub(crate) fn permissions(command: PermissionsCommand, name: &'static str) -> Do
                     }
                 }
                 let (trusted, dropped) = core
-                    .trust_project_dropping(&project, &approved.0, &approved.1, &dropping)
+                    .trust_project_dropping(&project, &approving, &dropping)
                     .map_err(fail)?;
                 let mut out = format!(
                     "{} {}{}.\n",
@@ -957,6 +999,18 @@ pub(crate) fn permissions(command: PermissionsCommand, name: &'static str) -> Do
                         dropping
                             .iter()
                             .map(|one| format!("`{}`", one.name))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                }
+                if !trusted.servers.is_empty() {
+                    out.push_str(&format!(
+                        "Approved its MCP servers: {}. Each of their tools is asked about at \
+                         its first call.\n",
+                        trusted
+                            .servers
+                            .iter()
+                            .map(|name| format!("`{name}`"))
                             .collect::<Vec<_>>()
                             .join(", ")
                     ));
@@ -1273,6 +1327,16 @@ mod tests {
         assert!(
             why.contains("--hook names `other`, which is not one shown"),
             "{why}"
+        );
+        // An MCP server's entry, by the hash of the entry shown (step 30).
+        let why = named_not_shown("--mcp-server", &named(&[("lint", "cd35")]), &shown).unwrap();
+        assert!(
+            why.contains("--mcp-server names `lint` with cd35, which is not the hash"),
+            "{why}"
+        );
+        assert_eq!(
+            named_not_shown("--mcp-server", &named(&[("lint", "CD34")]), &shown),
+            None
         );
     }
 

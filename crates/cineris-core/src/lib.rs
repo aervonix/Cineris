@@ -21,7 +21,7 @@
 //! | `manage` | The command line's subcommands to the credential store, the stored approvals and the trust store, judged as a session judges them. |
 //! | `stats` | The loop's statistics events to the statistics store's recorder. |
 //! | `usage` | `usage/report` from the aggregates, and `usage/refresh` to the providers' documented usage endpoints. |
-//! | [`mcp`] | MCP's local servers started as the harness starts a program, and the configuration's servers as `cineris-mcp`'s definitions (behind the `mcp` feature). |
+//! | [`mcp`] | MCP's local servers started as the harness starts a program, the configuration's servers as `cineris-mcp`'s definitions, and servers and tools to the user's pins and the project's trust: whether each stands, the held tool's question, the trust question's servers (behind the `mcp` feature). |
 //!
 //! A front end needs [`Core`], [`CoreOptions`], [`ClientInfo`], and the
 //! protocol's own types: an [`Op`](cineris_protocol::methods::Op) in, an
@@ -81,7 +81,8 @@ pub use crate::ext::manage::{
 };
 pub use crate::knowledge::AFTER_THE_RULES;
 pub use crate::manage::{
-    Project, ProjectExtension, ProjectFiles, ProjectHookCommand, ProjectRemoved,
+    Approving, Project, ProjectExtension, ProjectFiles, ProjectHookCommand, ProjectMcpServer,
+    ProjectRemoved,
     ProviderCredential, TrustState, Trusted,
 };
 pub use crate::policy::{

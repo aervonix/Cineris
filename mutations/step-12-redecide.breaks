@@ -163,8 +163,8 @@ caught-by:
 rule: An answer is kept with the call's accesses as they were shown: a command whose directory moved is asked again.
 file: crates/cineris-core/src/policy.rs
 in: EnginePolicy::was_allowed
-find: earlier.question == *question && Some(&earlier.accesses) == accesses(call).as_ref()
-replace: earlier.question == *question
+find: && Some(&earlier.accesses) == accesses.as_ref()
+replace:
 caught-by:
     cineris-core::it redecide::sys_a_command_whose_directory_moved_is_asked_about_again
 
@@ -172,8 +172,8 @@ caught-by:
 rule: An answer is kept by the loop's own id for the call, not by anything a provider may repeat.
 file: crates/cineris-core/src/policy.rs
 in: EnginePolicy::was_allowed
-find: .find(|allowed| allowed.item == *call.item)
-replace: .find(|allowed| allowed.turn == *call.turn)
+find: earlier.item == *call.item
+replace: earlier.turn == *call.turn
 caught-by:
     cineris-core::it redecide::sys_an_answer_is_not_carried_to_a_later_call_that_has_the_same_provider_id
 

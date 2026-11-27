@@ -403,6 +403,10 @@ pub(crate) struct ForTheRun {
     /// approved for this session alone as its extensions are. One changed
     /// since stands changed.
     pub(crate) hooks: Vec<Definition>,
+    /// The project's MCP servers the question listed, by the hashes shown,
+    /// approved for this session alone as its hooks are (step 30). One
+    /// changed since stands changed.
+    pub(crate) servers: Vec<Definition>,
 }
 
 /// What was learned about the project's trust.
@@ -567,6 +571,10 @@ pub(crate) struct TrustQuestion {
     /// listed as removed, as they were pinned: a yes takes each approval
     /// away (the review of step 28, finding 4).
     pub(crate) removed: Vec<Definition>,
+    /// The project's MCP servers that were listed, as they were read: a
+    /// yes pins each, kind `mcp_server`, by the hash of the entry shown
+    /// (step 30).
+    pub(crate) servers: Vec<Definition>,
 }
 
 /// A person's answer to the trust question.
@@ -720,11 +728,23 @@ pub(crate) fn look(
     // The project's hooks, read apart from the user's whatever its trust:
     // each not approved as it is now is listed (step 28).
     let configured_hooks = crate::ext::hooks::Configured::of(&trust.loaded);
+    // The project's MCP servers, read apart from the user's whatever its
+    // trust: each turned on and not approved as it is now is listed (step
+    // 30).
+    #[cfg(feature = "mcp")]
+    let servers = crate::mcp::trust::proposed(&trust.loaded);
+    #[cfg(feature = "mcp")]
+    let project_servers = !servers.is_empty();
+    #[cfg(not(feature = "mcp"))]
+    let project_servers = false;
     // What its programs can do is said of the load a yes puts in force,
     // the project's own settings in it: the question's own may hold back
     // a `sandbox.write` that turns the sandbox off (the fresh review of
     // step 28). A project whose rules are trusted has it loaded already.
-    let confined = if found.found.is_empty() && configured_hooks.project.is_empty() {
+    let confined = if found.found.is_empty()
+        && configured_hooks.project.is_empty()
+        && !project_servers
+    {
         false
     } else if trust.rules {
         programs_confined(inner, &trust.loaded, &place.root, place.state.as_ref())
@@ -759,6 +779,10 @@ pub(crate) fn look(
         _ => crate::ext::found::Asked::default(),
     };
     let hooks = crate::ext::hooks::asked(&configured_hooks, &stored, confined);
+    #[cfg(feature = "mcp")]
+    let servers = crate::mcp::trust::asked(&servers, &stored, confined);
+    #[cfg(not(feature = "mcp"))]
+    let servers = AskedServers::default();
     // Handed to the session without the extensions' bytes, its places
     // stamped as they were before they were read.
     trust.found = Some(crate::ext::found::looked(&found, watched));
@@ -767,6 +791,7 @@ pub(crate) fn look(
         && hooks.pins.is_empty()
         && hooks.removed.is_empty()
         && removed_extensions.removed.is_empty()
+        && servers.pins.is_empty()
     {
         return Ok((trust, None));
     }
@@ -845,6 +870,7 @@ pub(crate) fn look(
     resources.extend(extensions.resources);
     resources.extend(removed_extensions.resources);
     resources.extend(hooks.resources);
+    resources.extend(servers.resources);
     // A held-back write root that would turn the sandbox off is said before
     // anything else it lists (the maintainers, after the fresh review of
     // step 28): what trust turns on there is the sandbox off.
@@ -884,8 +910,18 @@ pub(crate) fn look(
             .into_iter()
             .chain(hooks.removed)
             .collect(),
+        servers: servers.pins,
     };
     Ok((trust, Some(question)))
+}
+
+/// What a build without MCP lists of a project's servers in the trust
+/// question: nothing, as it starts none.
+#[cfg(not(feature = "mcp"))]
+#[derive(Default)]
+struct AskedServers {
+    resources: Vec<TrustResource>,
+    pins: Vec<Definition>,
 }
 
 /// Keeps a person's answer to the trust question, and gives the trust to
@@ -969,6 +1005,7 @@ fn kept_answer(
             // listed.
             pin.extend(question.extensions.iter().cloned());
             pin.extend(question.hooks.iter().cloned());
+            pin.extend(question.servers.iter().cloned());
             let kept = if question.trusted {
                 store
                     .approve(&question.key, &pin, question.git_shown)
@@ -1005,6 +1042,7 @@ fn kept_answer(
                     if !question.extensions.is_empty()
                         || !question.hooks.is_empty()
                         || !question.removed.is_empty()
+                        || !question.servers.is_empty()
                     {
                         not_now();
                     }
@@ -1074,13 +1112,22 @@ fn trusted_unkept(
         ),
         None => failure.to_string(),
     };
-    // The extensions and hooks the question listed are trusted with the
-    // rest, by the hashes shown, for this session alone.
-    let what = match (question.extensions.is_empty(), question.hooks.is_empty()) {
-        (true, true) => "its rules",
-        (false, true) => "its rules and the extensions you were shown",
-        (true, false) => "its rules and the hooks you were shown",
-        (false, false) => "its rules and the extensions and hooks you were shown",
+    // The extensions, hooks and MCP servers the question listed are trusted
+    // with the rest, by the hashes shown, for this session alone.
+    let listed: Vec<&str> = [
+        ("extensions", &question.extensions),
+        ("hooks", &question.hooks),
+        ("MCP servers", &question.servers),
+    ]
+    .into_iter()
+    .filter(|(_, pins)| !pins.is_empty())
+    .map(|(what, _)| what)
+    .collect();
+    let what = match listed.as_slice() {
+        [] => "its rules".to_owned(),
+        [one] => format!("its rules and the {one} you were shown"),
+        [first, second] => format!("its rules and the {first} and {second} you were shown"),
+        _ => "its rules and the extensions, hooks and MCP servers you were shown".to_owned(),
     };
     let load = |trusted: bool, profile: Option<&str>| {
         let mut options = options.clone();
@@ -1113,6 +1160,7 @@ fn trusted_unkept(
                 git: repository,
                 extensions: question.extensions.clone(),
                 hooks: question.hooks.clone(),
+                servers: question.servers.clone(),
             }),
             problem: Some(format!(
                 "Your answer could not be kept, so this project, {what}, is trusted for this \
@@ -1136,6 +1184,7 @@ fn trusted_unkept(
                 git: repository,
                 extensions: question.extensions.clone(),
                 hooks: question.hooks.clone(),
+                servers: question.servers.clone(),
             }),
             problem: Some(format!(
                 "Your answer could not be kept, so this project, {what}, is trusted for this \
@@ -2927,6 +2976,23 @@ pub(crate) fn assemble(
     if let Some(dir) = put_back_into {
         sandbox.keep_copies_in(dir);
     }
+    // The held tools of the session's MCP servers, and where a person's yes
+    // pins one: the user's pins for the user's servers, the project's trust
+    // for its own (step 30).
+    #[cfg(feature = "mcp")]
+    let held_tools = Arc::new(crate::mcp::held::HeldTools::new(
+        crate::mcp::stores::Stores {
+            user: state_dir
+                .as_ref()
+                .map(|state| cineris_policy::PinStore::new(state.pins_file(), Arc::clone(&clock))),
+            project: state_dir.as_ref().map(|state| {
+                (
+                    TrustStore::new(state.trust_file(), Arc::clone(&clock)),
+                    project.clone(),
+                )
+            }),
+        },
+    ));
     let policy = Arc::new(EnginePolicy::new(PolicyParts {
         engine,
         clients: Arc::clone(&inner.clients),
@@ -2939,6 +3005,8 @@ pub(crate) fn assemble(
         stops_from_questions: options.answers_may_stop,
         waits_for_a_client: options.keep_sessions,
         sandboxed: sandbox.confines(),
+        #[cfg(feature = "mcp")]
+        held: Arc::clone(&held_tools),
     }));
 
     // ------------------------------------------ the project's knowledge
@@ -2988,6 +3056,49 @@ pub(crate) fn assemble(
     let registry = Arc::new(ToolRegistry::new());
     if let Some(probe) = &options.on_registry {
         probe(&registry);
+    }
+    // The tools of the MCP servers handed in (`CoreOptions::mcp`), as the
+    // lifecycle registers a running server's: each server that stands,
+    // each tool not pinned as it is held for a person (step 30).
+    #[cfg(feature = "mcp")]
+    if !options.mcp.tools.is_empty() {
+        // `--trust-project` reads no store at the look: read it now.
+        let stored = stored.clone().or_else(|| {
+            state_dir
+                .as_ref()
+                .filter(|_| options.trust_project)
+                .and_then(|state| {
+                    crate::mcp::stores::project_trust(
+                        &TrustStore::new(state.trust_file(), Arc::clone(&clock)),
+                        &project,
+                    )
+                })
+        });
+        let user = state_dir.as_ref().and_then(|state| {
+            crate::mcp::stores::user_pins(&cineris_policy::PinStore::new(
+                state.pins_file(),
+                Arc::clone(&clock),
+            ))
+        });
+        let pins = crate::mcp::standing::Pins {
+            user: user.as_ref(),
+            trusted: matches!(
+                standing,
+                TrustStanding::ForTheRun | TrustStanding::Trusted | TrustStanding::RulesChanged
+            ),
+            project: stored.as_ref(),
+            for_the_run: for_the_run
+                .as_ref()
+                .map(|run| run.servers.as_slice())
+                .unwrap_or_default(),
+        };
+        told.extend(crate::mcp::register_given(
+            &options.mcp,
+            &crate::mcp::servers(&loaded, &options.mcp),
+            &registry,
+            &held_tools,
+            &pins,
+        ));
     }
     let editing = match &rounds {
         Some(rounds) => Editing::new(

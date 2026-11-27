@@ -145,6 +145,25 @@
           "description": "A call to an extension or MCP tool."
         },
         {
+          "allOf": [
+            {
+              "properties": {
+                "kind": {
+                  "const": "tool_definition"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "$ref": "#/$defs/ToolDefinitionDetail"
+            }
+          ],
+          "description": "A call to an MCP server's tool held for a person, with its definition (since step 30)."
+        },
+        {
           "description": "A variant this version of the protocol does not know. Receivers skip it or show it generically.",
           "properties": {
             "kind": {
@@ -153,7 +172,8 @@
                   "command",
                   "diff",
                   "target",
-                  "tool"
+                  "tool",
+                  "tool_definition"
                 ]
               },
               "type": "string"
@@ -4740,6 +4760,40 @@
       ],
       "type": "object"
     },
+    "PinWrite": {
+      "description": "A pin an answer writes (since step 30): of what kind, its name and the\nhash it pins, and where.",
+      "properties": {
+        "hash": {
+          "description": "The hash pinned.",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/TrustResourceKind",
+          "description": "What kind of thing is pinned."
+        },
+        "name": {
+          "description": "Its name: a tool's `server/tool`.",
+          "type": "string"
+        },
+        "project": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectKey"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The project whose trust holds it. Absent: the user's own pins."
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "hash"
+      ],
+      "type": "object"
+    },
     "Plan": {
       "description": "The plan for the current work: a task list that the agent keeps and the\nuser can see and change.",
       "properties": {
@@ -7893,6 +7947,44 @@
       ],
       "type": "object"
     },
+    "ToolDefinitionDetail": {
+      "description": "The detail of the question about a call of an MCP server's tool that is\nheld for a person (since step 30): one new since its server was\napproved, or changed since it was. It is put whatever the rules say, at\nevery level, and only a person answers it: a yes approves this\ndefinition, pinned by `hash`, and runs this one call; a no refuses the\ncall. Only `allow_once` and `deny` are offered.",
+      "properties": {
+        "arguments": {
+          "description": "The arguments this call would run with: through `tool_call`, the\nones it passes on to the tool."
+        },
+        "definition": {
+          "description": "Its definition as the server sent it (its name, title, description,\nschemas and annotations): the server's own text, nothing cleaned,\nfor a front end to show whole, with what acts unseen made visible."
+        },
+        "hash": {
+          "description": "The hash a yes pins the definition by.",
+          "type": "string"
+        },
+        "held": {
+          "$ref": "#/$defs/ToolHold",
+          "description": "Whether it is new or changed."
+        },
+        "pins": {
+          "description": "The pins a yes writes, in order: the change proposed, which the yes\ncommits and nothing else. Once approvals are signed, the question\ncarries the store's proposal (its statement and summary) beside or\nin place of this, and the answer one signature of it.",
+          "items": {
+            "$ref": "#/$defs/PinWrite"
+          },
+          "type": "array"
+        },
+        "tool": {
+          "description": "The tool's full name, `server/tool`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "definition",
+        "hash",
+        "held",
+        "arguments"
+      ],
+      "type": "object"
+    },
     "ToolDetail": {
       "description": "The detail of an approval for an extension or MCP tool.",
       "properties": {
@@ -7904,6 +7996,24 @@
         "arguments"
       ],
       "type": "object"
+    },
+    "ToolHold": {
+      "anyOf": [
+        {
+          "const": "new",
+          "description": "Never approved: new since its server was approved."
+        },
+        {
+          "const": "changed",
+          "description": "Approved at another hash: changed since."
+        },
+        {
+          "description": "A value this version of the protocol does not know. Receivers need a default branch.",
+          "type": "string",
+          "x-cineris-open": true
+        }
+      ],
+      "description": "Why an MCP server's tool is held for a person (since step 30)."
     },
     "ToolOutcome": {
       "anyOf": [
@@ -8157,6 +8267,10 @@
         {
           "const": "mcp_server",
           "description": "An MCP server."
+        },
+        {
+          "const": "mcp_tool",
+          "description": "One tool of an MCP server, named `server/tool` (since step 30)."
         },
         {
           "const": "commands",

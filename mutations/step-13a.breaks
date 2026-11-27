@@ -19,6 +19,7 @@ caught-by:
 [break] denial-told-as-allow
 rule: A call the engine denies is told to the loop as a denial, with the engine's reason.
 file: crates/cineris-core/src/policy.rs
+occurrence: 2
 find:
     Outcome::Deny { reason } => Decision::Deny {
         reason: Some(reason),
@@ -279,7 +280,7 @@ find:
         call_id: call.call_id.clone(),
         tool: call.spec.name.clone(),
         summary: call.plan.summary.clone(),
-        reason: question.reasons.join("; "),
+        reason: why,
     });
 replace: .clear();
 caught-by:

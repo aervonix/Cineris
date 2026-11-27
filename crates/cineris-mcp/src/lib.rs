@@ -14,6 +14,7 @@
 //! | [`process`] | [`Spawner`]: how the harness starts a local server, and the pipes it gives back. |
 //! | [`StdioClient`] | Our own client of the protocol, both eras, over a local server's standard input and output. |
 //! | [`tool`] | [`McpTool`]: one server tool as the registry holds it; [`admit_all`], which says which of a server's tools are registered; [`register`]. |
+//! | [`hash`] | What a server's and a tool's pins are of. |
 //! | `fake` (feature `test-kit`) | Fake servers of both eras, scripted, for tests; and `fake::client::FakeClient`, a [`Client`] the test scripts. |
 //!
 //! Inside, the client is in layers: `jsonrpc` reads and writes the
@@ -27,6 +28,7 @@ mod connect;
 pub mod definition;
 #[cfg(feature = "test-kit")]
 pub mod fake;
+pub mod hash;
 mod jsonrpc;
 pub mod process;
 mod session;

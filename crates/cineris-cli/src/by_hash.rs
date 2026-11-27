@@ -1,0 +1,158 @@
+//! Approval by the hash shown (`docs/architecture/06-permissions-and-sandbox.md`,
+//! "C: approval by the hash shown"): what the subcommands that approve ask
+//! and take, shared by `cineris ext` (since step 28) and `cineris mcp`
+//! (step 30).
+//!
+//! A question is put only at a terminal: a yes (`y` or `yes`) approves,
+//! anything else, an empty line included, does not. With no terminal to
+//! ask at, only `--hash H` approves, and only what has that hash: what was
+//! shown (the owner's answer to the early review of step 28's third pull
+//! request, which took `--yes` away: a bare yes named nothing, and the hash
+//! names what was shown). A `--hash` given at a terminal must be the hash
+//! too, and the question is still asked.
+
+use std::io::{self, IsTerminal};
+
+/// What the person answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Answer {
+    Yes,
+    No,
+    /// A `--hash` was given that is not the hash of what was shown, or
+    /// where there is none to name it by: nothing is asked or done.
+    HashDiffers,
+}
+
+/// Whether the person approved what was shown with the hash `shown`: a
+/// `--hash` given must be it, wherever it is given; then at a terminal only
+/// the question decides, and with no terminal to ask at the hash given is
+/// the approval, nothing read.
+pub(crate) fn approved(
+    at_terminal: bool,
+    given: Option<&str>,
+    shown: Option<&str>,
+    answer: impl FnOnce() -> io::Result<String>,
+) -> Answer {
+    match (given, shown) {
+        (Some(given), Some(shown)) if !given.trim().eq_ignore_ascii_case(shown) => {
+            Answer::HashDiffers
+        }
+        (Some(_), None) => Answer::HashDiffers,
+        _ if at_terminal => {
+            if answer()
+                .is_ok_and(|line| matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
+            {
+                Answer::Yes
+            } else {
+                Answer::No
+            }
+        }
+        (Some(_), Some(_)) => Answer::Yes,
+        (None, _) => Answer::No,
+    }
+}
+
+/// Asks `question` at the terminal, or takes the hash given where there is
+/// none; and whether there was a terminal.
+pub(crate) fn asked(question: &str, given: Option<&str>, shown: Option<&str>) -> (Answer, bool) {
+    let at_terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
+    let answer = approved(at_terminal, given, shown, || {
+        crate::print_out(&crate::visible(&format!("{question} [y/N] ")));
+        let mut line = String::new();
+        io::stdin().read_line(&mut line).map(|_| line)
+    });
+    (answer, at_terminal)
+}
+
+/// What is said when the answer was not a yes: `what` is what was not
+/// done, `how` the flag that does it with no terminal.
+pub(crate) fn not_done(
+    answer: Answer,
+    at_terminal: bool,
+    given: Option<&str>,
+    shown: Option<&str>,
+    what: &str,
+) -> String {
+    match (answer, shown) {
+        (Answer::HashDiffers, Some(shown)) => format!(
+            "{what}: --hash {} is not the hash of what is shown ({shown})",
+            crate::visible(given.unwrap_or_default())
+        ),
+        (Answer::HashDiffers, None) => {
+            format!(
+                "{what}: it has no hash to name it by here, so only a yes at a terminal does it"
+            )
+        }
+        _ if at_terminal => what.to_owned(),
+        (_, Some(shown)) => format!(
+            "{what}: with no terminal to ask at, `--hash {shown}` does it, naming exactly what is \
+             shown"
+        ),
+        (_, None) => format!("{what}: with no terminal to ask at, nothing can say yes to it"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A yes is `y` or `yes` at a terminal, which the hash given does not
+    /// replace; with no terminal only the hash of what was shown, and nothing
+    /// is read; a hash given that is not that one refuses, at a terminal too,
+    /// before anything is asked.
+    #[test]
+    fn a_yes_is_the_persons_at_a_terminal_and_the_shown_hash_without_one() {
+        let said = |line: &str| {
+            let line = line.to_owned();
+            move || Ok(line)
+        };
+        let shown = Some("ab12");
+        for yes in ["y\n", "YES\n", " yes "] {
+            assert_eq!(
+                approved(true, None, shown, said(yes)),
+                Answer::Yes,
+                "{yes:?}"
+            );
+            assert_eq!(
+                approved(true, shown, shown, said(yes)),
+                Answer::Yes,
+                "{yes:?}"
+            );
+        }
+        for no in ["", "\n", "n\n", "yess\n"] {
+            assert_eq!(approved(true, shown, shown, said(no)), Answer::No, "{no:?}");
+        }
+        let unread = || -> io::Result<String> { panic!("nothing is asked here") };
+        assert_eq!(approved(false, None, shown, unread), Answer::No);
+        assert_eq!(approved(false, Some(" AB12 "), shown, unread), Answer::Yes);
+        for (at_terminal, given, shown) in [
+            (false, Some("ab13"), Some("ab12")),
+            (true, Some("ab13"), Some("ab12")),
+            (false, Some("ab12"), None),
+            (true, Some("ab12"), None),
+        ] {
+            assert_eq!(
+                approved(at_terminal, given, shown, unread),
+                Answer::HashDiffers,
+                "{given:?} {shown:?}"
+            );
+        }
+        assert_eq!(approved(false, None, None, unread), Answer::No);
+        // What is said names the hash that does it, or why none can.
+        let said = not_done(Answer::No, false, None, shown, "`x` was not added");
+        assert!(said.contains("`--hash ab12`"), "{said}");
+        let said = not_done(
+            Answer::HashDiffers,
+            false,
+            Some("ab13"),
+            shown,
+            "`x` was not added",
+        );
+        assert!(
+            said.contains("--hash ab13 is not the hash") && said.contains("(ab12)"),
+            "{said}"
+        );
+        let said = not_done(Answer::No, true, None, shown, "`x` was not added");
+        assert_eq!(said, "`x` was not added");
+    }
+}

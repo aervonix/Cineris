@@ -3769,8 +3769,8 @@ caught-by:
 rule: A yes the trust store cannot keep says that the rules and the extensions shown are trusted for this session only, and asked about again.
 file: crates/cineris-core/src/assemble.rs
 in: trusted_unkept
-in-string: its rules and the extensions you were shown
-replace: its rules
+find: ("extensions", &question.extensions)
+replace: ("extensions", &Vec::<Definition>::new())
 caught-by:
     extensions_trust::a_yes_the_store_cannot_keep_loads_the_extensions_shown_for_the_session
 
@@ -8465,7 +8465,7 @@ caught-by:
 [break] the-loops-own-stop-leaves-its-hooks-going
 rule: A turn the loop's own stop ends (a call nobody can be asked about, with `fail_on_denial`) refuses its hooks as a turn the policy stopped does: a hook still running has its host calls refused, and the turn's later hooks do not start.
 file: crates/cineris-core/src/policy.rs
-in: EnginePolicy::nobody
+in: EnginePolicy::refused_unasked
 find: if loops
 replace: if false && loops
 caught-by:
@@ -10420,22 +10420,22 @@ caught-by:
 
 [break] hash-given-not-compared
 rule: A `--hash` given that is not the hash of what was shown refuses, at a terminal too.
-file: crates/cineris-cli/src/ext.rs
+file: crates/cineris-cli/src/by_hash.rs
 in: approved
 find: (Some(given), Some(shown)) if !given.trim().eq_ignore_ascii_case(shown) => {
 replace: (Some(given), Some(shown)) if false && !given.trim().eq_ignore_ascii_case(shown) => {
 caught-by:
-    cineris-cli::bin/cineris ext::tests::a_yes_is_the_persons_at_a_terminal_and_the_shown_hash_without_one
+    cineris-cli::bin/cineris by_hash::tests::a_yes_is_the_persons_at_a_terminal_and_the_shown_hash_without_one
     cineris-cli::system commands::sys_ext_add_disable_and_remove_act_only_on_the_hash_shown
 
 [break] hash-does-not-approve-without-a-terminal
 rule: With no terminal to ask at, the hash of what was shown approves it.
-file: crates/cineris-cli/src/ext.rs
+file: crates/cineris-cli/src/by_hash.rs
 in: approved
 find: (Some(_), Some(_)) => Answer::Yes
 replace: (Some(_), Some(_)) => Answer::No
 caught-by:
-    cineris-cli::bin/cineris ext::tests::a_yes_is_the_persons_at_a_terminal_and_the_shown_hash_without_one
+    cineris-cli::bin/cineris by_hash::tests::a_yes_is_the_persons_at_a_terminal_and_the_shown_hash_without_one
     cineris-cli::system commands::sys_ext_add_disable_and_remove_act_only_on_the_hash_shown
 
 [break] remove-without-a-yes

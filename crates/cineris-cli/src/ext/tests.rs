@@ -364,66 +364,6 @@ fn what_cannot_be_added_or_removed_is_refused_first() {
     );
 }
 
-/// A yes is `y` or `yes` at a terminal, which the hash given does not
-/// replace; with no terminal only the hash of what was shown, and nothing
-/// is read; a hash given that is not that one refuses, at a terminal too,
-/// before anything is asked.
-#[test]
-fn a_yes_is_the_persons_at_a_terminal_and_the_shown_hash_without_one() {
-    let said = |line: &str| {
-        let line = line.to_owned();
-        move || Ok(line)
-    };
-    let shown = Some("ab12");
-    for yes in ["y\n", "YES\n", " yes "] {
-        assert_eq!(
-            approved(true, None, shown, said(yes)),
-            Answer::Yes,
-            "{yes:?}"
-        );
-        assert_eq!(
-            approved(true, shown, shown, said(yes)),
-            Answer::Yes,
-            "{yes:?}"
-        );
-    }
-    for no in ["", "\n", "n\n", "yess\n"] {
-        assert_eq!(approved(true, shown, shown, said(no)), Answer::No, "{no:?}");
-    }
-    let unread = || -> io::Result<String> { panic!("nothing is asked here") };
-    assert_eq!(approved(false, None, shown, unread), Answer::No);
-    assert_eq!(approved(false, Some(" AB12 "), shown, unread), Answer::Yes);
-    for (at_terminal, given, shown) in [
-        (false, Some("ab13"), Some("ab12")),
-        (true, Some("ab13"), Some("ab12")),
-        (false, Some("ab12"), None),
-        (true, Some("ab12"), None),
-    ] {
-        assert_eq!(
-            approved(at_terminal, given, shown, unread),
-            Answer::HashDiffers,
-            "{given:?} {shown:?}"
-        );
-    }
-    assert_eq!(approved(false, None, None, unread), Answer::No);
-    // What is said names the hash that does it, or why none can.
-    let said = not_done(Answer::No, false, None, shown, "`x` was not added");
-    assert!(said.contains("`--hash ab12`"), "{said}");
-    let said = not_done(
-        Answer::HashDiffers,
-        false,
-        Some("ab13"),
-        shown,
-        "`x` was not added",
-    );
-    assert!(
-        said.contains("--hash ab13 is not the hash") && said.contains("(ab12)"),
-        "{said}"
-    );
-    let said = not_done(Answer::No, true, None, shown, "`x` was not added");
-    assert_eq!(said, "`x` was not added");
-}
-
 /// A leading `~` is the home directory, as a shell would make it, where
 /// PowerShell and `cmd` leave it; anything else is as it is.
 #[test]
