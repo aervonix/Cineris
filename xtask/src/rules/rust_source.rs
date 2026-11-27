@@ -103,11 +103,13 @@ const ALLOWED_PLACES: [(&str, &str); 2] = [
     ),
 ];
 
-/// Every Rust source file the rules read: the workspace's crates and
-/// `xtask`.
+/// Every Rust source file the rules read: the workspace's crates, `xtask`,
+/// and the two packages outside the workspace (`fuzz/`, `interop/`).
 pub(super) fn is_read(file: &str) -> bool {
     file.ends_with(".rs")
-        && (file.starts_with("crates/") || file.starts_with("xtask/") || file.starts_with("fuzz/"))
+        && ["crates/", "xtask/", "fuzz/", "interop/"]
+            .iter()
+            .any(|folder| file.starts_with(folder))
 }
 
 /// Both rules, over every file [`is_read`] takes.

@@ -26,6 +26,14 @@
 //! The nightly toolchain is pinned, to a date, in `fuzz/rust-toolchain.toml`
 //! and nowhere else: the commands here run inside `fuzz/`, where that file
 //! decides the toolchain.
+//!
+//! # `interop`
+//!
+//! Runs the tests of the `interop/` package: our MCP client against
+//! `rmcp`'s server, in both eras, in process. The package is outside the
+//! workspace, with a lockfile of its own, so that `rmcp` is in no build of
+//! the product and in none of the blocking checks; it is built from that
+//! lockfile (`--locked`) with the workspace's toolchain.
 
 use std::fs;
 use std::path::Path;
@@ -259,6 +267,43 @@ const FUZZ_TARGETS: &[(&str, &str)] = &[
 
 /// How long each fuzz target runs when no time is given, in seconds.
 const FUZZ_SECONDS: u64 = 60;
+
+/// The interoperability check's manifest, from the repository's root.
+pub(crate) const INTEROP_MANIFEST: &str = "interop/Cargo.toml";
+
+/// `cargo xtask interop [-- TEST ARGS]`: the interoperability check's
+/// tests, built from its own lockfile. What follows `--` goes to the test
+/// binary (`-- --ignored`, a test's name).
+pub(crate) fn interop(arguments: &[String]) -> Result<()> {
+    let passed = match arguments.split_first() {
+        None => &[][..],
+        Some((first, rest)) if first == "--" => rest,
+        Some((first, _)) => {
+            return Err(format!(
+                "`interop` takes no argument of its own, and `{first}` is not one: what it \
+                 passes to the tests follows `--` (`cargo xtask interop -- --ignored`)"
+            ));
+        }
+    };
+    let mut command = interop_command();
+    if !passed.is_empty() {
+        command.push("--".to_owned());
+        command.extend(passed.iter().cloned());
+    }
+    crate::steps::cargo(&command).map_err(|error| {
+        format!(
+            "{error}. A failing case is a finding about the MCP client: the test prints the \
+             exchange with the server that shows it"
+        )
+    })
+}
+
+/// `cargo test` of the interoperability check's package, from its lockfile.
+fn interop_command() -> Vec<String> {
+    ["test", "--locked", "--manifest-path", INTEROP_MANIFEST]
+        .map(str::to_owned)
+        .to_vec()
+}
 
 fn require_key_file(provider: &LiveProvider) -> Result<()> {
     require_key_file_in(provider, |name| std::env::var_os(name))
@@ -1182,6 +1227,36 @@ not a line of the ledger
         }
         assert!(live(&strings(&["openrouter", "deepseek"])).is_err());
         assert!(live(&strings(&["nobody"])).is_err());
+    }
+
+    #[test]
+    fn the_interop_package_is_outside_the_workspace_and_built_from_its_own_lockfile() {
+        let root = workspace::root();
+        let manifest = fs::read_to_string(root.join(INTEROP_MANIFEST)).unwrap();
+        // A workspace of its own: the root's never builds it.
+        assert!(manifest.lines().any(|line| line.trim() == "[workspace]"));
+        let members = fs::read_to_string(root.join("Cargo.toml")).unwrap();
+        let members = members
+            .lines()
+            .find(|line| line.starts_with("members"))
+            .unwrap();
+        assert!(
+            !members.contains("interop") && !members.contains("\"*\""),
+            "{members}"
+        );
+        // Its lockfile, which the command and the advisory check read.
+        let lock = fs::read_to_string(root.join("interop/Cargo.lock")).unwrap();
+        assert!(lock.contains("name = \"rmcp\"\nversion = \"3.12.0\""));
+        assert!(
+            interop_command()
+                .iter()
+                .any(|argument| argument == "--locked")
+        );
+        assert!(
+            crate::nonblocking::ADVISORIES.contains(&Some(INTEROP_MANIFEST))
+        );
+        // Only what follows `--` reaches the tests.
+        assert!(interop(&["--ignored".to_owned()]).is_err());
     }
 
     #[test]

@@ -318,8 +318,8 @@ Not blocking (the `main` and `nightly` workflows run these)
                     than 6, failing unless the run showed that partial case.
                     `try` runs it, and advisories and unused, as named jobs.
   advisories        Check the lockfiles of the code the repository builds
-                    (the workspace's, `fuzz/`'s) against the advisory
-                    database.
+                    (the workspace's, `fuzz/`'s, `interop/`'s) against the
+                    advisory database.
   git-tests-on-windows
                     The git-heavy tests of tools run locally or on Linux CI,
                     which the blocking job runs on Linux alone, by name:
@@ -329,6 +329,11 @@ Not blocking (the `main` and `nightly` workflows run these)
                     Fuzz the decoders, each target for N seconds
                     (60 when not given). Needs a nightly toolchain and
                     cargo-fuzz.
+  interop [-- TEST ARGS]
+                    The MCP client against rmcp's server, both eras: the
+                    tests of interop/, a package outside the workspace,
+                    built from its own lockfile. What follows -- goes to
+                    the tests (-- --ignored runs the known findings).
 
 By hand only, against a real provider (never in CI)
   live [PROVIDER]   The live smoke test, against anthropic (when no provider
@@ -523,6 +528,7 @@ fn run(command: &str, rest: &[String]) -> Result<()> {
         "scratch-test" => scratch_test::run(rest),
         "owner-guard" => owner_guard::run(rest),
         "fuzz" => outside::fuzz(rest),
+        "interop" => outside::interop(rest),
         "live" => outside::live(rest),
         "record" => outside::record(rest),
         "perf" => perf::run(rest),
