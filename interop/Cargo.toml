@@ -1,0 +1,63 @@
+# The interoperability check of the MCP client: `cineris-mcp`'s own client
+# against `rmcp`'s server, in both eras of the protocol, in process over
+# in-memory pipes (docs/testing-and-ci.md, "Not blocking"; the owner's yes
+# in docs/steps/30/answered.md). Run by the nightly workflow's
+# `mcp-interop` job, and by hand:
+#
+#   cargo xtask interop [-- TEST ARGS]
+#
+# It is not a member of the workspace, so that `rmcp` is in no build of the
+# product and in none of the blocking checks: a dev-dependency of
+# `cineris-mcp` would be built by every test run. The package has its own
+# lockfile, which the nightly advisory check reads beside the workspace's
+# (`cargo xtask advisories`). It uses the workspace's toolchain.
+[package]
+name = "cineris-interop"
+description = "Cineris's MCP client against rmcp's server, both eras. Not shipped."
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+doctest = false
+
+[dependencies]
+cineris-base = { path = "../crates/cineris-base" }
+cineris-mcp = { path = "../crates/cineris-mcp" }
+# The server under test, pinned to the version the owner's answer names
+# (docs/dependencies.md, "Tools"). `server` is its handler trait and its
+# transport over any reader and writer (`transport-async-rw`); no macros,
+# no client, no HTTP.
+rmcp = { version = "=3.12.0", default-features = false, features = ["server"] }
+serde_json = { version = "1.0.145", default-features = false, features = ["std"] }
+# `test-util` for the paused clock every test runs on: no test waits for
+# real time (rule 12 of AGENTS.md).
+tokio = { version = "1.54.1", default-features = false, features = ["io-util", "macros", "rt", "sync", "test-util", "time"] }
+
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+allow_attributes_without_reason = "warn"
+dbg_macro = "warn"
+todo = "warn"
+
+# Our own crates with line tables, so that a failure names its line; the
+# rest without debug information, as CI's own profile builds them.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# Its own workspace: the repository's is not to grow a member that brings
+# `rmcp` into every build.
+[workspace]

@@ -1092,7 +1092,11 @@ pub(crate) fn advisories() -> Result<()> {
 /// The manifests whose lockfiles the advisory check reads: the workspace's
 /// (`None`), then each package kept outside it, which has a lockfile of its
 /// own. Each reads the root's `deny.toml`.
-pub(crate) const ADVISORIES: [Option<&str>; 2] = [None, Some("fuzz/Cargo.toml")];
+pub(crate) const ADVISORIES: [Option<&str>; 3] = [
+    None,
+    Some("fuzz/Cargo.toml"),
+    Some(crate::outside::INTEROP_MANIFEST),
+];
 
 /// The lockfiles the repository keeps that the advisory check leaves out,
 /// because nothing builds what they pin: the corpus of real code the
@@ -1180,6 +1184,7 @@ mod advisory_tests {
             );
         }
         assert!(ADVISORIES.contains(&Some("fuzz/Cargo.toml")));
+        assert!(ADVISORIES.contains(&Some("interop/Cargo.toml")));
         // A lockfile added anywhere is either checked or named as one that
         // nothing builds, so that a new package outside the workspace is
         // not left out of the check unseen.
