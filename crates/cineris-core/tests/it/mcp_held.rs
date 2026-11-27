@@ -487,7 +487,10 @@ fn a_projects_server_is_in_the_trust_question_and_pinned_by_its_yes() {
     let stored = trust.project(&projects[0].0).unwrap();
     let pinned = stored.pinned_of(&TrustResourceKind::McpServer);
     assert_eq!(
-        pinned.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(),
+        pinned
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
         ["docs"]
     );
 }
