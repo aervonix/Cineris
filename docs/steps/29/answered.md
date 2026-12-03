@@ -398,7 +398,7 @@ Settled by the maintainers on 2026-12-03, each as recommended above, with the re
 | 5 | A second confirmation of a broad capability | None: the flags lead the dialog and the password row, and the password is the second act |
 | 6 | Approve for this project | Deferred to an item |
 | 7 | `cineris ext review` | Not added |
-| 8 | The registration's hash in the pin | Signed in the pin; its function is being agreed with the signed approvals' second pull request through the maintainers |
+| 8 | The registration's hash in the pin | Signed in the pin, its function agreed with the signed approvals for their second pull request: `cineris_ext::cache::Entry::hash`, SHA-256 through `cineris_base::ContentHasher` with no label of its own (the statement labels the field), over the entry (name, `api`, registration, prompt) as its JSON value, written compact with every object's keys sorted by their UTF-8 bytes at every level, the tools' `input` schemas included. The sort is the function's own, not the JSON library's map order. It is not the bytes of `registered.json`. The core computes it from the entry evaluated before the question. Whichever of the two lands first adds it, with a golden test of one fixed entry's hash |
 | 9 | `serve` | Declared in its sessions, used only where a user client declares `reviews`, and never over RPC unsigned |
 
 Also agreed: `propose_extension` is refused at `read-only`, and is not declared in a headless run.
