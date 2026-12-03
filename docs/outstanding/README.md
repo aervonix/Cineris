@@ -70,6 +70,7 @@ One line an item: what it covers and who settles it. It is the place to look fir
 - [a-folder-is-deleted-by-its-path-after-its-check](a-folder-is-deleted-by-its-path-after-its-check.md): `cineris ext remove` deletes an extension's folder by its path, and a folder above it swapped for a link before the delete is followed. Security. Owner: step 32 (hardening pass).
 - [a-gone-users-extension-frees-its-name](a-gone-users-extension-frees-its-name.md): A pinned extension of the user's whose folder is gone no longer takes its name, so a project's extension of that name, once approved, is used and decided under the user's own rules for it. Owner: step 32 (hardening pass).
 - [a-key-a-reload-added-is-passed-again-after-another-reload](a-key-a-reload-added-is-passed-again-after-another-reload.md): A variable that one reload made a provider's key, and a later reload made no longer one, is given to commands and to the harness's git again. Owner: the maintainers.
+- [a-local-mcp-server-cannot-write-the-workspace](a-local-mcp-server-cannot-write-the-workspace.md): A local MCP server is given no write root but a temporary folder of its own, so a server whose work is to change files (a file-system or a refactoring server) cannot do it where the sandbox confines it. Owner: the maintainers (a later step).
 - [a-projects-hooks-held-for-an-unreadable-trust-store](a-projects-hooks-held-for-an-unreadable-trust-store.md): A project's hooks held while the trust store cannot be read come back only when the store's file changes, and two of the hold's checks, and one test, are not held by a test that every machine runs. Owner: step 32.
 - [a-rewind-before-a-steering-message-that-began-its-turn](a-rewind-before-a-steering-message-that-began-its-turn.md): A rewind or fork `before` a steering message that began a turn of its own leaves that turn's first entries on the branch, and the next `/undo` undoes the turn before. Owner: step 32.
 - [a-rewind-not-told-to-the-sessions-other-clients](a-rewind-not-told-to-the-sessions-other-clients.md): A rewind or undo made by one client of a session is not told to its other clients, which go on showing, copying and undoing the branch as it was. Owner: step 32.
@@ -120,6 +121,10 @@ One line an item: what it covers and who settles it. It is the place to look fir
 - [the-message-for-a-host-outside-ascii](the-message-for-a-host-outside-ascii.md): A refused host outside ASCII is told the `xn--` form by an example, not its own; a percent-encoded one gets the URL library's message. Owner: a later step on providers, or step 33.
 - [the-prefix-check-and-image-references](the-prefix-check-and-image-references.md): The debug prefix check skips requests holding a stored image reference; a protocol should write a placeholder. Owner: step 33, or the step that next touches images.
 - [the-provider-transports-tls-check-on-windows-fetches-what-a-certificate-names](the-provider-transports-tls-check-on-windows-fetches-what-a-certificate-names.md): The provider transport checks a server's certificate with the platform's verifier, which on Windows fetches what the certificate names, its issuer and its revocation status, from any address and on the thread that polls the request. Owner: step 32 (hardening pass).
+
+### cineris-mcp
+
+- [an-mcp-message-is-parsed-whole-before-it-is-counted](an-mcp-message-is-parsed-whole-before-it-is-counted.md): A line an MCP server writes is parsed into a JSON value whole before the client counts it, so a line at the 4 MiB cap can briefly take about 64 MiB of memory while it is parsed. Owner: step 32 (hardening pass).
 
 ### cineris-policy
 
