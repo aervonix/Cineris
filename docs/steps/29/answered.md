@@ -4,7 +4,7 @@ Step 29 lets the model write its own extensions, which the person approves befor
 
 ## The design, before building
 
-Written before any code. An independent reviewer, who had not seen the reasoning, read it against the code and the pages, and the note below has their findings folded in: [The review of the design](#the-review-of-the-design) lists each and what changed. It then goes to the maintainers, whose answers will be recorded after it.
+Written before any code. An independent reviewer, who had not seen the reasoning, read it against the code and the pages, and the note below has their findings folded in: [The review of the design](#the-review-of-the-design) lists each and what changed. The maintainers' answers are in [The answers](#the-answers).
 
 ### The threat note
 
@@ -384,6 +384,24 @@ Breaks are kept in `mutations/step-29.breaks` from the first pull request, one p
 | 7 | `cineris ext review` | **Not added;** `ext add` shows the diff against the approved copy and evaluates in the child |
 | 8 | The registration's hash in the pin | **Signed from the first pin this step makes,** with its function (the hash of the registration cache's entry as written) fixed with the signed approvals' second pull request through the maintainers, before this step's second pull request |
 | 9 | `propose_extension` in `serve`'s sessions | **Yes,** where a user client declares `reviews` (it can sign); otherwise refused at once. Nothing goes over RPC unsigned |
+
+## The answers
+
+Settled by the maintainers on 2026-12-03, each as recommended above, with the reviewer agreeing:
+
+| # | Call | Answered |
+|---|---|---|
+| 1 | Where a proposal lives | In memory only, with an approved copy of each approved version, read only as `ApprovedCopy` and pruned against every pin |
+| 2 | How the checks run the model's code | In a child process started bare (`cineris __ext-check`), not a thread in the harness's process under a cap of its own. Its start is per proposal and stays off the start-up path. The early review of the sandbox reads what the child sheds first |
+| 3 | "Edit" | Left out |
+| 4 | Reading an approved extension's files | `propose_extension`'s `source`, as section 8 has it |
+| 5 | A second confirmation of a broad capability | None: the flags lead the dialog and the password row, and the password is the second act |
+| 6 | Approve for this project | Deferred to an item |
+| 7 | `cineris ext review` | Not added |
+| 8 | The registration's hash in the pin | Signed in the pin; its function is being agreed with the signed approvals' second pull request through the maintainers |
+| 9 | `serve` | Declared in its sessions, used only where a user client declares `reviews`, and never over RPC unsigned |
+
+Also agreed: `propose_extension` is refused at `read-only`, and is not declared in a headless run.
 
 ## The review of the design
 
