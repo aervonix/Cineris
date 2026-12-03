@@ -1,0 +1,8 @@
+A line an MCP server writes is parsed into a JSON value whole before the client counts it, so a line at the 4 MiB cap can briefly take about 64 MiB of memory while it is parsed.
+
+- Area: cineris-mcp
+- Owner: step 32 (hardening pass)
+
+| Item | Who | When |
+|---|---|---|
+| **What happens.** A local server's output is read as lines capped at 4 MiB (`cineris_core::mcp::process`, `MAX_LINE`), and each line is parsed into a `serde_json::Value` (`cineris-mcp`'s `jsonrpc`) before the client knows whether it answers a pending request, counts it against the server's allowance of 1,000 messages or 16 MiB a minute, or caps a listing by what it holds in memory (`MAX_LISTING_BYTES`). A value takes 32 bytes for every number, string, array and object in it, so a 4 MiB line of small values (`[0,0,0,…]`) is about 64 MiB while it is parsed, and is let go once it is counted or refused. With at most one line in flight a server, and the reader's queue bounded by bytes, the peak is about 64 MiB a server, briefly, for a server that writes such lines; the allowance stops one that keeps doing it within the minute. Found by the second review of step 30's client. **What would close it:** read each line's envelope with a bound before a full parse: either refuse or count a line by its size and its first bytes (`{"jsonrpc":"2.0","id":…` against `"method":…`) before parsing it, or parse with a streaming reader that keeps only `jsonrpc`, `id`, `method` and whether there is a `result` or an `error`, and builds the full value only for an answer to a pending request, counting the values as it builds them and stopping at the caller's cap. | Step 32 (hardening pass) | Before the first release |
