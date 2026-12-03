@@ -652,14 +652,23 @@ caught-by:
     cineris-mcp::it calls::an_answer_a_pipe_hands_on_after_the_exit_reaches_its_call
 
 [break] a-listing-of-any-size-is-taken
-rule: A listing is at most 32 MiB of tool definitions as held in memory, every page counted.
+rule: A listing is at most the client's cap (32 MiB unless a client is given another) of tool definitions as held in memory, every page counted.
 file: crates/cineris-mcp/src/session.rs
 in: Session::list_pages
-find: if bytes > MAX_LISTING_BYTES {
+find: if bytes > self.options.max_listing_bytes {
 replace: if false {
 caught-by:
     cineris-mcp::it modern::a_listing_larger_than_the_cap_is_refused
     cineris-mcp::it modern::a_listing_is_capped_by_what_it_holds_in_memory_and_one_near_the_cap_stays_under_its_bound
+
+[break] the-listing-cap-is-not-the-real-one-by-default
+rule: A client not given another cap holds a listing to 32 MiB.
+file: crates/cineris-mcp/src/session.rs
+in: ClientOptions::default
+find: max_listing_bytes: MAX_LISTING_BYTES
+replace: max_listing_bytes: usize::MAX
+caught-by:
+    cineris-mcp::it modern::the_listing_cap_is_32_mib_unless_a_client_is_given_another
 
 [break] a-cancel-of-another-request-ends-the-change-stream
 rule: Only a `notifications/cancelled` naming the open change stream ends it.

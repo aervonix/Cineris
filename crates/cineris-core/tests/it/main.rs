@@ -67,10 +67,10 @@ mod hook_wiring;
 mod index;
 mod knowledge;
 mod lifecycle;
-#[cfg(not(feature = "scripts"))]
-mod no_engine;
 #[cfg(feature = "mcp")]
 mod mcp_servers;
+#[cfg(not(feature = "scripts"))]
+mod no_engine;
 mod plan;
 mod provider;
 mod put_back;

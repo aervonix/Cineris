@@ -459,11 +459,31 @@ fn a_listings_lifetime_is_its_shortest_pages() {
     });
 }
 
+/// A cap on a listing a sixty-fourth of the real one (512 KiB), so that
+/// the tests of the cap build listings of its size and not of 32 MiB.
+const SMALL_CAP: usize = cineris_mcp::MAX_LISTING_BYTES / 64;
+
+fn small_cap() -> ClientOptions {
+    ClientOptions {
+        max_listing_bytes: SMALL_CAP,
+        ..ClientOptions::default()
+    }
+}
+
+#[test]
+fn the_listing_cap_is_32_mib_unless_a_client_is_given_another() {
+    assert_eq!(cineris_mcp::MAX_LISTING_BYTES, 32 * 1024 * 1024);
+    assert_eq!(
+        ClientOptions::default().max_listing_bytes,
+        cineris_mcp::MAX_LISTING_BYTES
+    );
+}
+
 #[test]
 fn a_listing_larger_than_the_cap_is_refused() {
     run(async {
         let timer = timer();
-        let description = "x".repeat(1024 * 1024);
+        let description = "x".repeat(16 * 1024);
         let tools = (0..16)
             .map(|number| {
                 json!({
@@ -474,12 +494,12 @@ fn a_listing_larger_than_the_cap_is_refused() {
             })
             .collect();
         let server = FakeServer::modern().tools(tools).page_size(1);
-        let client = connect(&server, &timer).await;
+        let client = connect_with(&server, &timer, small_cap()).await;
         let result = client.list_tools(&CancelToken::new()).await;
         let Err(ClientError::Protocol(why)) = result else {
             panic!("{result:?}");
         };
-        assert!(why.contains("32 MiB"), "{why}");
+        assert!(why.contains("512 KiB"), "{why}");
         assert_eq!(
             server.of("tools/list").len(),
             16,
@@ -539,20 +559,21 @@ fn a_listing_is_capped_by_what_it_holds_in_memory_and_one_near_the_cap_stays_und
     run(async {
         let timer = timer();
         let value = std::mem::size_of::<Json>();
-        // 600,000 zeros: 1.2 MB of a line, under the first round's cap of
-        // 16 MiB written, and 19 MB in memory for each of the two copies a
-        // definition keeps (`raw` and `input_schema`): over 32 MiB.
-        let over = FakeServer::modern().tools(vec![zeros_tool(600_000)]);
-        let client = connect(&over, &timer).await;
+        // At a cap of 512 KiB, a sixty-fourth of the real one. 9,375 zeros:
+        // 19 KB of a line, a sixtieth of the cap written, and 300 KB in
+        // memory for each of the two copies a definition keeps (`raw` and
+        // `input_schema`): over the cap.
+        let over = FakeServer::modern().tools(vec![zeros_tool(9_375)]);
+        let client = connect_with(&over, &timer, small_cap()).await;
         let result = client.list_tools(&CancelToken::new()).await;
         let Err(ClientError::Protocol(why)) = result else {
             panic!("{result:?}");
         };
-        assert!(why.contains("32 MiB"), "{why}");
+        assert!(why.contains("512 KiB"), "{why}");
 
-        // 450,000 zeros: 14.4 MB a copy, under the cap.
-        let near = FakeServer::modern().tools(vec![zeros_tool(450_000)]);
-        let client = connect(&near, &timer).await;
+        // 7,031 zeros: 225 KB a copy, under the cap.
+        let near = FakeServer::modern().tools(vec![zeros_tool(7_031)]);
+        let client = connect_with(&near, &timer, small_cap()).await;
         let tools = client.list_tools(&CancelToken::new()).await.unwrap();
         let held = tools
             .iter()
@@ -561,10 +582,10 @@ fn a_listing_is_capped_by_what_it_holds_in_memory_and_one_near_the_cap_stays_und
             .map(|(values, text)| values * value + text)
             .sum::<usize>();
         // The bound: what the listing the client returns holds, its two
-        // copies of each schema included, is under 32 MiB; the first
-        // round's cap let a listing of zeros hold about 1 GiB.
-        assert!(held > 28_000_000, "{held}");
-        assert!(held < cineris_mcp::MAX_LISTING_BYTES, "{held}");
+        // copies of each schema included, is under the cap; the first
+        // round's cap let a listing of zeros hold thirty times the cap.
+        assert!(held > SMALL_CAP * 85 / 100, "{held}");
+        assert!(held < SMALL_CAP, "{held}");
     });
 }
 

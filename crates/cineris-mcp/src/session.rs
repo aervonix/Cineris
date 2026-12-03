@@ -41,6 +41,10 @@ pub struct ClientOptions {
     /// How many requests may wait for their answers at once; more wait for
     /// room, within their limits (32). The change stream is not counted.
     pub max_in_flight: usize,
+    /// The most bytes a listing's tool definitions may take in memory,
+    /// every page counted ([`MAX_LISTING_BYTES`]). A test gives a small
+    /// one, so that it need not build a listing of the real cap's size.
+    pub max_listing_bytes: usize,
 }
 
 impl Default for ClientOptions {
@@ -50,6 +54,7 @@ impl Default for ClientOptions {
             list_timeout: Duration::from_secs(30),
             shutdown_grace: Duration::from_secs(2),
             max_in_flight: 32,
+            max_listing_bytes: MAX_LISTING_BYTES,
         }
     }
 }
@@ -556,10 +561,10 @@ impl Session {
                 )));
             }
             bytes = bytes.saturating_add(page.bytes);
-            if bytes > MAX_LISTING_BYTES {
+            if bytes > self.options.max_listing_bytes {
                 return Err(ClientError::Protocol(format!(
-                    "its list of tools takes more than {} MiB in memory",
-                    MAX_LISTING_BYTES / 1024 / 1024
+                    "its list of tools takes more than {} KiB in memory",
+                    self.options.max_listing_bytes / 1024
                 )));
             }
             tools.extend(page.tools);
