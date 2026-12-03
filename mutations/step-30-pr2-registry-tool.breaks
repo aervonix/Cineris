@@ -131,14 +131,12 @@ caught-by:
     cineris-mcp::it tool::the_limits_are_where_they_say
 
 [break] a-large-schema-is-admitted
-rule: A tool whose input schema is over 32 KiB written compactly is left out.
+rule: A tool whose input schema is over 32 KiB written compactly is left out. Guarded too by the same cap on the schema as the model is shown it (`admit`), which cleaning never makes smaller than the schema as sent: kept so that the cap holds of what the server sent whatever the cleaning becomes.
 file: crates/cineris-mcp/src/tool.rs
 in: check_schema
 find: if larger_than(schema, MAX_SCHEMA_BYTES) {
 replace: if false {
-caught-by:
-    cineris-mcp::it tool::a_servers_list_is_admitted_by_the_entrys_lists_and_the_rules
-    cineris-mcp::it tool::the_limits_are_where_they_say
+expect: survives
 
 [break] the-schema-cap-is-64-kib
 rule: The cap on an input schema is 32 KiB, as the review of the design lowered it.
