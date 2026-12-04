@@ -431,8 +431,12 @@ fn with_nobody_to_ask_a_held_tool_is_refused_with_how_to_approve_it() {
         front.turn("look it up").await;
         let results = front.results();
         assert_eq!(results[0].1, "denied", "{results:?}");
+        // The harness's refusal, in its own words: nobody was asked.
         assert!(
-            results[0].2.contains("`cineris mcp approve docs`"),
+            results[0]
+                .2
+                .starts_with("This call was not allowed to run. Reason: ")
+                && results[0].2.contains("`cineris mcp approve docs`"),
             "{}",
             results[0].2
         );

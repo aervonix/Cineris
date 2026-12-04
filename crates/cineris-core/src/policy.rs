@@ -754,7 +754,9 @@ impl EnginePolicy {
             }
             Verdict::Stop { reason }
         } else {
-            Verdict::Deny { note: Some(reason) }
+            // The harness's refusal, in its own words: nobody was asked, so
+            // it is never put as what a person wrote.
+            Verdict::Refused { reason }
         }
     }
 
@@ -1604,14 +1606,15 @@ impl EnginePolicy {
             };
 
             let Some((response, by_supervisor)) = answered else {
-                // Nobody answered in time: a denial, as the protocol says.
+                // Nobody answered in time: a denial, as the protocol says,
+                // and the harness's, in its own words: nobody answered, so
+                // it is never put as what a person wrote.
                 self.resolved(&id, Resolution::TimedOut);
-                return Verdict::Deny {
-                    note: Some(format!(
-                        "Nobody answered the approval request in time. {}",
-                        question.refusal()
-                    )),
-                };
+                let reason = format!(
+                    "Nobody answered the approval request in time. {}",
+                    question.refusal()
+                );
+                return Verdict::Refused { reason };
             };
             // The clients that did not answer take their prompt down.
             self.resolved(&id, Resolution::Answered);
