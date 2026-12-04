@@ -10,8 +10,8 @@
 rule: A command may write only under the write roots, not beside them.
 file: crates/cineris-sandbox/src/confine.rs
 in: landlock
-find: created = grant(created, root, handled, abi)?;
-replace: created = grant(created, root.parent().unwrap_or(root), handled, abi)?;
+find: .chain(policy.write.iter().map(|root| (root, handled)));
+replace: .chain(policy.write.iter().map(|root| (root, handled))).chain(std::iter::once((&all[0], handled)));
 # The backends are built only with cineris-core beside it.
 packages: cineris-sandbox, cineris-core
 caught-by:
@@ -19,10 +19,10 @@ caught-by:
 
 [break] network-filter-not-loaded
 rule: With the network off, no socket reaches beyond the command's own processes.
-file: crates/cineris-sandbox/src/confine.rs
-in: seccomp
-find: refused.insert(libc::SYS_socket, socket);
-replace: let _ = socket;
+file: crates/cineris-sandbox/src/confine/filter.rs
+in: main
+find: refused.insert(libc::SYS_socket, socket_rules(policy.network)?);
+replace: let _ = socket_rules;
 # The backends are built only with cineris-core beside it.
 packages: cineris-sandbox, cineris-core
 caught-by:
@@ -32,7 +32,7 @@ caught-by:
 rule: The system-call filter is applied with the file-system rules, or the command does not run.
 file: crates/cineris-sandbox/src/confine.rs
 in: apply
-find: seccomp(policy.network).map_err(|error| format!("seccomp: {error}"))?;
+find: filter::apply(policy, std::process::id()).map_err(|error| format!("seccomp: {error}"))?;
 replace: let _ = policy.network;
 # The backends are built only with cineris-core beside it.
 packages: cineris-sandbox, cineris-core
@@ -76,8 +76,8 @@ caught-by:
 
 [break] user-namespaces-allowed
 rule: A sandboxed command cannot make a user namespace.
-file: crates/cineris-sandbox/src/confine.rs
-in: seccomp
+file: crates/cineris-sandbox/src/confine/filter.rs
+in: main
 find: libc::SYS_unshare
 replace: libc::SYS_getpid
 # The backends are built only with cineris-core beside it.
@@ -187,7 +187,7 @@ caught-by:
 rule: A nested repository's configuration and hooks are protected.
 file: crates/cineris-sandbox/src/protect.rs
 in: Look::walk
-find: ".git" if is_dir => self.record_git(child),
+find: ".git" if is_dir => self.record_git(child)
 replace: ".git" if is_dir => {}
 caught-by:
     cineris-sandbox protect::tests::protected_names_are_found_at_any_depth
@@ -286,28 +286,28 @@ caught-by:
 
 [break] a-process-leaves-the-tree
 rule: A confined process cannot leave the command's session: it dies with the tree.
-file: crates/cineris-sandbox/src/confine.rs
-in: seccomp
-find: stay.insert(libc::SYS_setsid, Vec::new());
-replace: let _ = libc::SYS_setsid;
+file: crates/cineris-sandbox/src/confine/filter.rs
+in: apply
+find: each_form(&[libc::SYS_setsid], arch)
+replace: each_form(&[], arch)
 packages: cineris-sandbox, cineris-core
 caught-by:
     cineris-sandbox::it confined::sys_the_calls_that_would_undo_or_get_round_the_sandbox_are_refused
 
 [break] clone3-not-answered-as-missing
 rule: `clone3`, whose flags a filter cannot read, is answered as missing, so that a user namespace cannot be made through it.
-file: crates/cineris-sandbox/src/confine.rs
-in: seccomp
-find: clone3.insert(libc::SYS_clone3, Vec::new());
-replace: let _ = &clone3;
+file: crates/cineris-sandbox/src/confine/filter.rs
+in: apply
+find: each_form(&[libc::SYS_clone3], arch)
+replace: each_form(&[], arch)
 packages: cineris-sandbox, cineris-core
 caught-by:
     cineris-sandbox::it confined::sys_the_calls_that_would_undo_or_get_round_the_sandbox_are_refused
 
 [break] io-uring-allowed
 rule: `io_uring`, which can make a socket without the `socket` call, is refused.
-file: crates/cineris-sandbox/src/confine.rs
-in: seccomp
+file: crates/cineris-sandbox/src/confine/filter.rs
+in: main
 find: libc::SYS_io_uring_setup
 replace: libc::SYS_vhangup
 packages: cineris-sandbox, cineris-core
@@ -316,10 +316,9 @@ caught-by:
 
 [break] any-netlink-protocol
 rule: With the network off, netlink is open for its route protocol only.
-file: crates/cineris-sandbox/src/confine.rs
-in: seccomp
+file: crates/cineris-sandbox/src/confine/filter.rs
+in: socket_rules
 find: number(libc::NETLINK_ROUTE)?
-occurrence: 1
 replace: number(libc::NETLINK_USERSOCK)?
 packages: cineris-sandbox, cineris-core
 caught-by:
@@ -327,11 +326,11 @@ caught-by:
 
 [break] any-netlink-protocol-with-the-network-on
 rule: With the network on, netlink is still open for its route protocol only.
-file: crates/cineris-sandbox/src/confine.rs
-in: seccomp
-find: number(libc::NETLINK_ROUTE)?
-occurrence: 2
-replace: number(libc::NETLINK_USERSOCK)?
+file: crates/cineris-sandbox/src/confine/filter.rs
+in: socket_rules
+find: netlink_not_route
+occurrence: 3
+replace: when(vec![condition(0, Dword, Eq, 9999)?])?
 packages: cineris-sandbox, cineris-core
 caught-by:
     cineris-sandbox::it confined::sys_with_the_network_off_no_socket_reaches_anything
@@ -422,20 +421,20 @@ caught-by:
 
 [break] a-process-group-of-its-own-is-faked
 rule: A confined process may make a process group of its own (`timeout` needs one); only a session of its own is faked.
-file: crates/cineris-sandbox/src/confine.rs
-in: seccomp
-find: stay.insert(libc::SYS_setsid, Vec::new());
-replace: stay.insert(libc::SYS_setsid, Vec::new()); stay.insert(libc::SYS_setpgid, Vec::new());
+file: crates/cineris-sandbox/src/confine/filter.rs
+in: apply
+find: each_form(&[libc::SYS_setsid], arch)
+replace: each_form(&[libc::SYS_setsid, libc::SYS_setpgid], arch)
 packages: cineris-sandbox, cineris-core
 caught-by:
     cineris-sandbox::it confined::sys_the_calls_that_would_undo_or_get_round_the_sandbox_are_refused
 
 [break] the-network-on-has-no-socket-filter
 rule: With the network on, a command may open only the internet's sockets and netlink's route protocol: no Unix socket, no other netlink protocol.
-file: crates/cineris-sandbox/src/confine.rs
-in: seccomp
-find: refused.insert(libc::SYS_socket, socket);
-replace: if matches!(network, Network::Off) { refused.insert(libc::SYS_socket, socket); }
+file: crates/cineris-sandbox/src/confine/filter.rs
+in: main
+find: refused.insert(libc::SYS_socket, socket_rules(policy.network)?);
+replace: if matches!(policy.network, Network::Off) { refused.insert(libc::SYS_socket, socket_rules(policy.network)?); }
 packages: cineris-sandbox, cineris-core
 caught-by:
     cineris-sandbox::it confined::sys_with_the_network_off_no_socket_reaches_anything
