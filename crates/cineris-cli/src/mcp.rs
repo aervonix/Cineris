@@ -415,10 +415,23 @@ mod with_mcp {
                      it is.\n",
                     in_code(&wanted)
                 ));
-                approve(name, &core, &project, &wanted, &hashes)
+                let approved = approve(name, &core, &project, &wanted, &hashes);
+                if approved.is_err() {
+                    say(
+                        name,
+                        &format!(
+                            "`{}` stays in your configuration, not approved: it grants nothing, \
+                             and no session starts it. `{name} mcp approve {}` shows it again, \
+                             to approve it",
+                            in_code(&wanted),
+                            wanted
+                        ),
+                    );
+                }
+                approved
             }
-            McpCommand::Import { hash } => {
-                let import = core.mcp_import(&project).map_err(fail)?;
+            McpCommand::Import { names, hash } => {
+                let import = core.mcp_import(&project, &names).map_err(fail)?;
                 out(&import_text(&import));
                 if import.added().next().is_none() {
                     return Ok(exit::COMPLETED);

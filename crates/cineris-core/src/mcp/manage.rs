@@ -713,12 +713,14 @@ impl Core {
     }
 
     /// The servers in other clients' files of the user's own (never a
-    /// project's): what `cineris mcp import` shows before its yes. Blocks.
+    /// project's): what `cineris mcp import` shows before its yes; only
+    /// those `names` names, when it names any. Blocks.
     ///
     /// # Errors
     ///
-    /// When the user's configuration cannot be loaded.
-    pub fn mcp_import(&self, project: &Project) -> Result<McpImport, OpError> {
+    /// When the user's configuration cannot be loaded, or a name given is
+    /// of no server found.
+    pub fn mcp_import(&self, project: &Project, names: &[String]) -> Result<McpImport, OpError> {
         let (loaded, _) = self.mcp_loaded(project)?;
         let env = &self.inner.options.env;
         let present = |name: &str| {
@@ -745,6 +747,22 @@ impl Core {
                 })),
                 Err(failure) => unread.push(format!("`{from}`: {failure}")),
             }
+        }
+        if !names.is_empty() {
+            if let Some(missing) = names
+                .iter()
+                .find(|name| !found.iter().any(|one| one.server.name == **name))
+            {
+                return Err(failed(
+                    "no_such_server",
+                    format!(
+                        "no other client's file of yours has a server named `{}`: `cineris mcp \
+                         import` lists them",
+                        in_code(missing)
+                    ),
+                ));
+            }
+            found.retain(|one| names.contains(&one.server.name));
         }
         let mut import = McpImport {
             found,

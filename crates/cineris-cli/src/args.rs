@@ -434,9 +434,13 @@ pub(crate) enum McpCommand {
         network: bool,
         hashes: Vec<String>,
     },
-    /// `import [--hash H]`: other clients' servers in the user's own files,
-    /// written into the user's file on a yes, none approved.
-    Import { hash: Option<String> },
+    /// `import [NAME…] [--hash H]`: other clients' servers in the user's own
+    /// files, only those named when any are, written into the user's file
+    /// on one yes, none approved.
+    Import {
+        names: Vec<String>,
+        hash: Option<String>,
+    },
 }
 
 /// `cineris setup …`: a choice the first run asks, made again in the
@@ -1408,7 +1412,8 @@ fn mcp(parser: &mut Parser) -> Result<Command, UsageError> {
             name: one("a server's name")?,
             hash: one_hash(hashes)?,
         },
-        "import" if words.is_empty() => McpCommand::Import {
+        "import" => McpCommand::Import {
+            names: words,
             hash: one_hash(hashes)?,
         },
         "add" => {
@@ -1962,6 +1967,13 @@ mod tests {
             let error = parse_words(words).expect_err(says);
             assert!(error.0.contains(says), "{words:?}: {}", error.0);
         }
+        assert_eq!(
+            parse_words(&["mcp", "import", "tracker", "docs", "--hash", "h1"]),
+            Ok(Command::Mcp(McpCommand::Import {
+                names: vec!["tracker".to_owned(), "docs".to_owned()],
+                hash: Some("h1".to_owned()),
+            }))
+        );
         assert_eq!(parse_words(&["mcp", "-h"]), Ok(Command::Help(Topic::Mcp)));
         for (words, says) in [
             (&["ext", "inspect"][..], "takes an extension's name"),
