@@ -110,6 +110,8 @@ The breaks are in [mutations/step-30-pr6-http.breaks](../../../../mutations/step
 
 On hosted runners of both systems (`try` 47264396333, `mutate step-30-pr6-http --jobs 2`, after the last round), 48 of the 49 did what the list expects. One, `lookups-of-one-server-at-once`, was caught by no test on either: the test opened its two lookups of one server as its eleventh and twelfth, when the first eight already held every place in the process, so the second waited on the process's cap and never on its server's. The test now asks for the same server first and second; the break is caught, and `a-lookup-given-up-frees-its-place`, by the same test, still is. Under `stress`, 300 runs on both systems, every test passed every time: `cineris-core`'s `mcp_lifecycle` tests, the remote ones among them (47264399413), `cineris-mcp`'s (47264403005), and `cineris-llm`'s `mcp_http` tests after that fix (47269171970).
 
+**Size and tiers** (`try --final` 47279540460, against `main` at fac4212, after part 5): the Linux binary (`musl`, `dist`) is 18,799,864 bytes, +151,552 against `main`'s 18,648,312, within its 20 MB budget. Windows' tiers on one 6 ms runner, both trees in turn: tier 1 +0.0 s, tier 2 −0.6 s, tier 3 −0.4 s.
+
 ## Left open, and decided here
 
 - **A `HeaderMismatch` (`-32020`) on a call is not answered by listing again and retrying,** which the specification says a client should do; the call returns the server's error, and the next listing picks up a changed annotation. Recommendation: leave it until a server is met that changes its annotations under a client.
