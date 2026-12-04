@@ -172,5 +172,6 @@ find: assemble::look(&inner, &look, false)
 replace: assemble::look(&inner, &look, true)
 packages: cineris-core,cineris-cli
 caught-by:
-    cineris-cli::system approvals::sys_a_headless_run_with_no_terminal_asks_nothing_and_says_why
-    cineris-cli::system commands::sys_a_project_trusted_with_permissions_trust_is_trusted_on_the_next_start
+    cineris-cli::system approvals::sys_the_application_asks_for_the_password_when_a_session_has_approvals_to_use
+    cineris-cli::system serve::sys_serve_socket_asks_at_its_terminal_and_the_signing_scenarios_pass_over_it
+    cineris-cli::system serve::sys_serve_with_no_terminal_runs_without_approvals_and_refuses_a_signed_yes
