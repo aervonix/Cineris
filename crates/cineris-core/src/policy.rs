@@ -1485,6 +1485,83 @@ impl EnginePolicy {
         }
     }
 
+    /// The session's clients that may be put a self-written extension's
+    /// review (step 29): its `user` clients that declared `reviews`, which
+    /// means they can sign. A supervisor and an observer never are.
+    #[cfg(feature = "scripts")]
+    pub(crate) fn reviewers(&self) -> Vec<u64> {
+        self.clients
+            .askable(&self.sink.subscribers(), crate::clients::Kind::Review)
+    }
+
+    /// Puts a self-written extension's review to the session's reviewers
+    /// (`extension/review`), as a person's question: through
+    /// [`Clients::ask_people`], so that a `user` client that declared
+    /// `reviews` and opens the session while it is open is put it too, and
+    /// no grant answers it. It waits as a tool's approval waits, within the
+    /// approvals' time limit. `None` when nobody can be asked, or nobody
+    /// answered in time. Dropped (an interrupt), it withdraws the review.
+    ///
+    /// A yes that reaches here was checked where it was given: signed by
+    /// the key the approvals are open with, over exactly `request`'s
+    /// proposal, which is of the user's pins.
+    #[cfg(feature = "scripts")]
+    pub(crate) async fn put_review(
+        &self,
+        request: cineris_protocol::methods::ExtensionReviewRequest,
+    ) -> Option<cineris_protocol::methods::ExtensionReviewResponse> {
+        let asked = self.reviewers();
+        if asked.is_empty() {
+            return None;
+        }
+        let session = request.session_id.clone();
+        let (id, mut answer) = self.clients.ask_people(&session, &asked, |_| {
+            ServerRequest::ExtensionReview(request.clone())
+        });
+        // A reviewer that opened the session between the look and the
+        // request being open found nothing to be put, and is put it now, as
+        // an approval's is.
+        for client in self.reviewers() {
+            if !asked.contains(&client) {
+                self.clients
+                    .join(&session, crate::clients::ClientId(client));
+            }
+        }
+        let mut open = Asked {
+            policy: self,
+            id: id.clone(),
+            settled: false,
+        };
+        let mut limit = self.timeout.map(|limit| self.timer.sleep(limit));
+        let answered = poll_fn(|cx| {
+            if let Poll::Ready(response) = std::pin::Pin::new(&mut answer).poll(cx) {
+                return Poll::Ready(response.ok());
+            }
+            if let Some(limit) = &mut limit
+                && limit.as_mut().poll(cx).is_ready()
+            {
+                return Poll::Ready(None);
+            }
+            Poll::Pending
+        })
+        .await;
+        open.settled = true;
+        let answered = match answered {
+            // The time is up, unless it was answered in this instant.
+            None if !self.clients.close(&id) => answer.try_recv().ok(),
+            other => other,
+        };
+        let Some(answered) = answered else {
+            self.resolved(&id, Resolution::TimedOut);
+            return None;
+        };
+        self.resolved(&id, Resolution::Answered);
+        match answered.response {
+            ServerResponse::ExtensionReview(response) => Some(response),
+            _ => None,
+        }
+    }
+
     /// Puts a planned call's question, as [`Policy::ask`] does. With
     /// `host`, the call is an extension's host call (step 28): only "allow
     /// once" and "deny" are offered, and what it shows and asks is as

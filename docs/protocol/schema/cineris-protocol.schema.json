@@ -957,6 +957,10 @@
           "description": "It answers `question/ask`.",
           "type": "boolean"
         },
+        "reviews": {
+          "description": "It answers `extension/review` (since step 29): it can show a\nself-written extension's proposal whole and sign the person's yes\nwith the key their password makes. Absent: `false`.",
+          "type": "boolean"
+        },
         "trust": {
           "default": false,
           "description": "It answers `trust/request`.",
@@ -2786,6 +2790,97 @@
         }
       ],
       "description": "When a lease ends."
+    },
+    "ExtensionReviewRequest": {
+      "description": "`extension/review` (since step 29): may this extension the model wrote,\nwhich passed its checks, be approved? Put only to the session's `user`\nclients that declared `reviews`. A front end works out the hash of the\nfiles, the manifest in words, the broad capabilities and the prompt's\ntext itself, from the files it shows, and signs only what it showed\n(`docs/steps/29/answered.md`, section 3).",
+      "properties": {
+        "files": {
+          "description": "The proposal's files, whole, by path.",
+          "items": {
+            "$ref": "#/$defs/ReviewFile"
+          },
+          "type": "array"
+        },
+        "hash": {
+          "description": "The hash of the files, lowercase hexadecimal: what the pin names.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The extension's name.",
+          "type": "string"
+        },
+        "proposal": {
+          "$ref": "#/$defs/ApprovalProposal",
+          "description": "What a yes writes, which the person signs: the user's pins with this\nextension pinned at `hash`, with what it registered."
+        },
+        "registered": {
+          "$ref": "#/$defs/ReviewRegistered",
+          "description": "What its script registered when the checks evaluated it."
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The session."
+        },
+        "summary": {
+          "description": "What a yes changes, one line each, for the person to read before\nthey sign.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tests": {
+          "description": "Each test the model gave, with what it did. The tests ran with the\nhost's functions simulated: they show what the script asked for in\nthose cases, not what it will do.",
+          "items": {
+            "$ref": "#/$defs/ReviewTest"
+          },
+          "type": "array"
+        },
+        "turn_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The turn whose call proposed it."
+        }
+      },
+      "required": [
+        "session_id",
+        "name",
+        "files",
+        "hash",
+        "proposal",
+        "registered"
+      ],
+      "type": "object"
+    },
+    "ExtensionReviewResponse": {
+      "description": "The answer to `extension/review`.",
+      "properties": {
+        "approved": {
+          "default": false,
+          "description": "Whether the person approved it.",
+          "type": "boolean"
+        },
+        "note": {
+          "description": "Without `approved`: the person's note, which reaches the model as\ntheir words.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "signature": {
+          "description": "With `approved`: the person's signature over the request's\n`proposal`, 128 lowercase hexadecimal digits, as `trust/request`'s.\nA yes without one, or with one that is not the person's key's over\nexactly that proposal, approves nothing, and the question stays\nopen.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "ExtensionSource": {
       "anyOf": [
@@ -6399,6 +6494,185 @@
       ],
       "type": "object"
     },
+    "ReviewCall": {
+      "description": "One host call a test's script made.",
+      "properties": {
+        "arguments": {
+          "description": "Its arguments, as JSON.",
+          "type": "string"
+        },
+        "error": {
+          "description": "Or the error it was given.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "function": {
+          "description": "The function: `exec`, `fs.read`, `http.fetch`, ….",
+          "type": "string"
+        },
+        "refused": {
+          "description": "Why the manifest refused it, when it did.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "result": {
+          "description": "What the script was given: a result, as JSON.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "function",
+        "arguments"
+      ],
+      "type": "object"
+    },
+    "ReviewFile": {
+      "description": "One file of an [`ExtensionReviewRequest`].",
+      "properties": {
+        "path": {
+          "description": "Its path in the extension's folder, `/` between names.",
+          "type": "string"
+        },
+        "text": {
+          "description": "Its text, whole.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "text"
+      ],
+      "type": "object"
+    },
+    "ReviewHook": {
+      "description": "A hook an extension registered.",
+      "properties": {
+        "event": {
+          "description": "The event, as written (`tool.before`).",
+          "type": "string"
+        },
+        "observe": {
+          "description": "It only observes: never waited for, its answer not read.",
+          "type": "boolean"
+        },
+        "sees": {
+          "description": "What a hook on the event lets the extension see, in words.",
+          "type": "string"
+        },
+        "tools": {
+          "description": "For a tool event, the tools it runs on. Empty: every tool.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "event",
+        "sees"
+      ],
+      "type": "object"
+    },
+    "ReviewNamed": {
+      "description": "A tool or a command an extension registered.",
+      "properties": {
+        "description": {
+          "description": "Its author's description.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Its name within the extension.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description"
+      ],
+      "type": "object"
+    },
+    "ReviewRegistered": {
+      "description": "What an extension's script registered, as a review shows it. The\ndescriptions are its author's words.",
+      "properties": {
+        "commands": {
+          "description": "Its commands.",
+          "items": {
+            "$ref": "#/$defs/ReviewNamed"
+          },
+          "type": "array"
+        },
+        "hooks": {
+          "description": "Its hooks.",
+          "items": {
+            "$ref": "#/$defs/ReviewHook"
+          },
+          "type": "array"
+        },
+        "tools": {
+          "description": "Its tools.",
+          "items": {
+            "$ref": "#/$defs/ReviewNamed"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "ReviewTest": {
+      "description": "One test of a review, as the checks ran it. Every test of a proposal\nthat is put to the person passed.",
+      "properties": {
+        "calls": {
+          "description": "The host calls it made, in order, with their answers.",
+          "items": {
+            "$ref": "#/$defs/ReviewCall"
+          },
+          "type": "array"
+        },
+        "calls_left_out": {
+          "description": "How many of its calls were left out, to keep the checks' report\nwithin its size.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "expected": {
+          "description": "What was expected, if anything.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Its name, as the model gave it.",
+          "type": "string"
+        },
+        "passed": {
+          "description": "Whether it passed.",
+          "type": "boolean"
+        },
+        "returned": {
+          "description": "What came back, as compact JSON.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "passed"
+      ],
+      "type": "object"
+    },
     "RewindFile": {
       "description": "One file of a rewind's plan.",
       "properties": {
@@ -9954,6 +10228,15 @@
         },
         "result": {
           "$ref": "#/$defs/ApprovalResponse"
+        }
+      },
+      "extension/review": {
+        "description": "Asks the person to review, and sign, an extension the model wrote (since step 29). Unanswered: not approved.",
+        "params": {
+          "$ref": "#/$defs/ExtensionReviewRequest"
+        },
+        "result": {
+          "$ref": "#/$defs/ExtensionReviewResponse"
         }
       },
       "question/ask": {

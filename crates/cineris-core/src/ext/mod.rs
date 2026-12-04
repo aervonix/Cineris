@@ -37,11 +37,6 @@
 // without the script engine, which runs scripts; a hook command's start goes
 // through the same path, and is built either way.
 #[cfg(feature = "scripts")]
-#[expect(
-    dead_code,
-    reason = "the interface of step 29's second pull request: `propose_extension` and the \
-              session's approval are built against it"
-)]
 pub(crate) mod approving;
 pub mod checks;
 #[cfg_attr(
@@ -66,6 +61,8 @@ pub(crate) mod hooks;
 mod host;
 pub mod manage;
 mod prompt;
+#[cfg(feature = "scripts")]
+pub(crate) mod propose;
 mod protected;
 #[cfg(feature = "scripts")]
 mod script_hooks;
@@ -125,6 +122,10 @@ pub(crate) use hook_command::{HookCommands, ProjectHeld, SessionHooks};
 pub(crate) use hook_points::PointHooks;
 pub(crate) use host::HostParts;
 pub(crate) use prompt::PromptParts;
+/// A recording approval of self-written extensions, for the harness's own
+/// tests.
+#[cfg(all(feature = "scripts", feature = "test-hooks"))]
+pub use propose::recording as approvals_recording;
 #[cfg(feature = "scripts")]
 pub use script_hooks::{
     A_SCRIPT_HOOK_ENDS, A_SCRIPT_HOOK_STARTS, HOOKS_ARE_SWITCHED, THE_HELD_LOCK_IS_TAKEN,

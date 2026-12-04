@@ -139,6 +139,10 @@ pub(crate) fn run(serve: Serve, name: &'static str) -> u8 {
     // file's literal header values (the review of the signed approvals'
     // third pull request, finding 5).
     options.clients_in_process = false;
+    // A client that declares `reviews` can sign a self-written extension
+    // (step 29): `propose_extension` is declared, and used only where one
+    // does.
+    options.reviews = true;
     // Only the server's own command line or configuration may let a client
     // have a session at `unrestricted`: the core refuses one otherwise, on
     // what its configuration comes to.

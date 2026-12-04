@@ -797,6 +797,7 @@ pub fn session_of(outgoing: &Outgoing) -> Option<&SessionId> {
             ServerRequest::Approval(approval) => Some(&approval.session_id),
             ServerRequest::Question(question) => Some(&question.session_id),
             ServerRequest::Trust(trust) => Some(&trust.session_id),
+            ServerRequest::ExtensionReview(review) => Some(&review.session_id),
         },
     }
 }

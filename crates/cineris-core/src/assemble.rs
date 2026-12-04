@@ -3891,6 +3891,37 @@ pub(crate) fn assemble(
             // proposed is kept for the session and no longer.
             None => Arc::new(MemoryProposals::new()),
         }));
+    // `propose_extension` (step 29), where a person may review what the
+    // model proposes: the application's sessions and `serve`'s, never a
+    // headless run's. Its definition is fixed text; whether a client of the
+    // session can sign is asked at each call.
+    #[cfg(feature = "scripts")]
+    if options.reviews {
+        // The session's own approval, or a test's recorder where one was
+        // given (`Core::approve_with`).
+        let session_approves = Arc::clone(&approve) as Arc<dyn crate::ext::approving::Approve>;
+        #[cfg(feature = "test-hooks")]
+        let to_approve: Arc<dyn crate::ext::approving::Approve> = inner
+            .approve
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .unwrap_or(session_approves);
+        #[cfg(not(feature = "test-hooks"))]
+        let to_approve = session_approves;
+        toolbox.insert(Arc::new(crate::ext::propose::ProposeTool::new(
+            crate::ext::propose::ProposeParts {
+                core: Arc::downgrade(inner),
+                policy: Arc::clone(&policy),
+                sandbox: Arc::clone(&sandbox),
+                resolver: Arc::clone(&resolver),
+                registry: Arc::clone(&registry),
+                pins: state_dir.as_ref().map(cineris_config::StateDir::pins_file),
+                clock: Arc::clone(&clock),
+            },
+            to_approve,
+        )));
+    }
     // The session's shell, which the project's checks run through too.
     let mut checks_shell: Option<Arc<RecordingShell>> = None;
     let repository = Arc::new(std::sync::atomic::AtomicBool::new(repository_trusted));
