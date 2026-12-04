@@ -311,7 +311,17 @@ fn with_nobody_to_ask_the_call_is_refused_recorded_and_the_run_goes_on() {
         assert_eq!(end.outcome, TurnOutcome::Completed);
         assert_eq!(world.provider.remaining(), 0, "the run went on");
         assert_eq!(world.read(PROTECTED), None);
-        assert_eq!(front.results()[0].1, "denied");
+        let results = front.results();
+        assert_eq!(results[0].1, "denied");
+        // The harness's refusal, in its own words: nobody was asked.
+        assert!(
+            results[0].2.starts_with(
+                "This call was not allowed to run. Reason: This call needs approval, and nobody \
+                 can be asked"
+            ),
+            "{}",
+            results[0].2
+        );
         assert_eq!(front.last_text(), "I could not write it.");
 
         let denials = core.permission_denials(&front.session);
@@ -389,7 +399,17 @@ fn an_approval_nobody_answers_in_time_is_a_denial() {
         assert!(front.ends().is_empty(), "the limit has not passed");
         world.timer.advance(Duration::from_secs(2));
         front.turns(1).await;
-        assert_eq!(front.results()[0].1, "denied");
+        let results = front.results();
+        assert_eq!(results[0].1, "denied");
+        // The harness's refusal, in its own words: nobody answered.
+        assert!(
+            results[0].2.starts_with(
+                "This call was not allowed to run. Reason: Nobody answered the approval request \
+                 in time."
+            ),
+            "{}",
+            results[0].2
+        );
         assert_eq!(world.read(PROTECTED), None);
         assert_eq!(resolutions(&front), [Resolution::TimedOut]);
         // The answer that comes after it is too late.

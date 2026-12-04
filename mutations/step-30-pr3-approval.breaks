@@ -529,6 +529,29 @@ packages: cineris-agent, cineris-core
 caught-by:
     cineris-core::it mcp_held::a_yes_the_store_cannot_keep_runs_nothing_and_is_asked_again
     cineris-core::it mcp_held::a_tool_changed_while_it_is_asked_about_is_not_pinned
+    cineris-core::it approvals::an_approval_nobody_answers_in_time_is_a_denial
+    cineris-core::it approvals::with_nobody_to_ask_the_call_is_refused_recorded_and_the_run_goes_on
+
+[break] the-engines-unanswered-question-is-put-as-the-persons
+rule: A question nobody answered in time is refused in the harness's own words, never as what a person wrote.
+file: crates/cineris-core/src/policy.rs
+in: EnginePolicy::ask_with
+find: return Verdict::Refused { reason };
+replace: return Verdict::Deny { note: Some(reason) };
+packages: cineris-core
+caught-by:
+    cineris-core::it approvals::an_approval_nobody_answers_in_time_is_a_denial
+
+[break] a-refusal-with-nobody-to-ask-is-put-as-the-persons
+rule: A call refused because nobody can be asked is refused in the harness's own words, never as what a person wrote.
+file: crates/cineris-core/src/policy.rs
+in: EnginePolicy::refused_unasked
+find: Verdict::Refused { reason }
+replace: Verdict::Deny { note: Some(reason) }
+packages: cineris-core
+caught-by:
+    cineris-core::it approvals::with_nobody_to_ask_the_call_is_refused_recorded_and_the_run_goes_on
+    cineris-core::it mcp_held::with_nobody_to_ask_a_held_tool_is_refused_with_how_to_approve_it
 
 [break] a-tool-approved-in-the-session-is-registered-held
 rule: The registry registers each tool as the session's table took it: one a person approved since the stores were read is not held.
