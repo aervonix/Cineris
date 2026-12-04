@@ -1,0 +1,8 @@
+On Windows, the child that runs a self-written extension's checks before any approval is held by a low-integrity token and a Job Object alone: an escape from the script engine there could still read the user's files, use the network, write the few places labelled low, and draw on and read the person's screen.
+
+- Area: cineris-sandbox
+- Owner: step 49
+
+| Item | Who | When |
+|---|---|---|
+| **What is open.** Step 29 runs the model's script, before the person approves it, in a bare child of the harness's own (`cineris __ext-check`, `cineris_sandbox::bare`). On Linux it reaches nothing but its report: a seccomp filter that lists what it may call, and no file opened after it sheds. On Windows, where nothing confines programs in the first release, it lowers its own token to low integrity, and its Job Object allows one process, limits memory and holds every limit of the user interface (`JOB_OBJECT_UILIMIT_*`). A memory-safety escape from QuickJS there could still read every file the user can, use the network, write `AppData\LocalLow`, the registry's `AppDataLow` and other low-labelled objects, and draw on and read the person's desktop, which the child shares. It cannot write anything else, reach another process, the clipboard or the harness's console. **What would close it:** an AppContainer (no reads beyond what is granted, no network capability) for the reads, the network and the low places, which step 49 makes for confined commands; and a desktop of the child's own, made with `CreateDesktopW` and an access list a low-integrity token can use, for the screen. Both need the process created by hand (`CreateProcessW` with `STARTUPINFO.lpDesktop` and a capability list), which the standard library cannot do. | Step 49 | Before the first release |
