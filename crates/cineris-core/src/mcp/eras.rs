@@ -7,6 +7,7 @@
 
 #![allow(
     clippy::disallowed_methods,
+    clippy::disallowed_types,
     reason = "the cache is read when a session is put together and written on the blocking pool"
 )]
 
@@ -48,11 +49,15 @@ impl Eras {
         let known = file
             .as_ref()
             .and_then(|file| {
-                // Past its size it is not this module's, and is not read.
-                if std::fs::metadata(file).ok()?.len() > LARGEST {
-                    return None;
-                }
-                std::fs::read(file).ok()
+                // Past its size it is not this module's, and is not read
+                // further.
+                let mut bytes = Vec::new();
+                std::io::Read::read_to_end(
+                    &mut std::io::Read::take(std::fs::File::open(file).ok()?, LARGEST + 1),
+                    &mut bytes,
+                )
+                .ok()?;
+                (u64::try_from(bytes.len()).ok()? <= LARGEST).then_some(bytes)
             })
             .and_then(|bytes| serde_json::from_slice::<BTreeMap<String, String>>(&bytes).ok())
             .map(|map| {

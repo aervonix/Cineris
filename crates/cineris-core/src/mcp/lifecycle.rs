@@ -208,6 +208,28 @@ pub(crate) struct Server {
     /// Held while a start's tools are registered, and while it leaves: a
     /// start that is no longer its own registers nothing.
     registering: Mutex<()>,
+    /// Its last process, which a probe after a failed start waits to end.
+    last: Mutex<Option<Arc<dyn ServerProcess>>>,
+    /// Starts with a kept era that ran out of time, in a row.
+    timeouts: AtomicU32,
+}
+
+/// What ends the client's refusal of a server known to be modern that
+/// answered as a legacy one (`cineris_mcp`'s `patiently`): the failures
+/// that name the other era.
+const ANSWERED_AS_LEGACY: &str = "so it is not sent `initialize`";
+
+/// Whether the era kept for a server is to be forgotten after a start with
+/// it failed with `failure`, this the `timeouts`-th time in a row it ran
+/// out of time: a failure that names the other era; out of time, a kept
+/// legacy era, or a kept modern one the second time in a row. Anything
+/// else (a crash, a refusal) says nothing of its era.
+fn forgets(kept: cineris_mcp::Era, failure: &ClientError, timeouts: u32) -> bool {
+    match failure {
+        ClientError::NotStarted(why) => why.ends_with(ANSWERED_AS_LEGACY),
+        ClientError::TimedOut { .. } => kept == cineris_mcp::Era::Legacy || timeouts >= 2,
+        _ => false,
+    }
 }
 
 struct Shared {
@@ -471,6 +493,8 @@ impl Servers {
                         left_out: Mutex::new(Vec::new()),
                         stale: AtomicBool::new(false),
                         registering: Mutex::new(()),
+                        last: Mutex::new(None),
+                        timeouts: AtomicU32::new(0),
                     });
                     (named.server.name, server)
                 })
@@ -648,37 +672,6 @@ impl Shared {
         (self.parts.tell)(self.masked(&message));
     }
 
-    /// Starts `definition`'s process on the blocking pool, and keeps it
-    /// until it has ended.
-    async fn spawn(
-        self: &Arc<Self>,
-        definition: &ServerDefinition,
-    ) -> Result<ServerPipes, SpawnError> {
-        let (shared, definition) = (Arc::clone(self), definition.clone());
-        let cancel = CancelToken::new();
-        let started =
-            cineris_tools::run_blocking(&cancel, move |_| shared.parts.spawner.spawn(&definition))
-                .await;
-        let pipes = match started {
-            Ok(started) => started?,
-            Err(_) => return Err(SpawnError::Failed("its start was abandoned".to_owned())),
-        };
-        let process: Arc<dyn ServerProcess> = Arc::from(pipes.process);
-        {
-            let mut processes = self
-                .processes
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            processes.retain(|kept| !has_ended(kept.as_ref()));
-            processes.push(Arc::clone(&process));
-        }
-        Ok(ServerPipes {
-            input: pipes.input,
-            output: pipes.output,
-            process: Box::new(Kept(process)),
-        })
-    }
-
     /// Writes the cache of eras, on the blocking pool.
     async fn write_eras(self: &Arc<Self>) {
         let kept = Arc::clone(self);
@@ -708,6 +701,59 @@ impl Server {
         in_code(&self.definition.name).into_owned()
     }
 
+    /// Whether it may still be started as the start that recorded where it
+    /// runs: a project's server needs the project trusted, and one started
+    /// in the workspace needs the spawner to still give it.
+    fn may_start(&self, shared: &Shared) -> bool {
+        let trusted = shared.parts.pins.trusted.load(Ordering::SeqCst);
+        !(self.definition.origin.is_project() && !trusted)
+            && !(self.in_workspace.load(Ordering::SeqCst) && !shared.parts.spawner.in_workspace())
+    }
+
+    /// Starts its process for the start numbered `attempt`, on the blocking
+    /// pool, and keeps it until it has ended. Under its lock, the start is
+    /// checked to be still its own and still allowed where it runs: a look
+    /// that stops it meanwhile is never outrun by a process.
+    async fn spawn(&self, shared: &Arc<Shared>, attempt: u64) -> Result<ServerPipes, SpawnError> {
+        let Some(me) = self.me() else {
+            return Err(SpawnError::Failed("the session ended".to_owned()));
+        };
+        let held = Arc::clone(shared);
+        let cancel = CancelToken::new();
+        let started = cineris_tools::run_blocking(&cancel, move |_| {
+            let _registering = me
+                .registering
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if !me.still(attempt) || !me.may_start(&held) {
+                return Err(SpawnError::Refused(
+                    "it no longer stands as it was started".to_owned(),
+                ));
+            }
+            held.parts.spawner.spawn(&me.definition)
+        })
+        .await;
+        let pipes = match started {
+            Ok(started) => started?,
+            Err(_) => return Err(SpawnError::Failed("its start was abandoned".to_owned())),
+        };
+        let process: Arc<dyn ServerProcess> = Arc::from(pipes.process);
+        {
+            let mut processes = shared
+                .processes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            processes.retain(|kept| !has_ended(kept.as_ref()));
+            processes.push(Arc::clone(&process));
+        }
+        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&process));
+        Ok(ServerPipes {
+            input: pipes.input,
+            output: pipes.output,
+            process: Box::new(Kept(process)),
+        })
+    }
+
     /// Starts it in a task of its own, unless it is starting, running, gone
     /// or waiting out its time. Says whether a start began.
     fn begin(&self) -> bool {
@@ -733,27 +779,33 @@ impl Server {
         go
     }
 
-    /// Connects it: its process, then the protocol, by the era kept. A
-    /// start with a kept era that fails forgets it and probes at once,
-    /// within the start's limit: a wrong era costs only a probe.
-    async fn connect(&self, shared: &Arc<Shared>) -> Result<Arc<StdioClient>, String> {
+    /// Connects it, the start numbered `attempt`: its process, then the
+    /// protocol, by the era kept. A start with a kept era that fails in a
+    /// way that names the other era forgets it, waits for its process to
+    /// end and probes at once, within the start's limit: a wrong era costs
+    /// only a probe ([`forgets`]).
+    async fn connect(
+        &self,
+        shared: &Arc<Shared>,
+        attempt: u64,
+    ) -> Result<Arc<StdioClient>, String> {
         let definition = &self.definition;
         let limit = definition.start_timeout;
-        let deadline = shared.parts.timer.sleep(limit);
-        let pipes = shared
-            .spawn(definition)
+        let mut deadline = std::pin::pin!(shared.parts.timer.sleep(limit));
+        let pipes = self
+            .spawn(shared, attempt)
             .await
             .map_err(|failure| failure.to_string())?;
         // Started again on the blocking pool, as the first: held weakly,
         // since the client it is given is the session's.
         let respawn: Respawn = {
-            let (shared, definition) = (Arc::downgrade(shared), definition.clone());
+            let (me, shared) = (self.me.clone(), Arc::downgrade(shared));
             Arc::new(move || {
-                let (shared, definition) = (shared.clone(), definition.clone());
+                let (me, shared) = (me.clone(), shared.clone());
                 Box::pin(async move {
-                    match shared.upgrade() {
-                        Some(shared) => shared.spawn(&definition).await,
-                        None => Err(SpawnError::Failed("the session ended".to_owned())),
+                    match (me.upgrade(), shared.upgrade()) {
+                        (Some(me), Some(shared)) => me.spawn(&shared, attempt).await,
+                        _ => Err(SpawnError::Failed("the session ended".to_owned())),
                     }
                 })
             })
@@ -783,18 +835,44 @@ impl Server {
                 .await
             }
         };
-        let client = match first {
-            Ok(client) => client,
-            Err(failure) if kept.is_some() => {
+        let client = match (first, kept) {
+            (Ok(client), _) => client,
+            (Err(failure), Some(era)) => {
+                let timeouts = if matches!(failure, ClientError::TimedOut { .. }) {
+                    self.timeouts.fetch_add(1, Ordering::SeqCst) + 1
+                } else {
+                    self.timeouts.store(0, Ordering::SeqCst);
+                    0
+                };
+                if !forgets(era, &failure, timeouts) {
+                    return Err(failure.to_string());
+                }
+                self.timeouts.store(0, Ordering::SeqCst);
                 if shared.parts.eras.forget(&self.key) {
                     shared.write_eras().await;
                 }
                 // Out of time, the next start probes.
-                if matches!(failure, ClientError::TimedOut { .. }) {
+                if timeouts > 0 {
                     return Err(failure.to_string());
                 }
-                let pipes = shared
-                    .spawn(definition)
+                // The process let go has ended first: a server that holds a
+                // lock or a port would refuse the next.
+                let last = self
+                    .last
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                if let Some(last) = last
+                    && let Either::Right(()) = either(last.exited(), deadline.as_mut()).await
+                {
+                    return Err(ClientError::TimedOut {
+                        what: "start",
+                        limit,
+                    }
+                    .to_string());
+                }
+                let pipes = self
+                    .spawn(shared, attempt)
                     .await
                     .map_err(|failure| failure.to_string())?;
                 let probe = StdioClient::connect(
@@ -804,7 +882,7 @@ impl Server {
                     Arc::clone(timer),
                     options.clone(),
                 );
-                match either(probe, deadline).await {
+                match either(probe, deadline.as_mut()).await {
                     Either::Left(probed) => probed.map_err(|failure| failure.to_string())?,
                     Either::Right(()) => {
                         return Err(ClientError::TimedOut {
@@ -815,8 +893,9 @@ impl Server {
                     }
                 }
             }
-            Err(failure) => return Err(failure.to_string()),
+            (Err(failure), None) => return Err(failure.to_string()),
         };
+        self.timeouts.store(0, Ordering::SeqCst);
         if shared.parts.eras.note(&self.key, client.info().era) {
             shared.write_eras().await;
         }
@@ -931,20 +1010,27 @@ impl Server {
     /// It failed to start, or stopped, at the start numbered `attempt`:
     /// down, to be tried again after its wait, and said.
     fn failed(&self, shared: &Arc<Shared>, why: &str, stopped: bool, attempt: u64) {
-        if !self.still(attempt) {
-            return;
-        }
         // What a server said of itself, masked before it is kept or told.
         let why = shared.masked(why);
-        let failures = self.failures.fetch_add(1, Ordering::SeqCst) + 1;
-        let wait = backoff(failures);
-        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        self.phase.send_replace(Phase::Down {
-            why: why.clone(),
-            retry: false,
-            wait,
-            generation,
-        });
+        let (wait, generation) = {
+            let _registering = self
+                .registering
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if !self.still(attempt) {
+                return;
+            }
+            let failures = self.failures.fetch_add(1, Ordering::SeqCst) + 1;
+            let wait = backoff(failures);
+            let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+            self.phase.send_replace(Phase::Down {
+                why: why.clone(),
+                retry: false,
+                wait,
+                generation,
+            });
+            (wait, generation)
+        };
         let next = if self.tools.load(Ordering::SeqCst) > 0 {
             "Its tools stay, and the next call of one starts it again"
         } else {
@@ -1102,8 +1188,8 @@ impl ToolCaller for Server {
 }
 
 /// `output` with every text of the server's masked by `mask`: each text
-/// block (an error result's included), a resource's text, a link, and every
-/// string of its structured result.
+/// block (an error result's included), a link, a resource's text, each
+/// block's media type, and every string value of its structured result.
 fn masked_output(mut output: CallOutput, mask: &dyn Fn(&mut String)) -> CallOutput {
     for block in &mut output.content {
         match block {
@@ -1112,13 +1198,18 @@ fn masked_output(mut output: CallOutput, mask: &dyn Fn(&mut String)) -> CallOutp
                 mask(uri);
                 mask(name);
             }
-            Content::Resource { uri, text, .. } => {
+            Content::Resource {
+                uri, mime, text, ..
+            } => {
                 mask(uri);
+                if let Some(mime) = mime {
+                    mask(mime);
+                }
                 if let Some(text) = text {
                     mask(text);
                 }
             }
-            _ => {}
+            Content::Image { mime, .. } | Content::Audio { mime, .. } => mask(mime),
         }
     }
     if let Some(structured) = &mut output.structured {
@@ -1127,7 +1218,8 @@ fn masked_output(mut output: CallOutput, mask: &dyn Fn(&mut String)) -> CallOutp
     output
 }
 
-/// Every string in `value`, its keys included, masked by `mask`.
+/// Every string value in `value` masked by `mask`. A key is a name, not
+/// where a value goes, and masking one could make two the same.
 fn masked_json(value: &mut Json, mask: &dyn Fn(&mut String)) {
     match value {
         Json::String(text) => mask(text),
@@ -1137,11 +1229,8 @@ fn masked_json(value: &mut Json, mask: &dyn Fn(&mut String)) {
             }
         }
         Json::Object(fields) => {
-            let taken = std::mem::take(fields);
-            for (mut key, mut item) in taken {
-                mask(&mut key);
-                masked_json(&mut item, mask);
-                fields.insert(key, item);
+            for item in fields.values_mut() {
+                masked_json(item, mask);
             }
         }
         _ => {}
@@ -1192,7 +1281,7 @@ async fn start(server: Arc<Server>, attempt: u64, again: bool) {
         }
     }
     let cancel = shared.parts.cancel.clone();
-    let Some(connected) = cancel.race(server.connect(&shared)).await else {
+    let Some(connected) = cancel.race(server.connect(&shared, attempt)).await else {
         return;
     };
     let client = match connected {
@@ -1209,6 +1298,10 @@ async fn start(server: Arc<Server>, attempt: u64, again: bool) {
     let listed = cancel.race(server.list(&shared, &client, attempt)).await;
     let ready = match listed {
         Some(Ok(())) => {
+            let _registering = server
+                .registering
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
             server.still(attempt)
                 && server.phase.send_if_modified(|phase| {
                     let own = matches!(phase, Phase::Starting);

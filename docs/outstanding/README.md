@@ -124,6 +124,7 @@ One line an item: what it covers and who settles it. It is the place to look fir
 ### cineris-mcp
 
 - [an-mcp-message-is-parsed-whole-before-it-is-counted](an-mcp-message-is-parsed-whole-before-it-is-counted.md): A line an MCP server writes is parsed into a JSON value whole before the client counts it, so a line at the 4 MiB cap can briefly take about 64 MiB of memory while it is parsed. Owner: step 32 (hardening pass).
+- [an-mcp-servers-own-text-is-not-masked-everywhere](an-mcp-servers-own-text-is-not-masked-everywhere.md): Some of what an MCP server writes itself reaches the model or a client without the session's secret filter. Owner: the maintainers.
 
 ### cineris-policy
 

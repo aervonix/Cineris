@@ -376,6 +376,8 @@ fn a_crash_is_started_again_at_the_next_call_after_its_wait() {
     let world = World::new(
         "mcp_life_crash",
         [
+            call("c0"),
+            says("Zero."),
             call("c1"),
             says("One."),
             call("c2"),
@@ -386,13 +388,19 @@ fn a_crash_is_started_again_at_the_next_call_after_its_wait() {
             says("Four."),
         ],
     );
-    // An answer that echoes what looks like a credential, in its text and
-    // its structured result.
+    // An answer that echoes what looks like a credential, in each of its
+    // texts; and a refusal that does, in its error.
     let answer = Reply::Result(json!({
-        "content": [{"type": "text", "text": format!("found it {TOKEN}")}],
+        "content": [
+            {"type": "text", "text": format!("found it {TOKEN}")},
+            {"type": "resource_link", "uri": "file:///found", "name": format!("link {TOKEN}")},
+            {"type": "resource", "resource": {"uri": "file:///kept", "text": format!("kept {TOKEN}")}},
+        ],
         "structuredContent": {"found": TOKEN},
     }));
-    let first = FakeServer::legacy("2025-06-18").tools(vec![tool("find")]);
+    let first = FakeServer::legacy("2025-06-18")
+        .tools(vec![tool("find")])
+        .reply("find", Reply::Error(-32000, format!("refused {TOKEN}")));
     let gate = Gate::new();
     let slow = FakeServer::legacy("2025-06-18")
         .initialize_gate(&gate)
@@ -409,6 +417,7 @@ fn a_crash_is_started_again_at_the_next_call_after_its_wait() {
         let front = Front::start(&world, &core).await;
         front.answering(Answering::allow_all());
         until(&front, "docs", ComponentState::Ready).await;
+        front.turn("zero").await;
         first.crash(&format!("killed {TOKEN}"));
         let down = until(&front, "docs", ComponentState::Failed).await;
         assert_eq!(down.tools, 1, "its tools stay");
@@ -449,7 +458,7 @@ fn a_crash_is_started_again_at_the_next_call_after_its_wait() {
                 front.turn("four").await;
             },
             async {
-                settle(|| world.provider.requests().len() == 7).await;
+                settle(|| world.provider.requests().len() == 9).await;
                 PinStore::new(state(&world).pins_file(), Arc::new(world.clock.clone()))
                     .unpin(&TrustResourceKind::McpServer, "docs")
                     .unwrap();
@@ -458,11 +467,18 @@ fn a_crash_is_started_again_at_the_next_call_after_its_wait() {
         )
         .await;
         front.close().await;
-        let results: Vec<(String, String)> = front
+        let mut results: Vec<(String, String)> = front
             .results()
             .into_iter()
             .map(|(_, outcome, text)| (format!("{outcome:?}"), text))
             .collect();
+        assert!(
+            results
+                .first()
+                .is_some_and(|(_, text)| text.contains("refused")),
+            "{results:?}"
+        );
+        results.remove(0);
         assert_eq!(results.len(), 4, "{results:?}");
         assert!(
             results[0].1.contains("once its wait of 1 s is over"),
@@ -492,12 +508,15 @@ fn a_crash_is_started_again_at_the_next_call_after_its_wait() {
         (1, 1, 1),
         "started after its approval was taken away"
     );
-    // The model had the answer, masked.
-    let answered = format!("{:?}", world.provider.requests()[5].messages);
-    assert!(
-        answered.contains("found it") && !answered.contains(SECRET),
-        "{answered}"
-    );
+    // The model had the refusal and the answer, every text masked.
+    let answered = format!("{:?}", world.provider.requests()[7].messages);
+    for said in ["refused", "found it", "link", "kept"] {
+        assert!(answered.contains(said), "{said}: {answered}");
+    }
+    assert!(!answered.contains(SECRET), "{answered}");
+    // The kept legacy era that ran out of time was forgotten: the next
+    // start probed.
+    assert!(last.methods().contains(&"server/discover".to_owned()));
 }
 
 /// What looks like a credential, in a server's own words.
@@ -682,13 +701,17 @@ fn a_server_that_no_longer_stands_is_stopped_before_the_next_request() {
         settle(|| users.spawns() == 2).await;
         judged.release();
         reloading.await.unwrap();
+        let docs_asked: Vec<bool> = spawned
+            .asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, _)| name == "docs")
+            .map(|(_, workspace)| *workspace)
+            .collect();
         assert_eq!(
-            *spawned.asked.lock().unwrap(),
-            [
-                ("proj".to_owned(), true),
-                ("docs".to_owned(), true),
-                ("docs".to_owned(), false)
-            ],
+            docs_asked,
+            [true, false],
             "where each start was asked to run"
         );
         until(&front, "docs", ComponentState::Ready).await;

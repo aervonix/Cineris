@@ -109,6 +109,22 @@ The review of the whole part found one high, two medium and four low problems, a
 
 The four integration tests' time on the reference machine, a debug build, after these, within the run of the core's tests and its dependents': 37, 42, 46 and 59 ms, about 0.18 s in all (0.14 s before). They stay four, and use no process.
 
+## The second round
+
+The second round of the review found no high and no medium problem, and seven lows. These are fixed here:
+
+- **The era was forgotten on any failure.** Now it is forgotten only on a failure that names the other era: a server known to be modern that answered `server/discover` as a legacy one, or a `-32022` that names only legacy revisions. On running out of time, a kept legacy era is forgotten at once and a kept modern one at the second time in a row, so a slow cold start (`npx`, `docker`) keeps its era. A crash or a refusal forgets nothing, so a known-modern server is never sent `initialize` because it exited twice.
+  - First test (third session); breaks `a-wrong-era-is-kept-for-good` and `a-wrong-era-is-forgotten-but-not-probed`.
+  - Second test (the next start probes after a kept legacy era ran out of time); break `a-kept-legacy-era-outlives-a-timeout`.
+  - A kept modern era kept after one time out and forgotten at the second has no test: it would need two starts of a known-modern server that run out of time, a turn's time in tier 2.
+- **The probe after a wrong era waited for nothing.** It now waits for the process let go to end, within the start's limit, as the client's own restart does, for a server that holds a lock or a port. No test: the fakes end at once.
+- **A process could start between the approval's check and its spawn.** The spawn now runs under the server's lock on the blocking pool, after checking that the start is still the server's own and still allowed where it runs (a project's server needs the project trusted; one recorded in the workspace needs the spawner to still give it). The client's own restart goes through the same check.
+- **Two phase changes were outside the server's lock.** `failed`'s check and its `Down`, and a start's check and its `Ready`, are now made under it, so neither overwrites a leaving's `Gone` or `Idle`.
+- **Masking:** a JSON object's keys are no longer masked (a key is a name, and masking one could make two the same); the media types of images, audio and resources are. The second test now also has a call refused with a credential in its error, and a link and a resource in its answer. Breaks `a-calls-error-reaches-the-model-unmasked`, `a-structured-results-strings-are-unmasked`, `a-links-name-is-unmasked` and `a-resources-text-is-unmasked`.
+- **`Eras::read`** reads at most 64 KiB and one byte, and a file that has more is an empty cache. Break `an-eras-file-of-any-size-is-read`, now on the bound itself.
+- **Left without a break:** `Shared::tell`'s masking (every notice that carries a server's words is masked before it is told, so only a listing's error after a relisting would show it, and no fake fails a listing) and `shutdown`'s wait for the processes other tasks are ending (a fake process ends as soon as it is told to). Each would need a test of its own.
+- **Left open:** JSON-escaped echoes, what `tool_search` shows of a server's tools, and a held tool's shown definition, in [an MCP server's own text is not masked everywhere](../../../outstanding/an-mcp-servers-own-text-is-not-masked-everywhere.md).
+
 ## Measured
 
 A first look, on the reference machine while other builds ran on it (not an otherwise idle machine): `cargo xtask startup --profile release --runs 20 --budget desktop`, this part against its base (the step's branch with parts 1 to 4). Medians, 95th percentile in brackets.

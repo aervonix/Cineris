@@ -233,20 +233,19 @@ caught-by:
 # ------------------------------------------------------- the full review
 
 [break] a-wrong-era-is-kept-for-good
-rule: A start with a kept era that fails forgets it and probes at once: a wrong era costs only a probe.
+rule: A start with a kept era that fails in a way that names the other era forgets it: a wrong era costs only a probe.
 file: crates/cineris-core/src/mcp/lifecycle.rs
-in: Server::connect
-find: Err(failure) if kept.is_some() => {
-replace: Err(failure) if false && kept.is_some() => {
+in: forgets
+find: ClientError::NotStarted(why) => why.ends_with(ANSWERED_AS_LEGACY),
+replace: ClientError::NotStarted(_) => false,
 caught-by:
     cineris-core::it mcp_lifecycle::servers_start_in_the_background_keep_their_era_and_end_with_the_session
 
 [break] an-eras-file-of-any-size-is-read
 rule: A file of eras past 64 KiB is not read, and is an empty cache.
 file: crates/cineris-core/src/mcp/eras.rs
-in: Eras::read
-find: if std::fs::metadata(file).ok()?.len() > LARGEST {
-replace: if std::fs::metadata(file).ok()?.len() > u64::MAX {
+find: const LARGEST: u64 = 64 * 1024;
+replace: const LARGEST: u64 = 1 << 40;
 caught-by:
     cineris-core mcp::eras::tests::eras_are_kept_by_entry_and_bounded
 
@@ -317,5 +316,61 @@ file: crates/cineris-core/src/mcp/lifecycle.rs
 in: masked_output
 find: Content::Text(text) => mask(text),
 replace: Content::Text(_) => {}
+caught-by:
+    cineris-core::it mcp_lifecycle::a_crash_is_started_again_at_the_next_call_after_its_wait
+
+# ------------------------------------------------------- the second round
+
+[break] a-wrong-era-is-forgotten-but-not-probed
+rule: A start whose kept era was wrong probes at once, within the start's limit, once the process let go has ended.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Server::connect
+find: if timeouts > 0 {
+replace: if true || timeouts > 0 {
+caught-by:
+    cineris-core::it mcp_lifecycle::servers_start_in_the_background_keep_their_era_and_end_with_the_session
+
+[break] a-kept-legacy-era-outlives-a-timeout
+rule: A start with a kept legacy era that runs out of time forgets it: the next start probes.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: forgets
+find: ClientError::TimedOut { .. } => kept == cineris_mcp::Era::Legacy || timeouts >= 2,
+replace: ClientError::TimedOut { .. } => timeouts >= 2,
+caught-by:
+    cineris-core::it mcp_lifecycle::a_crash_is_started_again_at_the_next_call_after_its_wait
+
+[break] a-calls-error-reaches-the-model-unmasked
+rule: The text of a call's error is masked before the model has it.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: masked_error
+find: masked(message)
+replace: message
+caught-by:
+    cineris-core::it mcp_lifecycle::a_crash_is_started_again_at_the_next_call_after_its_wait
+
+[break] a-structured-results-strings-are-unmasked
+rule: Every string value of a call's structured result is masked before the model has it.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: masked_json
+find: Json::String(text) => mask(text),
+replace: Json::String(_) => {}
+caught-by:
+    cineris-core::it mcp_lifecycle::a_crash_is_started_again_at_the_next_call_after_its_wait
+
+[break] a-links-name-is-unmasked
+rule: A link a call returns is masked before the model has it.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: masked_output
+find: mask(name);
+replace:
+caught-by:
+    cineris-core::it mcp_lifecycle::a_crash_is_started_again_at_the_next_call_after_its_wait
+
+[break] a-resources-text-is-unmasked
+rule: A resource's text a call returns is masked before the model has it.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: masked_output
+find: if let Some(text) = text {
+replace: if let Some(text) = text.as_mut().filter(|_| false) {
 caught-by:
     cineris-core::it mcp_lifecycle::a_crash_is_started_again_at_the_next_call_after_its_wait
