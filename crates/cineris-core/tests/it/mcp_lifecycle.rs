@@ -870,3 +870,87 @@ fn a_remote_server_starts_over_http_and_a_credential_it_echoes_is_masked() {
     let eras = std::fs::read_to_string(&eras_file).unwrap();
     assert!(eras.contains("modern"), "the wrong era was kept: {eras}");
 }
+
+/// The fake, its `server/discover` held until a gate opens.
+struct HeldDiscover {
+    fake: FakeHttp,
+    gate: Gate,
+    asked: Arc<AtomicBool>,
+}
+
+impl cineris_mcp::http::Link for HeldDiscover {
+    fn send(
+        &self,
+        request: cineris_mcp::http::Request,
+    ) -> cineris_tools::BoxFuture<
+        '_,
+        Result<cineris_mcp::http::Response, cineris_mcp::http::HttpError>,
+    > {
+        Box::pin(async move {
+            if String::from_utf8_lossy(&request.body).contains("server/discover") {
+                self.asked.store(true, Ordering::SeqCst);
+                self.gate.opened().await;
+            }
+            cineris_mcp::http::Link::send(&self.fake, request).await
+        })
+    }
+}
+
+impl cineris_mcp::http::Connector for HeldDiscover {
+    fn open<'a>(
+        &'a self,
+        _server: &'a str,
+        _url: &'a str,
+        _reach: cineris_mcp::http::Reach,
+    ) -> cineris_tools::BoxFuture<
+        'a,
+        Result<Arc<dyn cineris_mcp::http::Link>, cineris_mcp::http::HttpError>,
+    > {
+        let link = HeldDiscover {
+            fake: self.fake.clone(),
+            gate: self.gate.clone(),
+            asked: Arc::clone(&self.asked),
+        };
+        Box::pin(async move { Ok(Arc::new(link) as Arc<dyn cineris_mcp::http::Link>) })
+    }
+}
+
+/// A remote server that no longer stands while it connects is cut short:
+/// its start goes no further, and sends no `tools/list`.
+#[test]
+fn a_remote_server_that_leaves_while_it_connects_sends_no_listing() {
+    let world = World::new("mcp_life_remote_leave", [says("One.")]);
+    let fake = FakeHttp::modern(false);
+    fake.set_tools(vec![tool("echo")]);
+    let gate = Gate::new();
+    let asked = Arc::new(AtomicBool::new(false));
+    let tracker = remote("tracker", &[]);
+    pin(&world, &[server_pin(&tracker)]);
+    let connector = Arc::new(HeldDiscover {
+        fake: fake.clone(),
+        gate: gate.clone(),
+        asked: Arc::clone(&asked),
+    });
+    let core = world.core_with(|options| {
+        options.mcp = Given {
+            servers: vec![tracker],
+            tools: Vec::new(),
+            spawner: None,
+            http: Some(connector),
+        };
+    });
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        settle(|| asked.load(Ordering::SeqCst)).await;
+        PinStore::new(state(&world).pins_file(), Arc::new(world.clock.clone()))
+            .unpin(&TrustResourceKind::McpServer, "tracker")
+            .unwrap();
+        front.turn("one").await;
+        gate.open();
+        for _ in 0..2_000 {
+            tokio::task::yield_now().await;
+        }
+        assert!(fake.of("tools/list").is_empty(), "{:?}", fake.seen());
+        front.close().await;
+    });
+}

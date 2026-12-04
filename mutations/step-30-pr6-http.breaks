@@ -471,3 +471,17 @@ find: const POST_LIMIT: Duration = Duration::from_secs(5);
 replace: const POST_LIMIT: Duration = Duration::from_secs(3600);
 caught-by:
     cineris-mcp::it http::an_answer_the_server_never_takes_frees_its_place_after_its_limit
+
+[break] a-remote-start-outlives-its-leaving
+rule: A remote server that no longer stands while it connects is cut short, and sends no listing.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Server::leave
+find:
+    self.stop
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .cancel();
+replace:
+    let _ = &self.stop;
+caught-by:
+    cineris-core::it mcp_lifecycle::a_remote_server_that_leaves_while_it_connects_sends_no_listing
