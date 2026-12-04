@@ -523,8 +523,9 @@ impl Shared {
             .await
             .ok_or_else(|| {
                 NotApproved::Failed(format!(
-                    "The extension `{code}` was not approved: the work that writes it did not \
-                     finish."
+                    "The work that approves the extension `{code}` did not finish, so whether \
+                     its pin was committed is not known. If it was, the extension is found as \
+                     approved, or held, at the next turn's start."
                 ))
             })??;
             // At once, inside the call: the same settle a turn's start runs
@@ -611,7 +612,7 @@ impl Held {
                 commands: registration
                     .commands
                     .iter()
-                    .map(|command| command.name.clone())
+                    .map(|command| format!("{name}:{}", command.name))
                     .collect(),
                 hooks,
                 prompt: entry.prompt.is_some(),

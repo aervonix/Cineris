@@ -724,3 +724,62 @@ fn a_signed_proposal_is_written_pinned_and_called_in_the_same_turn() {
     )]
     cineris_testkit::numbers::report("propose_extension.definition", bytes as f64, "bytes");
 }
+
+/// A name that differs only in case from one of the user's own extensions
+/// names another extension: refused before any check, as `ext add`
+/// refuses it, and never put to the person (on Windows the two would be one
+/// folder, and a yes would replace the user's).
+#[test]
+fn a_name_differing_only_in_case_from_a_users_extension_is_refused() {
+    let world = World::new("propose_case", proposing("c1", proposal_of(ONE_TOOL)));
+    let theirs = crate::extensions_found::users(&world)
+        .parent()
+        .unwrap()
+        .join("PROBE");
+    std::fs::create_dir_all(&theirs).unwrap();
+    std::fs::write(
+        theirs.join("extension.toml"),
+        "api = 1\nname = \"PROBE\"\nversion = \"0.1.0\"\nmain = \"main.js\"\n",
+    )
+    .unwrap();
+    std::fs::write(theirs.join("main.js"), "").unwrap();
+    let recorder = Recorder::answering([]);
+    let core = reviewing_core(&world, &recorder);
+    world.run(async {
+        let front = open(&world, &core).await;
+        let before = on_disk(&world);
+        front.prompt("Write me a probe.").await;
+        front.turns(1).await;
+        assert!(reviews_in(&front.seen.borrow()).is_empty());
+        let (outcome, text) = last_result(&front);
+        assert_ne!(outcome, "success", "{text}");
+        assert!(text.contains("`PROBE`"), "{text}");
+        assert!(text.contains("only in case"), "{text}");
+        assert_eq!(on_disk(&world), before);
+    });
+    assert!(recorder.given().is_empty());
+}
+
+/// The model is told each new command as it is typed, `/name:command`,
+/// once the session's own approval has loaded it.
+#[test]
+fn a_new_command_is_named_to_the_model_as_it_is_typed() {
+    let script = format!(
+        "{ONE_TOOL}\ncineris.command({{ name: 'c', description: 'a command', run() {{ return \
+         'c'; }} }});"
+    );
+    let world = World::new("propose_command", proposing("c1", proposal_of(&script)));
+    let core = world.core_with(|options| options.reviews = true);
+    world.run(async {
+        let front = open(&world, &core).await;
+        front.prompt("Write me a probe with a command.").await;
+        let (id, request) = review(&front, 0).await;
+        answer(&front, &id, yes_by(&crate::person(), &request.proposal))
+            .expect("a signed yes is taken");
+        front.turns(1).await;
+        let (outcome, text) = last_result(&front);
+        assert_eq!(outcome, "success", "{text}");
+        assert!(text.contains("`/probe:c`"), "{text}");
+        front.close().await;
+    });
+}
