@@ -430,7 +430,7 @@ caught-by:
 rule: A start or a call of an extension waits while a thread of that extension is being stopped (in its grace), and is refused if that thread is left running.
 file: crates/cineris-ext/src/engine/mod.rs
 in: must_wait
-find: if stopping.iter().any(|watched| watched.hash == *hash) {
+find: if stopping.iter().any(|watched| key.waits_for(&watched.key)) {
 replace: if false {
 packages: cineris-ext
 caught-by:
