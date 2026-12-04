@@ -532,11 +532,7 @@ pub fn scenarios() -> Vec<Scenario> {
                         limit: None,
                     })
                 }),
-                call(|ctx| {
-                    Op::McpStatus(cineris_protocol::methods::McpStatusParams {
-                        session_id: Some(ctx.session()),
-                    })
-                }),
+                call(|_| Op::McpStatus(cineris_protocol::methods::McpStatusParams::default())),
                 call(|_| {
                     Op::ExtensionsStatus(
                         cineris_protocol::methods::ExtensionsStatusParams::default(),
@@ -765,6 +761,46 @@ pub fn scenarios() -> Vec<Scenario> {
                         session_id: Some(ctx.session()),
                     })
                 }),
+                close(),
+            ],
+        },
+        // A project's MCP server, asked about and not trusted (step 30):
+        // `mcp/status` with the session gives it, not started and why; with
+        // none, the user's own servers, of which there are none.
+        Scenario {
+            name: "a project's MCP server in mcp/status",
+            files: vec![(
+                ".cineris/config.toml",
+                "[mcp.servers.docs]\ncommand = \"docs-mcp\"\nargs = [\"--root\", \".\"]\n",
+            )],
+            model: vec![],
+            steps: vec![
+                Step::Start(Box::new(|ctx| {
+                    Op::SessionNew(SessionNewParams {
+                        cwd: None,
+                        workspace: ctx.workspace.clone(),
+                        settings: cineris_protocol::session::SessionSettings::default(),
+                        title: None,
+                        config: Map::new(),
+                        ephemeral: true,
+                    })
+                })),
+                // The trust question lists the server; not now leaves the
+                // project untrusted.
+                answer(|_| {
+                    ServerResponse::Trust(cineris_protocol::methods::TrustResponse {
+                        trusted: false,
+                        never: false,
+                        keep: false,
+                    })
+                }),
+                Step::Finish,
+                call(|ctx| {
+                    Op::McpStatus(cineris_protocol::methods::McpStatusParams {
+                        session_id: Some(ctx.session()),
+                    })
+                }),
+                call(|_| Op::McpStatus(cineris_protocol::methods::McpStatusParams::default())),
                 close(),
             ],
         },
