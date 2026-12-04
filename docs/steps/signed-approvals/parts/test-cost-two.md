@@ -50,4 +50,13 @@ An A/B of the pull request against itself with the console change taken out (`tr
 
 ## Measured
 
-Two A/Bs of the branch against `main` on hosted Windows runners, five rounds each, after this part and the rebase onto step 30's commands, are in the step's `ci.md`. Two A/Bs of the same code before this part differed by 5 s in tier 2's median, so the measure is the two together.
+Two A/Bs of the branch against `main` on hosted Windows runners, five rounds each, both at 7 ms a process start, after this part and the rebases onto step 30's commands and its close (runs 47308296225 and 47308368531; [ci.md](../ci.md) has their tables). Two A/Bs of the same code before this part differed by 5 s in tier 2's median, so the measure is the two together.
+
+| The branch against `main`, on one runner | Before this part ([prompt-tests.md](prompt-tests.md), a slow runner) | The first A/B | The second A/B |
+|---|---|---|---|
+| Tier 1 | +5.1 s | +1.2 s | +0.6 s |
+| Tier 2 | +8.0 s | +3.2 s | +2.2 s |
+| Tier 3 | +12.0 s | +8.1 s | +7.4 s |
+| Tier 3 less the console host's 4.2 s | | +3.9 s | +3.2 s |
+
+Tier 2 is at the maintainers' line of about 3 s, and tier 3 less the console host under their 6 s.
