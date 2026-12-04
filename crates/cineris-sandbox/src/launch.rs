@@ -230,7 +230,13 @@ impl Launcher {
 
 /// The system's folders a dynamically linked program's libraries and the
 /// loader's cache are in, where a Linux system keeps them.
-const LIBRARIES: [&str; 5] = ["/lib", "/lib64", "/usr/lib", "/usr/lib64", "/etc/ld.so.cache"];
+const LIBRARIES: [&str; 5] = [
+    "/lib",
+    "/lib64",
+    "/usr/lib",
+    "/usr/lib64",
+    "/etc/ld.so.cache",
+];
 
 /// What `program` needs to read to start, and nothing else: its own file
 /// and, when it is dynamically linked (it names a loader), the system's
