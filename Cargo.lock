@@ -338,6 +338,7 @@ dependencies = [
  "libc",
  "seccompiler",
  "thiserror",
+ "tokio",
  "windows-sys 0.61.2",
 ]
 

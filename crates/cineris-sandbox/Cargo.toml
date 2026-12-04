@@ -60,6 +60,7 @@ windows-sys = { workspace = true, features = [
 
 [dev-dependencies]
 cineris-testkit.workspace = true
+tokio = { workspace = true, features = ["rt", "time"] }
 
 [lints]
 workspace = true
