@@ -174,6 +174,9 @@ pub(crate) struct ProposeParts {
     pub(crate) resolver: Arc<PathResolver>,
     /// The session's dynamic tools, whose MCP servers' names are taken.
     pub(crate) registry: Arc<ToolRegistry>,
+    /// The user's configuration folder, whose `extensions/` a yes writes
+    /// into, and whose names a proposal's may not differ from only in case.
+    pub(crate) config: Option<PathBuf>,
     /// The user's pins (`pins.toml`), where there is a state directory.
     pub(crate) pins: Option<PathBuf>,
     /// The core's clock, which the pins' times are from.
@@ -303,6 +306,11 @@ impl Tool for ProposeTool {
 
 /// Nothing was written: the end of every result that is not an approval.
 const NOTHING_WRITTEN: &str = "Nothing was written, pinned or loaded.";
+
+/// What is so once the store refused the person's yes: the approved copy
+/// and the registration were kept by their hash, which load nothing and
+/// are pruned when no pin names them, and nothing else was touched.
+const NOTHING_PINNED: &str = "Nothing was pinned, written to the folder of extensions or loaded.";
 
 impl ProposeTool {
     async fn propose(&self, proposal: Proposal, cx: &RunCx) -> ToolResult {
@@ -471,7 +479,7 @@ impl ProposeTool {
                 Err(NotApproved::NotSigned(why)) => {
                     return ToolResult::error(format!(
                         "The person's signature was refused by their pins' store: {why}. \
-                         {NOTHING_WRITTEN}"
+                         {NOTHING_PINNED}"
                     ));
                 }
                 Err(NotApproved::Failed(why)) => {
@@ -484,7 +492,7 @@ impl ProposeTool {
         }
         ToolResult::error(format!(
             "The person's pins changed under each of their {ASKED_AT_MOST} yeses ({}), which is \
-             something else's doing. {NOTHING_WRITTEN}",
+             something else's doing. {NOTHING_PINNED}",
             moved.join("; ")
         ))
     }
@@ -546,12 +554,12 @@ impl ProposeTool {
             ));
         }
         let resolver = Arc::clone(&self.parts.resolver);
+        let config = self.parts.config.clone();
         let listed = run_blocking(&CancelToken::new(), move |_| {
             let workspace = resolver.root().to_fs_path();
-            cineris_ext::discover::names(
-                &[cineris_ext::discover::Root::project(&workspace)],
-                &resolver,
-            )
+            let mut roots = vec![cineris_ext::discover::Root::project(&workspace)];
+            roots.extend(config.as_deref().map(cineris_ext::discover::Root::user));
+            cineris_ext::discover::names(&roots, &resolver)
         })
         .await
         .map_err(|error| error.to_string())?;
@@ -562,11 +570,34 @@ impl ProposeTool {
                     .to_owned(),
             );
         }
-        if listed
-            .names
-            .iter()
-            .any(|(_, taken)| taken.eq_ignore_ascii_case(name))
-        {
+        if listed.cut.contains(&cineris_ext::source::Source::User) {
+            return Err(
+                "the user's folder of extensions could not be listed whole, so whether it holds \
+                 an extension whose name differs from this one only in case is not known"
+                    .to_owned(),
+            );
+        }
+        // A user's extension whose name differs only in case is another
+        // extension: on Windows the two would be one folder, and a yes would
+        // replace it; elsewhere discovery would refuse both (section 2,
+        // lint 3, as `ext add` refuses it).
+        if let Some((_, other)) = listed.names.iter().find(|(source, other)| {
+            *source == cineris_ext::source::Source::User
+                && other != name
+                && other.eq_ignore_ascii_case(name)
+        }) {
+            return Err(format!(
+                "the user has an extension named `{}`, whose name differs from `{}` only in \
+                 case: names that differ only in case are one name on Windows, so neither would \
+                 be used. Choose another name, or propose a change to that extension under its \
+                 own name",
+                in_code(other),
+                in_code(name)
+            ));
+        }
+        if listed.names.iter().any(|(source, taken)| {
+            *source == cineris_ext::source::Source::Project && taken.eq_ignore_ascii_case(name)
+        }) {
             return Err(format!(
                 "the project has an extension named `{}` (in `.cineris/extensions/`), which is \
                  changed in the project's files and approved through the project's trust: \
