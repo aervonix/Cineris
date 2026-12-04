@@ -58,6 +58,14 @@ fn sys_mcp_adds_approves_inspects_and_removes_by_the_hashes_shown() {
     assert!(added.stdout.contains("was added to `~"), "{}", added.stdout);
     assert!(added.stdout.contains("ECHO_TOKEN"), "{}", added.stdout);
     assert!(added.stderr.contains("was not started"), "{}", added.stderr);
+    assert!(
+        added
+            .stderr
+            .contains("stays in your configuration, not approved: it grants nothing")
+            && added.stderr.contains("mcp approve echo"),
+        "{}",
+        added.stderr
+    );
     let entry = hash_after(&added, "Its entry's hash: ");
 
     // The entry's hash starts it and shows its tools; nothing is pinned.
@@ -140,10 +148,12 @@ fn sys_mcp_adds_approves_inspects_and_removes_by_the_hashes_shown() {
     std::fs::create_dir_all(&cursor).unwrap();
     std::fs::write(
         cursor.join("mcp.json"),
-        r#"{"mcpServers": {"tracker": {"command": "tracker-mcp", "env": {"T": "${T}"}}}}"#,
+        r#"{"mcpServers": {"tracker": {"command": "tracker-mcp", "env": {"T": "${T}"}},
+            "other": {"command": "other-mcp"}}}"#,
     )
     .unwrap();
-    let found = run(&["mcp", "import"]);
+    // Narrowed to one by its name: the hash is of it alone.
+    let found = run(&["mcp", "import", "tracker"]);
     found.expect_code(2);
     assert!(
         found.stdout.contains("`tracker` from `~"),
@@ -151,8 +161,10 @@ fn sys_mcp_adds_approves_inspects_and_removes_by_the_hashes_shown() {
         found.stdout
     );
     let hash = hash_after(&found, "Their hash: ");
-    run(&["mcp", "import", "--hash", &hash]).expect_code(0);
+    assert!(!found.stdout.contains("`other`"), "{}", found.stdout);
+    run(&["mcp", "import", "tracker", "--hash", &hash]).expect_code(0);
     let listed = run(&["mcp", "list"]);
+    assert!(!listed.stdout.contains("`other`"), "{}", listed.stdout);
     assert!(
         listed.stdout.contains("`tracker`  not approved, yours"),
         "{}",

@@ -227,8 +227,9 @@ Commands:
   add NAME [-- COMMAND ARGS…]
                   Write a server into your configuration, then approve
                   it as approve does
-  import          Copy other clients' servers from your own files into
-                  your configuration, none approved
+  import [NAME…]  Copy other clients' servers from your own files into
+                  your configuration on one yes, none approved; names
+                  narrow the list to those servers first
 
 Options:
   --url URL           With add: a remote server's address
