@@ -126,6 +126,25 @@ caught-by:
     cineris-ext cache::tests::an_entrys_hash_is_of_its_sorted_compact_json_and_fixed
     cineris-ext cache::tests::key_order_in_an_entry_does_not_change_its_hash
 
+[break] an-entrys-hash-leaves-out-a-field
+rule: An entry's hash is over every field it serializes as: a tool's `read_only` included.
+file: crates/cineris-ext/src/cache.rs
+find: ("read_only", Value::Bool(tool.read_only))
+replace: ("read_only", Value::Bool(false))
+caught-by:
+    cineris-ext cache::tests::an_entrys_hash_is_of_its_sorted_compact_json_and_fixed
+    cineris-ext cache::tests::an_entrys_hashed_value_is_the_one_it_serializes_as
+    cineris-ext cache::tests::every_field_of_an_entry_counts_in_its_hash
+
+[break] every-entry-hashes-alike
+rule: No two entries that differ share a hash: none is hashed as one value whatever it holds.
+file: crates/cineris-ext/src/cache.rs
+find: write_sorted(&self.hashed(), &mut text);
+replace: write_sorted(&serde_json::Value::Null, &mut text);
+caught-by:
+    cineris-ext cache::tests::an_entrys_hash_is_of_its_sorted_compact_json_and_fixed
+    cineris-ext cache::tests::every_field_of_an_entry_counts_in_its_hash
+
 [break] a-shell-is-not-a-broad-program
 rule: A program that runs other code (a shell, an interpreter, a runner) is flagged as broad.
 file: crates/cineris-ext/src/broad.rs
