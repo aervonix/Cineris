@@ -80,8 +80,8 @@ caught-by:
 rule: A call before a failed server's wait is over is told it waits, and does not start it.
 file: crates/cineris-core/src/mcp/lifecycle.rs
 in: Server::failed
-find: retry: false,
-replace: retry: true,
+find: retry: false
+replace: retry: true
 caught-by:
     cineris-core::it mcp_lifecycle::a_crash_is_started_again_at_the_next_call_after_its_wait
 
@@ -127,6 +127,7 @@ caught-by:
 rule: The client counts the bumps that were a listing's lifetime ending, apart from a server's notices.
 file: crates/cineris-mcp/src/session.rs
 in: Router::lapse
+packages: cineris-mcp,cineris-core
 find: .send_modify(|count| *count = count.wrapping_add(1));
 replace: .send_modify(|count| *count = *count);
 caught-by:
@@ -166,6 +167,7 @@ rule: A user's server that had the workspace only while the project was trusted 
 file: crates/cineris-core/src/mcp/lifecycle.rs
 in: Server::leave
 find: if again {
+occurrence: 2
 replace: if again && false {
 caught-by:
     cineris-core::it mcp_lifecycle::a_server_that_no_longer_stands_is_stopped_before_the_next_request

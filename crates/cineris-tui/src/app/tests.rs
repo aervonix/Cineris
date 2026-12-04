@@ -2244,7 +2244,7 @@ fn a_trusted_projects_question_offers_to_keep_its_trust_and_not_never() {
         (
             vec![rule(), extension()],
             "x Keep trusting it, without these",
-            "asks again of its extensions at the next start",
+            "asks again of its extensions, hooks and servers at the next start",
         ),
     ] {
         let rules_listed = resources
