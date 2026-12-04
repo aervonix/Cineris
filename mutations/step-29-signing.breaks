@@ -79,7 +79,7 @@ caught-by:
 [break] propose-review-ignores-the-hash
 rule: The core proposes the pins only for the review of the hash the application asks about, the one waiting in that session.
 file: crates/cineris-core/src/ext/propose.rs
-in: propose
+in: ReviewSlot::propose
 find: slot.as_mut().filter(|locked| locked.hash.to_hex() == hash)
 replace: slot.as_mut()
 caught-by:
