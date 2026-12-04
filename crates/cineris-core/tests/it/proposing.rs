@@ -3,7 +3,8 @@
 //! asked, what refuses a proposal before any check, how a yes is checked,
 //! and what a signed yes hands the approval. The approval itself is a
 //! recorder here (`Core::approve_with`): what it writes is the session's
-//! approval's own tests'.
+//! approval's own tests'. The last test runs the whole of it end to end
+//! with the session's own approval, up to a call of the new tool.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -11,11 +12,12 @@ use std::sync::{Arc, Mutex};
 
 use cineris_core::ext::approvals_recording::{Recorder, Then};
 use cineris_core::{ClientInfo, Core, OpError, Outgoing};
+use cineris_policy::{PinStore, Standing};
 use cineris_protocol::jsonrpc::RequestId;
 use cineris_protocol::lease::{Level, RuleAction};
 use cineris_protocol::methods::{
-    ApprovalProposal, ClientRole, ExtensionReviewRequest, ExtensionReviewResponse, ServerRequest,
-    ServerResponse,
+    ApprovalChoice, ApprovalProposal, ClientRole, ExtensionReviewRequest, ExtensionReviewResponse,
+    ServerRequest, ServerResponse,
 };
 use cineris_protocol::session::SessionSettings;
 use cineris_testkit::Response;
@@ -638,4 +640,87 @@ fn nothing_is_written_or_loaded_before_a_signed_yes() {
         );
         assert!(recorder.given().is_empty());
     });
+}
+
+/// The whole of it, scripted end to end with the session's own approval
+/// and no recorder: the model proposes, the checks pass, nothing is written
+/// until the person signs, the signed yes writes the extension to the
+/// user's folder and pins it by the person's key at the hash shown, and the
+/// model calls the new tool through `tool_call` in the same turn.
+#[test]
+fn a_signed_proposal_is_written_pinned_and_called_in_the_same_turn() {
+    let world = World::new(
+        "propose_end_to_end",
+        [
+            calls(&[("c1", "propose_extension", proposal_of(ONE_TOOL))]),
+            calls(&[(
+                "c2",
+                "tool_call",
+                json!({"tool": format!("{NAME}/t"), "arguments": {}}),
+            )]),
+            says("Done."),
+        ],
+    );
+    let core = world.core_with(|options| options.reviews = true);
+    world.run(async {
+        let front = open(&world, &core).await;
+        let before = on_disk(&world);
+        front.prompt("Write me a probe, then use it.").await;
+        let (id, request) = review(&front, 0).await;
+        assert_eq!(on_disk(&world), before, "nothing is written before the yes");
+        answer(&front, &id, yes_by(&crate::person(), &request.proposal))
+            .expect("a signed yes is taken");
+        // The new tool is third-party code: it asks unless a rule allows it.
+        let (asked, question) = front.approval().await;
+        assert_eq!(question.tool, "tool_call");
+        front.answer(&asked, ApprovalChoice::AllowOnce).unwrap();
+        front.turns(1).await;
+
+        let (outcome, text) = last_result(&front);
+        assert_eq!(outcome, "success", "{text}");
+        // Written as shown, in the user's folder.
+        let folder = crate::extensions_found::users(&world);
+        assert_eq!(
+            std::fs::read_to_string(folder.join("main.js")).unwrap(),
+            ONE_TOOL
+        );
+        assert_eq!(
+            std::fs::read_to_string(folder.join("extension.toml")).unwrap(),
+            MANIFEST
+        );
+        // Pinned by the person's key, at the hash the review showed.
+        let definition = crate::extensions_found::definition(&folder);
+        assert_eq!(definition.hash.to_hex(), request.hash);
+        let pins = PinStore::new(
+            crate::extensions_found::state(&world).pins_file(),
+            crate::extensions_found::clock(&world),
+        )
+        .pins(Some(&crate::person().verifier()))
+        .unwrap();
+        assert_eq!(pins.standing(&definition), Standing::Approved);
+        // Called in the same turn, as the extension's tool.
+        let results = front.results();
+        let (_, called, said) = results
+            .iter()
+            .find(|(tool, _, _)| tool == "tool_call")
+            .expect("a result of tool_call");
+        assert_eq!(called.to_string(), "success", "{said}");
+        assert!(said.contains("a tool of the extension `probe`"), "{said}");
+        front.close().await;
+    });
+    // What the tool adds to every request of a session that declares it
+    // (section 9): its definition as the model is sent it.
+    let requests = world.provider.requests();
+    let definition = requests[0]
+        .tools
+        .iter()
+        .find(|tool| tool.name == "propose_extension")
+        .expect("declared in the session's first request");
+    let bytes =
+        definition.name.len() + definition.description.len() + definition.schema.to_string().len();
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a definition is far below 2^52 bytes"
+    )]
+    cineris_testkit::numbers::report("propose_extension.definition", bytes as f64, "bytes");
 }
