@@ -219,7 +219,7 @@ fn a_signed_yes_hands_the_approval_exactly_what_was_shown() {
                 && pin.registration.is_some()),
             "{pins:?}"
         );
-        let yes = yes_by(&crate::person(), &request.proposal);
+        let yes = yes_by(crate::person(), &request.proposal);
         answer(&front, &id, yes.clone()).expect("a signed yes is taken");
         front.turns(1).await;
 
@@ -307,7 +307,7 @@ fn a_review_says_what_a_yes_replaces_at_the_destination() {
         assert_eq!(request.there, ReviewThere::Nothing(Empty {}));
         assert_eq!(request.approved, None);
         let meanwhile = users_older(&world);
-        answer(&front, &id, yes_by(&crate::person(), &request.proposal)).unwrap();
+        answer(&front, &id, yes_by(crate::person(), &request.proposal)).unwrap();
         let (again, asked_again) = review(&front, 1).await;
         assert_eq!(
             asked_again.there,
@@ -427,12 +427,12 @@ fn a_yes_not_signed_over_the_proposal_asked_leaves_the_review_open() {
             signature: Some("not a signature".to_owned()),
             ..unsigned.clone()
         };
-        let by_the_model = yes_by(&crate::model_key(), &request.proposal);
+        let by_the_model = yes_by(crate::model_key(), &request.proposal);
         let mut other = request.proposal.clone();
         if let ApprovalProposal::UserPins { revision, .. } = &mut other {
             *revision += 1;
         }
-        let over_another = yes_by(&crate::person(), &other);
+        let over_another = yes_by(crate::person(), &other);
         for (case, response) in [
             ("no signature", unsigned),
             ("not hexadecimal", not_hex),
@@ -449,7 +449,7 @@ fn a_yes_not_signed_over_the_proposal_asked_leaves_the_review_open() {
         settle().await;
         assert!(recorder.given().is_empty(), "an unsigned yes approved");
         assert!(front.ends().is_empty(), "the review was settled");
-        answer(&front, &id, yes_by(&crate::person(), &request.proposal))
+        answer(&front, &id, yes_by(crate::person(), &request.proposal))
             .expect("the person's yes is taken");
         front.turns(1).await;
         assert_eq!(recorder.given().len(), 1);
@@ -512,13 +512,13 @@ fn pins_that_moved_under_a_yes_ask_again() {
         let front = open(&world, &core).await;
         front.prompt("Write me a probe.").await;
         let (id, request) = review(&front, 0).await;
-        answer(&front, &id, yes_by(&crate::person(), &request.proposal)).unwrap();
+        answer(&front, &id, yes_by(crate::person(), &request.proposal)).unwrap();
         let (again, asked_again) = review(&front, 1).await;
         assert_ne!(again, id, "the same question");
         answer(
             &front,
             &again,
-            yes_by(&crate::person(), &asked_again.proposal),
+            yes_by(crate::person(), &asked_again.proposal),
         )
         .unwrap();
         front.turns(1).await;
@@ -561,7 +561,7 @@ fn only_a_user_client_that_declared_reviews_is_put_a_review() {
             let refused = answer(
                 other,
                 &id,
-                yes_by(&crate::person(), &review(&front, 0).await.1.proposal),
+                yes_by(crate::person(), &review(&front, 0).await.1.proposal),
             )
             .unwrap_err();
             assert_eq!(
@@ -822,7 +822,7 @@ fn nothing_is_written_or_loaded_before_a_signed_yes() {
         let late = answer(
             &front,
             &id,
-            yes_by(&crate::person(), &review(&front, 1).await.1.proposal),
+            yes_by(crate::person(), &review(&front, 1).await.1.proposal),
         )
         .unwrap_err();
         assert_eq!(late.code, "request_not_open", "{}", late.message);
@@ -861,7 +861,7 @@ fn a_signed_proposal_is_written_pinned_and_called_in_the_same_turn() {
         front.prompt("Write me a probe, then use it.").await;
         let (id, request) = review(&front, 0).await;
         assert_eq!(on_disk(&world), before, "nothing is written before the yes");
-        answer(&front, &id, yes_by(&crate::person(), &request.proposal))
+        answer(&front, &id, yes_by(crate::person(), &request.proposal))
             .expect("a signed yes is taken");
         // The new tool is third-party code: it asks unless a rule allows it.
         let (asked, question) = front.approval().await;
@@ -967,7 +967,7 @@ fn a_new_command_is_named_to_the_model_as_it_is_typed() {
         let front = open(&world, &core).await;
         front.prompt("Write me a probe with a command.").await;
         let (id, request) = review(&front, 0).await;
-        answer(&front, &id, yes_by(&crate::person(), &request.proposal))
+        answer(&front, &id, yes_by(crate::person(), &request.proposal))
             .expect("a signed yes is taken");
         front.turns(1).await;
         let (outcome, text) = last_result(&front);

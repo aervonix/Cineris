@@ -135,7 +135,7 @@ fn proposed_by(world: &World, snapshot: &Snapshot, signer: &Person) -> Proposed 
 }
 
 fn proposed(world: &World, snapshot: &Snapshot) -> Proposed {
-    proposed_by(world, snapshot, &crate::person())
+    proposed_by(world, snapshot, crate::person())
 }
 
 /// How the user's `probe` at `snapshot` stands with the person's key.
@@ -272,7 +272,7 @@ fn a_refused_commit_writes_no_folder_and_leaves_the_approved_version_as_it_was()
         let outcome = core
             .approve_for_tests(
                 &front.session,
-                proposed_by(&world, &second, &crate::model_key()),
+                proposed_by(&world, &second, crate::model_key()),
             )
             .await;
         assert!(matches!(outcome, Outcome::NotSigned(_)), "{outcome:?}");
@@ -566,7 +566,7 @@ fn ext_add_keeps_the_approved_copy_of_what_it_pinned() {
     let project = core.project(&world.workspace).unwrap();
     let to_add = core.extension_to_add(&project, &source).unwrap();
     world
-        .run(core.add_extension(to_add, &crate::person_key()))
+        .run(core.add_extension(to_add, crate::person_key()))
         .unwrap();
     let copy = state(&world)
         .approved_copies_dir()
@@ -633,7 +633,7 @@ fn a_proposal_approved_after_the_approvals_are_opened_in_a_locked_session_loads_
         // A turn first: the session has looked, with no key open.
         front.turn("first").await;
         assert!(!core.approvals_open());
-        core.open_approvals(&crate::person_key()).unwrap();
+        core.open_approvals(crate::person_key()).unwrap();
         let outcome = core
             .approve_for_tests(&front.session, proposed(&world, &snapshot))
             .await;
@@ -686,7 +686,7 @@ fn approvals_opened_mid_session_load_a_pinned_extension_at_the_next_turn_with_no
         "held, failing: its pin does not count with no key open"
     );
     assert!(!probe_registered(&seen), "not loaded with no key open");
-    core.open_approvals(&crate::person_key()).unwrap();
+    core.open_approvals(crate::person_key()).unwrap();
     let put = Hold::new(BEFORE_THE_LOADED_ARE_PUT);
     let switched = Hold::new(HOOKS_ARE_SWITCHED);
     // Armed only once the look at the put is made, so that the first to
@@ -771,7 +771,7 @@ fn only_the_open_key_counts_and_no_other_is_opened_beside_it() {
     let gates = core.gates_for_tests(&front.session).unwrap();
     assert!(gates.wants(HookEvent::ToolBefore, "list"), "held");
     assert!(!probe_registered(&seen));
-    core.open_approvals(&crate::person_key()).unwrap();
+    core.open_approvals(crate::person_key()).unwrap();
     let models_key =
         PersonKey::derive(b"the model's own password", model.key_file()).expect("it is made");
     assert_eq!(
