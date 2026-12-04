@@ -2,7 +2,9 @@
 //! end through the core (`docs/architecture/12-extensions.md`, "A
 //! build without the script engine"). An extension of the user's that
 //! stands approved holds its gating hooks, failing: the one its cached
-//! registration names, on its tools; changed since it was approved, the
+//! registration names, on its tools, where the entry is the registration
+//! its signed pin carries; an entry forged in the cache narrows nothing, and
+//! the manifest's gating events hold; changed since it was approved, the
 //! same while the cache keeps its pin's registration, and both gates when
 //! nothing keeps it, so that a prompt is refused. And a hook command of
 //! the user's that does not compile holds its gate as it does with the
@@ -59,33 +61,36 @@ fn an_approved_extensions_gates_hold_in_a_build_without_the_engine() {
     let clock: cineris_base::SharedClock = Arc::new(world.clock.clone());
     let snapshot = Snapshot::read(&folder).unwrap();
     let manifest = Manifest::of(&snapshot).unwrap();
-    crate::person().pin(
-        &PinStore::new(state.pins_file(), Arc::clone(&clock)),
-        &Definition {
-            kind: TrustResourceKind::Extension,
-            name: "probe".to_owned(),
-            hash: snapshot.hash(),
+    let entry = Entry::new(
+        &manifest,
+        Registration {
+            tools: Vec::new(),
+            commands: Vec::new(),
+            hooks: vec![HookDef {
+                event: "tool.before".to_owned(),
+                tools: vec!["read".to_owned()],
+                observe: false,
+                timeout_ms: None,
+            }],
         },
+        None,
     );
-    RegistrationCache::new(state.registration_cache_file())
-        .put(
-            &snapshot.hash(),
-            Entry::new(
-                &manifest,
-                Registration {
-                    tools: Vec::new(),
-                    commands: Vec::new(),
-                    hooks: vec![HookDef {
-                        event: "tool.before".to_owned(),
-                        tools: vec!["read".to_owned()],
-                        observe: false,
-                        timeout_ms: None,
-                    }],
+    // Pinned with what it registered bound, as `ext add` pins it.
+    crate::person()
+        .change_pins(
+            &PinStore::new(state.pins_file(), Arc::clone(&clock)),
+            &[cineris_policy::PinChange::Pin(cineris_policy::Approved {
+                definition: Definition {
+                    kind: TrustResourceKind::Extension,
+                    name: "probe".to_owned(),
+                    hash: snapshot.hash(),
                 },
-                None,
-            ),
+                registration: Some(entry.hash()),
+            })],
         )
         .unwrap();
+    let cache = RegistrationCache::new(state.registration_cache_file());
+    cache.put(&snapshot.hash(), entry.clone()).unwrap();
 
     // 1. Approved as it is found: the gate its registration names holds on
     // `read`.
@@ -126,6 +131,21 @@ fn an_approved_extensions_gates_hold_in_a_build_without_the_engine() {
         assert!(*outcome == "success", "{results:?}");
         front.close().await;
     });
+
+    // 2b. An entry forged in the cache, its gate dropped: not the one the
+    // pin signed, so it narrows nothing, and the gating events the approved
+    // manifest lists hold, a prompt refused.
+    let mut forged = entry.clone();
+    forged.registration.hooks.clear();
+    cache.put(&snapshot.hash(), forged).unwrap();
+    let core = world.core();
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        let ended = front.turn("hello").await;
+        assert_eq!(ended.outcome, TurnOutcome::Denied, "{ended:?}");
+        front.close().await;
+    });
+    cache.put(&snapshot.hash(), entry).unwrap();
 
     // 3. Changed since it was approved, the cache keeping its pin's
     // registration: that registration's gate holds, on `read`.

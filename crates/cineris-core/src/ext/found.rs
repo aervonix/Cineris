@@ -448,10 +448,13 @@ impl Listed {
 }
 
 /// What the trust question found in the project's folder of extensions,
-/// handed to the session: each extension without its bytes, what was left
-/// out, and every place stamped as it was **before** it was read, so that a
-/// change made while the question was open is a change at the session's
-/// first look (the full review of step 28).
+/// handed to the session: each extension, with its bytes as the question
+/// read them (a project's extension approved through the question carries
+/// no registration, so the session evaluates it from them, without reading
+/// the folder again), what was left out, and every place stamped as it was
+/// **before** it was read, so that a change made while the question was
+/// open is a change at the session's first look (the full review of step
+/// 28).
 #[cfg_attr(
     not(feature = "scripts"),
     expect(
@@ -462,6 +465,8 @@ impl Listed {
 #[derive(Debug, Default)]
 pub(crate) struct Looked {
     pub(crate) found: Vec<Listed>,
+    /// The bytes of each of `found`, in its order.
+    pub(crate) snapshots: Vec<Arc<Snapshot>>,
     pub(crate) left_out: Vec<LeftOut>,
     pub(crate) watched: Watched,
 }
@@ -553,6 +558,11 @@ fn stat_itself(path: &Path) -> Option<std::fs::Metadata> {
 pub(crate) fn looked(discovered: &Discovered, watched: Watched) -> Looked {
     Looked {
         found: discovered.found.iter().map(Listed::of).collect(),
+        snapshots: discovered
+            .found
+            .iter()
+            .map(|found| Arc::clone(&found.snapshot))
+            .collect(),
         left_out: discovered.left_out.clone(),
         watched,
     }
@@ -666,7 +676,8 @@ pub(crate) struct Asked {
 /// anything of the folder was left out (unreadable, past a cap, a link):
 /// what is missing cannot then be told from what was not read. The gating
 /// events it registered are said where the registration cache (`cache`)
-/// keeps them for the pinned hash. The store's pins are read as `reading`
+/// keeps them for the pinned hash, at the registration the project's signed
+/// entry carries for it; otherwise what it gated is not known. The store's pins are read as `reading`
 /// says ([`Reading`](super::hooks::Reading)).
 pub(crate) fn removed(
     project: &Discovered,
@@ -698,8 +709,15 @@ pub(crate) fn removed(
         {
             continue;
         }
-        let gated: Vec<String> = cache
-            .and_then(|cache| cache.get(&hash))
+        // What it registered, only at the registration its signed pin
+        // carries: an entry the person's key did not sign says nothing.
+        let entry = super::manage::signed_entry(
+            cache,
+            &hash,
+            &name,
+            stored.registration(&TrustResourceKind::Extension, &name),
+        );
+        let gated: Vec<String> = entry
             .map(|entry| {
                 let mut events: Vec<String> = entry
                     .registration
@@ -716,7 +734,7 @@ pub(crate) fn removed(
                 events
             })
             .unwrap_or_default();
-        let what = match (cache.and_then(|cache| cache.get(&hash)), gated.is_empty()) {
+        let what = match (entry, gated.is_empty()) {
             (None, _) => format!(
                 "What it gated is not known, so it holds every tool call and every prompt {until}."
             ),
@@ -1067,6 +1085,27 @@ pub(crate) fn shown_path(path: &Path, home: Option<&Path>) -> String {
             }
         }
         None => path.display().to_string(),
+    }
+}
+
+/// The gating events a user's extension found while their pins cannot be
+/// read, or do not count with the session's key (no key is open, as in `-p`
+/// with no terminal), holds where the session never saw it register: its
+/// manifest's, found at `found`, when that is the hash its pin names
+/// (`pinned`, signed or not); both gates otherwise. Nothing signed can be
+/// checked here, so the registration cache never narrows these: its
+/// entries of the name only add to them. The one place this choice is
+/// made, for a session with the script engine and one without.
+pub(crate) fn unverified_events(
+    found: ContentHash,
+    pinned: Option<ContentHash>,
+    manifest: &[cineris_ext::event::Event],
+) -> Vec<cineris_ext::event::Event> {
+    use cineris_ext::event::Event;
+    if pinned == Some(found) {
+        manifest.to_vec()
+    } else {
+        vec![Event::PromptSubmit, Event::ToolBefore]
     }
 }
 

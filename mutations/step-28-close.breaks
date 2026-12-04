@@ -277,9 +277,8 @@ caught-by:
 rule: In a build without the script engine, an extension changed since it was approved, whose approved registration is known nowhere, holds both gates: its manifest as found is the change's.
 file: crates/cineris-core/src/ext/without_engine.rs
 in: gates
-find: None => on_every_call(&one.name, &[Event::PromptSubmit, Event::ToolBefore])
+find: None => both()
 replace: None => on_every_call(&one.name, &manifest_events())
-occurrence: 2
 caught-by:
     cineris-core ext::without_engine::tests::an_approved_extensions_gates_hold_without_the_script_engine
 

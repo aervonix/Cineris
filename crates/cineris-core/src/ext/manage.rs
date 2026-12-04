@@ -226,6 +226,74 @@ pub(crate) struct Judging<'a> {
     pub(crate) confined: bool,
 }
 
+impl<'a> Judging<'a> {
+    /// The hash of what `source`'s `name` registered, as its pin carries it
+    /// under a signature that counts with the session's key: the user's
+    /// pins that count, or a trusted project's signed entry. `None` where
+    /// the pin carries none (every pin made before `ext add` bound it, and
+    /// every project's extension approved through the trust question), for
+    /// one approved for this session alone by a yes the store could not
+    /// keep, and wherever the pins or the entry do not count.
+    pub(crate) fn signed_registration(&self, source: Source, name: &str) -> Option<ContentHash> {
+        match source {
+            Source::User => {
+                self.pins
+                    .as_ref()
+                    .ok()?
+                    .get(&TrustResourceKind::Extension, name)?
+                    .registration
+            }
+            Source::Project
+                if self.project_trusted
+                    && !self.for_the_run.iter().any(|run| {
+                        run.kind == TrustResourceKind::Extension && run.name == name
+                    }) =>
+            {
+                self.trust
+                    .as_ref()
+                    .ok()?
+                    .registration(&TrustResourceKind::Extension, name)
+            }
+            Source::Project => None,
+        }
+    }
+
+    /// The registration cache's entry of `source`'s `name` at the folder's
+    /// `hash`, only where the entry is the registration its pin signed
+    /// ([`signed_registration`](Self::signed_registration)): an entry the
+    /// person's key did not sign is not known, whatever the cache holds (a
+    /// forged one could drop a gate, or change the tools).
+    pub(crate) fn signed_entry(
+        &self,
+        source: Source,
+        name: &str,
+        hash: ContentHash,
+    ) -> Option<&'a Entry> {
+        signed_entry(
+            self.cache,
+            &hash,
+            name,
+            self.signed_registration(source, name),
+        )
+    }
+}
+
+/// The entry `cache` keeps of `name` at the folder's `hash`, only where
+/// its hash ([`Entry::hash`]) is `registration`, the one the extension's
+/// pin carries under the person's signature. With no registration signed,
+/// none.
+pub(crate) fn signed_entry<'a>(
+    cache: Option<&'a Cache>,
+    hash: &ContentHash,
+    name: &str,
+    registration: Option<ContentHash>,
+) -> Option<&'a Entry> {
+    let registration = registration?;
+    cache?
+        .get(hash)
+        .filter(|entry| entry.name == name && entry.hash() == registration)
+}
+
 /// A left-out folder's name, when it is an extension's folder directly in a
 /// root that was looked in, and not a note of a root's own.
 fn left_out_name(discovered: &Discovered, folder: &Path) -> Option<String> {
@@ -247,10 +315,12 @@ fn left_out_name(discovered: &Discovered, folder: &Path) -> Option<String> {
 pub(crate) fn judged(judging: &Judging<'_>) -> Vec<ExtensionListed> {
     let users = UserNames::of(judging.user);
     let mut out = Vec::new();
-    let registered = |hash: Option<ContentHash>, name: &str| {
-        let cache = judging.cache?;
-        hash.and_then(|hash| cache.get(&hash))
-            .filter(|entry| entry.name == name)
+    // What it registered, as the cache keeps it, only at the registration
+    // its pin signed: otherwise not known (the signed approvals' binding of
+    // the registration).
+    let registered = |source: Source, hash: Option<ContentHash>, name: &str| {
+        judging
+            .signed_entry(source, name, hash?)
             .map(Registered::of)
     };
     for (source, discovered) in [
@@ -336,8 +406,8 @@ pub(crate) fn judged(judging: &Judging<'_>) -> Vec<ExtensionListed> {
             let hash = found.snapshot.hash();
             out.push(ExtensionListed {
                 source,
-                registered: registered(Some(hash), &name)
-                    .or_else(|| registered(pin.as_ref().map(|pin| pin.0), &name)),
+                registered: registered(source, Some(hash), &name)
+                    .or_else(|| registered(source, pin.as_ref().map(|pin| pin.0), &name)),
                 words: Some(in_words_where(
                     &found.manifest,
                     judging.confined,
@@ -441,7 +511,7 @@ pub(crate) fn judged(judging: &Judging<'_>) -> Vec<ExtensionListed> {
             };
             out.push(ExtensionListed {
                 source,
-                registered: registered(Some(hash), &name),
+                registered: registered(source, Some(hash), &name),
                 folder: None,
                 hash: None,
                 standing,
@@ -620,7 +690,8 @@ pub struct Added {
 
 /// The gates an extension of the user's holds, which turning it off lets
 /// go (`cineris ext disable`, the early review's M1): its hooks on a gating
-/// event as the registration cache keeps them at its pin.
+/// event as the registration cache keeps them at the registration its pin
+/// signed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Gates {
     /// Each gating hook, in words: its event, and the tools it is on.
@@ -1381,15 +1452,16 @@ impl Core {
                 )
             });
         }
-        // What it registered is not bound to the pin yet: the registration
-        // cache's entry is used while its folder's hash is the one pinned.
+        // What it registered is bound to the pin, under the person's
+        // signature: a session takes the registration cache's entry only
+        // while its hash is this one, and evaluates the script otherwise.
         let pin = PinChange::Pin(cineris_policy::Approved {
             definition: Definition {
                 kind: TrustResourceKind::Extension,
                 name: to_add.name.clone(),
                 hash: to_add.hash,
             },
-            registration: None,
+            registration: Some(entry.hash()),
         });
         let (_, summary) = signed_pins(&self.pin_store()?, &[pin], key).map_err(|failure| {
             failed(format!(
@@ -1434,7 +1506,10 @@ impl Core {
     /// that does not count there still gates every session (the front-end
     /// part's finding on the review of the permission path). A store that
     /// cannot be read says nothing of what is pinned: what the extension
-    /// holds is then not known.
+    /// holds is then not known. The cache's entry is taken only where its
+    /// hash is the registration the pin carries under a signature that
+    /// counts with the key the approvals are open with; otherwise, as in a
+    /// subcommand's core, what it holds is not known.
     ///
     /// # Errors
     ///
@@ -1464,14 +1539,27 @@ impl Core {
         else {
             return Ok(none);
         };
-        // What it registered at the hash pinned, as the cache keeps it.
-        let registered = RegistrationCache::new(state.registration_cache_file())
+        // What it registered at the hash pinned, as the cache keeps it, only
+        // at the registration that pin carries under a signature that counts
+        // with the key the approvals are open with: otherwise what it holds
+        // is not known (a forged entry would let gates go unasked).
+        let signed = self
+            .verifier()
+            .and_then(|verifier| {
+                PinStore::new(state.pins_file(), Arc::clone(&self.inner.options.clock))
+                    .pins(Some(&verifier))
+                    .ok()
+            })
+            .filter(UserPins::counts)
+            .and_then(|pins| {
+                pins.get(&TrustResourceKind::Extension, name)
+                    .filter(|pin| pin.hash == hash)
+                    .and_then(|pin| pin.registration)
+            });
+        let loaded = RegistrationCache::new(state.registration_cache_file())
             .with_clock(Arc::clone(&self.inner.options.clock))
-            .load()
-            .cache
-            .get(&hash)
-            .filter(|entry| entry.name == name)
-            .map(Registered::of);
+            .load();
+        let registered = signed_entry(Some(&loaded.cache), &hash, name, signed).map(Registered::of);
         let held: Vec<String> = registered
             .iter()
             .flat_map(|registered| registered.hooks.iter())

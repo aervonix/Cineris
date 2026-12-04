@@ -115,7 +115,7 @@ fn each_extension_stands_as_a_session_would_judge_it() {
             hash: gone_hash,
         },
     );
-    let user_pins = pins
+    let unbound_pins = pins
         .pins(Some(
             &cineris_policy::test_support::Person::new().verifier(),
         ))
@@ -170,6 +170,27 @@ fn each_extension_stands_as_a_session_would_judge_it() {
     file.put(&gone_hash, Entry::new(&gone_manifest, registration, None))
         .unwrap();
     let cache: Cache = file.load().cache;
+    // Bound as `ext add` pins them: what each registered is shown only at
+    // the registration its signed pin carries.
+    let bound = |name: &str, hash: ContentHash| {
+        cineris_policy::PinChange::Pin(cineris_policy::Approved {
+            definition: Definition {
+                kind: TrustResourceKind::Extension,
+                name: name.to_owned(),
+                hash,
+            },
+            registration: cache.get(&hash).map(Entry::hash),
+        })
+    };
+    let user_pins = cineris_policy::test_support::Person::new()
+        .change_pins(
+            &pins,
+            &[
+                bound("approved", approved.snapshot.hash()),
+                bound("gone", gone_hash),
+            ],
+        )
+        .unwrap();
     let judge =
         |pins: Result<&UserPins, String>, trust: Result<&ProjectTrust, String>, trusted: bool| {
             judged(&Judging {
@@ -228,6 +249,15 @@ fn each_extension_stands_as_a_session_would_judge_it() {
         ["find"],
         "from the pin's hash"
     );
+    // Pins carrying no registration: the cache's entries are not known.
+    let unbound = judge(Ok(&unbound_pins), Ok(&trust), true);
+    for name in ["approved", "gone"] {
+        assert_eq!(
+            standing_of(&unbound, Source::User, name).registered,
+            None,
+            "{name}"
+        );
+    }
     // The project not trusted: nothing of it is used, and no pin of it is
     // gone.
     let untrusted = judge(Ok(&user_pins), Ok(&ProjectTrust::untrusted()), false);

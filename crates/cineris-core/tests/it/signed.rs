@@ -150,11 +150,38 @@ fn looks_times(count: usize) -> Vec<Response> {
     (0..count).flat_map(|_| looks()).collect()
 }
 
+/// How [`looked`] says a prompt was refused by a held `prompt.submit` gate
+/// before the model was asked.
+const REFUSED: &str = "prompt refused";
+
+/// Whether `outcome` is a gate holding: the call denied, or the prompt
+/// refused before the model was asked ([`REFUSED`]), as both gates of an
+/// extension do where nothing signed says what it registered.
+fn gate_holds(outcome: &Outcome) -> bool {
+    outcome.0 == "denied" || outcome.0 == REFUSED
+}
+
 /// What the session's last turn of [`looks`] found: whether the
 /// extension's tool was offered, and how its `list` ended, with what the
 /// model was shown.
 #[cfg(feature = "scripts")]
 fn looked(front: &crate::Front) -> (bool, Outcome, String) {
+    // A prompt a held `prompt.submit` gate refused before the model was
+    // asked: nothing was called, and why is what the client was given back.
+    if front.results().is_empty()
+        && let Some(why) = front
+            .events()
+            .into_iter()
+            .rev()
+            .find_map(|event| match event.event {
+                cineris_protocol::event::Event::Notice(
+                    cineris_protocol::event::Notice::PromptReturned(returned),
+                ) => Some(returned.message),
+                _ => None,
+            })
+    {
+        return (false, Outcome(REFUSED.to_owned()), why);
+    }
     let (searched, found) = last_of(front, "tool_search");
     let offered = searched == "success" && found.contains("probe/echo");
     let (outcome, text) = last_of(front, "list");
@@ -847,7 +874,7 @@ fn a_projects_pins_hold_their_gates_wherever_its_trust_does_not_count() {
                 .as_str(),
             crate::MODEL
         );
-        assert_eq!(outcome, "denied", "2, the hook's gate: {text}");
+        assert!(gate_holds(&outcome), "2, the hook's gate: {text}");
         assert!(
             text.contains(
                 "this project's trust does not count in this session (written by an older \
@@ -866,7 +893,7 @@ fn a_projects_pins_hold_their_gates_wherever_its_trust_does_not_count() {
         let (asked, state, outcome, text, notices) = read_in(&world, &core);
         assert!(asked.is_empty(), "{asked:?}");
         assert_eq!(state.trust, Some(TrustStanding::Untrusted));
-        assert_eq!(outcome, "denied", "3, without the key: {text}");
+        assert!(gate_holds(&outcome), "3, without the key: {text}");
         assert!(
             text.contains(
                 "this project's trust does not count in this session (your approvals are not open"
@@ -886,8 +913,8 @@ fn a_projects_pins_hold_their_gates_wherever_its_trust_does_not_count() {
         // 4. `--trust-project` without the key.
         let closed = world.closed_core_with(trust_project);
         let (_, _, outcome, text, notices) = read_in(&world, &closed);
-        assert_eq!(
-            outcome, "denied",
+        assert!(
+            gate_holds(&outcome),
             "4, the pinned hook's gate lapsed: {text}"
         );
         assert!(
@@ -908,7 +935,7 @@ fn a_projects_pins_hold_their_gates_wherever_its_trust_does_not_count() {
         // 5. `--trust-project` with the key: the hook runs.
         let open_core = world.core_with(trust_project);
         let (_, _, outcome, text, notices) = read_in(&world, &open_core);
-        assert_eq!(outcome, "denied", "5: {text}");
+        assert!(gate_holds(&outcome), "5: {text}");
         assert!(!text.contains("does not count"), "{text}");
         assert!(
             !notices
@@ -930,8 +957,8 @@ fn a_projects_pins_hold_their_gates_wherever_its_trust_does_not_count() {
         let (asked, state, outcome, text, _) = read_in(&world, &core);
         assert_eq!(asked.len(), 1, "asked again");
         assert_eq!(state.trust, Some(TrustStanding::Untrusted));
-        assert_eq!(
-            outcome, "denied",
+        assert!(
+            gate_holds(&outcome),
             "6, the reset lifted the hook's gate: {text}"
         );
     }
@@ -946,7 +973,7 @@ fn a_projects_pins_hold_their_gates_wherever_its_trust_does_not_count() {
         let closed = world.closed_core_with(trust_project);
         let (offered, outcome, text, _, notices) = look_in(&world, &closed);
         assert!(!offered, "loaded unverified");
-        assert_eq!(outcome, "denied", "its gate lapsed: {text}");
+        assert!(gate_holds(&outcome), "its gate lapsed: {text}");
         assert!(
             text.contains("this project's trust does not count in this session"),
             "{text}"
@@ -1009,7 +1036,7 @@ fn a_projects_pins_hold_their_gates_wherever_its_trust_does_not_count() {
                 "{case}"
             );
             assert!(!offered, "{case}");
-            assert_eq!(outcome, "denied", "{case}: {text}");
+            assert!(gate_holds(&outcome), "{case}: {text}");
             assert!(
                 text.contains(
                     "this project's trust does not count in this session (not signed by your key"
@@ -1078,7 +1105,7 @@ fn the_users_pins_count_only_signed_by_the_open_key() {
         let core = world.core();
         let (offered, outcome, text, _, notices) = look_in(&world, &core);
         assert!(!offered, "the model's pin loaded it");
-        assert_eq!(outcome, "denied", "its gate holds: {text}");
+        assert!(gate_holds(&outcome), "its gate holds: {text}");
         assert!(text.contains("not signed by your key"), "{text}");
         assert!(
             notices.iter().any(
@@ -1098,7 +1125,7 @@ fn the_users_pins_count_only_signed_by_the_open_key() {
         let closed = world.closed_core();
         let (offered, outcome, text, _, notices) = look_in(&world, &closed);
         assert!(!offered);
-        assert_eq!(outcome, "denied", "3: {text}");
+        assert!(gate_holds(&outcome), "3: {text}");
         assert!(text.contains("your approvals are not open"), "{text}");
         assert!(
             notices
@@ -1117,7 +1144,7 @@ fn the_users_pins_count_only_signed_by_the_open_key() {
         assert_eq!((report.pins, report.projects), (1, 0));
         let (offered, outcome, text, _, _) = look_in(&world, &core);
         assert!(!offered, "the reset approved it");
-        assert_eq!(outcome, "denied", "the reset lifted its gate: {text}");
+        assert!(gate_holds(&outcome), "the reset lifted its gate: {text}");
     }
     // 5. A pin taken out by hand.
     {
@@ -1160,8 +1187,8 @@ fn the_users_pins_count_only_signed_by_the_open_key() {
         let core = world.core();
         let (offered, outcome, text, _, _) = look_in(&world, &core);
         assert!(!offered);
-        assert_eq!(
-            outcome, "denied",
+        assert!(
+            gate_holds(&outcome),
             "the pin taken out lifted its gate: {text}"
         );
         assert!(text.contains("not signed by your key"), "{text}");
@@ -1183,7 +1210,7 @@ fn the_users_pins_count_only_signed_by_the_open_key() {
         let core = world.core();
         let (offered, outcome, text, _, notices) = look_in(&world, &core);
         assert!(!offered);
-        assert_eq!(outcome, "denied", "{text}");
+        assert!(gate_holds(&outcome), "{text}");
         assert!(
             text.contains("written by an older version of Cineris"),
             "{text}"
@@ -1205,8 +1232,8 @@ fn the_users_pins_count_only_signed_by_the_open_key() {
         let core = world.closed_core();
         let (offered, outcome, text, _, _) = look_in(&world, &core);
         assert!(!offered);
-        assert_eq!(
-            outcome, "denied",
+        assert!(
+            gate_holds(&outcome),
             "the gone extension's gate lapsed: {text}"
         );
         assert!(
@@ -1240,7 +1267,7 @@ fn the_users_pins_count_only_signed_by_the_open_key() {
         crate::extensions_found::cache(&world, &mine);
         let core = world.core();
         let (_, outcome, text, _, notices) = look_in(&world, &core);
-        assert_eq!(outcome, "denied", "the project's gate lapsed: {text}");
+        assert!(gate_holds(&outcome), "the project's gate lapsed: {text}");
         assert!(
             notices
                 .iter()
@@ -1339,7 +1366,7 @@ fn a_held_entry_approves_nothing_and_keeps_its_gate() {
             let core = world.core();
             let (offered, outcome, text, _, notices) = look_in(&world, &core);
             assert!(!offered, "{source}: the held entry loaded it");
-            assert_eq!(outcome, "denied", "{source}: its gate holds: {text}");
+            assert!(gate_holds(&outcome), "{source}: its gate holds: {text}");
             // The second review of the signed approvals, findings 1 and 3: a
             // held entry planted beside signed ones is not under their
             // signature, so the store stops counting; and nothing that tells
@@ -1356,7 +1383,8 @@ fn a_held_entry_approves_nothing_and_keeps_its_gate() {
                 .iter()
                 .map(|request| request.system.clone())
                 .collect();
-            assert!(!systems.is_empty(), "{source}");
+            // A prompt the gates refused reached the model with nothing.
+            assert!(outcome.0 == REFUSED || !systems.is_empty(), "{source}");
             assert!(
                 systems.iter().all(|system| !system.contains(TEXT)),
                 "{source}: its prompt text reached the model"
@@ -1409,7 +1437,7 @@ fn a_held_entry_approves_nothing_and_keeps_its_gate() {
         let (offered, outcome, text, state, notices) = look_in(&world, &core);
         assert_eq!(state.trust, Some(TrustStanding::Trusted));
         assert!(!offered, "the held pin loaded it");
-        assert_eq!(outcome, "denied", "its gate lapsed: {text}");
+        assert!(gate_holds(&outcome), "its gate lapsed: {text}");
         assert!(!text.contains("approved earlier"), "{text}");
         assert!(
             notices
@@ -1484,7 +1512,10 @@ fn a_held_entry_approves_nothing_and_keeps_its_gate() {
             );
             let (offered, after, text, _, notices) = look_in(&world, &core);
             assert!(!offered, "{case}: the held pin loaded it");
-            assert_eq!(after, "denied", "{case}: the gate lapsed: {text}\n{file}");
+            assert!(
+                gate_holds(&after),
+                "{case}: the gate lapsed: {text}\n{file}"
+            );
             assert!(!text.contains("approved earlier"), "{case}: {text}");
             assert!(
                 notices
@@ -1717,16 +1748,34 @@ fn a_key_signs_only_as_the_person_and_what_is_read_without_one_opens_nothing() {
         let folder = users_gated(&world);
         let (pins, _) = stores(&world);
         let pinned = crate::extensions_found::definition(&folder);
-        crate::person().pin(&pins, &pinned);
-        for core in [world.closed_core(), world.core()] {
+        // Pinned with what it registered bound, as `ext add` pins it.
+        crate::extensions_found::pin(&world, &folder);
+        // The cache is taken only at the registration the pin carries under
+        // a signature the open key checks: with no key open, what it holds
+        // is not known.
+        for (core, known) in [(world.closed_core(), false), (world.core(), true)] {
             let project = core.project(&world.workspace).unwrap();
             let gates = core.extension_gates(&project, "probe").unwrap();
             assert_eq!(gates.hash, Some(pinned.hash));
-            assert!(!gates.unknown);
-            assert_eq!(gates.held, ["`tool.before on list`"], "{gates:?}");
+            assert_eq!(gates.unknown, !known, "{gates:?}");
+            if known {
+                assert_eq!(gates.held, ["`tool.before on list`"], "{gates:?}");
+            } else {
+                assert!(gates.held.is_empty(), "{gates:?}");
+            }
             let none = core.extension_gates(&project, "other").unwrap();
             assert!(none.held.is_empty() && !none.unknown && none.hash.is_none());
         }
+        // An entry forged in the cache, its gate dropped: not the one the pin
+        // signed, so what it holds is not known, and a disable asks.
+        let cache = crate::extensions_found::cache_file(&world);
+        let mut forged = cache.load().cache.get(&pinned.hash).unwrap().clone();
+        forged.registration.hooks.clear();
+        cache.put(&pinned.hash, forged).unwrap();
+        let core = world.core();
+        let project = core.project(&world.workspace).unwrap();
+        let gates = core.extension_gates(&project, "probe").unwrap();
+        assert!(gates.unknown && gates.held.is_empty(), "{gates:?}");
         std::fs::write(pins.path(), "version = 99\n").unwrap();
         let core = world.closed_core();
         let project = core.project(&world.workspace).unwrap();
@@ -1962,4 +2011,149 @@ fn a_reset_is_blocked_by_nothing_another_program_leaves() {
                 .is_ok()
         );
     }
+}
+
+// ------------------------------------------------------------ the registration bound
+
+/// The registration cache counts only at the registration the pin carries
+/// under the person's signature (the signed approvals, review finding 8):
+/// the cache is not signed, and an entry planted in it could drop a gate or
+/// change the tools. One world, a session after another:
+///
+/// 1. Pinned as `ext add` pins it, what it registered bound: the cache's
+///    entry is used, no script is evaluated, and nothing is said.
+/// 2. An entry forged with another tool: not the registration signed, so
+///    the script is evaluated before the turn, the session says why, and
+///    the tool offered is the script's.
+/// 3. Changed since it was approved, an entry forged with its gate dropped
+///    narrows nothing: both gates hold, and the prompt is refused; with the
+///    entry signed, its gate on `list` alone holds.
+/// 4. A pin that carries no registration (every pin made before `ext add`
+///    bound it): its script is evaluated at each session's start, and
+///    nothing is said.
+/// 5. With no key open (a `-p` run with no terminal), nothing signed can be
+///    checked and the cache narrows nothing: found at the hash its pin
+///    names, the gating events its manifest lists hold (the prompt goes, its
+///    `list` is refused); at another hash, both gates.
+#[cfg(feature = "scripts")]
+#[test]
+fn the_registration_cache_counts_only_at_the_registration_the_pin_signed() {
+    let world = World::new("signed_registration_bound", looks_times(6));
+    let folder = users_gated(&world);
+    crate::extensions_found::pin(&world, &folder);
+    let pinned = crate::extensions_found::definition(&folder);
+    let cache = crate::extensions_found::cache_file(&world);
+    let signed = cache.load().cache.get(&pinned.hash).unwrap().clone();
+    let registering =
+        cineris_testkit::Hold::new(cineris_core::ext::BEFORE_AN_EXTENSION_IS_REGISTERED)
+            .skipping(usize::MAX);
+    let said = |notices: &[String]| {
+        notices
+            .iter()
+            .any(|notice| notice.starts_with("Registering the extension `probe`"))
+    };
+    let core = world.core();
+
+    // 1. Bound: taken from the cache.
+    let (offered, outcome, text, _, notices) = look_in(&world, &core);
+    assert!(offered, "{text}");
+    assert_eq!(outcome, "success", "{text}");
+    assert_eq!(
+        registering.arrivals(),
+        0,
+        "evaluated at a signed registration"
+    );
+    assert!(!said(&notices), "{notices:?}");
+
+    // 2. Another tool forged into the entry: evaluated, and said.
+    let mut forged = signed.clone();
+    forged.registration.tools[0].name = "forged".to_owned();
+    cache.put(&pinned.hash, forged).unwrap();
+    let (offered, _, text, _, notices) = look_in(&world, &core);
+    assert!(offered, "the script's tool: {text}");
+    assert_eq!(registering.arrivals(), 1, "the forged entry was used");
+    assert!(said(&notices), "{notices:?}");
+    cache.put(&pinned.hash, signed.clone()).unwrap();
+
+    // 3. Changed since: a forged entry with its gate dropped lifts nothing.
+    let main = folder.join("main.js");
+    let script = std::fs::read_to_string(&main).unwrap();
+    std::fs::write(&main, format!("{script}// changed\n")).unwrap();
+    let mut dropped = signed.clone();
+    dropped.registration.hooks.clear();
+    cache.put(&pinned.hash, dropped).unwrap();
+    let (offered, outcome, text, _, _) = look_in(&world, &core);
+    assert!(!offered);
+    assert_eq!(
+        outcome.0, REFUSED,
+        "the forged entry narrowed the gates: {text}"
+    );
+    assert!(text.contains("`probe/hook.prompt.submit`"), "{text}");
+    cache.put(&pinned.hash, signed.clone()).unwrap();
+    let (offered, outcome, text, _, _) = look_in(&world, &core);
+    assert!(!offered);
+    assert_eq!(
+        outcome, "denied",
+        "the signed entry's gate on `list`: {text}"
+    );
+    assert!(text.contains("has changed since it was approved"), "{text}");
+    std::fs::write(&main, &script).unwrap();
+
+    // 4. A pin carrying nothing: evaluated each session, silently.
+    crate::extensions_found::pin_registered(&world, pinned.clone(), None);
+    for session in 1..=2 {
+        let (offered, _, text, _, notices) = look_in(&world, &core);
+        assert!(offered, "{session}: {text}");
+        assert_eq!(registering.arrivals(), 1 + session, "{session}");
+        assert!(!said(&notices), "{session}: {notices:?}");
+    }
+
+    // 5. No key open: the manifest's events at the hash pinned, whatever the
+    // cache says; both elsewhere.
+    cache.put(&pinned.hash, signed).unwrap();
+    let closed = world.closed_core();
+    let (offered, outcome, text, _, _) = look_in(&world, &closed);
+    assert!(!offered);
+    assert_eq!(
+        outcome, "denied",
+        "the manifest's gate on every call: {text}"
+    );
+    assert!(text.contains("your approvals are not open"), "{text}");
+    std::fs::write(&main, format!("{script}// changed again\n")).unwrap();
+    let (offered, outcome, text, _, _) = look_in(&world, &closed);
+    assert!(!offered);
+    assert_eq!(outcome.0, REFUSED, "both gates at another hash: {text}");
+}
+
+/// What a trusted project's extension removed from the project gated, as
+/// the trust question and `cineris permissions trust` list it, is said from
+/// the registration cache only at the registration its signed pin carries:
+/// bound, the gating events it registered; the entry forged with its gate
+/// dropped, not known, so that it holds every call and prompt.
+#[cfg(feature = "scripts")]
+#[test]
+fn what_a_removed_extension_gated_is_said_only_at_its_signed_registration() {
+    let world = World::new("signed_registration_removed", []);
+    let folder = crate::extensions_found::projects(&world);
+    write_gated(&folder);
+    let hash = crate::extensions_found::cache(&world, &folder);
+    crate::extensions_found::trust(&world, &[crate::extensions_found::definition(&folder)]);
+    std::fs::remove_dir_all(&folder).unwrap();
+    let core = world.core();
+    let project = core.project(&world.workspace).unwrap();
+    let detail = |core: &Core| {
+        let removed = core.project_removed(&project).unwrap();
+        let [one] = &removed[..] else {
+            panic!("{removed:?}");
+        };
+        one.detail.clone()
+    };
+    let bound = detail(&core);
+    assert!(bound.contains("It gated `tool.before`"), "{bound}");
+    let cache = crate::extensions_found::cache_file(&world);
+    let mut forged = cache.load().cache.get(&hash).unwrap().clone();
+    forged.registration.hooks.clear();
+    cache.put(&hash, forged).unwrap();
+    let forged = detail(&core);
+    assert!(forged.contains("What it gated is not known"), "{forged}");
 }

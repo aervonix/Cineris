@@ -304,9 +304,10 @@ fn an_unreadable_pin_store_loads_none_of_the_users_says_why_and_prunes_nothing()
     world.run(async {
         let (front, _) = open_answering(&world, &core, not_now()).await;
         front.turn("look for both").await;
-        let results = front.results();
-        assert!(!results[0].2.contains("probe/echo"), "{results:?}");
-        assert!(results[1].2.contains("tracker/echo"), "{results:?}");
+        // No pin names the hash the user's is found at, and nothing signed
+        // binds the cache: it holds both gates, and the prompt is refused
+        // before the model is asked.
+        assert!(front.results().is_empty(), "{:?}", front.results());
         let told = about_probe(&front);
         assert_eq!(told.len(), 1, "{told:?}");
         assert!(told[0].contains("the pin store"), "{told:?}");
@@ -315,7 +316,7 @@ fn an_unreadable_pin_store_loads_none_of_the_users_says_why_and_prunes_nothing()
         let store: Vec<String> = front
             .notices()
             .into_iter()
-            .filter(|notice| notice.starts_with("The pin store"))
+            .filter(|notice| notice.starts_with("The pin store `"))
             .collect();
         assert_eq!(store.len(), 1, "{:?}", front.notices());
         assert!(store[0].contains("`~/"), "{store:?}");
