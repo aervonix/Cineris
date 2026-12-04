@@ -164,6 +164,73 @@ fn snapshot_of(files: &[ReviewFile]) -> Result<Snapshot, String> {
     cineris_ext::proposal::snapshot(&by_path).map_err(|error| error.to_string())
 }
 
+/// Whether `old`, as the pins stand, is `pin` of a proposal: its kind, name
+/// and hash.
+fn same_pin(old: &cineris_policy::UserPin, pin: &cineris_protocol::methods::ProposedPin) -> bool {
+    old.kind.as_str() == pin.kind.as_str() && old.name == pin.name && old.hash.to_hex() == pin.hash
+}
+
+/// What a yes to the approval of `name` changes besides that approval,
+/// from the pins as they stand (`before`, with the open key) and the
+/// proposal's next file (`next_pins`, `next_held`): each entry the held
+/// list gains (in the store's words from `summary`, where it has them),
+/// each held entry it loses other than `name`'s own, and each pin of the
+/// signed set that goes, `name`'s own aside. Nothing for a held entry kept
+/// as it is.
+fn changes_of(
+    before: &cineris_policy::UserPins,
+    next_pins: &[cineris_protocol::methods::ProposedPin],
+    next_held: &[cineris_protocol::methods::ProposedPin],
+    name: &str,
+    summary: &[String],
+) -> Vec<String> {
+    let ours = |kind: &TrustResourceKind, of: &str| {
+        kind.as_str() == TrustResourceKind::Extension.as_str() && of == name
+    };
+    let code = |text: &str| cineris_base::in_code(text).into_owned();
+    let mut changes = Vec::new();
+    for pin in next_held {
+        if before.held_list().iter().any(|old| same_pin(old, pin)) {
+            continue;
+        }
+        let start = format!(
+            "the {} `{}`, kept as held",
+            pin.kind.as_str(),
+            code(&pin.name)
+        );
+        changes.push(
+            summary
+                .iter()
+                .find(|line| line.starts_with(&start))
+                .cloned()
+                .unwrap_or(start),
+        );
+    }
+    for old in before.held_list() {
+        if !ours(&old.kind, &old.name) && !next_held.iter().any(|pin| same_pin(old, pin)) {
+            changes.push(format!(
+                "let go of the held {} `{}`",
+                old.kind.as_str(),
+                code(&old.name)
+            ));
+        }
+    }
+    for old in before.named() {
+        let kept = next_pins
+            .iter()
+            .chain(next_held)
+            .any(|pin| same_pin(old, pin));
+        if !ours(&old.kind, &old.name) && !kept {
+            changes.push(format!(
+                "take away the approval of the {} `{}`",
+                old.kind.as_str(),
+                code(&old.name)
+            ));
+        }
+    }
+    changes
+}
+
 /// The first twelve digits of a hash, as the pins' summaries show one.
 fn short(hash: &str) -> String {
     cineris_base::visible(hash.get(..12).unwrap_or(hash)).into_owned()
@@ -180,9 +247,17 @@ pub struct PinsNow {
     /// What the store proposes now for this one approval, as a front end
     /// is given a proposal to sign.
     pub proposal: ApprovalProposal,
-    /// What it changes, one line each, in the store's words: the approval
-    /// first, then each pin it carries as held.
-    pub summary: Vec<String>,
+    /// The approval itself, in the store's words.
+    pub approval: String,
+    /// What else a yes changes, worked out from the pins as they stand with
+    /// the open key against the proposal's next file, one line each: each
+    /// entry put in the held list (a pin of a set that does not count with
+    /// the key, moved there), in the store's words, each held entry taken
+    /// out of it other than this extension's own, and each pin of the
+    /// signed set dropped. A held entry kept as it is is no change.
+    pub changes: Vec<String>,
+    /// How many entries of the held list stay in it as they are.
+    pub held_kept: usize,
 }
 
 impl PinsNow {
@@ -190,7 +265,21 @@ impl PinsNow {
     /// would also sign.
     #[must_use]
     pub fn also(&self) -> &[String] {
-        self.summary.get(1..).unwrap_or_default()
+        &self.changes
+    }
+
+    /// What a review shows of it: the approval, what else changes, and a
+    /// plain line of how many held entries stay as they are.
+    #[must_use]
+    pub fn lines(&self) -> Vec<String> {
+        let mut lines = vec![self.approval.clone()];
+        lines.extend(self.changes.iter().cloned());
+        match self.held_kept {
+            0 => {}
+            1 => lines.push("1 other entry stays held, as it is".to_owned()),
+            kept => lines.push(format!("{kept} other entries stay held, as they are")),
+        }
+        lines
     }
 }
 
@@ -225,9 +314,8 @@ impl crate::core::Core {
         let store = PinStore::new(state.pins_file(), Arc::clone(&self.inner.options.clock));
         let unread =
             |error: cineris_policy::PinError| format!("your pins could not be read: {error}");
-        let approved = store
-            .pins(Some(&verifier))
-            .map_err(unread)?
+        let before = store.pins(Some(&verifier)).map_err(unread)?;
+        let approved = before
             .get(&TrustResourceKind::Extension, &request.name)
             .map(|pin| pin.hash.to_hex());
         let change = [PinChange::Pin(Pinned {
@@ -242,10 +330,29 @@ impl crate::core::Core {
             .propose(&change, &verifier)
             .map_err(unread)?
             .ok_or_else(|| "approving it would change nothing of your pins".to_owned())?;
+        let proposal = proposed.view();
+        let ApprovalProposal::UserPins {
+            pins: next_pins,
+            held: next_held,
+            ..
+        } = &proposal
+        else {
+            return Err("the store proposed something other than your own pins".to_owned());
+        };
+        let summary = proposed.summary();
+        let changes = changes_of(&before, next_pins, next_held, &request.name, summary);
+        let held_kept = before
+            .held_list()
+            .iter()
+            .filter(|old| next_held.iter().any(|pin| same_pin(old, pin)))
+            .count();
+        let approval = summary.first().cloned().unwrap_or_default();
         Ok(Some(PinsNow {
             approved,
-            proposal: proposed.view(),
-            summary: proposed.summary().to_vec(),
+            approval,
+            changes,
+            held_kept,
+            proposal,
         }))
     }
 

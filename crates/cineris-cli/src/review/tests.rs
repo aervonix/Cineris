@@ -739,3 +739,68 @@ fn a_locked_review_is_not_signed_over_what_it_did_not_show() {
     );
     assert!(signed.is_ok(), "{signed:?}");
 }
+
+/// A held entry already in the list, kept as it is, is no change: a review
+/// put while the approvals were locked is signed at the first yes, and
+/// never put again for it. Shown with the approvals open, it is a plain
+/// line apart from what a yes changes, and is not above the password.
+#[test]
+fn a_held_entry_kept_as_it_is_signs_at_the_first_yes() {
+    let home = Home::new("review_held_kept");
+    let key = home.put_key();
+    // `other`, signed by another key, is moved to the held list by the
+    // person's own approval of `first`: the set is theirs, `other` held.
+    a_pin_not_theirs(&home);
+    home.core
+        .pin_extension_for_tests(&key, "first", &"7a".repeat(32), &"7b".repeat(32))
+        .unwrap();
+    let mut locked = request();
+    locked.proposal = None;
+    let reviews = reviews(&home);
+    reviews.shown(&locked).unwrap();
+    let proposed = std::cell::RefCell::new(None);
+    let signature = sign_with(
+        &home.core,
+        allowed,
+        &password(PASSWORD),
+        &locked,
+        false,
+        signing(
+            None,
+            &|| {
+                let read = cineris_core::ext::review::read(&locked, false).unwrap();
+                let now = home.core.pins_now(&locked, &read).unwrap().unwrap();
+                *proposed.borrow_mut() = Some(now.proposal.clone());
+                Ok(now.proposal)
+            },
+            &|| panic!("put again for a held entry kept as it is"),
+        ),
+    )
+    .expect("signed at the first yes");
+    let proposal = proposed.into_inner().unwrap();
+    let ApprovalProposal::UserPins { held, .. } = &proposal else {
+        panic!("{proposal:?}");
+    };
+    assert_eq!(held.len(), 1, "{held:?}");
+    let statement = cineris_core::signed::statement_of(&proposal).unwrap();
+    let signature = Signature::from_hex(&signature).unwrap();
+    assert!(key.verifier().verify(&statement, &signature));
+
+    let shown = reviews.shown(&as_the_core_puts(&home, request())).unwrap();
+    let changes = shown
+        .sections
+        .iter()
+        .find(|section| section.title == CHANGES)
+        .unwrap();
+    assert_eq!(changes.lines.len(), 2, "{:?}", changes.lines);
+    assert!(changes.lines[0].starts_with("Approve the extension `probe`"));
+    assert_eq!(changes.lines[1], "1 other entry stays held, as it is.");
+    assert!(
+        shown
+            .password_lines
+            .iter()
+            .all(|line| !line.contains("held")),
+        "{:?}",
+        shown.password_lines
+    );
+}

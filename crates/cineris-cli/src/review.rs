@@ -31,7 +31,7 @@
 //!   of a file or a diff, with a count per file ([`file_lines`]).
 //! - **The password and the key never leave [`Reviews::sign`]'s call.**
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
 use cineris_base::{Password, in_code, visible, visible_counted};
@@ -109,7 +109,7 @@ impl Reviews for CoreReviews {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         match &checked.now {
-            Some(now) => shown_changes.insert(key, now.summary.clone()),
+            Some(now) => shown_changes.insert(key, now.changes.clone()),
             None => shown_changes.remove(&key),
         };
         Ok(shown(request, &checked))
@@ -187,7 +187,7 @@ pub(crate) fn sign_with(
         None => {
             // Put while the approvals were locked: what else the approval
             // changes was shown only if they were open as it was shown.
-            if !now.also().is_empty() && signing.shown_changes.as_ref() != Some(&now.summary) {
+            if !now.also().is_empty() && signing.shown_changes.as_ref() != Some(&now.changes) {
                 return Err(Refused::Failed(not_shown(&now, (signing.again)())));
             }
             (signing.propose)().map_err(|why| {
@@ -434,7 +434,7 @@ pub(crate) fn shown(request: &ExtensionReviewRequest, checked: &Checked) -> Show
     if let Some(now) = now {
         sections.push(words(
             CHANGES,
-            now.summary.iter().map(|line| sentence(line)).collect(),
+            now.lines().iter().map(|line| sentence(line)).collect(),
         ));
     }
     if let Some(approved) = &request.approved {
@@ -490,11 +490,33 @@ fn words(title: &str, lines: Vec<String>) -> ShownSection {
 
 /// The request's files, the main module first, then by path.
 fn in_order<'a>(files: &'a [ReviewFile], main: &str) -> Vec<&'a ReviewFile> {
-    let mut ordered: Vec<&ReviewFile> = files.iter().collect();
-    ordered.sort_by(|one, other| {
-        (one.path != main, &one.path).cmp(&(other.path != main, &other.path))
-    });
-    ordered
+    main_first(files.iter().map(|file| file.path.as_str()).collect(), main)
+        .into_iter()
+        .filter_map(|path| file_at(files, path))
+        .collect()
+}
+
+/// `paths` sorted, each once, with `main` first where it is among them:
+/// with the plain sort of `&str`, which the binary has already, rather than
+/// a sort of its own for each order (each instantiates the whole sort).
+fn main_first<'a>(mut paths: Vec<&'a str>, main: &str) -> Vec<&'a str> {
+    paths.sort_unstable();
+    paths.dedup();
+    if let Some(at) = paths.iter().position(|path| *path == main) {
+        let path = paths.remove(at);
+        paths.insert(0, path);
+    }
+    paths
+}
+
+/// The text of the file of `files` at `path`.
+fn text_at<'a>(files: &'a [ReviewFile], path: &str) -> Option<&'a str> {
+    file_at(files, path).map(|file| file.text.as_str())
+}
+
+/// The file of `files` at `path`: a proposal has few, and no path twice.
+fn file_at<'a>(files: &'a [ReviewFile], path: &str) -> Option<&'a ReviewFile> {
+    files.iter().find(|file| file.path == path)
 }
 
 /// What a yes replaces at the destination, and where it is written, as one
@@ -712,25 +734,17 @@ fn lines_of(text: &str) -> Vec<&str> {
 /// For a change: each file's unified diff against the approved version, in
 /// the files' order, a file added or taken away diffed against nothing.
 fn diffs(before: &[ReviewFile], after: &[ReviewFile], main: &str) -> Vec<ShownSection> {
-    let old: BTreeMap<&str, &str> = before
-        .iter()
-        .map(|file| (file.path.as_str(), file.text.as_str()))
-        .collect();
-    let new: BTreeMap<&str, &str> = after
-        .iter()
-        .map(|file| (file.path.as_str(), file.text.as_str()))
-        .collect();
-    let mut paths: Vec<&str> = old
-        .keys()
-        .chain(new.keys())
-        .copied()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    paths.sort_by_key(|path| (*path != main, *path));
+    let paths = main_first(
+        before
+            .iter()
+            .chain(after)
+            .map(|file| file.path.as_str())
+            .collect(),
+        main,
+    );
     let mut sections = Vec::new();
     for path in paths {
-        let (was, is) = (old.get(path).copied(), new.get(path).copied());
+        let (was, is) = (text_at(before, path), text_at(after, path));
         if was == is {
             continue;
         }
