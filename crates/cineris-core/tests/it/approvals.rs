@@ -515,8 +515,15 @@ fn allowed_for_the_project_is_stored_outlives_the_run_and_can_be_revoked() {
         front.prompt("set up CI").await;
         let (id, request) = front.approval().await;
         assert!(request.choices.contains(&ApprovalChoice::AllowProject));
-        front.answer(&id, ApprovalChoice::AllowProject).unwrap();
+        // What the yes keeps, for the person to read above the password.
+        assert!(
+            request.signs.iter().any(|line| line.starts_with("always ")),
+            "{:?}",
+            request.signs
+        );
+        front.always_allow_signed(&id, &request).unwrap();
         front.turns(1).await;
+        assert_eq!(world.read(PROTECTED).as_deref(), Some("on: push\n"));
         front.close().await;
     });
     // In the user's state directory, never in the repository.
@@ -568,6 +575,199 @@ fn allowed_for_the_project_is_stored_outlives_the_run_and_can_be_revoked() {
         assert_eq!(request.call_id.as_str(), "c4");
         front.interrupt(false).await;
         front.turns(2).await;
+        front.close().await;
+    });
+    // Taken back with no password: withdrawn in the same file, the signed
+    // set as it was until the person's next password folds it.
+    let file = stored_file(&world);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("[[withdrawn]]"), "{text}");
+}
+
+/// The one file of the project's stored approvals.
+fn stored_file(world: &World) -> std::path::PathBuf {
+    let state = world.dirs().state.unwrap();
+    let mut stored: Vec<_> = std::fs::read_dir(state.join("approvals"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "toml"))
+        .collect();
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    stored.remove(0)
+}
+
+/// "Always allow in this project" with no signature, or one by another
+/// key, keeps nothing and runs nothing, and the call's result says so (the
+/// signed approvals' second pull request).
+#[test]
+fn always_allow_unsigned_keeps_nothing_and_runs_nothing() {
+    let world = World::new(
+        "allow_project_unsigned",
+        [
+            protected_write("c1"),
+            says("Refused."),
+            protected_write("c2"),
+            says("Refused again."),
+        ],
+    );
+    let core = world.core();
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        front.prompt("set up CI").await;
+        let (id, request) = front.approval().await;
+        assert!(request.proposal.is_some());
+        front.answer(&id, ApprovalChoice::AllowProject).unwrap();
+        front.turns(1).await;
+        front.prompt("again").await;
+        let (id, request) = front.approval().await;
+        front
+            .always_allow_signed_by(crate::model_key(), &id, &request)
+            .unwrap();
+        front.turns(2).await;
+        let results = front.results();
+        assert_eq!(results.len(), 2, "{results:?}");
+        for (_, _, said) in &results {
+            assert!(said.contains("Nothing was kept"), "{results:?}");
+        }
+        assert_eq!(world.read(PROTECTED), None, "nothing ran");
+        let listed = front
+            .op(Op::PermissionsList(SessionRef {
+                session_id: front.session.clone(),
+            }))
+            .await
+            .unwrap();
+        let OpResult::PermissionsList(listed) = listed else {
+            panic!("not approvals");
+        };
+        assert!(listed.approvals.is_empty(), "{:?}", listed.approvals);
+        front.close().await;
+    });
+    let state = world.dirs().state.unwrap();
+    assert!(
+        std::fs::read_dir(state.join("approvals"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .all(|entry| entry.path().extension().is_none_or(|ext| ext != "toml")),
+        "nothing was stored"
+    );
+}
+
+/// With the person's approvals not open, "always allow in this project" is
+/// not offered; once they are opened, it is, at the next question.
+#[test]
+fn always_allow_is_offered_only_with_the_approvals_open() {
+    let world = World::new(
+        "allow_project_closed",
+        [
+            protected_write("c1"),
+            says("Once."),
+            protected_write("c2"),
+            says("Kept."),
+        ],
+    );
+    let core = world.closed_core();
+    world.set_up_key(&core);
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        front.prompt("set up CI").await;
+        let (id, request) = front.approval().await;
+        assert!(!request.choices.contains(&ApprovalChoice::AllowProject));
+        assert!(request.proposal.is_none() && request.signs.is_empty());
+        front.answer(&id, ApprovalChoice::AllowOnce).unwrap();
+        front.turns(1).await;
+
+        core.open_approvals(crate::person_key()).unwrap();
+        front.prompt("again").await;
+        let (id, request) = front.approval().await;
+        assert!(request.choices.contains(&ApprovalChoice::AllowProject));
+        front.always_allow_signed(&id, &request).unwrap();
+        front.turns(2).await;
+        front.close().await;
+    });
+    assert!(
+        std::fs::read_to_string(stored_file(&world))
+            .unwrap()
+            .contains("signature = ")
+    );
+}
+
+/// The fold at the person's password: what they took back in the project
+/// is taken out of its signed set for good, a line says what, and a session
+/// of the project says it; a withdrawal deleted before then brings the
+/// approval back (the stated residual), and after it brings nothing back.
+#[test]
+fn the_persons_next_password_folds_what_they_took_back() {
+    let world = World::new(
+        "allow_project_fold",
+        [
+            protected_write("c1"),
+            says("Kept."),
+            protected_write("c2"),
+            says("Back."),
+            protected_write("c3"),
+        ],
+    );
+    let core = world.core();
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        front.prompt("set up CI").await;
+        let (id, request) = front.approval().await;
+        front.always_allow_signed(&id, &request).unwrap();
+        front.turns(1).await;
+        front.close().await;
+    });
+    let file = stored_file(&world);
+    let signed = std::fs::read_to_string(&file).unwrap();
+    let project = core.project(&world.workspace).unwrap();
+    let listed = core.stored_approvals(&project).unwrap();
+    let ids: Vec<_> = listed
+        .counting()
+        .iter()
+        .map(|approval| approval.id.clone())
+        .collect();
+    assert_eq!(core.revoke_approvals(&project, &ids).unwrap(), 1);
+    let withdrawn = std::fs::read_to_string(&file).unwrap();
+
+    // The withdrawal deleted by another program: the approval is back.
+    std::fs::write(&file, &signed).unwrap();
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        let end = front.turn("once more").await;
+        assert_eq!(end.outcome, TurnOutcome::Completed);
+        assert!(front.approvals().is_empty(), "the approval was back");
+        front.close().await;
+    });
+
+    // Withdrawn again, and the person's next password folds it.
+    std::fs::write(&file, &withdrawn).unwrap();
+    let lines = core.fold_at_password(crate::person_key(), &project);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("take away for good"), "{lines:?}");
+    let folded = std::fs::read_to_string(&file).unwrap();
+    assert!(!folded.contains("[[withdrawn]]"), "{folded}");
+    assert!(
+        core.fold_at_password(crate::person_key(), &project)
+            .is_empty()
+    );
+
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        front.prompt("and again").await;
+        let (_, request) = front.approval().await;
+        assert_eq!(request.call_id.as_str(), "c3");
+        // Said by the project's next session.
+        assert!(
+            front
+                .notices()
+                .iter()
+                .any(|notice| notice.contains("take away for good")),
+            "{:?}",
+            front.notices()
+        );
+        front.interrupt(false).await;
+        front.turns(1).await;
         front.close().await;
     });
 }

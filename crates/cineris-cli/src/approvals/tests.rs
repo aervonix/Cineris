@@ -17,6 +17,9 @@ fn held(key: HeldKey) -> ApprovalsHeld {
         projects_not_carrying: 0,
         project_carries: false,
         project_pins: Vec::new(),
+        stored_carrying: 0,
+        stored_not_carrying: 0,
+        project_stored_carries: false,
     }
 }
 
@@ -166,6 +169,7 @@ fn a_reset_says_each_store_it_left_as_it_was() {
     let report = cineris_core::ResetReport {
         pins: 2,
         projects: 1,
+        stored: 3,
         left: vec![
             "~/.local/state/cineris/trust.toml could not be read".to_owned(),
             "a\u{1b}[2Jb".to_owned(),
@@ -173,7 +177,7 @@ fn a_reset_says_each_store_it_left_as_it_was() {
     };
     let said = reset_text("key 0123", &report);
     assert!(
-        said.contains("off 2 of your own pins and 1 projects'"),
+        said.contains("off 2 of your own pins, 1 projects' trust and 3 projects' stored"),
         "{said}"
     );
     assert!(
@@ -184,6 +188,7 @@ fn a_reset_says_each_store_it_left_as_it_was() {
     let none = cineris_core::ResetReport {
         pins: 0,
         projects: 0,
+        stored: 0,
         left: Vec::new(),
     };
     assert!(!reset_text("key 0123", &none).contains("Left as it was"));
@@ -378,7 +383,7 @@ fn a_reset_warns_first_and_status_counts_what_it_took_the_signature_off() {
         .unwrap();
     let said = reset_text("key 0123", &report);
     assert!(
-        said.contains("0 of your own pins and 1 projects' trust"),
+        said.contains("0 of your own pins, 1 projects' trust"),
         "{said}"
     );
     let after = status_text(&home.core.approvals_held(None).unwrap(), "cin");
@@ -455,7 +460,7 @@ fn no_prompt_asks_while_a_debugger_is_attached() {
         key_with(&home.core, traced, Some(&mut script), &lines()).unwrap_err(),
         NotSigned::Refused(TRACED.to_owned())
     );
-    let ran = unlock_at_start(&home.core, traced, &mut script);
+    let ran = unlock_at_start(&home.core, None, traced, &mut script);
     assert_eq!(
         ran,
         AtStart::GoesOn(Some(format!(
@@ -492,7 +497,7 @@ fn a_headless_runs_password_opens_the_approvals_or_goes_on_without_them() {
     );
     let mut script = Script::new(&[Typed::Password(WRONG), Typed::Password(PASSWORD)]);
     assert_eq!(
-        unlock_at_start(&core, allowed, &mut script),
+        unlock_at_start(&core, None, allowed, &mut script),
         AtStart::GoesOn(None)
     );
     assert!(core.approvals_open());
@@ -514,12 +519,12 @@ fn a_headless_runs_password_opens_the_approvals_or_goes_on_without_them() {
     let core = home.another_core();
     let mut script = Script::new(&[Typed::Esc]);
     assert_eq!(
-        unlock_at_start(&core, allowed, &mut script),
+        unlock_at_start(&core, None, allowed, &mut script),
         AtStart::GoesOn(Some(WITHOUT.to_owned()))
     );
     let mut script = Script::new(&[Typed::CtrlC]);
     assert_eq!(
-        unlock_at_start(&core, allowed, &mut script),
+        unlock_at_start(&core, None, allowed, &mut script),
         AtStart::Interrupted
     );
     assert!(!core.approvals_open());

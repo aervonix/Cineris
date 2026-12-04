@@ -220,6 +220,21 @@ impl EngineInForce {
         engine.record(question, choice)
     }
 
+    /// Keeps a signed "always allow in this project" in the engine in force
+    /// ([`Engine::commit_stored`]). Writing the project's file blocks: call
+    /// this off the core thread.
+    pub(crate) fn commit_stored(
+        &self,
+        proposal: &cineris_policy::StoredProposal,
+        signature: &cineris_policy::signed::Signature,
+        verifier: &cineris_policy::signed::Verifier,
+    ) -> Result<cineris_policy::Recorded, cineris_policy::ApprovalError> {
+        let _changing = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+        let engine = self.get();
+        cineris_base::hook::point(CHANGING_APPROVALS);
+        engine.commit_stored(proposal, signature, verifier)
+    }
+
     /// Takes back the session's approvals `take_back`, then allows `add`
     /// for the session, in the engine in force and in one change of it:
     /// the rules for reading the folders of the session's skills, which
@@ -684,6 +699,70 @@ impl EnginePolicy {
             now: Box::new(move || policy.upgrade().map(|policy| policy.engine())),
             ask: Engine::may_store,
         })
+    }
+
+    /// The person's key, read live from the session's store of approvals:
+    /// `None` while their approvals are not open.
+    fn live_key(&self) -> Option<cineris_policy::signed::Verifier> {
+        self.engine()
+            .stored()
+            .and_then(cineris_policy::ApprovalStore::live_key)
+            .flatten()
+    }
+
+    /// What "always allow in this project" would write for `question`, on
+    /// the blocking pool (it reads the project's file), against the file as
+    /// it stands with the person's key read now. `None` when the approvals
+    /// are not open, nothing would change, or the file cannot be read.
+    async fn propose_stored(&self, question: &Question) -> Option<cineris_policy::StoredProposal> {
+        let verifier = self.live_key()?;
+        let engine = self.engine();
+        let question = question.clone();
+        tokio::task::spawn_blocking(move || engine.propose_stored(&question, &verifier))
+            .await
+            .ok()?
+            .ok()
+            .flatten()
+    }
+
+    /// Keeps `proposal` with the person's `signature`, on the blocking pool,
+    /// checked with the key read now. Gives why nothing was kept and the
+    /// call is not to run, in the harness's words, when it was not.
+    async fn commit_stored(
+        &self,
+        proposal: Option<cineris_policy::StoredProposal>,
+        signature: Option<&str>,
+    ) -> Result<(), String> {
+        const UNSIGNED: &str = "Nothing was kept, and the call was not run: \"always allow in \
+             this project\" is kept only signed with the person's approvals password, and this \
+             answer was not. It is asked about again at its next call.";
+        let (Some(proposal), Some(signature), Some(verifier)) = (
+            proposal,
+            signature.and_then(cineris_policy::signed::Signature::from_hex),
+            self.live_key(),
+        ) else {
+            return Err(UNSIGNED.to_owned());
+        };
+        let in_force = Arc::clone(&self.in_force);
+        let kept = tokio::task::spawn_blocking(move || {
+            in_force.commit_stored(&proposal, &signature, &verifier)
+        })
+        .await;
+        match kept {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(cineris_policy::ApprovalError::NotSigned { .. })) => Err(UNSIGNED.to_owned()),
+            Ok(Err(cineris_policy::ApprovalError::Moved { .. })) => Err(
+                "Nothing was kept, and the call was not run: this project's stored approvals \
+                 changed while the person was asked (an approval taken back, or another \
+                 session's). It is asked about again, as they are now, at its next call."
+                    .to_owned(),
+            ),
+            Ok(Err(failure)) => Err(format!(
+                "Nothing was kept, and the call was not run: the approval could not be stored. \
+                 It is asked about again at its next call: {failure}"
+            )),
+            Err(_) => Err("Nothing was kept, and the call was not run.".to_owned()),
+        }
     }
 
     pub(crate) fn outcome(&self, call: &PlannedCall<'_>) -> Outcome {
@@ -1507,6 +1586,23 @@ impl EnginePolicy {
             }
             cineris_base::hook::await_point!(BEFORE_THE_APPROVAL_IS_OPEN);
 
+            // What "always allow in this project" would write, proposed now
+            // against the project's file as it stands with the person's key
+            // read live (the signed approvals' second pull request): the
+            // question carries it for the person to sign, and the yes commits
+            // it and nothing else. Offered only with one: with the approvals
+            // not open, or a file that cannot be read, the choice is not on
+            // offer.
+            let mut choices = question.choices();
+            let stored_proposal = if choices.contains(&ApprovalChoice::AllowProject) {
+                self.propose_stored(&question).await
+            } else {
+                None
+            };
+            if stored_proposal.is_none() {
+                choices.retain(|choice| *choice != ApprovalChoice::AllowProject);
+            }
+
             let request = ApprovalRequest {
                 session_id: call.session.clone(),
                 turn_id: call.turn.clone(),
@@ -1521,7 +1617,7 @@ impl EnginePolicy {
                             self.sandboxed.load(std::sync::atomic::Ordering::Acquire)
                         }),
                 ),
-                choices: question.choices(),
+                choices,
                 // The engine's reasons, then what the host call adds: a
                 // program's input, which no rule judges; then a line for
                 // each hook that asked and one for a replacement, so that a
@@ -1550,8 +1646,13 @@ impl EnginePolicy {
                 replaced: hooked
                     .and_then(|hooks| hooks.replaced.clone())
                     .map(Box::new),
-                proposal: None,
-                signs: Vec::new(),
+                proposal: stored_proposal
+                    .as_ref()
+                    .map(cineris_policy::StoredProposal::view),
+                signs: stored_proposal
+                    .as_ref()
+                    .map(|proposal| proposal.summary().to_vec())
+                    .unwrap_or_default(),
             };
             // A replacement is a person's to answer: put to the users
             // alone, a user that opens the session while it is open
@@ -1647,6 +1748,22 @@ impl EnginePolicy {
                 };
             }
 
+            // "Always allow in this project" is kept only with the person's
+            // signature over what the question proposed: with none, or one
+            // that does not check, nothing is kept and the call does not run
+            // (the signed approvals' second pull request).
+            if response.choice == ApprovalChoice::AllowProject {
+                let kept = self
+                    .commit_stored(stored_proposal, response.signature.as_deref())
+                    .await;
+                return match kept {
+                    Ok(()) => {
+                        self.remember_allowed(&call, question);
+                        Verdict::Allow
+                    }
+                    Err(reason) => Verdict::Refused { reason },
+                };
+            }
             // In the engine in force when it is recorded, never in one a
             // change of level is replacing.
             let in_force = Arc::clone(&self.in_force);

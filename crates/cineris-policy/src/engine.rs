@@ -72,7 +72,9 @@ use cineris_protocol::lease::{
 };
 use cineris_protocol::methods::{ApprovalChoice, StoredApproval};
 
-use crate::approvals::{ApprovalError, ApprovalStore, SessionApprovals};
+use crate::approvals::{
+    ApprovalChange, ApprovalError, ApprovalStore, SessionApprovals, StoredProposal, StoredSet,
+};
 use crate::command::pattern::{raw_cuts, raw_words, words_of};
 use crate::command::{Analysis, Joiner, Part, Redirect, ShellSyntax, Word, analyse, table};
 use crate::expansion::{NamePattern, has_wildcards};
@@ -80,6 +82,7 @@ use crate::lease::{StandingTerms, standing_lease};
 use crate::level::{self, Decider, LevelError, Matter, SandboxState};
 use crate::rules::{By, Hit, Protected, RuleContext, RuleError, RuleSet, RuleSource, SourcedRule};
 use crate::secrets::{looks_secret, secret_patterns};
+use crate::signed::{PersonKey, Signature, Verifier};
 
 /// One thing a planned call would do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -455,8 +458,14 @@ pub enum StartError {
 struct Rules {
     /// Configuration, flags, learned commands.
     configured: Vec<SourcedRule>,
-    /// Stored for the project.
+    /// Stored for the project, and counting: signed by the session's key.
     approved: Vec<StoredApproval>,
+    /// Stored for the project, and not counting: for a person to see.
+    not_counting: Vec<StoredApproval>,
+    /// The session's key the stored approvals were last read with: `None`
+    /// before the first look. Compared with the key read live at each look
+    /// ([`Engine::look`]), never used to check anything.
+    looked_with: Option<Option<Verifier>>,
     /// Held for the session.
     session: SessionApprovals,
     compiled: RuleSet,
@@ -989,6 +998,8 @@ impl Engine {
             rules: RwLock::new(Rules {
                 configured: parts.rules,
                 approved: parts.approved,
+                not_counting: Vec::new(),
+                looked_with: None,
                 session: SessionApprovals::new(),
                 compiled,
             }),
@@ -1047,6 +1058,7 @@ impl Engine {
     /// session.
     #[must_use]
     pub fn approvals(&self) -> Vec<StoredApproval> {
+        self.look();
         let rules = self.read_rules();
         rules
             .approved
@@ -1054,6 +1066,84 @@ impl Engine {
             .chain(rules.session.list())
             .cloned()
             .collect()
+    }
+
+    /// What the project's file of approvals holds that does not count in
+    /// the session (since the signed approvals' second pull request): not
+    /// signed by the session's key for this project, or held while the
+    /// person's approvals are not open. Never in force.
+    #[must_use]
+    pub fn not_counting(&self) -> Vec<StoredApproval> {
+        self.look();
+        self.read_rules().not_counting.clone()
+    }
+
+    /// Reads the project's stored approvals again when the session's key,
+    /// read live from the store ([`ApprovalStore::reading_key_from`]), is not
+    /// the one they were last read with: the approvals counted from the
+    /// moment the person opened them, as pins and trust do, and nothing
+    /// from before a reset's new key. Each decision looks first. A store
+    /// that cannot be read approves nothing. A store given no live key is
+    /// read by nothing here: what the engine was given is what counts.
+    fn look(&self) {
+        let Some(store) = &self.store else {
+            return;
+        };
+        let Some(now) = store.live_key() else {
+            return;
+        };
+        if self.read_rules().looked_with == Some(now) {
+            return;
+        }
+        let read = store.read(now.as_ref());
+        let mut rules = self.rules.write().unwrap_or_else(PoisonError::into_inner);
+        if rules.looked_with == Some(now) {
+            return;
+        }
+        let set = read.unwrap_or_else(|_| StoredSet::nothing());
+        self.take_stored(&mut rules, &set);
+        rules.looked_with = Some(now);
+    }
+
+    /// Puts `set` in force as the project's stored approvals, and counts a
+    /// narrowing when an approval in force is no longer among them.
+    fn take_stored(&self, rules: &mut Rules, set: &StoredSet) {
+        let narrows = rules
+            .approved
+            .iter()
+            .any(|held| !set.counting().iter().any(|now| now == held));
+        rules.approved = set.counting().to_vec();
+        rules.not_counting = set.not_counting().to_vec();
+        self.recompile(rules);
+        if narrows {
+            self.narrow();
+        }
+    }
+
+    /// The project's store of approvals, when the engine was given one.
+    #[must_use]
+    pub fn stored(&self) -> Option<&ApprovalStore> {
+        self.store.as_ref()
+    }
+
+    /// Reads the project's stored approvals again at the next look, with
+    /// the key read live then: another session of the project changed them
+    /// (a fold at the person's password).
+    pub fn read_stored_again(&self) {
+        self.rules
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .looked_with = None;
+        self.look();
+    }
+
+    /// Whether "always allow in this project" can be kept: there is a
+    /// store, and, where the store reads the session's key, the person's
+    /// approvals are open, since only their signature keeps one.
+    fn storable(&self) -> bool {
+        self.store
+            .as_ref()
+            .is_some_and(|store| store.live_key().is_none_or(|key| key.is_some()))
     }
 
     /// Takes over the session's own approvals from `earlier`, the engine
@@ -1076,13 +1166,20 @@ impl Engine {
     /// learned commands are not taken over: the core keeps a session's in
     /// one place, which a change of level reads (step 17).
     pub fn keep_approvals_of(&self, earlier: &Self) {
-        let (session, approved) = {
+        let (session, approved, not_counting, looked_with) = {
             let held = earlier.read_rules();
-            (held.session.clone(), held.approved.clone())
+            (
+                held.session.clone(),
+                held.approved.clone(),
+                held.not_counting.clone(),
+                held.looked_with,
+            )
         };
         let mut rules = self.rules.write().unwrap_or_else(PoisonError::into_inner);
         rules.session = session;
         rules.approved = approved;
+        rules.not_counting = not_counting;
+        rules.looked_with = looked_with;
         self.recompile(&mut rules);
     }
 
@@ -1189,6 +1286,7 @@ impl Engine {
     /// Decides a planned call. Asks nobody.
     #[must_use]
     pub fn decide(&self, request: &Request<'_>) -> Outcome {
+        self.look();
         let rules = self.read_rules();
         let rules = &rules.compiled;
         let command = request
@@ -1249,7 +1347,7 @@ impl Engine {
                 ))),
             }
         }
-        combine(findings, read_only, self.store.is_some())
+        combine(findings, read_only, self.storable())
     }
 
     /// Whether a directory walk may read the entry at `path`: what
@@ -1262,6 +1360,7 @@ impl Engine {
     /// stepped past: a walk asks nobody.
     #[must_use]
     pub fn may_read(&self, path: &AbsPath) -> bool {
+        self.look();
         let rules = self.read_rules();
         match rules.compiled.path(&Effect::Read, path) {
             Some(hit) => hit.action == RuleAction::Allow,
@@ -2802,21 +2901,19 @@ impl Engine {
     ///
     /// - "Allow once" adds nothing.
     /// - "Allow for this session" adds the question's rules in memory.
-    /// - "Always allow in this project" writes them to the project's
-    ///   stored approvals, and they are in force from now on.
+    /// - "Always allow in this project" is kept only signed by the person
+    ///   ([`commit_stored`](Self::commit_stored)): given here, with no
+    ///   signature, it keeps nothing and allows nothing (the signed
+    ///   approvals' second pull request).
     /// - "Deny", and any answer this build does not know, is a denial.
     ///
     /// A choice that was not on offer (a scope with no rule to add) allows
     /// this one call and adds nothing: the approval is never made wider
     /// than what the person was shown.
     ///
-    /// Writing the project's file blocks. Call this off the core thread.
-    ///
     /// # Errors
     ///
-    /// When "always allow in this project" cannot be stored. The call was
-    /// still approved by a person: the caller allows it this once, and
-    /// shows the error.
+    /// None now: kept so that a caller that stores shows why it could not.
     pub fn record(
         &self,
         question: &Question,
@@ -2835,67 +2932,133 @@ impl Engine {
                 self.recompile(&mut rules);
                 Ok(allowed(added))
             }
-            ApprovalChoice::AllowProject if !question.lifts.is_empty() => {
-                let Some(store) = &self.store else {
-                    return Ok(allowed(Vec::new()));
-                };
-                let added = store.add(&question.lifts)?;
-                let mut rules = self.rules.write().unwrap_or_else(PoisonError::into_inner);
-                for approval in &added {
-                    if !rules.approved.iter().any(|held| held.id == approval.id) {
-                        rules.approved.push(approval.clone());
-                    }
-                }
-                self.recompile(&mut rules);
-                Ok(allowed(added))
+            ApprovalChoice::AllowSession => Ok(allowed(Vec::new())),
+            // Unsigned, it is no approval: nothing is kept, and the call
+            // does not run.
+            ApprovalChoice::AllowProject | ApprovalChoice::Deny | ApprovalChoice::Unknown(_) => {
+                Ok(Recorded {
+                    allowed: false,
+                    added: Vec::new(),
+                })
             }
-            ApprovalChoice::AllowSession | ApprovalChoice::AllowProject => Ok(allowed(Vec::new())),
-            ApprovalChoice::Deny | ApprovalChoice::Unknown(_) => Ok(Recorded {
-                allowed: false,
-                added: Vec::new(),
-            }),
         }
     }
 
-    /// Takes approvals back, by id: session approvals from memory, stored
-    /// ones from the project's file. Says how many were in force.
+    /// What "always allow in this project" would write for `question`,
+    /// against the project's file as it stands with `verifier`, the
+    /// session's key read live: the person signs it, and
+    /// [`commit_stored`](Self::commit_stored) keeps it. `None` when there
+    /// is no store, no rule to add, or nothing would change.
+    ///
+    /// Reads the project's file: call this off the core thread.
     ///
     /// # Errors
     ///
-    /// When the project's file cannot be rewritten. The session's own
-    /// approvals have been removed all the same.
-    pub fn revoke(&self, ids: &[ApprovalId]) -> Result<usize, ApprovalError> {
-        let (mut removed, stored) = {
-            let mut rules = self.rules.write().unwrap_or_else(PoisonError::into_inner);
-            let removed = rules.session.remove(ids);
-            self.recompile(&mut rules);
-            if removed > 0 {
-                self.narrow();
-            }
-            let stored = rules
-                .approved
-                .iter()
-                .any(|approval| ids.contains(&approval.id));
-            (removed, stored)
+    /// When the file cannot be read or is not understood.
+    pub fn propose_stored(
+        &self,
+        question: &Question,
+        verifier: &Verifier,
+    ) -> Result<Option<StoredProposal>, ApprovalError> {
+        let Some(store) = &self.store else {
+            return Ok(None);
         };
-        if stored {
-            // The file is changed without the rules held, so that deciding
-            // a call does not wait on another session's lock on the file.
-            if let Some(store) = &self.store {
-                store.remove(ids)?;
-            }
+        if question.lifts.is_empty() {
+            return Ok(None);
+        }
+        store.propose(ApprovalChange::Allow(question.lifts.clone()), verifier)
+    }
+
+    /// Keeps `proposal`, signed with `signature`, when it is `verifier`'s
+    /// over exactly it and the file has not changed since: the set it
+    /// writes is in force from now on, and the call may run.
+    ///
+    /// Writes the project's file: call this off the core thread.
+    ///
+    /// # Errors
+    ///
+    /// [`ApprovalError::NotSigned`], [`ApprovalError::Moved`], or the file
+    /// could not be read or written: nothing was kept, and the call is not
+    /// to run.
+    pub fn commit_stored(
+        &self,
+        proposal: &StoredProposal,
+        signature: &Signature,
+        verifier: &Verifier,
+    ) -> Result<Recorded, ApprovalError> {
+        let Some(store) = &self.store else {
+            return Err(ApprovalError::NotSigned {
+                path: String::new(),
+            });
+        };
+        let set = store.commit(proposal, signature, verifier)?;
+        let mut rules = self.rules.write().unwrap_or_else(PoisonError::into_inner);
+        self.take_stored(&mut rules, &set);
+        rules.looked_with = Some(Some(*verifier));
+        Ok(Recorded {
+            allowed: true,
+            added: proposal.given().to_vec(),
+        })
+    }
+
+    /// **The fold at the person's password**, for this session's project
+    /// ([`ApprovalStore::fold`]): what was withdrawn is taken out of the
+    /// signed set for good, signed with `key`, and nothing else changes.
+    /// Gives a line for each approval taken away.
+    ///
+    /// # Errors
+    ///
+    /// When the file could not be read or written: the withdrawals still
+    /// count.
+    pub fn fold_stored(&self, key: &PersonKey) -> Result<Vec<String>, ApprovalError> {
+        let Some(store) = &self.store else {
+            return Ok(Vec::new());
+        };
+        let lines = store.fold(key)?;
+        let verifier = key.verifier();
+        let set = store.read(Some(&verifier))?;
+        let mut rules = self.rules.write().unwrap_or_else(PoisonError::into_inner);
+        self.take_stored(&mut rules, &set);
+        rules.looked_with = Some(Some(verifier));
+        Ok(lines)
+    }
+
+    /// Takes approvals back, by id: session approvals from memory, and
+    /// stored ones out of force at once and withdrawn in the project's file,
+    /// with no password (a withdrawal only narrows). Says how many it took
+    /// back.
+    ///
+    /// # Errors
+    ///
+    /// When the project's file cannot be written. The approvals are out of
+    /// force in the session all the same.
+    pub fn revoke(&self, ids: &[ApprovalId]) -> Result<usize, ApprovalError> {
+        let (session, stored) = {
             let mut rules = self.rules.write().unwrap_or_else(PoisonError::into_inner);
-            let before = rules.approved.len();
+            let session = rules.session.remove(ids);
+            let before = rules.approved.len() + rules.not_counting.len();
             rules
                 .approved
                 .retain(|approval| !ids.contains(&approval.id));
-            removed += before - rules.approved.len();
+            rules
+                .not_counting
+                .retain(|approval| !ids.contains(&approval.id));
+            let stored = before - rules.approved.len() - rules.not_counting.len();
             self.recompile(&mut rules);
-            if rules.approved.len() < before {
+            if session + stored > 0 {
                 self.narrow();
             }
+            (session, stored)
+        };
+        if stored == 0 {
+            return Ok(session);
         }
-        Ok(removed)
+        // The file is changed without the rules held, so that deciding a
+        // call does not wait on another session's lock on the file.
+        if let Some(store) = &self.store {
+            store.withdraw(ids)?;
+        }
+        Ok(session + stored)
     }
 
     /// Compiles the rules again after an approval was added or removed.

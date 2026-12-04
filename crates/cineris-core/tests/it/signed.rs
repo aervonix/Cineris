@@ -2157,3 +2157,68 @@ fn what_a_removed_extension_gated_is_said_only_at_its_signed_registration() {
     let forged = detail(&core);
     assert!(forged.contains("What it gated is not known"), "{forged}");
 }
+
+// ------------------------------------------------- stored approvals
+
+/// The project's stored approvals in the status and the reset (the signed
+/// approvals' second pull request): the status counts a signed set, and
+/// says the session has approvals to use; a reset takes its signature off,
+/// counted in the report, and the approval then counts for nothing: it is
+/// listed as not counting, and asked about again.
+#[test]
+fn stored_approvals_are_counted_by_the_status_and_unsigned_by_a_reset() {
+    let write = |id: &str| -> Response {
+        calls(&[(
+            id,
+            "write",
+            json!({"path": ".github/workflows/ci.yml", "content": "on: push\n"}),
+        )])
+    };
+    let world = World::new(
+        "signed_stored_reset",
+        [write("c1"), says("Kept."), write("c2")],
+    );
+    let core = world.core();
+    world.run(async {
+        let front = crate::Front::start(&world, &core).await;
+        front.prompt("set up CI").await;
+        let (id, request) = front.approval().await;
+        front.always_allow_signed(&id, &request).unwrap();
+        front.turns(1).await;
+        front.close().await;
+    });
+    let project = core.project(&world.workspace).unwrap();
+    let held = core.approvals_held(Some(&project)).unwrap();
+    assert_eq!((held.stored_carrying, held.stored_not_carrying), (1, 0));
+    assert!(held.project_stored_carries);
+
+    let (_, report) = reset_now(&core).unwrap_or_else(|refusal| panic!("blocked: {refusal}"));
+    assert_eq!(report.stored, 1, "{report:?}");
+    let held = core.approvals_held(Some(&project)).unwrap();
+    assert_eq!((held.stored_carrying, held.stored_not_carrying), (0, 1));
+    assert!(!held.project_stored_carries);
+    let listed = core.stored_approvals(&project).unwrap();
+    assert!(listed.counting().is_empty());
+    assert_eq!(listed.not_counting().len(), 1);
+
+    world.run(async {
+        let front = crate::Front::start(&world, &core).await;
+        front.prompt("again").await;
+        let (_, request) = front.approval().await;
+        assert_eq!(request.call_id.as_str(), "c2", "asked about again");
+        let listed = front
+            .op(Op::PermissionsList(cineris_protocol::methods::SessionRef {
+                session_id: front.session.clone(),
+            }))
+            .await
+            .unwrap();
+        let OpResult::PermissionsList(listed) = listed else {
+            panic!("not approvals");
+        };
+        assert!(listed.approvals.is_empty());
+        assert_eq!(listed.not_counting.len(), 1);
+        front.interrupt(false).await;
+        front.turns(1).await;
+        front.close().await;
+    });
+}

@@ -45,7 +45,7 @@ use cineris_policy::signed::{
     password_chars,
 };
 use cineris_policy::{Checked, PinStore, TrustStore};
-use cineris_protocol::ids::Timestamp;
+use cineris_protocol::ids::{ProjectKey, Timestamp};
 use cineris_protocol::methods::TrustResourceKind;
 
 use crate::core::Core;
@@ -54,16 +54,43 @@ use crate::manage::Project;
 /// The key a core's sessions check signatures with, once the person has
 /// opened their approvals.
 #[derive(Debug, Default)]
-pub(crate) struct Opened(RwLock<Option<Verifier>>);
+pub(crate) struct Opened {
+    key: RwLock<Option<Verifier>>,
+    /// What a fold at the person's password took away for good from a
+    /// project's stored approvals, kept for the project's next session to
+    /// say when no session of it was open to be told ([`Core::fold_at_password`]).
+    folded: std::sync::Mutex<Vec<(ProjectKey, String)>>,
+}
 
 impl Opened {
     /// The key, when the approvals are open.
     pub(crate) fn verifier(&self) -> Option<Verifier> {
-        *self.0.read().unwrap_or_else(PoisonError::into_inner)
+        *self.key.read().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn open(&self, verifier: Verifier) {
-        *self.0.write().unwrap_or_else(PoisonError::into_inner) = Some(verifier);
+        *self.key.write().unwrap_or_else(PoisonError::into_inner) = Some(verifier);
+    }
+
+    /// The lines of a fold of `project`'s stored approvals that no session
+    /// has said yet, taken: a session opening in the project says them.
+    pub(crate) fn take_folded(&self, project: &ProjectKey) -> Vec<String> {
+        let mut folded = self.folded.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut taken = Vec::new();
+        folded.retain(|(of, line)| {
+            if of == project {
+                taken.push(line.clone());
+                false
+            } else {
+                true
+            }
+        });
+        taken
+    }
+
+    fn keep_folded(&self, project: &ProjectKey, lines: &[String]) {
+        let mut folded = self.folded.lock().unwrap_or_else(PoisonError::into_inner);
+        folded.extend(lines.iter().map(|line| (project.clone(), line.clone())));
     }
 }
 
@@ -207,6 +234,9 @@ pub struct ResetReport {
     pub pins: usize,
     /// How many projects' trust: each is asked about again.
     pub projects: usize,
+    /// How many projects' stored approvals ("always allow in this
+    /// project"): each asks again (the signed approvals' second pull request).
+    pub stored: usize,
     /// Each store the reset left as it was, a sentence that names its file
     /// (under `~`) and why: it could not be read (another program wrote what
     /// this version does not understand, or put a folder or a link at its
@@ -251,6 +281,51 @@ pub struct ApprovalsHeld {
     /// Never what the entry holds unsigned beside its signed pins, which
     /// approves nothing (the full review of the signed approvals).
     pub project_pins: Vec<(String, String, cineris_base::ContentHash)>,
+    /// How many projects' stored approvals ("always allow in this
+    /// project", `approvals/<key>.toml`) carry a signature, whoever's (the
+    /// signed approvals' second pull request).
+    pub stored_carrying: usize,
+    /// How many hold approvals and carry none: written by an older version,
+    /// or after a reset. None of them counts.
+    pub stored_not_carrying: usize,
+    /// Whether the stored approvals of the project asked about carry a
+    /// signature.
+    pub project_stored_carries: bool,
+}
+
+/// What each project's file of stored approvals in `folder` holds, read
+/// with no key: for each file, its project's key (the file's own name),
+/// how many approvals it holds, withdrawn ones left out, and whether it
+/// carries a signature. A file that cannot be read is left out: it counts
+/// for nothing.
+fn stored_files(
+    folder: &Path,
+    clock: &cineris_base::SharedClock,
+) -> Vec<(PathBuf, ProjectKey, usize, bool)> {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "one listing of the folder, for a status or a reset the person asked for"
+    )]
+    let Ok(listing) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for entry in listing.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("toml") {
+            continue;
+        }
+        let Some(key) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        let key = ProjectKey::new(key);
+        let store = cineris_policy::ApprovalStore::new(&path, key.clone(), Arc::clone(clock));
+        if let Ok((count, signed)) = store.held() {
+            found.push((path, key, count, signed));
+        }
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found
 }
 
 /// The key file, as [`ApprovalsHeld`] says it.
@@ -282,7 +357,8 @@ impl ApprovalsHeld {
     /// checks it.
     #[must_use]
     pub fn to_use(&self) -> bool {
-        !matches!(self.key, HeldKey::None) && (self.pins_carry_signature || self.project_carries)
+        !matches!(self.key, HeldKey::None)
+            && (self.pins_carry_signature || self.project_carries || self.project_stored_carries)
     }
 }
 
@@ -339,7 +415,29 @@ impl Core {
             .iter()
             .filter(|(_, _, checked)| carries(*checked))
             .count();
+        // Every project's stored approvals, read with no key.
+        let stored = stored_files(&state.root().join("approvals"), &self.inner.options.clock);
+        let stored_carrying = stored.iter().filter(|(_, _, _, signed)| *signed).count();
+        let stored_not_carrying = stored
+            .iter()
+            .filter(|(_, _, count, signed)| !*signed && *count > 0)
+            .count();
+        let project_stored_carries = project
+            .and_then(|project| {
+                let file = state.approvals_file(&project.key)?;
+                cineris_policy::ApprovalStore::new(
+                    file,
+                    project.key.clone(),
+                    Arc::clone(&self.inner.options.clock),
+                )
+                .held()
+                .ok()
+            })
+            .is_some_and(|(_, signed)| signed);
         Ok(ApprovalsHeld {
+            stored_carrying,
+            stored_not_carrying,
+            project_stored_carries,
             key,
             pins: pins.named().len(),
             pins_held: pins
@@ -419,6 +517,72 @@ impl Core {
                 Ok(())
             }
         }
+    }
+
+    /// **The fold at the person's password** (the signed approvals' second
+    /// pull request): whenever the person has typed their password, to open
+    /// their approvals or for any signed yes, the approvals withdrawn from
+    /// `project`'s stored set since its last signed write are taken out of
+    /// it for good, signed with `key`, and nothing else is signed. A
+    /// withdrawal another program deletes after that brings nothing back.
+    /// Every front end calls this one function, with the project the
+    /// password was typed in; a yes that signs the stored approvals
+    /// themselves folds in its own proposal, and does not call it.
+    ///
+    /// Gives a line for each approval taken away for good, which the
+    /// project's open sessions are told, or, with none open, its next
+    /// session says. A fold that cannot be written gives a line that says
+    /// so: the withdrawals still count.
+    pub fn fold_at_password(&self, key: &PersonKey, project: &Project) -> Vec<String> {
+        let sessions: Vec<Arc<crate::core::Live>> = self
+            .live_sessions()
+            .into_iter()
+            .filter(|live| {
+                live.policy
+                    .engine()
+                    .stored()
+                    .is_some_and(|store| *store.key() == project.key)
+            })
+            .collect();
+        let folded = match sessions.first() {
+            Some(live) => live.policy.engine().fold_stored(key),
+            None => match self
+                .state_dir()
+                .and_then(|state| state.approvals_file(&project.key))
+            {
+                Some(file) => cineris_policy::ApprovalStore::new(
+                    file,
+                    project.key.clone(),
+                    Arc::clone(&self.inner.options.clock),
+                )
+                .fold(key),
+                None => Ok(Vec::new()),
+            },
+        };
+        let lines = match folded {
+            Ok(lines) => lines,
+            Err(failure) => vec![format!(
+                "The approvals you took back in this project could not be taken out of its \
+                 signed approvals for good, so they stay withdrawn until your next password: \
+                 {failure}"
+            )],
+        };
+        if lines.is_empty() {
+            return lines;
+        }
+        if sessions.is_empty() {
+            self.inner.person.keep_folded(&project.key, &lines);
+        }
+        for live in &sessions {
+            // Each reads the folded set: nothing it holds widens.
+            live.policy.engine().read_stored_again();
+            for line in &lines {
+                live.hooks.tell(format!(
+                    "Your password folded this project's withdrawals: {line}"
+                ));
+            }
+        }
+        lines
     }
 
     /// Whether the person's approvals are open in this core.
@@ -619,7 +783,7 @@ impl Core {
         }
         let trust_file = state.trust_file();
         let projects = free_within(&trust_file, wait).and_then(|()| {
-            TrustStore::new(&trust_file, clock)
+            TrustStore::new(&trust_file, Arc::clone(&clock))
                 .strip_signatures()
                 .map_err(|failure| failure.to_string())
         });
@@ -632,6 +796,30 @@ impl Core {
                 ),
                 &trust_file,
             )),
+        }
+        // Each project's stored approvals: their signature taken off, and
+        // nothing else of the file changed (the signed approvals' second
+        // pull request).
+        for (file, key, _, signed) in stored_files(&state.root().join("approvals"), &clock) {
+            if !signed {
+                continue;
+            }
+            let stripped = free_within(&file, wait).and_then(|()| {
+                cineris_policy::ApprovalStore::new(&file, key, Arc::clone(&clock))
+                    .strip_signature()
+                    .map_err(|failure| failure.to_string())
+            });
+            match stripped {
+                Ok(true) => report.stored += 1,
+                Ok(false) => {}
+                Err(failure) => report.left.push(shown(
+                    format!(
+                        "A project's stored approvals were left as they were, and count for \
+                         nothing under your new password: {failure}"
+                    ),
+                    &file,
+                )),
+            }
         }
         // Whatever stands at the key file's name, a file the reset cannot
         // replace included, goes aside, and the new key takes its place.

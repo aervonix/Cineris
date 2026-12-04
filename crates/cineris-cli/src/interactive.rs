@@ -318,7 +318,9 @@ impl app::Approvals for CoreApprovals {
             .core
             .person_key(password.expose_bytes())
             .map_err(refused)?;
-        self.core.open_approvals(&key).map_err(refused)
+        self.core.open_approvals(&key).map_err(refused)?;
+        self.fold(&key);
+        Ok(())
     }
 
     fn set_up(&self, password: &cineris_base::Password) -> Result<(), Refused> {
@@ -345,7 +347,26 @@ impl app::Approvals for CoreApprovals {
             .person_key(password.expose_bytes())
             .map_err(refused)?;
         self.core.open_approvals(&key).map_err(refused)?;
+        // A yes that signs the stored approvals folds in its own proposal;
+        // any other signed yes folds this project's withdrawals first.
+        if !matches!(
+            proposal,
+            cineris_protocol::methods::ApprovalProposal::StoredApprovals { .. }
+        ) {
+            self.fold(&key);
+        }
         Ok(key.sign(&statement).to_string())
+    }
+}
+
+impl CoreApprovals {
+    /// The fold at the person's password, for the project this session
+    /// opens in ([`Core::fold_at_password`](cineris_core::Core::fold_at_password)):
+    /// its sessions are told what it took away for good.
+    fn fold(&self, key: &cineris_core::signed::PersonKey) {
+        if let Ok(project) = self.core.project(&self.workspace) {
+            self.core.fold_at_password(key, &project);
+        }
     }
 }
 

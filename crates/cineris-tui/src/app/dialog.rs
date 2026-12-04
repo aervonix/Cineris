@@ -121,7 +121,7 @@ pub(crate) enum DialogId {
 pub(crate) enum Asks {
     /// May this tool call run?
     Approval {
-        request: ApprovalRequest,
+        request: Box<ApprovalRequest>,
         /// The diff's lines, parsed once.
         diff: Vec<DiffLine>,
     },
@@ -241,7 +241,10 @@ impl Dialog {
         let leaving = confined && dialog::outside_sandbox(&request);
         Self::new(
             DialogId::Request(id),
-            Asks::Approval { request, diff },
+            Asks::Approval {
+                request: Box::new(request),
+                diff,
+            },
             leaving,
         )
     }

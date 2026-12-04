@@ -44,11 +44,24 @@ fn revoking_an_approval_in_force_narrows_and_revoking_nothing_does_not() {
 #[test]
 fn revoking_an_approval_stored_for_the_project_narrows() {
     let scratch = cineris_testkit::scratch!("narrowed_stored");
-    let store = ApprovalStore::new(scratch.join("approvals").join("aaaa1111.toml"), clock());
+    let store = ApprovalStore::new(
+        scratch.join("approvals").join("aaaa1111.toml"),
+        cineris_protocol::ids::ProjectKey::new("pk_aaaa1111"),
+        clock(),
+    );
     let engine = engine_with(|parts| parts.store = Some(store));
+    let person = cineris_policy::test_support::Person::new();
     let asked = question(shell(&engine, "cargo build"));
+    let proposal = engine
+        .propose_stored(&asked, &person.verifier())
+        .unwrap()
+        .unwrap();
     engine
-        .record(&asked, &ApprovalChoice::AllowProject)
+        .commit_stored(
+            &proposal,
+            &person.sign(proposal.statement()),
+            &person.verifier(),
+        )
         .unwrap();
     assert_eq!(engine.narrowed(), 0, "an approval widens");
     let id = engine.approvals()[0].id.clone();

@@ -27,7 +27,7 @@ use cineris_config::{
 use cineris_policy::signed::PersonKey;
 use cineris_policy::{ApprovalStore, Definition, TrustChange, TrustError, TrustStore};
 use cineris_protocol::lease::Rule;
-use cineris_protocol::methods::{ProjectEntriesResult, StoredApproval, TrustResourceKind};
+use cineris_protocol::methods::{ProjectEntriesResult, TrustResourceKind};
 use cineris_protocol::project::{EntryChange, NewEntry};
 use cineris_protocol::{ApprovalId, ErrorKind, ProjectKey};
 
@@ -459,18 +459,28 @@ impl Core {
         })
     }
 
-    /// The approvals stored for a project, oldest first.
+    /// The approvals stored for a project, oldest first, as they stand with
+    /// the key the core's approvals are open with: what counts, what does
+    /// not, and why (`cineris permissions list`). With the approvals not
+    /// open nothing is checked, and a set that carries a signature is said
+    /// to ([`Checked::NoKey`](cineris_policy::Checked::NoKey)).
     ///
     /// # Errors
     ///
     /// When the state directory is unknown or the file cannot be read.
-    pub fn stored_approvals(&self, project: &Project) -> Result<Vec<StoredApproval>, OpError> {
+    pub fn stored_approvals(
+        &self,
+        project: &Project,
+    ) -> Result<cineris_policy::StoredSet, OpError> {
         self.approval_store(project)?
-            .load()
+            .read(self.verifier().as_ref())
             .map_err(|failure| error(ErrorKind::Internal, "store_failed", failure.to_string()))
     }
 
-    /// Removes stored approvals of a project. Says how many there were.
+    /// Takes stored approvals of a project back, with no password: each is
+    /// withdrawn in the project's file, and counts no more from now on, in
+    /// this core's open sessions of the project too. Says how many of `ids`
+    /// the file held.
     ///
     /// # Errors
     ///
@@ -480,9 +490,20 @@ impl Core {
         project: &Project,
         ids: &[ApprovalId],
     ) -> Result<usize, OpError> {
-        self.approval_store(project)?
-            .remove(ids)
-            .map_err(|failure| error(ErrorKind::Internal, "store_failed", failure.to_string()))
+        let withdrawn = self
+            .approval_store(project)?
+            .withdraw(ids)
+            .map_err(|failure| error(ErrorKind::Internal, "store_failed", failure.to_string()))?;
+        for live in self.live_sessions() {
+            let engine = live.policy.engine();
+            if engine
+                .stored()
+                .is_some_and(|store| *store.key() == project.key)
+            {
+                engine.read_stored_again();
+            }
+        }
+        Ok(withdrawn)
     }
 
     /// Whether the user trusts a project, judged as a session judges it.
@@ -1133,6 +1154,7 @@ impl Core {
         })?;
         Ok(ApprovalStore::new(
             file,
+            project.key.clone(),
             Arc::clone(&self.inner.options.clock),
         ))
     }

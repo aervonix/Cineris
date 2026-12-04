@@ -266,8 +266,8 @@ fn a_key_held_from_before_the_dialog_never_answers_and_a_press_after_does() {
     opened(&mut app, &link, now);
     type_text(&mut app, "hi", now);
     key(&mut app, "enter", now);
-    // `a` pressed and held; the approval comes 100 ms later.
-    press(&mut app, "a", ms(now, 1000));
+    // `s` pressed and held; the approval comes 100 ms later.
+    press(&mut app, "s", ms(now, 1000));
     ask(&mut app, &link, 7, outside("c_7"), ms(now, 1100));
     // The press just before it counts as typing at it: a quiet second.
     let ready = wake(&mut app).expect("the answers' frame");
@@ -275,13 +275,13 @@ fn a_key_held_from_before_the_dialog_never_answers_and_a_press_after_does() {
     // The first repeat, 500 ms after the press, and more.
     let mut at = ms(now, 1500);
     for _ in 0..10 {
-        press(&mut app, "a", at);
+        press(&mut app, "s", at);
         at += Duration::from_millis(33);
     }
     assert!(answers(&link).is_empty(), "a held key answered");
     // Released; pressed again after a pause longer than a repeat's delay.
-    press(&mut app, "a", at + REPEAT);
-    assert_eq!(answers(&link), [ApprovalChoice::AllowProject]);
+    press(&mut app, "s", at + REPEAT);
+    assert_eq!(answers(&link), [ApprovalChoice::AllowSession]);
 }
 
 /// A repeat the terminal marks (the enhanced protocol's event types, win32

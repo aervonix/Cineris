@@ -685,7 +685,32 @@ impl App {
     }
 
     /// The approvals stored for the project, in a picker that removes.
-    pub(super) fn permissions_listed(&mut self, approvals: Vec<StoredApproval>) {
+    pub(super) fn permissions_listed(
+        &mut self,
+        approvals: Vec<StoredApproval>,
+        not_counting: &[StoredApproval],
+    ) {
+        // What the project's file holds that the person did not sign for it,
+        // or that was signed and not checked (the signed approvals' second
+        // pull request): said, never offered as in force.
+        if !not_counting.is_empty() {
+            let listed: Vec<String> = not_counting
+                .iter()
+                .map(|approval| {
+                    format!(
+                        "`{}` ({} {})",
+                        approval.id.as_str(),
+                        approval.rule.effect.as_str(),
+                        cineris_base::in_code(&approval.rule.pattern)
+                    )
+                })
+                .collect();
+            self.say(&format!(
+                "Stored for this project and not counting, not signed with your approvals \
+                 password as they stand: {}. Your next \"always allow here\" drops them.",
+                listed.join(", ")
+            ));
+        }
         if approvals.is_empty() {
             self.say("No approvals are stored for this project.");
             return;

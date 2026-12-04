@@ -41,7 +41,7 @@ use super::App;
 use crate::app::Open;
 use crate::app::approvals::{
     Answer, Approvals, ApprovalsState, CANNOT_SIGN, HELD_CANNOT_SIGN, HELD_SKIPPED, Refused,
-    SETS_UP, Signing, UNLOCKS, WITHOUT, held_not_signed,
+    SETS_UP, STORED_CANNOT_SIGN, Signing, UNLOCKS, WITHOUT, held_not_signed, stored_not_signed,
 };
 use crate::secret::{PasswordAsk, Purpose};
 
@@ -390,6 +390,19 @@ impl App {
         }
     }
 
+    /// The person chose "always allow here" on the question `id`, which
+    /// proposes the project's stored approvals: it is answered once the
+    /// proposal is signed; `Esc` at the password goes back to the question.
+    pub(super) fn stored_yes(&mut self, id: RequestId, request: ApprovalRequest) {
+        let signing = Signing::Stored(Box::new(request));
+        let Some(here) = self.approvals.as_ref() else {
+            self.not_signed(id, &signing, STORED_CANNOT_SIGN);
+            return;
+        };
+        let set_up = here.approvals.state() == ApprovalsState::NotSetUp;
+        self.ask_to_sign(id, signing, set_up, None);
+    }
+
     fn ask_to_sign(
         &mut self,
         id: RequestId,
@@ -425,6 +438,7 @@ impl App {
                 match &signing {
                     Signing::Trust(_) => app.trust_not_now(id),
                     Signing::Held { .. } => app.not_signed(id, &signing, HELD_SKIPPED),
+                    Signing::Stored(request) => app.back_to_question(id, (**request).clone()),
                 }
             }
         });
@@ -452,6 +466,17 @@ impl App {
                     id,
                     ServerResponse::Approval(ApprovalResponse {
                         choice: choice.clone(),
+                        note: None,
+                        signature: None,
+                    }),
+                );
+            }
+            Signing::Stored(_) => {
+                self.say(&stored_not_signed(why));
+                self.link.respond(
+                    id,
+                    ServerResponse::Approval(ApprovalResponse {
+                        choice: ApprovalChoice::AllowProject,
                         note: None,
                         signature: None,
                     }),
@@ -585,6 +610,18 @@ impl App {
                 id,
                 ServerResponse::Approval(ApprovalResponse {
                     choice,
+                    note: None,
+                    signature: Some(signature),
+                }),
+            ),
+            Answer::Signed {
+                id,
+                signing: Signing::Stored(_),
+                result: Ok(signature),
+            } => self.link.respond(
+                id,
+                ServerResponse::Approval(ApprovalResponse {
+                    choice: ApprovalChoice::AllowProject,
                     note: None,
                     signature: Some(signature),
                 }),
