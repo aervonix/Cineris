@@ -58,6 +58,7 @@ sandbox.network = "off"
 sandbox.protect = [
     "/srv/keys",
 ]
+sandbox.sysv_ipc = false
 sandbox.write = []
 session.durability = "item"
 shell.env_remove = []

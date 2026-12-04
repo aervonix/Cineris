@@ -1156,7 +1156,8 @@ fn expired(grant: &Lease, now: cineris_base::UtcTime) -> bool {
 }
 
 /// Whether two sandbox policies give a command the same scope: the same
-/// paths to read and write, the same protected, and the same network. Path
+/// paths to read and write, the same protected, the same network and the
+/// same System V IPC. Path
 /// sets are compared by what they hold, each within the other, not by the
 /// text of their roots: a root and one inside it hold what the first alone
 /// does.
@@ -1192,6 +1193,7 @@ fn same_scope(
         && same(&first.write, &second.write)
         && same(&first.protect, &second.protect)
         && first.network == second.network
+        && first.sysv_ipc == second.sysv_ipc
 }
 
 /// Exactly what an approval would let happen, for the front end to show.
@@ -2268,6 +2270,7 @@ mod tests {
                     write: everything,
                     protect: PathSet::default(),
                     network: NetworkAccess::Full,
+                    sysv_ipc: false,
                 },
                 models: Vec::new(),
                 budget: cineris_protocol::lease::Budget::default(),

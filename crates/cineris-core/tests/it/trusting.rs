@@ -1096,3 +1096,29 @@ fn trust_for_this_session_only_holds_through_a_look() {
         "the look took trust back"
     );
 }
+
+/// A project's `sandbox.sysv_ipc = true` is asked about as `sandbox.write`
+/// is: listed among the settings trust would turn on, saying that it
+/// widens what the session may do.
+#[test]
+fn a_projects_sysv_ipc_is_in_the_question() {
+    let world = World::new("trusting_sysv_ipc", []);
+    world.project_config("[sandbox]\nsysv_ipc = true\n");
+    let core = world.core();
+    let (state, asked) = world.run(open(&world, &core, ClientInfo::user(), not_now()));
+    state.expect("the session opens");
+    assert_eq!(asked.len(), 1);
+    let settings: Vec<(String, String)> = asked[0]
+        .resources
+        .iter()
+        .filter(|resource| resource.kind == TrustResourceKind::Settings)
+        .map(|resource| (resource.name.clone(), resource.detail.clone()))
+        .collect();
+    assert_eq!(
+        settings,
+        [(
+            "sandbox.sysv_ipc".to_owned(),
+            "sandbox.sysv_ipc = true (it widens what the session may do)".to_owned()
+        )]
+    );
+}

@@ -58,6 +58,7 @@ sandbox.network = "off"                     # default
 sandbox.protect = [
     "/srv/keys",                            # managed: ~/managed/config.toml:7
 ]
+sandbox.sysv_ipc = false                    # default
 sandbox.write = []                          # default
 session.durability = "item"                 # default
 shell.env_remove = []                       # default

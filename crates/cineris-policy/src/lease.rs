@@ -173,6 +173,7 @@ pub(crate) fn narrow_in(
         } else {
             NetworkAccess::Off
         },
+        sysv_ipc: ours.sandbox.sysv_ipc && theirs.sandbox.sysv_ipc,
     };
 
     let models = match (ours.models.is_empty(), theirs.models.is_empty()) {
@@ -257,6 +258,7 @@ pub(crate) fn is_within_in(child: &Lease, parent: &Lease, style: PathStyle) -> b
                 .all(|model| theirs.models.contains(model)));
     let network_holds =
         ours.sandbox.network == NetworkAccess::Off || theirs.sandbox.network == NetworkAccess::Full;
+    let sysv_ipc_holds = !ours.sandbox.sysv_ipc || theirs.sandbox.sysv_ipc;
     let stops_hold = parent
         .stop_when
         .iter()
@@ -268,6 +270,7 @@ pub(crate) fn is_within_in(child: &Lease, parent: &Lease, style: PathStyle) -> b
         && subset(&ours.sandbox.write, &theirs.sandbox.write, style)
         && protects_all_of(&ours.sandbox.protect, &theirs.sandbox.protect, style)
         && network_holds
+        && sysv_ipc_holds
         && models_hold
         && no_more(ours.budget.usd_nanos, theirs.budget.usd_nanos)
         && no_more(ours.budget.tokens, theirs.budget.tokens)
@@ -583,7 +586,7 @@ pub const PROTECTED_IN_WORKSPACE: [&str; 29] = [
 /// The default sandbox policy of a session: read anywhere, write only
 /// inside the workspace and the directories in `also_writable` (the
 /// session's private temporary directory, and `sandbox.write`), no network,
-/// and the protected names of the workspace plus `also_protected`
+/// no System V IPC, and the protected names of the workspace plus `also_protected`
 /// (`sandbox.protect`).
 #[must_use]
 pub fn default_sandbox(
@@ -617,6 +620,7 @@ pub fn default_sandbox(
             roots: protect,
         },
         network: NetworkAccess::Off,
+        sysv_ipc: false,
     }
 }
 

@@ -6364,6 +6364,10 @@
           "$ref": "#/$defs/PathSet",
           "description": "What may be read."
         },
+        "sysv_ipc": {
+          "description": "Whether System V shared memory, semaphores and message queues may be\nused, which the sandbox cannot scope to the workspace: absent, they\nmay not. Written only when true, so that every policy that refuses\nthem is written as it was before the field: a reader that does not\nknow the field refuses only a policy that allows them, and so never\ngrants them by not knowing it.",
+          "type": "boolean"
+        },
         "write": {
           "$ref": "#/$defs/PathSet",
           "description": "What may be written."

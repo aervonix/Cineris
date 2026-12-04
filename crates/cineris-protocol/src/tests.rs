@@ -656,6 +656,33 @@ fn a_lease_this_version_understands_is_read() {
     assert_eq!(serde_json::to_value(&lease).unwrap(), a_lease());
 }
 
+/// A sandbox policy that does not say `sysv_ipc` refuses System V IPC, and
+/// one that refuses it is written without the field, as before it was
+/// added: only a policy that allows it is new on the wire, and a reader
+/// that does not know the field refuses that one rather than widen it.
+#[test]
+fn a_sandbox_policy_allows_sysv_ipc_only_when_it_says_so() {
+    let lease = Lease::from_wire(a_lease()).unwrap();
+    assert!(!lease.grant.sandbox.sysv_ipc);
+    assert_eq!(serde_json::to_value(&lease).unwrap(), a_lease());
+
+    let allowing = with(a_lease(), "/grant/sandbox/sysv_ipc", json!(true));
+    let lease = Lease::from_wire(allowing.clone()).unwrap();
+    assert!(lease.grant.sandbox.sysv_ipc);
+    assert_eq!(serde_json::to_value(&lease).unwrap(), allowing);
+
+    // Written out as false, it reads as the policy without it.
+    let refusing = with(a_lease(), "/grant/sandbox/sysv_ipc", json!(false));
+    let lease = Lease::from_wire(refusing).unwrap();
+    assert!(!lease.grant.sandbox.sysv_ipc);
+    assert_eq!(serde_json::to_value(&lease).unwrap(), a_lease());
+
+    // A value that is not a boolean is refused whole.
+    let error = Lease::from_wire(with(a_lease(), "/grant/sandbox/sysv_ipc", json!("yes")))
+        .expect_err("a string is not a boolean");
+    assert_eq!(error.code, code::LEASE_NOT_UNDERSTOOD);
+}
+
 #[test]
 fn a_lease_with_an_unknown_restriction_field_is_refused() {
     // A newer build added a restriction. Dropping the field would widen the

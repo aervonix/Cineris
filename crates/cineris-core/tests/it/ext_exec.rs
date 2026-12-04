@@ -1237,6 +1237,7 @@ mod confined {
                     write: everything,
                     protect: PathSet::default(),
                     network: NetworkAccess::Off,
+                    sysv_ipc: false,
                 },
                 models: Vec::new(),
                 budget: Budget::default(),

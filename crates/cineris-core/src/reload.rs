@@ -968,6 +968,7 @@ async fn prepare(
                 "permissions",
                 "sandbox.write",
                 "sandbox.network",
+                "sandbox.sysv_ipc",
                 "limits.session",
             ],
         )

@@ -54,6 +54,7 @@ fn lease(id: &str, level: Level) -> Lease {
                 write: set(&["/work/app"]),
                 protect: set(&["/work/app/.git/hooks"]),
                 network: NetworkAccess::Off,
+                sysv_ipc: false,
             },
             models: Vec::new(),
             budget: Budget::default(),
@@ -247,6 +248,21 @@ fn the_network_is_on_only_when_both_have_it_on() {
     assert!(within(&off, &on) && !within(&on, &off));
 }
 
+/// System V IPC narrows as a widening does: a child has it only where both
+/// it and its parent do, and one that has it is not within a parent that
+/// does not.
+#[test]
+fn sysv_ipc_is_allowed_only_when_both_allow_it() {
+    let mut on = lease("l_on", Level::Supervised);
+    on.grant.sandbox.sysv_ipc = true;
+    let off = lease("l_off", Level::Supervised);
+    assert!(!off.grant.sandbox.sysv_ipc, "refused by default");
+    assert!(narrow(&on, &on).grant.sandbox.sysv_ipc);
+    assert!(!narrow(&on, &off).grant.sandbox.sysv_ipc);
+    assert!(!narrow(&off, &on).grant.sandbox.sysv_ipc);
+    assert!(within(&off, &on) && !within(&on, &off));
+}
+
 #[test]
 fn models_are_those_both_name_and_none_in_common_is_refused() {
     let models =
@@ -363,7 +379,7 @@ fn a_lease_with_more_of_any_one_thing_is_not_within_its_parent() {
     assert!(within(&equal, &parent));
 
     type Change = fn(&mut Lease);
-    let more: [(&str, Change); 14] = [
+    let more: [(&str, Change); 15] = [
         ("more money", |l| {
             l.grant.budget.usd_nanos = Some(2_000_000_001)
         }),
@@ -380,6 +396,7 @@ fn a_lease_with_more_of_any_one_thing_is_not_within_its_parent() {
         ("the network", |l| {
             l.grant.sandbox.network = NetworkAccess::Full
         }),
+        ("System V IPC", |l| l.grant.sandbox.sysv_ipc = true),
         ("another writable root", |l| {
             l.grant.sandbox.write.roots.push("/srv/other".to_owned());
         }),
@@ -568,6 +585,7 @@ fn the_standing_lease_lasts_the_session_and_is_the_users() {
     assert!(sandbox.read.all);
     assert_eq!(sandbox.write, set(&["/work/app", "/tmp/cineris-s1"]));
     assert_eq!(sandbox.network, NetworkAccess::Off);
+    assert!(!sandbox.sysv_ipc);
     for protected in [
         "/work/app/.git/hooks",
         "/work/app/.git/config",
@@ -775,6 +793,7 @@ fn any_lease(rng: &mut SeededRng, id: &str) -> Lease {
                 } else {
                     NetworkAccess::Full
                 },
+                sysv_ipc: rng.below(2) == 0,
             },
             models: if rng.below(3) == 0 {
                 Vec::new()
@@ -987,6 +1006,10 @@ fn never_wider(child: &Lease, parent: &Lease) -> Outcome {
     ensure!(
         ours.sandbox.network == NetworkAccess::Off || theirs.sandbox.network == NetworkAccess::Full,
         "the network came on"
+    );
+    ensure!(
+        !ours.sandbox.sysv_ipc || theirs.sandbox.sysv_ipc,
+        "System V IPC came on"
     );
     // Models.
     if !theirs.models.is_empty() {

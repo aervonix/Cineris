@@ -136,6 +136,14 @@ pub struct SandboxPolicy {
     pub protect: PathSet,
     /// Whether the network may be used.
     pub network: NetworkAccess,
+    /// Whether System V shared memory, semaphores and message queues may be
+    /// used, which the sandbox cannot scope to the workspace: absent, they
+    /// may not. Written only when true, so that every policy that refuses
+    /// them is written as it was before the field: a reader that does not
+    /// know the field refuses only a policy that allows them, and so never
+    /// grants them by not knowing it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sysv_ipc: bool,
 }
 
 /// What a lease may spend. A field that is absent is not limited by this lease.
