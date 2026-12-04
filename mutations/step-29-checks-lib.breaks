@@ -2,7 +2,7 @@
 # rules, the checks and their stub host, the report checked again in the
 # core, the broad capabilities, the approved copy, and the hash of a
 # registration cache's entry. Broken one at a time, with the tests that must
-# fail (docs/steps/29/answered.md, sections 1, 2, 4 and 5, and call 8).
+# fail (step 29's design, sections 1, 2, 4 and 5, and call 8).
 
 [break] a-proposal-path-takes-any-character
 rule: A proposal's path is made of plain ASCII names: letters, digits, `_`, `-` and `.`.
@@ -63,8 +63,8 @@ caught-by:
 [break] the-stub-acts-with-no-answer
 rule: A call the test gave no answer for is rejected, and nothing is made up for it.
 file: crates/cineris-ext/src/checks/stub.rs
-find: None => Err(HostError::Failed(NO_ANSWER.to_owned())),
-replace: None => Ok(Given::Read(String::new())),
+find: None => Err(HostError::Failed(NO_ANSWER.to_owned()))
+replace: None => Ok(Given::Read(String::new()))
 caught-by:
     cineris-ext::it checks::a_call_with_no_answer_or_an_answer_for_another_function_is_rejected
 

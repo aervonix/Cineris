@@ -1,5 +1,5 @@
 //! The checks a self-written extension's proposal passes before the person
-//! is asked (`docs/steps/29/answered.md`, section 2): its rules, its
+//! is asked (step 29's design, section 2): its rules, its
 //! manifest, its main module evaluated once, and its tests, each run
 //! against a host that does nothing ([`StubHost`]).
 //!
@@ -25,6 +25,8 @@
 //! [`MAX_TESTS`] tests.
 
 mod report;
+// The stub serves the engine's calls: without the engine there are none.
+#[cfg(feature = "scripts")]
 mod stub;
 
 use std::collections::BTreeMap;
@@ -38,6 +40,7 @@ pub use report::{
     CallRecord, Evaluation, ITEM_BYTES, MAX_BYTES, MAX_REGISTRATION_BYTES, Report, TestOutcome,
     WORDS_BYTES, WORDS_ITEM_BYTES,
 };
+#[cfg(feature = "scripts")]
 pub use stub::{NO_ANSWER, RECORD_BYTES, StubHost};
 
 /// The most tests a proposal carries.

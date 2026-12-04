@@ -1441,7 +1441,7 @@ caught-by:
 [break] a-main-module-that-will-not-stop-is-not-counted
 rule: A main module that does not stop within its grace is said so, and counted.
 file: crates/cineris-ext/src/engine/mod.rs
-in: ScriptRuntime::start_watched
+in: ScriptRuntime::start_inner
 find: None if grace.is_some() && watched.leave() => Err(LoadError::Abandoned),
 replace: None if grace.is_some() && false => Err(LoadError::Abandoned),
 caught-by:
@@ -1450,7 +1450,7 @@ caught-by:
 [break] the-cap-of-threads-left-running-is-not-held
 rule: Past the cap of threads left running, no extension is started.
 file: crates/cineris-ext/src/engine/mod.rs
-in: ScriptRuntime::start_watched
+in: ScriptRuntime::start_inner
 find: if abandoned >= MAX_ABANDONED {
 replace: if abandoned >= MAX_ABANDONED * 100 {
 caught-by:
@@ -1459,7 +1459,7 @@ caught-by:
 [break] an-extension-whose-thread-was-left-is-started-again
 rule: An extension whose thread was left running is not started again in the process.
 file: crates/cineris-ext/src/engine/mod.rs
-in: ScriptRuntime::start_watched
+in: ScriptRuntime::start_inner
 find: if is_disabled(&hash) {
 replace: if is_disabled(&hash) && name.is_empty() {
 packages: cineris-ext,cineris-core
@@ -8690,7 +8690,7 @@ caught-by:
 [break] starts-let-go-are-not-counted
 rule: A start nobody waits for any more counts toward the cap of threads left running while it evaluates: past the cap no extension starts, so that starts let go cannot stack (the fourth look at the script hooks, (b)).
 file: crates/cineris-ext/src/engine/mod.rs
-in: ScriptRuntime::start_watched
+in: ScriptRuntime::start_inner
 packages: cineris-ext,cineris-core
 find: if abandoned + let_go >= MAX_ABANDONED {
 replace: if false && abandoned + let_go >= MAX_ABANDONED {
