@@ -203,6 +203,10 @@ fn servers_are_started_and_pinned_only_by_the_hashes_shown() {
     // stay.
     let removal = core.mcp_removal(&project, "mine").unwrap();
     assert_eq!(removal.summary.len(), 3, "{:?}", removal.summary);
+    // Not without the person's key: what approved it is signed.
+    let refused = core.remove_mcp(&project, &removal, None).unwrap_err();
+    assert_eq!(refused.code, "key_needed", "{refused:?}");
+    assert!(find("mine").is_some());
     core.remove_mcp(&project, &removal, Some(crate::person_key()))
         .unwrap();
     assert!(find("mine").is_none());
@@ -378,6 +382,137 @@ fn what_newly_stands_starts_at_the_next_look() {
             .unwrap();
         front.turn("two").await;
         let ready = until(&front, "docs", ComponentState::Ready).await;
+        assert_eq!(ready.tools, 1, "{ready:?}");
+        front.close().await;
+    });
+}
+
+/// Before the person's password a core checks nothing of the stores (the
+/// signed approvals step). Only the person's key pins: another's is refused
+/// and pins nothing, nor opens the approvals. A core opened with the
+/// approvals locked lists a server
+/// the person approved, and a project's server they trusted with the
+/// project, as named and not checked, never approved, and one whose entry
+/// changed since as not named; it starts no project's server, and says the
+/// project's trust is not checked here. Its session starts none of them;
+/// once the person opens the approvals mid-session, the next turn's look
+/// starts the one approved as it stands (the key is read afresh at each
+/// look).
+#[test]
+fn before_the_password_nothing_is_checked_and_opening_the_approvals_starts_what_they_name() {
+    let world = World::new("mcp_locked_session", [says("One.")]);
+    world.put(
+        ".mcp.json",
+        r#"{"mcpServers": {"docs": {"command": "docs-mcp"}}}"#,
+    );
+    let docs = FakeServer::legacy("2025-06-18").tools(vec![tool("find")]);
+    let mine = FakeServer::legacy("2025-06-18").tools(vec![tool("look")]);
+    let spawned = Spawned::with(&[("docs", &[&docs]), ("mine", &[&mine]), ("other", &[&mine])]);
+    let given = |spawned: &Arc<Spawned>| {
+        let spawned: Arc<Spawned> = Arc::clone(spawned);
+        Given {
+            servers: Vec::new(),
+            tools: Vec::new(),
+            spawner: Some(spawned),
+            http: None,
+        }
+    };
+    let signing = {
+        let given = given(&spawned);
+        world.core_with(move |options| options.mcp = given)
+    };
+    let project = signing.project(&world.workspace).unwrap();
+    let listed = |core: &cineris_core::Core, name: &str| {
+        core.mcp_servers(&project)
+            .unwrap()
+            .into_iter()
+            .find(|one| one.name == name)
+            .unwrap()
+    };
+    for name in ["mine", "other"] {
+        signing
+            .add_mcp(
+                &project,
+                name,
+                &McpEntry {
+                    command: vec![format!("{name}-mcp")],
+                    ..McpEntry::default()
+                },
+            )
+            .unwrap();
+    }
+    let probed = |name: &str| {
+        let hash = listed(&signing, name).hash.unwrap();
+        world.run(signing.mcp_probe(&project, name, &hash)).unwrap()
+    };
+
+    let mine_probed = probed("mine");
+    signing
+        .approve_mcp(&project, &mine_probed, crate::person_key())
+        .unwrap();
+    signing
+        .approve_mcp(&project, &probed("other"), crate::person_key())
+        .unwrap();
+    signing
+        .trust_project_with(
+            &project,
+            &signing.trust_reading(&project).unwrap(),
+            &cineris_core::Approving {
+                servers: signing.project_mcp_servers(&project).unwrap(),
+                ..Default::default()
+            },
+            crate::person_key(),
+        )
+        .unwrap();
+    assert!(listed(&signing, "docs").approved);
+    // `other`'s entry changed since the person pinned it.
+    let config = world.dirs().user_config.unwrap();
+    let text = std::fs::read_to_string(&config).unwrap();
+    let changed = text.replace("other-mcp", "other-mcp-2");
+    assert_ne!(changed, text);
+    std::fs::write(&config, changed).unwrap();
+
+    // Locked: another's key pins nothing, and opens nothing.
+    let core = {
+        let given = given(&spawned);
+        world.closed_core_with(move |options| options.mcp = given)
+    };
+    let refused = core
+        .approve_mcp(&project, &mine_probed, crate::model_key().key())
+        .unwrap_err();
+    assert!(refused.message.contains("was not approved"), "{refused:?}");
+    // Named and not checked, never approved.
+    let named = cineris_core::mcp::NAMED_NOT_CHECKED;
+    for name in ["mine", "docs"] {
+        let one = listed(&core, name);
+        assert_eq!((one.standing, one.approved), (named, false), "{one:?}");
+    }
+    let other = listed(&core, "other");
+    assert!(other.standing != named && !other.approved, "{other:?}");
+    let hash = listed(&core, "docs").hash.unwrap();
+    let not_started = world
+        .run(core.mcp_probe(&project, "docs", &hash))
+        .unwrap_err();
+    assert!(
+        not_started.message.contains("trust is not checked here"),
+        "{not_started:?}"
+    );
+    // The project's server at another hash than its trust names.
+    world.put(
+        ".mcp.json",
+        r#"{"mcpServers": {"docs": {"command": "docs-mcp", "args": ["--more"]}}}"#,
+    );
+    assert_eq!(
+        listed(&core, "docs").standing,
+        cineris_core::mcp::PROJECT_NOT_CHECKED
+    );
+
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        until(&front, "mine", ComponentState::NeedsApproval).await;
+        core.open_approvals(crate::person_key()).unwrap();
+        front.turn("one").await;
+        let ready = until(&front, "mine", ComponentState::Ready).await;
         assert_eq!(ready.tools, 1, "{ready:?}");
         front.close().await;
     });

@@ -230,10 +230,11 @@ Commands:
   inspect NAME    One server's entry; an approved one is started once to
                   show its tools and the end of its standard error
   approve NAME    Show its entry and, on a yes, start it once, confined,
-                  to show every tool; on a yes to them, approve it and
+                  to show every tool; on your password, approve it and
                   every tool shown (a project's, with the project's trust)
   remove NAME     Take its approvals away and, for one of yours, its
-                  entry, on one yes that names them
+                  entry, on one yes that names them: your password where
+                  something approved it
   add NAME [-- COMMAND ARGS…]
                   Write a server into your configuration, then approve
                   it as approve does
@@ -250,13 +251,15 @@ Options:
   --network           With add: its program may reach the network
   --hash HASH         Where there is no terminal to ask at, answer the
                       next question for what has the hash shown: approve
-                      and add ask two, the entry's and the tools'. At a
-                      terminal the question decides; a hash given that is
-                      not the one shown refuses, there too
+                      and add ask two, the entry's and the tools'. What
+                      approves is your password, at a terminal: there the
+                      tools' hash only checks what is shown. A hash given
+                      that is not the one shown refuses, at a terminal too
 
 Only list runs under a session's command: run the rest in your own
 terminal. A project's servers are approved with the project first:
-`{name} permissions trust`.
+`{name} permissions trust`. Before your password nothing approved is
+checked here: list says what your approvals name, not checked.
 "
         ),
         Topic::Setup => format!(

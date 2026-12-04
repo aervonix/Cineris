@@ -9,8 +9,9 @@
 //! its tools are shown whole, and the yes to them pins the server and
 //! every tool shown. With no terminal to ask at, each question is answered
 //! by a `--hash`, in order: `--hash E` starts the server and shows its
-//! tools' hash, and `--hash E --hash T` pins. A server pinned as it is
-//! already is not asked about again: its first `--hash` is the tools'.
+//! tools' hash, and `--hash E --hash T` checks the tools' hash and pins
+//! nothing (below). A server pinned as it is already is not asked about
+//! again: its first `--hash` is the tools'.
 //!
 //! **What is signed** (since the signed approvals step): the second yes,
 //! which pins, and `remove` of a server something pins, change the
@@ -19,7 +20,11 @@
 //! for at the terminal (`crate::by_hash::signed`), and with no terminal
 //! nothing is pinned or unpinned: the `--hash` stays a check of what is
 //! shown. Before the password nothing of the stores is checked, so a
-//! server is shown as not approved, and asked about, until it is typed.
+//! server they name at its hash now is shown as named and not checked
+//! (`cineris_core::mcp::NAMED_NOT_CHECKED`), never approved, and is asked
+//! about again; a project's server is not started, its trust not checked
+//! here (the maintainers' choice; asking the password first is an open
+//! item, `docs/outstanding/cineris-mcp-asks-no-password-before-it-judges.md`).
 //! The first yes, which only starts the server to list its tools, and
 //! `import` and `remove` of an entry nothing pins, which write only the
 //! user's configuration, are not signed.

@@ -48,6 +48,7 @@ pub use given::{Given, GivenTool};
 pub(crate) use given::{register_given, servers};
 pub use manage::{
     McpEntry, McpImport, McpImportable, McpListed, McpProbed, McpRemoval, McpToolShown, McpWhose,
+    NAMED_NOT_CHECKED, PROJECT_NOT_CHECKED,
 };
 pub use process::{LINES_QUEUED, MAX_LINE, OUTPUT_QUEUED, QUEUED_BYTES, STAGE_GRACE, STDERR_KEPT};
 pub use spawn::{Confinement, ServerSpawner, SpawnerOptions};

@@ -1,0 +1,87 @@
+# Signed approvals: step 30's `cineris mcp` subcommands, signed as they
+# merged (the rebase onto step 30's seventh part). What `mcp approve` pins
+# and what `mcp remove` takes out of the stores is the person's signature,
+# made with a key only their password gives; before the password nothing of
+# the stores is checked, and `cineris mcp` says so rather than calling a
+# server approved or not. A session opened with its approvals locked starts
+# what they name once the person opens them, at the next look.
+
+[break] another-key-signs-an-mcp-pin
+rule: A key that is not the one the person's password makes signs no pin and opens no approvals, in a core whose approvals are locked too.
+file: crates/cineris-core/src/mcp/manage.rs
+packages: cineris-core
+in: mcp_signing_stores
+find: if let Some(refusal) = self.signing_key_refusal(key) {
+replace: if let Some(refusal) = self.signing_key_refusal(key).filter(|_| false) {
+caught-by:
+    cineris-core::it mcp_manage::before_the_password_nothing_is_checked_and_opening_the_approvals_starts_what_they_name
+
+[break] a-signed-removal-goes-without-the-key
+rule: A server whose approval is signed is removed only with the person's key: with none, nothing changes, its entry included.
+file: crates/cineris-core/src/mcp/manage.rs
+packages: cineris-core
+in: remove_mcp
+find: if removal.signed {
+replace: if removal.signed && key.is_some() {
+caught-by:
+    cineris-core::it mcp_manage::servers_are_started_and_pinned_only_by_the_hashes_shown
+
+[break] a-user-pin-at-another-hash-is-named
+rule: Before the password, a user's server is said to be named by the stores only at the hash its entry has now.
+file: crates/cineris-core/src/mcp/manage.rs
+packages: cineris-core
+in: mcp_servers
+find: pin.kind == kind && pin.name == definition.name && pin.hash == definition.hash
+replace: pin.kind == kind && pin.name == definition.name
+caught-by:
+    cineris-core::it mcp_manage::before_the_password_nothing_is_checked_and_opening_the_approvals_starts_what_they_name
+
+[break] a-project-pin-at-another-hash-is-named
+rule: Before the password, a project's server is said to be named by its trust only at the hash its entry has now; otherwise the project's trust is said not to be checked.
+file: crates/cineris-core/src/mcp/manage.rs
+packages: cineris-core
+in: mcp_servers
+find: .any(|(name, hash)| *name == definition.name && *hash == definition.hash)
+replace: .any(|(name, _)| *name == definition.name)
+caught-by:
+    cineris-core::it mcp_manage::before_the_password_nothing_is_checked_and_opening_the_approvals_starts_what_they_name
+
+[break] a-locked-project-reads-as-untrusted
+rule: Before the password, a project the store has an entry for is said to have its trust not checked here, in its listing and when its server is not started, never to be untrusted.
+file: crates/cineris-core/src/mcp/manage.rs
+packages: cineris-core
+in: mcp_unchecked_trust
+find: .filter(|trust| trust.has_entry() && !trust.is_refused())
+replace: .filter(|_| false)
+caught-by:
+    cineris-core::it mcp_manage::before_the_password_nothing_is_checked_and_opening_the_approvals_starts_what_they_name
+
+[break] the-cli-says-a-signed-pin-is-not-approved
+rule: Before the password, `cineris mcp list` and `inspect` say a server the person approved is named and not checked, not that it is not approved.
+file: crates/cineris-core/src/mcp/manage.rs
+packages: cineris-core,cineris-cli
+in: mcp_servers
+find: let unchecked = self.verifier().is_none();
+replace: let unchecked = false;
+caught-by:
+    cineris-core::it mcp_manage::before_the_password_nothing_is_checked_and_opening_the_approvals_starts_what_they_name
+    cineris-cli::system mcp::sys_mcp_adds_approves_inspects_and_removes_by_the_hashes_shown
+
+[break] the-look-reads-the-key-only-at-the-open
+rule: A session's look checks the stores with the person's key as their approvals are open now: opened mid-session, what they name starts at the next turn.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+packages: cineris-core
+in: read
+find: let verifier = self.person.verifier();
+replace: let verifier = { static FIRST: std::sync::OnceLock<Option<cineris_policy::signed::Verifier>> = std::sync::OnceLock::new(); *FIRST.get_or_init(|| self.person.verifier()) };
+caught-by:
+    cineris-core::it mcp_manage::before_the_password_nothing_is_checked_and_opening_the_approvals_starts_what_they_name
+
+[break] mcp-remove-of-a-signed-pin-on-a-plain-yes
+rule: `cineris mcp remove` of a server something pins asks the person's password at a terminal, and with no terminal says where to run it; its hash alone takes nothing.
+file: crates/cineris-cli/src/mcp.rs
+packages: cineris-cli
+find: let key = if removal.signed {
+replace: let key = if false {
+caught-by:
+    cineris-cli::system mcp::sys_mcp_adds_approves_inspects_and_removes_by_the_hashes_shown

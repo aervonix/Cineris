@@ -46,7 +46,7 @@ use cineris_mcp::{
     SpawnError, StdioClient, ToolCaller, admit_all, hash,
 };
 use cineris_policy::signed::PersonKey;
-use cineris_policy::{Definition, PinStore, TrustStore};
+use cineris_policy::{Definition, PinStore, ProjectTrust, TrustStore};
 use cineris_protocol::ErrorKind;
 use cineris_protocol::methods::TrustResourceKind;
 use cineris_tools::Tool;
@@ -268,6 +268,20 @@ fn failed(code: &'static str, message: impl Into<String>) -> OpError {
     error(ErrorKind::Usage, code, message.into())
 }
 
+/// How a server stands in a core whose approvals are not open, when the
+/// stores name it at the hash it has now: their word, which nothing here
+/// checks before the person's password, and never said to be approved
+/// (the signed approvals step; the maintainers' choice for `cineris mcp`).
+pub const NAMED_NOT_CHECKED: &str =
+    "named, not checked here: it counts in a session opened with your password";
+
+/// How a project's server stands in a core whose approvals are not open,
+/// when the store has an entry for the project that does not name it at
+/// its hash now: the project's trust is not checked here, and a signed one
+/// reads as none (the signed approvals step).
+pub const PROJECT_NOT_CHECKED: &str =
+    "the project's trust is not checked here: it counts in a session opened with your password";
+
 /// The words of a standing.
 fn standing_words(standing: ServerStanding) -> &'static str {
     match standing {
@@ -347,6 +361,20 @@ impl Core {
             held,
             trusted,
         })
+    }
+
+    /// The store's entry for the project, read with no key, when the
+    /// core's approvals are not open and there is one that is not a
+    /// refusal: what `cineris mcp` cannot check before the password.
+    fn mcp_unchecked_trust(&self, project: &Project) -> Option<ProjectTrust> {
+        if self.verifier().is_some() {
+            return None;
+        }
+        self.trust_store()
+            .ok()?
+            .project(&project.key, None)
+            .ok()
+            .filter(|trust| trust.has_entry() && !trust.is_refused())
     }
 
     fn mcp_pins(&self, project: &Project, trusted: bool) -> super::lifecycle::PinsNow {
@@ -451,11 +479,48 @@ impl Core {
             self.state_dir().as_ref(),
         );
         let proposed = super::trust::proposed(loaded);
+        // Before the password nothing of the stores is checked here: what
+        // they name at the server's hash now, signed or not, is said to be
+        // named and not checked, and never approved (the signed approvals
+        // step).
+        let unchecked = self.verifier().is_none();
+        let held = self.mcp_unchecked_trust(project);
+        let named_here = |server: &ServerDefinition| {
+            let definition = standing::server_definition(server);
+            let kind = TrustResourceKind::McpServer;
+            if server.origin.is_project() {
+                held.as_ref().or(pins.project).is_some_and(|trust| {
+                    trust
+                        .named(&kind)
+                        .iter()
+                        .any(|(name, hash)| *name == definition.name && *hash == definition.hash)
+                })
+            } else {
+                pins.user.is_some_and(|user| {
+                    user.named().iter().any(|pin| {
+                        pin.kind == kind
+                            && pin.name == definition.name
+                            && pin.hash == definition.hash
+                    })
+                })
+            }
+        };
         let mut listed: Vec<McpListed> = found
             .servers
             .iter()
             .map(|server| {
                 let standing = standing::server_standing(server, &pins);
+                let words = if unchecked
+                    && standing != ServerStanding::Approved
+                    && standing != ServerStanding::TurnedOff
+                    && named_here(server)
+                {
+                    NAMED_NOT_CHECKED
+                } else if standing == ServerStanding::Untrusted && held.is_some() {
+                    PROJECT_NOT_CHECKED
+                } else {
+                    standing_words(standing)
+                };
                 let entry = proposed
                     .iter()
                     .find(|one| one.definition.name == server.name && server.origin.is_project())
@@ -478,7 +543,7 @@ impl Core {
                     name: server.name.clone(),
                     whose: McpWhose::of(server.origin),
                     shown,
-                    standing: standing_words(standing),
+                    standing: words,
                     approved: standing.may_start(),
                     hash: Some(standing::server_definition(server).hash),
                 }
@@ -565,10 +630,19 @@ impl Core {
             ));
         }
         if server.origin.is_project() && !trusted {
+            // Before the password, the store's entry for the project is not
+            // checked here: its servers are approved with its trust (the
+            // signed approvals step).
             return Err(failed(
                 "project_not_trusted",
-                "this project is not trusted, and none of its servers is started: `cineris \
-                 permissions trust` trusts it",
+                if self.mcp_unchecked_trust(project).is_some() {
+                    "this project's trust is not checked here, and none of its servers is \
+                     started before it is: `cineris permissions trust` approves its MCP servers \
+                     with the project's trust, at your password"
+                } else {
+                    "this project is not trusted, and none of its servers is started: `cineris \
+                     permissions trust` trusts it"
+                },
             ));
         }
         if approved_only
