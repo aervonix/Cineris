@@ -227,10 +227,6 @@ pub(crate) fn withdrawn_name(notice: &str) -> Option<&str> {
     Some(&rest[..end])
 }
 
-/// What the user is told when the `count` tools exposed directly that an
-/// epoch declares take `tokens`, more than `share` percent of the model's
-/// context window of `window` tokens (`mcp.direct_share`). They are
-/// declared all the same: the warning is the person's to act on.
 /// The bytes of what an epoch declares of the tools exposed directly, which
 /// the share's warning counts: each one's name, description and schema, as
 /// they are sent.
@@ -243,6 +239,10 @@ pub(crate) fn exposed_bytes(specs: &[cineris_tools::ToolSpec]) -> u64 {
         .sum()
 }
 
+/// What the user is told when the `count` tools exposed directly that an
+/// epoch declares take `tokens`, more than `share` percent of the model's
+/// context window of `window` tokens (`mcp.direct_share`). They are
+/// declared all the same: the warning is the person's to act on.
 pub(crate) fn exposed_share_text(count: usize, tokens: u64, window: u64, share: u64) -> String {
     format!(
         "The {count} tools exposed directly take about {tokens} tokens of every request, more \

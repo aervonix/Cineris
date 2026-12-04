@@ -196,3 +196,14 @@ in: exposed_tool
 find: Some(Arc::new(StopsWithTurn::new(tool, Arc::clone(&self.policy))))
 replace: Some(tool)
 expect: survives
+
+# ----------------------------------------- the second round of the review
+
+[break] each-refused-tool-is-its-own-notice
+rule: A source's tools that cannot be declared are told in one line, however many (a server may list 512): not one notice a tool at every epoch's start (the second round, M1).
+file: crates/cineris-tools/src/registry/direct.rs
+in: exposed
+find: many => exposed.refused.push(refused_tools(source_name, many))
+replace: many => exposed.refused.extend(many.iter().map(|(_, why)| why.clone()))
+caught-by:
+    cineris-tools registry::direct::tests::exposed_declares_the_approved_tools_of_exposed_sources_and_refuses_the_names_it_cannot

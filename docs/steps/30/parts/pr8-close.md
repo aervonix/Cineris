@@ -29,7 +29,7 @@ The eighth and last of step 30's pull requests ([answered.md](../answered.md), p
 | An outside tool's call runs alone beside another call of its response | `cineris-core::it mcp_sources::an_outside_tools_call_runs_alone_beside_another_call_of_its_response` |
 | A held tool's question over RPC, the same through every carrier | `cineris-rpc::it conformance::sys_every_mcp_scenario_is_the_same_in_process_and_over_the_wire`, `cineris-cli::system serve::sys_serve_stdio_conforms_to_the_core_in_process` |
 
-**Breaks:** [mutations/step-30-pr8-close.breaks](../../../../mutations/step-30-pr8-close.breaks), 14 of them, every one caught by the tests its list names, on the reference machine. The running-alone test first let its break survive: the second call waited for its own question while the first ran, which hid the scheduling; its server's tools are now allowed by a rule, so only the scheduling holds the second call back, and the break is caught (by nine of the core's other tests too).
+**Breaks:** [mutations/step-30-pr8-close.breaks](../../../../mutations/step-30-pr8-close.breaks), 20 of them with the two rounds of the review's: 19 caught by the tests their list names and one surviving as its list expects, the whole list run at the rebased branch on the reference machine. The running-alone test first let its break survive: the second call waited for its own question while the first ran, which hid the scheduling; its server's tools are now allowed by a rule, so only the scheduling holds the second call back, and the break is caught (by nine of the core's other tests too).
 
 ## The open items
 
@@ -45,12 +45,12 @@ The eighth and last of step 30's pull requests ([answered.md](../answered.md), p
 
 | Build | Linux musl | Windows |
 |---|---:|---:|
-| The shipped binary, `cargo xtask size --target x86_64-unknown-linux-musl` | 18,644,224 bytes (17.78 MiB), 2,327,296 left under 20 MiB | RUNNER: the pull request's `pr-size-windows` |
-| With `mcp` (default features), a plain `cargo build --profile dist` | 18,652,416 | RUNNER |
-| Without it (`--no-default-features --features scripts`), the same build | 17,833,088 | RUNNER |
-| **What `mcp` costs** | **+819,328** | about +1.15 MB, an estimate (Linux's at 1.4 times, the ratio of new code; the maintainers' ruling) |
+| The shipped binary, `cargo xtask size --target x86_64-unknown-linux-musl` | 18,644,224 bytes (18.64 MB, 17.78 MiB); 2,327,296 left under 20 MiB (2.33 MB, 2.22 MiB) | RUNNER: the pull request's `pr-size-windows` |
+| With `mcp` (default features), a plain `cargo build --profile dist` | 18,652,416 (18.65 MB, 17.79 MiB) | RUNNER |
+| Without it (`--no-default-features --features scripts`), the same build | 17,833,088 (17.83 MB, 17.01 MiB) | RUNNER |
+| **What `mcp` costs** | **+819,328 (0.82 MB, 0.78 MiB)** | about +1.15 MB (1.10 MiB), an estimate (Linux's at 1.4 times, the ratio of new code; the maintainers' ruling) |
 
-The two plain builds keep the build machine's folders in their paths, as `size` does not; their difference is the feature's, the same method on both sides. Behind the feature is the client, the lifecycle, the remote servers' HTTP and the management; outside it, the configuration's `[mcp]`, the launcher's live input, the registry's sources and direct exposure, the pins and the question, section 6, and the commands' refusal in a build without it. `main`'s last record is 18,648,312 bytes (run 47278482816, at `fac4212`, the lifecycle merged); this branch was cut before some of `main`'s later commits, so its difference from that record (−4,088) is not the part's own: the part's own is its pull request's size check.
+The two plain builds keep the build machine's folders in their paths, as `size` does not; their difference is the feature's, the same method on both sides. Behind the feature is the client, the lifecycle, the remote servers' HTTP and the management; outside it, the configuration's `[mcp]`, the launcher's live input, the registry's sources and direct exposure, the pins and the question, section 6, and the commands' refusal in a build without it. `main`'s last record is 18,648,312 bytes (18.65 MB, 17.78 MiB; run 47278482816, at `fac4212`, the lifecycle merged); this branch was cut before some of `main`'s later commits, so its difference from that record (−4,088) is not the part's own: the part's own is its pull request's size check.
 
 **On the runners** (once the branch is pushed): `gh workflow run try --ref <branch> -f command="size --check --against-main"` gives Linux musl's size against `main`, and the same with `-f os=windows` Windows'. **The build without `mcp` on Windows has no runner command:** `size` builds the default features only, and `try` runs `xtask` commands. The maintainers settled an estimate from Linux's ratio, above, and opened [a-size-build-without-a-feature](../../../outstanding/a-size-build-without-a-feature.md) for a `--features` option.
 
@@ -67,16 +67,16 @@ The two plain builds keep the build machine's folders in their paths, as `size` 
 | Configuring and managing (part 7) | RUNNER | RUNNER |
 | Direct exposure and the close (this part) | RUNNER | RUNNER |
 | **In all** | RUNNER | RUNNER |
-| The design note's price, our own client | +0.75 to +1.35 MB | +1.0 to +1.85 MB |
+| The design note's price, our own client | +0.75 to +1.35 MB (0.72 to 1.29 MiB) | +1.0 to +1.85 MB (0.95 to 1.76 MiB) |
 
-**The outlook to step 34, both ways** (decimal MB; Windows' figures from an estimate of what is left, so to a tenth of a MB at best). Left now: 2.33 MB on Linux, measured; on Windows about 3.4 MB, an estimate (`main`'s 21,306,880 bytes at the note, plus the Linux growth since at 1.4 times) until the runner's number replaces it. Still to come: the signed approvals about +0.3 MB on Linux (+0.4 on Windows); step 29 +0.6 to +0.9 MB (+0.85 to +1.25); steps 32 to 34 with the fixes between, as decision 0039's revisit took them again, +0.1 to +1.4 MB (0 to +2.0). In all +1.0 to +2.6 MB on Linux and +1.25 to +3.65 on Windows. The split differs from the design note's (point 1: steps 29 and 32 to 34 together +0.5 to +2.4 MB on Linux and +0.6 to +3.4 on Windows): step 29's own estimate, +0.6 to +0.9 MB, is newer than the revisit's ratio taken again (+0.4 to +1.0 and +0.56 to +1.4), and takes its place, so the two together are now +0.7 to +2.3 MB and +0.85 to +3.25.
+**The outlook to step 34, both ways** (in MB, with MiB beside them (1 MB is 1,000,000 bytes, 1 MiB 1,048,576; the budgets are 20 MiB, 20.97 MB, on Linux and 25 MiB, 26.21 MB, on Windows); Windows' figures from an estimate of what is left, so to a tenth of a MB at best). Left now under the budgets: 2.33 MB (2.22 MiB) on Linux, measured; on Windows about 3.4 MB (3.24 MiB), an estimate (`main`'s 21,306,880 bytes at the note, plus the Linux growth since at 1.4 times) until the runner's number replaces it. Still to come: the signed approvals about +0.3 MB on Linux (+0.4 on Windows); step 29 +0.6 to +0.9 MB (+0.85 to +1.25); steps 32 to 34 with the fixes between, as decision 0039's revisit took them again, +0.1 to +1.4 MB (0 to +2.0). In all +1.0 to +2.6 MB (0.95 to 2.48 MiB) on Linux and +1.25 to +3.65 MB (1.19 to 3.48 MiB) on Windows. The split differs from the design note's (point 1: steps 29 and 32 to 34 together +0.5 to +2.4 MB on Linux and +0.6 to +3.4 on Windows): step 29's own estimate, +0.6 to +0.9 MB, is newer than the revisit's ratio taken again (+0.4 to +1.0 and +0.56 to +1.4), and takes its place, so the two together are now +0.7 to +2.3 MB and +0.85 to +3.25.
 
-| | Left at step 34: low end; middle; high end | With "z" for the whole profile (1.14 MB on Linux, 1.72 on Windows): the high end |
+| | Left under the budget at step 34: low end; middle; high end | With "z" for the whole profile (1.14 MB, 1.09 MiB, on Linux; 1.72 MB, 1.64 MiB, on Windows): the high end |
 |---|---|---|
-| Linux musl | +1.33; +0.53; −0.27 MB | +0.87 MB |
-| Windows (estimated) | +2.15; +0.95; −0.25 MB | +1.47 MB |
+| Linux musl | +1.33; +0.53; −0.27 MB (+1.27; +0.51; −0.26 MiB) | +0.87 MB (0.83 MiB) |
+| Windows (estimated) | +2.15; +0.95; −0.25 MB (+2.05; +0.91; −0.24 MiB) | +1.47 MB (1.40 MiB) |
 
-Without "z", the middle of the range is within both budgets and the high end over both by about a quarter of a MB; with it, the high end is within both, and `panic = "abort"` stays unspent. **The owner's decision (2026-12-04):** spend nothing yet; measure again after step 29 and the signed approvals merge, the two largest of what is left, and spend "z" then only if the high end still crosses a budget. `panic = "abort"` stays unspent either way ([decision 0039](../../../decisions/0039-the-binary-s-budgets-are-20-mib-on-linux-and-25-on-windows.md), "Revisited at step 30's close").
+Without "z", the middle of the range is within both budgets and the high end over both budgets by about a quarter of a MB (0.24 to 0.26 MiB); with it, the high end is within both, and `panic = "abort"` stays unspent. **The owner's decision (2026-12-04):** spend nothing yet; measure again after step 29 and the signed approvals merge, the two largest of what is left, and spend "z" then only if the high end still crosses a budget. `panic = "abort"` stays unspent either way ([decision 0039](../../../decisions/0039-the-binary-s-budgets-are-20-mib-on-linux-and-25-on-windows.md), "Revisited at step 30's close").
 
 ## Left open
 
@@ -107,3 +107,10 @@ Of this part at `8ed1ee64`, by reading: two highs, four lows, and two breaks no 
 | **L4.** A panic left a scenario's server in the user's configuration; `Step::Ready` spun on `yield_now` | `McpServer::written` returns a guard (`PutBack`) that puts the file back when dropped, both runners. No event says a server is ready, so the step still asks `mcp/status`, parked between asks, 1 ms doubling to 20 ms | The conformance tests | |
 | **Break 1.** The share's warning stopped counting the schemas, and no test saw it (the test's share is 0, so any count warns) | The count is `exposed_bytes`, beside the warning's words | `cineris-agent context::extensions::tests::the_exposed_tools_bytes_are_their_names_descriptions_and_schemas` | `the-share-leaves-out-the-schemas` |
 | **Break 2.** A direct call without `StopsWithTurn` | Listed to survive, with why: `StopsWithTurn` alone refuses only a call already started beside the command that stops the turn, and a direct tool runs alone; a later call is decided again as the stop, and the round ends at the stopping call | | `a-direct-call-does-not-stop-with-the-turn`, `expect: survives` |
+
+## The second round
+
+Of the full review's fixes, at `b846f2e4`: no high, one medium, one low.
+
+- **M1, a flood of notices.** A server exposed directly whose tools all have names no provider takes (MCP admits a `.`, and up to 512 tools) gave one `info` notice a tool at every epoch's start. A source's refused tools are now one line, naming how many, the first three and how many more ("512 tools of `ns` cannot be declared directly: …: `t.000`, `t.001`, `t.002`, … (+509)"); one refused tool keeps its own line, and a source refused by its name one line, as before. Test: the registry test's 512 names; break `each-refused-tool-is-its-own-notice`.
+- **L, a doc comment split in two.** `exposed_bytes` had been put inside `exposed_share_text`'s comment; each has its own again.
