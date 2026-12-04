@@ -145,5 +145,9 @@
 {"jsonrpc":"2.0","id":47,"result":{"turn_id":"t_6","disposition":"started"}}
 {"jsonrpc":"2.0","method":"session/event","params":{"session_id":"s_01JCX4T9Q2","seq":43,"turn_id":"t_6","type":"turn.started"}}
 {"jsonrpc":"2.0","method":"session/event","params":{"session_id":"s_01JCX4T9Q2","seq":44,"turn_id":"t_6","type":"item.completed","item":{"kind":"user_message","id":"i_42","parts":[{"kind":"text","text":"Review the staged changes. Focus on security."}],"command":{"name":"review","source":"user","args":"security"},"created_at":"2026-11-12T10:31:00Z"}}}
+{"jsonrpc":"2.0","id":48,"method":"project/propose","params":{"workspace":"/work/example","changes":[{"id":"k_1","action":"accept"}]}}
+{"jsonrpc":"2.0","id":48,"result":{"proposal":{"unit":"knowledge","key":"pk_example","revision":2,"accepted":[{"id":"k_1","hash":"2222222222222222222222222222222222222222222222222222222222222222"}]},"summary":["run `cargo test` in the project's folder without asking, to test (k_1)"],"shown":[{"id":"k_1","hash":"2222222222222222222222222222222222222222222222222222222222222222"}]}}
+{"jsonrpc":"2.0","id":49,"method":"project/update","params":{"workspace":"/work/example","changes":[{"id":"k_1","action":"accept"}],"signature":"abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab","shown":[{"id":"k_1","hash":"2222222222222222222222222222222222222222222222222222222222222222"}]}}
+{"jsonrpc":"2.0","id":49,"result":{"entries":[]}}
 {"jsonrpc":"2.0","id":31,"method":"shutdown","params":{}}
 {"jsonrpc":"2.0","id":31,"result":{}}
