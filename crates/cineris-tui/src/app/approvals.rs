@@ -54,8 +54,8 @@
 
 use cineris_base::Password;
 use cineris_protocol::methods::{
-    ApprovalProposal, ProjectProposeResult, ProjectUpdateParams, ShownEntry, ToolDefinitionDetail,
-    TrustRequest,
+    ApprovalProposal, ApprovalRequest, ProjectProposeResult, ProjectUpdateParams, ShownEntry,
+    ToolDefinitionDetail, TrustRequest,
 };
 
 /// A yes the person is asked to sign, as the question put it: what a
@@ -68,6 +68,9 @@ pub enum Yes<'a> {
     Trust(&'a TrustRequest),
     /// An allow of a held MCP tool's definition.
     HeldTool(&'a ToolDefinitionDetail),
+    /// "Always allow here" on an approval question, which proposes the
+    /// project's stored approvals as the yes would leave them.
+    Stored(&'a ApprovalRequest),
 }
 
 impl<'a> Yes<'a> {
@@ -77,6 +80,7 @@ impl<'a> Yes<'a> {
         match self {
             Self::Trust(request) => request.proposal.as_ref(),
             Self::HeldTool(detail) => detail.proposal.as_ref(),
+            Self::Stored(request) => request.proposal.as_ref(),
         }
     }
 }
@@ -426,6 +430,7 @@ impl Signing {
         match self {
             Self::Trust(request) => Some(Yes::Trust(request)),
             Self::Held { request, .. } => held_detail(request).map(Yes::HeldTool),
+            Self::Stored(request) => Some(Yes::Stored(request)),
         }
     }
 
