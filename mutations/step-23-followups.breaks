@@ -246,7 +246,7 @@ replace: git: None
 packages: cineris-policy,cineris-core
 caught-by:
     cineris-policy::it trust::whether_git_was_shown_is_pinned_with_the_trust
-    cineris-core::it trusting::a_store_of_an_older_version_is_asked_about_again
+    cineris-core::it trusting::a_trust_pins_only_what_was_read_and_shown_and_signed
 
 [break] permissions-trust-leaves-git-out
 rule: `cineris permissions trust` in a repository trusts git with the rest.
@@ -268,7 +268,7 @@ replace: if file.version != VERSION {
 packages: cineris-policy,cineris-core
 caught-by:
     cineris-policy::it trust::a_version_1_store_is_read_as_unsigned_and_written_as_version_3
-    cineris-core::it trusting::a_store_of_an_older_version_is_asked_about_again
+    cineris-core::it trusting::a_trust_pins_only_what_was_read_and_shown_and_signed
 
 [break] version-1-kept-on-write
 rule: Whatever version was read, a write is of this build's version.
@@ -284,7 +284,7 @@ replace:
 packages: cineris-policy,cineris-core
 caught-by:
     cineris-policy::it trust::a_version_1_store_is_read_as_unsigned_and_written_as_version_3
-    cineris-core::it trusting::a_store_of_an_older_version_is_asked_about_again
+    cineris-core::it trusting::a_trust_pins_only_what_was_read_and_shown_and_signed
 
 [break] an-older-store-not-said
 rule: A store of an older version says so, for the session's notice.
@@ -295,7 +295,7 @@ replace: older: false
 packages: cineris-policy,cineris-core
 caught-by:
     cineris-policy::it trust::a_version_1_store_is_read_as_unsigned_and_written_as_version_3
-    cineris-core::it trusting::a_store_of_an_older_version_is_asked_about_again
+    cineris-core::it trusting::a_trust_pins_only_what_was_read_and_shown_and_signed
 
 # ------------------------------------------------------------ the history
 

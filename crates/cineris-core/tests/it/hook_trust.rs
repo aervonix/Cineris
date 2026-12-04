@@ -395,91 +395,6 @@ fn a_projects_held_gates_leave_with_its_trust() {
     });
 }
 
-/// Trust that stops counting holds what its entry names (the third review
-/// of the signed approvals, finding 2; 12-extensions: what the pins hold
-/// restricts while they do not count): the project's entry left in the
-/// store but unsigned, or signed again by another key than the session's,
-/// is seen by the reload's look, judged with the session's key as the open
-/// was, and the gate its changed hook held goes on refusing, as a session
-/// opened with that entry holds it, said once with the way out: another
-/// program that can write the store lifts nothing. Before the fix the look
-/// took the project's hooks and their held gates off the session, as a
-/// trust revoked does. The entry deleted whole is a trust taken away, and
-/// its gates lapse with it: the residual the docs name.
-#[test]
-fn a_projects_held_gates_hold_when_its_trust_stops_counting() {
-    for (case, stop) in [
-        ("unsigned", 0),
-        ("signed by another key", 1),
-        ("deleted whole", 2),
-    ] {
-        let world = World::new("hook_trust_uncounted_gates", [says("Done.")]);
-        world.project_config(&gate("\"read\"", ""));
-        let _ = state(&world);
-        let core = world.core();
-        let key = core.project(&world.workspace).unwrap();
-        let hooks = core.project_hook_commands(&key).unwrap();
-        trust_with(&core, &key, &hooks);
-        world.project_config(&gate("\"read\"", "observe = true"));
-        let core = world.core();
-        world.run(async {
-            let (front, asked) = open_answering(&world, &core, not_now()).await;
-            assert_eq!(asked.len(), 1, "{case}");
-            let ended = front.turn("held").await;
-            assert_eq!(ended.outcome, TurnOutcome::Denied, "{case}: {ended:?}");
-            let store = trust_store(&world);
-            match stop {
-                0 => assert!(store.strip_signatures().unwrap() > 0, "{case}"),
-                1 => {
-                    crate::model_key().trust(
-                        &store,
-                        &project_key(&world),
-                        "~/work/app",
-                        &[],
-                        false,
-                    );
-                }
-                _ => assert!(store.revoke(&project_key(&world)).unwrap(), "{case}"),
-            }
-            assert_eq!(
-                store
-                    .project(&project_key(&world), Some(&crate::person().verifier()))
-                    .unwrap()
-                    .has_entry(),
-                stop < 2,
-                "{case}: whether the entry is still there"
-            );
-            let reloaded = reload(&front).await;
-            assert!(reloaded.is_ok(), "{case}: {reloaded:?}");
-            let count = |words: &str| {
-                front
-                    .notices()
-                    .into_iter()
-                    .filter(|notice| notice.contains(words))
-                    .count()
-            };
-            if stop < 2 {
-                let ended = front.turn("still held").await;
-                assert_eq!(ended.outcome, TurnOutcome::Denied, "{case}: {ended:?}");
-                let said = count("entry in the trust store no longer counts");
-                assert_eq!(said, 1, "{case}: {:?}", front.notices());
-                assert_eq!(
-                    count("until you sign its trust again: `cineris permissions trust`"),
-                    1,
-                    "{case}: the way out is said"
-                );
-                assert_eq!(count("are lifted"), 0, "{case}: {:?}", front.notices());
-            } else {
-                let ended = front.turn("free").await;
-                assert_eq!(ended.outcome, TurnOutcome::Completed, "{case}: {ended:?}");
-                let said = count("no longer trusted, so its hooks no longer run");
-                assert_eq!(said, 1, "{case}: {:?}", front.notices());
-            }
-            front.close().await;
-        });
-    }
-}
-
 /// A trusted project's approved gate, in force, is held while the
 /// project's entry stops counting (the third review of the signed
 /// approvals, finding 2), as a session opened with that entry holds it:
@@ -558,145 +473,6 @@ fn sys_a_projects_approved_gate_holds_while_its_entry_does_not_count() {
         assert_eq!(told(&front, "trust counts again"), 1);
         front.close().await;
     });
-}
-
-/// `cineris permissions trust`'s listing (the third review of the signed
-/// approvals, finding 1): the command's core has no approvals open before
-/// the password, so a listing read with its key lists nothing, and a gone
-/// extension stayed pinned, holding its gates, with no way out. Read as the
-/// store names it, with no key, the gone extension is listed, as named by
-/// the trust store, with its kind, name and hash, and never as approved.
-#[test]
-fn a_core_with_no_key_lists_what_the_store_names_and_is_removed() {
-    let world = World::new("hook_trust_removed_as_named", []);
-    let core = world.core();
-    let key = core.project(&world.workspace).unwrap();
-    trust_with(&core, &key, &[]);
-    let gone = Definition::of(TrustResourceKind::Extension, "tracker", ["gone"]);
-    crate::person().approve(
-        &trust_store(&world),
-        &project_key(&world),
-        std::slice::from_ref(&gone),
-        false,
-    );
-    assert_eq!(core.project_removed(&key).unwrap().len(), 1);
-    let fresh = world.closed_core();
-    assert!(!fresh.approvals_open());
-    assert!(
-        fresh.project_removed(&key).unwrap().is_empty(),
-        "judged with no key, an entry that does not count lists nothing"
-    );
-    let removed = fresh.project_removed_as_named(&key).unwrap();
-    assert_eq!(
-        removed.len(),
-        1,
-        "the command's core lists the gone extension, so its y/N for removals shows"
-    );
-    assert_eq!(removed[0].kind, TrustResourceKind::Extension);
-    assert_eq!(removed[0].name, "tracker");
-    let detail = &removed[0].detail;
-    assert!(detail.contains("named by the trust store"), "{detail}");
-    assert!(detail.contains(&gone.hash.to_string()), "{detail}");
-    assert!(!detail.contains("approved"), "{detail}");
-}
-
-/// `cineris permissions trust` all the way (the third review of the signed
-/// approvals, finding 1): what a core with no key lists as removed, given
-/// to `trust_project_dropping` with the person's key, is taken out of the
-/// entry in the one signed change, and the entry still counts; a listing
-/// whose hash the entry no longer names (approved again at another hash
-/// after it was shown) takes out nothing, and the pin at its new hash
-/// stays.
-#[test]
-fn what_a_core_with_no_key_lists_as_removed_is_taken_out_only_as_listed() {
-    let world = World::new("hook_trust_removed_dropped", []);
-    let core = world.core();
-    let key = core.project(&world.workspace).unwrap();
-    trust_with(&core, &key, &[]);
-    let store = trust_store(&world);
-    let approve = |definition: &Definition| {
-        crate::person().approve(
-            &store,
-            &project_key(&world),
-            std::slice::from_ref(definition),
-            false,
-        );
-    };
-    let stored = || {
-        store
-            .project(&project_key(&world), Some(&crate::person().verifier()))
-            .unwrap()
-    };
-    let gone = Definition::of(TrustResourceKind::Extension, "tracker", ["gone"]);
-    approve(&gone);
-
-    let fresh = world.closed_core();
-    let removed = fresh.project_removed_as_named(&key).unwrap();
-    assert_eq!(removed.len(), 1);
-    let (trusted, dropped) = fresh
-        .trust_project_dropping(
-            &key,
-            &fresh.trust_reading(&key).unwrap(),
-            &cineris_core::Approving::default(),
-            &removed,
-            crate::person_key(),
-        )
-        .unwrap();
-    assert!(trusted.was_trusted);
-    assert_eq!(dropped, 1);
-    let now = stored();
-    assert!(now.is_trusted(), "the entry still counts");
-    assert!(now.held(&TrustResourceKind::Extension).is_empty());
-
-    // Shown at one hash, approved again at another before the yes.
-    approve(&gone);
-    let fresh = world.closed_core();
-    let stale = fresh.project_removed_as_named(&key).unwrap();
-    assert_eq!(stale.len(), 1);
-    let moved = Definition::of(TrustResourceKind::Extension, "tracker", ["moved"]);
-    approve(&moved);
-    let (_, dropped) = fresh
-        .trust_project_dropping(
-            &key,
-            &fresh.trust_reading(&key).unwrap(),
-            &cineris_core::Approving::default(),
-            &stale,
-            crate::person_key(),
-        )
-        .unwrap();
-    assert_eq!(dropped, 0, "what was not shown is not taken out");
-    let now = stored();
-    assert!(now.is_trusted());
-    assert_eq!(
-        now.pinned_of(&TrustResourceKind::Extension),
-        [("tracker".to_owned(), moved.hash)]
-    );
-
-    // An entry that does not count: the trust replaces it whole, and what
-    // it named and was listed as removed goes in that same signed change,
-    // not carried forward as held.
-    approve(&gone);
-    store.strip_signatures().unwrap();
-    let fresh = world.closed_core();
-    let removed = fresh.project_removed_as_named(&key).unwrap();
-    assert_eq!(removed.len(), 1);
-    let (trusted, dropped) = fresh
-        .trust_project_dropping(
-            &key,
-            &fresh.trust_reading(&key).unwrap(),
-            &cineris_core::Approving::default(),
-            &removed,
-            crate::person_key(),
-        )
-        .unwrap();
-    assert!(!trusted.was_trusted);
-    assert_eq!(dropped, 1);
-    let now = stored();
-    assert!(now.is_trusted(), "the entry counts again");
-    assert!(
-        now.held(&TrustResourceKind::Extension).is_empty(),
-        "{now:?}"
-    );
 }
 
 /// 06-permissions-and-sandbox ("A session runs a project's hook only while
@@ -1133,30 +909,268 @@ fn looked(front: &Front) -> (bool, String, String) {
     )
 }
 
-/// A trusted project's extension, approved and loaded with a gate, while
-/// its project's entry stops counting mid-session (the signed approvals'
-/// part on a project's extensions, which the third review's finding 2 left
-/// open): its signature stripped, or the entry signed again by another key
-/// with the same pins, the next turn's re-check holds the extension's gate,
-/// failing, as a session opened with that entry holds it: the extension is
-/// withdrawn, the `list` it gates is refused, its gate not run, and the
-/// session is told once why it is not loaded. Before the fix the re-check
-/// forgot it as a trust taken away, and the `list` went through. The
-/// person's signature again loads it, its gate running. With the
-/// registration cache emptied meanwhile, the gate held is the one the
-/// session saw it register, on `list` alone, and not both gates on every
-/// prompt and call: the extension is not forgotten as one whose trust was
-/// taken away. The entry deleted whole is a trust taken away: the
-/// extension leaves and its gate with it, the residual the docs name.
+/// `cineris permissions trust`'s listing, and what it takes out (the third
+/// review of the signed approvals, finding 1), on one project (folded by
+/// the signed approvals' cost part, each step's assertions as they were):
+///
+/// 1. The command's core has no approvals open before the password, so a
+///    listing read with its key lists nothing, and a gone extension stayed
+///    pinned, holding its gates, with no way out. Read as the store names
+///    it, with no key, the gone extension is listed, as named by the trust
+///    store, with its kind, name and hash, and never as approved. (Was
+///    `a_core_with_no_key_lists_what_the_store_names_and_is_removed`.)
+/// 2. All the way: what a core with no key lists as removed, given to
+///    `trust_project_dropping` with the person's key, is taken out of the
+///    entry in the one signed change, and the entry still counts; a listing
+///    whose hash the entry no longer names (approved again at another hash
+///    after it was shown) takes out nothing, and the pin at its new hash
+///    stays. Step 1's project, trusted and the gone extension approved as
+///    that test of its own had them. (Was
+///    `what_a_core_with_no_key_lists_as_removed_is_taken_out_only_as_listed`.)
 #[test]
-fn a_projects_extension_holds_its_gates_when_its_trust_stops_counting() {
-    for (case, stop, emptied) in [
-        ("unsigned", 0, false),
-        ("signed by another key", 1, false),
-        ("unsigned, the cache emptied", 0, true),
-        ("deleted whole", 2, false),
-    ] {
-        let turns: Vec<_> = (0..3).flat_map(|_| looks()).collect();
+fn a_core_with_no_key_lists_what_the_store_names_and_takes_out_only_that() {
+    // 1. Listed as the store names it.
+    let world = World::new("hook_trust_removed_as_named", []);
+    let core = world.core();
+    let key = core.project(&world.workspace).unwrap();
+    trust_with(&core, &key, &[]);
+    let gone = Definition::of(TrustResourceKind::Extension, "tracker", ["gone"]);
+    crate::person().approve(
+        &trust_store(&world),
+        &project_key(&world),
+        std::slice::from_ref(&gone),
+        false,
+    );
+    assert_eq!(core.project_removed(&key).unwrap().len(), 1);
+    let fresh = world.closed_core();
+    assert!(!fresh.approvals_open());
+    assert!(
+        fresh.project_removed(&key).unwrap().is_empty(),
+        "judged with no key, an entry that does not count lists nothing"
+    );
+    let removed = fresh.project_removed_as_named(&key).unwrap();
+    assert_eq!(
+        removed.len(),
+        1,
+        "the command's core lists the gone extension, so its y/N for removals shows"
+    );
+    assert_eq!(removed[0].kind, TrustResourceKind::Extension);
+    assert_eq!(removed[0].name, "tracker");
+    let detail = &removed[0].detail;
+    assert!(detail.contains("named by the trust store"), "{detail}");
+    assert!(detail.contains(&gone.hash.to_string()), "{detail}");
+    assert!(!detail.contains("approved"), "{detail}");
+
+    // 2. Taken out only as listed: the project trusted, and `gone`
+    // approved, by step 1.
+    let store = trust_store(&world);
+    let approve = |definition: &Definition| {
+        crate::person().approve(
+            &store,
+            &project_key(&world),
+            std::slice::from_ref(definition),
+            false,
+        );
+    };
+    let stored = || {
+        store
+            .project(&project_key(&world), Some(&crate::person().verifier()))
+            .unwrap()
+    };
+
+    let fresh = world.closed_core();
+    let removed = fresh.project_removed_as_named(&key).unwrap();
+    assert_eq!(removed.len(), 1);
+    let (trusted, dropped) = fresh
+        .trust_project_dropping(
+            &key,
+            &fresh.trust_reading(&key).unwrap(),
+            &cineris_core::Approving::default(),
+            &removed,
+            crate::person_key(),
+        )
+        .unwrap();
+    assert!(trusted.was_trusted);
+    assert_eq!(dropped, 1);
+    let now = stored();
+    assert!(now.is_trusted(), "the entry still counts");
+    assert!(now.held(&TrustResourceKind::Extension).is_empty());
+
+    // Shown at one hash, approved again at another before the yes.
+    approve(&gone);
+    let fresh = world.closed_core();
+    let stale = fresh.project_removed_as_named(&key).unwrap();
+    assert_eq!(stale.len(), 1);
+    let moved = Definition::of(TrustResourceKind::Extension, "tracker", ["moved"]);
+    approve(&moved);
+    let (_, dropped) = fresh
+        .trust_project_dropping(
+            &key,
+            &fresh.trust_reading(&key).unwrap(),
+            &cineris_core::Approving::default(),
+            &stale,
+            crate::person_key(),
+        )
+        .unwrap();
+    assert_eq!(dropped, 0, "what was not shown is not taken out");
+    let now = stored();
+    assert!(now.is_trusted());
+    assert_eq!(
+        now.pinned_of(&TrustResourceKind::Extension),
+        [("tracker".to_owned(), moved.hash)]
+    );
+
+    // An entry that does not count: the trust replaces it whole, and what
+    // it named and was listed as removed goes in that same signed change,
+    // not carried forward as held.
+    approve(&gone);
+    store.strip_signatures().unwrap();
+    let fresh = world.closed_core();
+    let removed = fresh.project_removed_as_named(&key).unwrap();
+    assert_eq!(removed.len(), 1);
+    let (trusted, dropped) = fresh
+        .trust_project_dropping(
+            &key,
+            &fresh.trust_reading(&key).unwrap(),
+            &cineris_core::Approving::default(),
+            &removed,
+            crate::person_key(),
+        )
+        .unwrap();
+    assert!(!trusted.was_trusted);
+    assert_eq!(dropped, 1);
+    let now = stored();
+    assert!(now.is_trusted(), "the entry counts again");
+    assert!(
+        now.held(&TrustResourceKind::Extension).is_empty(),
+        "{now:?}"
+    );
+}
+
+/// A project's entry that stops counting mid-session holds the gates it
+/// names, and one deleted whole is a trust taken away (folded by the signed
+/// approvals' cost part, each step's assertions as they were; each step's
+/// cases, a world each before, are now one session's in turn, the person
+/// signing again between two, and what a case is told counted from where
+/// the case began):
+///
+/// 1. Trust that stops counting holds what its entry names (the third
+///    review of the signed approvals, finding 2; 12-extensions: what the
+///    pins hold restricts while they do not count): the project's entry
+///    left in the store but unsigned, or signed again by another key than
+///    the session's, is seen by the reload's look, judged with the
+///    session's key as the open was, and the gate its changed hook held
+///    goes on refusing, as a session opened with that entry holds it, said
+///    once with the way out: another program that can write the store
+///    lifts nothing. Before the fix the look took the project's hooks and
+///    their held gates off the session, as a trust revoked does. The entry
+///    deleted whole is a trust taken away, and its gates lapse with it: the
+///    residual the docs name. (Was
+///    `a_projects_held_gates_hold_when_its_trust_stops_counting`.)
+/// 2. A trusted project's extension, approved and loaded with a gate, while
+///    its project's entry stops counting mid-session (the signed approvals'
+///    part on a project's extensions, which the third review's finding 2
+///    left open): its signature stripped, or the entry signed again by
+///    another key with the same pins, the next turn's re-check holds the
+///    extension's gate, failing, as a session opened with that entry holds
+///    it: the extension is withdrawn, the `list` it gates is refused, its
+///    gate not run, and the session is told once why it is not loaded.
+///    Before the fix the re-check forgot it as a trust taken away, and the
+///    `list` went through. The person's signature again loads it, its gate
+///    running. With the registration cache emptied meanwhile, the gate held
+///    is the one the session saw it register, on `list` alone, and not both
+///    gates on every prompt and call: the extension is not forgotten as one
+///    whose trust was taken away. The entry deleted whole is a trust taken
+///    away: the extension leaves and its gate with it, the residual the
+///    docs name. The cases in two sessions of one core: a session is told a
+///    thing once, and the cache emptied is unsigned too. (Was
+///    `a_projects_extension_holds_its_gates_when_its_trust_stops_counting`.)
+#[test]
+fn a_projects_trust_that_stops_counting_mid_session_holds_its_gates() {
+    // 1. The changed hook's held gate.
+    {
+        let world = World::new("hook_trust_uncounted_gates", [says("Done.")]);
+        world.project_config(&gate("\"read\"", ""));
+        let _ = state(&world);
+        let core = world.core();
+        let key = core.project(&world.workspace).unwrap();
+        let hooks = core.project_hook_commands(&key).unwrap();
+        trust_with(&core, &key, &hooks);
+        world.project_config(&gate("\"read\"", "observe = true"));
+        let opened = world.core();
+        world.run(async {
+            let (front, asked) = open_answering(&world, &opened, not_now()).await;
+            assert_eq!(asked.len(), 1);
+            let ended = front.turn("held").await;
+            assert_eq!(ended.outcome, TurnOutcome::Denied, "{ended:?}");
+            let count = |words: &str| {
+                front.drain();
+                front
+                    .notices()
+                    .into_iter()
+                    .filter(|notice| notice.contains(words))
+                    .count()
+            };
+            let held = "entry in the trust store no longer counts";
+            let way_out = "until you sign its trust again: `cineris permissions trust`";
+            for (case, stop) in [
+                ("unsigned", 0),
+                ("signed by another key", 1),
+                ("deleted whole", 2),
+            ] {
+                let (held_before, way_out_before) = (count(held), count(way_out));
+                let store = trust_store(&world);
+                match stop {
+                    0 => assert!(store.strip_signatures().unwrap() > 0, "{case}"),
+                    1 => {
+                        crate::model_key().trust(
+                            &store,
+                            &project_key(&world),
+                            "~/work/app",
+                            &[],
+                            false,
+                        );
+                    }
+                    _ => assert!(store.revoke(&project_key(&world)).unwrap(), "{case}"),
+                }
+                assert_eq!(
+                    store
+                        .project(&project_key(&world), Some(&crate::person().verifier()))
+                        .unwrap()
+                        .has_entry(),
+                    stop < 2,
+                    "{case}: whether the entry is still there"
+                );
+                let reloaded = reload(&front).await;
+                assert!(reloaded.is_ok(), "{case}: {reloaded:?}");
+                if stop < 2 {
+                    let ended = front.turn("still held").await;
+                    assert_eq!(ended.outcome, TurnOutcome::Denied, "{case}: {ended:?}");
+                    let said = count(held) - held_before;
+                    assert_eq!(said, 1, "{case}: {:?}", front.notices());
+                    assert_eq!(
+                        count(way_out) - way_out_before,
+                        1,
+                        "{case}: the way out is said"
+                    );
+                    assert_eq!(count("are lifted"), 0, "{case}: {:?}", front.notices());
+                    // Signed again by the person, for the next case.
+                    trust_with(&core, &key, &hooks);
+                    assert!(reload(&front).await.is_ok(), "{case}: the reload answers");
+                } else {
+                    let ended = front.turn("free").await;
+                    assert_eq!(ended.outcome, TurnOutcome::Completed, "{case}: {ended:?}");
+                    let said = count("no longer trusted, so its hooks no longer run");
+                    assert_eq!(said, 1, "{case}: {:?}", front.notices());
+                }
+            }
+            front.close().await;
+        });
+    }
+
+    // 2. The project's extension.
+    {
+        let turns: Vec<_> = (0..9).flat_map(|_| looks()).collect();
         let world = World::new("hook_trust_extension_uncounted", turns);
         let folder = crate::extensions_found::projects(&world);
         write_gated_extension(&folder);
@@ -1164,76 +1178,92 @@ fn a_projects_extension_holds_its_gates_when_its_trust_stops_counting() {
         let pinned = [crate::extensions_found::definition(&folder)];
         crate::extensions_found::trust(&world, &pinned);
         let core = world.core();
-        world.run(async {
-            let (front, asked) = open_answering(&world, &core, not_now()).await;
-            assert!(asked.is_empty(), "{case}: {asked:?}");
-            front.turn("look").await;
-            let (offered, outcome, text) = looked(&front);
-            assert!(offered, "{case}: the approved extension is loaded");
-            assert_eq!(outcome, "success", "{case}: its gate runs: {text}");
-            if emptied {
-                std::fs::remove_file(state(&world).registration_cache_file()).unwrap();
-            }
-
-            let store = trust_store(&world);
-            match stop {
-                0 => assert!(store.strip_signatures().unwrap() > 0, "{case}"),
-                1 => {
-                    crate::model_key().trust(
-                        &store,
-                        &project_key(&world),
-                        "~/work/app",
-                        &pinned,
-                        false,
-                    );
-                }
-                _ => assert!(store.revoke(&project_key(&world)).unwrap(), "{case}"),
-            }
-            assert_eq!(
-                store
-                    .project(&project_key(&world), Some(&crate::person().verifier()))
-                    .unwrap()
-                    .has_entry(),
-                stop < 2,
-                "{case}: whether the entry is still there"
-            );
-            assert!(reload(&front).await.is_ok(), "{case}: the reload answers");
-            let ended = front.turn("look again").await;
-            assert_eq!(
-                ended.outcome,
-                TurnOutcome::Completed,
-                "{case}: the prompt itself refused: {ended:?}"
-            );
-            let (offered, outcome, text) = looked(&front);
-            assert!(!offered, "{case}: the extension stays loaded");
-            if stop < 2 {
-                assert_eq!(outcome, "denied", "{case}: its gate was lifted: {text}");
-                assert!(
-                    text.contains("does not count in this session"),
-                    "{case}: {text}"
-                );
-                front.drain();
-                let said = front
-                    .notices()
-                    .into_iter()
-                    .filter(|notice| {
-                        notice.contains("extension `probe`")
-                            && notice.contains("is not loaded: this project's trust does not count")
-                    })
-                    .count();
-                assert_eq!(said, 1, "{case}: {:?}", front.notices());
-
-                // Signed again by the person: loaded, its gate running.
-                crate::extensions_found::trust(&world, &pinned);
-                assert!(reload(&front).await.is_ok(), "{case}: the reload answers");
-                front.turn("look once more").await;
+        let sessions: [&[(&str, u8, bool)]; 2] = [
+            &[("unsigned", 0, false), ("signed by another key", 1, false)],
+            &[
+                ("unsigned, the cache emptied", 0, true),
+                ("deleted whole", 2, false),
+            ],
+        ];
+        for session in sessions {
+            world.run(async {
+                let (front, asked) = open_answering(&world, &core, not_now()).await;
+                assert!(asked.is_empty(), "{session:?}: {asked:?}");
+                front.turn("look").await;
                 let (offered, outcome, text) = looked(&front);
-                assert!(offered, "{case}: the person's signature loads it again");
-                assert_eq!(outcome, "success", "{case}: {text}");
-            } else {
-                assert_eq!(outcome, "success", "{case}: the residual: {text}");
-            }
-            front.close().await;
-        });
+                assert!(offered, "{session:?}: the approved extension is loaded");
+                assert_eq!(outcome, "success", "{session:?}: its gate runs: {text}");
+                let told = || {
+                    front.drain();
+                    front
+                        .notices()
+                        .into_iter()
+                        .filter(|notice| {
+                            notice.contains("extension `probe`")
+                                && notice
+                                    .contains("is not loaded: this project's trust does not count")
+                        })
+                        .count()
+                };
+                for &(case, stop, emptied) in session {
+                    let told_before = told();
+                    if emptied {
+                        std::fs::remove_file(state(&world).registration_cache_file()).unwrap();
+                    }
+
+                    let store = trust_store(&world);
+                    match stop {
+                        0 => assert!(store.strip_signatures().unwrap() > 0, "{case}"),
+                        1 => {
+                            crate::model_key().trust(
+                                &store,
+                                &project_key(&world),
+                                "~/work/app",
+                                &pinned,
+                                false,
+                            );
+                        }
+                        _ => assert!(store.revoke(&project_key(&world)).unwrap(), "{case}"),
+                    }
+                    assert_eq!(
+                        store
+                            .project(&project_key(&world), Some(&crate::person().verifier()))
+                            .unwrap()
+                            .has_entry(),
+                        stop < 2,
+                        "{case}: whether the entry is still there"
+                    );
+                    assert!(reload(&front).await.is_ok(), "{case}: the reload answers");
+                    let ended = front.turn("look again").await;
+                    assert_eq!(
+                        ended.outcome,
+                        TurnOutcome::Completed,
+                        "{case}: the prompt itself refused: {ended:?}"
+                    );
+                    let (offered, outcome, text) = looked(&front);
+                    assert!(!offered, "{case}: the extension stays loaded");
+                    if stop < 2 {
+                        assert_eq!(outcome, "denied", "{case}: its gate was lifted: {text}");
+                        assert!(
+                            text.contains("does not count in this session"),
+                            "{case}: {text}"
+                        );
+                        let said = told() - told_before;
+                        assert_eq!(said, 1, "{case}: {:?}", front.notices());
+
+                        // Signed again by the person: loaded, its gate running.
+                        crate::extensions_found::trust(&world, &pinned);
+                        assert!(reload(&front).await.is_ok(), "{case}: the reload answers");
+                        front.turn("look once more").await;
+                        let (offered, outcome, text) = looked(&front);
+                        assert!(offered, "{case}: the person's signature loads it again");
+                        assert_eq!(outcome, "success", "{case}: {text}");
+                    } else {
+                        assert_eq!(outcome, "success", "{case}: the residual: {text}");
+                    }
+                }
+                front.close().await;
+            });
+        }
     }
 }

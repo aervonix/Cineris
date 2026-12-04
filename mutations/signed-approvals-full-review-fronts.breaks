@@ -38,7 +38,7 @@ find: let now = self.trust_reading(project)?;
 replace: let now = reading.clone();
 packages: cineris-core,cineris-cli
 caught-by:
-    cineris-core::it trusting::a_trust_is_refused_when_the_rules_changed_after_they_were_shown
+    cineris-core::it trusting::a_trust_pins_only_what_was_read_and_shown_and_signed
     cineris-cli::system commands::sys_a_project_trusted_with_permissions_trust_is_trusted_on_the_next_start
 
 # ------------------------------------------------ Ctrl+C at a headless run's password

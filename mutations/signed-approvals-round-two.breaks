@@ -37,8 +37,7 @@ in-string: named by the store and approved by nothing your key signed
 replace: approved earlier and not signed by your key
 packages: cineris-core
 caught-by:
-    cineris-core::it signed::an_unrelated_yes_keeps_the_gate_of_a_pin_it_did_not_show
-    cineris-core::it signed::a_trust_that_leaves_an_extension_out_keeps_the_gate_an_unsigned_entry_pinned
+    cineris-core::it signed::a_held_entry_approves_nothing_and_keeps_its_gate
 
 [break] a-held-entry-name-is-not-escaped
 rule: A held entry's name is shown as code, its backticks and backslashes escaped, in the summary signed (the second review, finding 7).
@@ -65,7 +64,7 @@ file: crates/cineris-core/src/person.rs
 find: pins: pins.named().len()
 replace: pins: pins.held().len()
 caught-by:
-    cineris-core::it signed::a_held_entry_alone_approves_loads_and_adds_prompt_text_for_nothing
+    cineris-core::it signed::a_held_entry_approves_nothing_and_keeps_its_gate
 
 [break] a-removed-held-hook-is-said-approved
 rule: A removed hook the store names only as held is never said to have been approved (the second review, finding 1).
@@ -83,7 +82,7 @@ in: removed
 find: } else if told == Told::Held {
 replace: } else if false {
 caught-by:
-    cineris-core::it signed::a_held_extension_whose_folder_is_gone_is_listed_as_removed_and_never_as_approved
+    cineris-core::it signed::a_held_entry_approves_nothing_and_keeps_its_gate
 
 # ------------------------------------------------ what a trust signs
 
@@ -94,7 +93,7 @@ in: Core::trust_project_dropping
 find: || now.git != reading.git
 replace: || false
 caught-by:
-    cineris-core::it trusting::a_trust_is_refused_when_the_rules_changed_after_they_were_shown
+    cineris-core::it trusting::a_trust_pins_only_what_was_read_and_shown_and_signed
 
 [break] the-password-lines-leave-git-out
 rule: The password's lines of `cineris permissions trust` say that git is trusted, when it is (the second review, finding 2).
