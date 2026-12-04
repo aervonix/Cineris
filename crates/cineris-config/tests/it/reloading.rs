@@ -747,7 +747,12 @@ fn a_section_is_read_from_dotted_keys_and_json_values() {
 #[test]
 fn a_change_to_the_projects_mcp_json_is_seen_and_read() {
     let machine = Machine::new("reload_mcp_json");
-    let json = machine.options.workspace.as_ref().unwrap().join(".mcp.json");
+    let json = machine
+        .options
+        .workspace
+        .as_ref()
+        .unwrap()
+        .join(".mcp.json");
     fs::write(&json, r#"{"mcpServers": {"old": {"command": "o"}}}"#).unwrap();
     set_time(&json, 60);
     let (mut live, _clock) = start(&machine);

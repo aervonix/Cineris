@@ -94,6 +94,7 @@ mod ext_check;
 mod first_run;
 mod guards;
 mod live;
+mod mcp;
 mod names;
 mod nested;
 mod runs;
@@ -136,9 +137,11 @@ fn sys_child_entry() {
 }
 
 /// The entry of this binary in a role (`cineris_testkit::role`): the shell
-/// the interactive tests run the binary under. Passes at once otherwise.
+/// the interactive tests run the binary under, or the test kit's MCP
+/// server (`cineris_testkit::mcp_server`). Passes at once otherwise.
 #[test]
 fn child_entry() {
+    cineris_testkit::mcp_server::serve_if_asked();
     tui::child();
 }
 

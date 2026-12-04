@@ -378,6 +378,7 @@ rule: A project's server whose name the managed file locks is not read.
 file: crates/cineris-config/src/load.rs
 in: mcp_servers
 find: if merger.is_locked(&key) {
+occurrence: 1
 replace: if merger.is_locked(&key) && key.is_root() {
 caught-by:
     cineris-config::it layers::a_value_cannot_replace_a_table_that_holds_a_locked_key

@@ -2839,6 +2839,55 @@ fn status_shows_the_session_and_the_limits_in_force() {
     assert!(!all.contains("limits.turn.time"), "an unset limit: {all}");
 }
 
+/// `/mcp` lists the session's servers from `mcp/status`, read-only, and
+/// says what to run to approve one that waits (since step 30).
+#[test]
+fn mcp_lists_the_servers_and_how_to_approve_one() {
+    use cineris_protocol::methods::{ComponentState, ComponentStatus, McpStatusResult};
+    let now = Instant::now();
+    let (mut app, link) = with_models(now);
+    run_command(&mut app, "/mcp", now);
+    let (ticket, _) = link
+        .take_sent()
+        .into_iter()
+        .find(|(_, op)| matches!(op, Op::McpStatus(_)))
+        .expect("mcp/status");
+    let server = |name: &str, state: ComponentState, tools: u32, error: Option<&str>| {
+        let mut status: ComponentStatus = serde_json::from_value(serde_json::json!({
+            "name": name, "state": "ready", "tools": 0
+        }))
+        .expect("a status");
+        status.state = state;
+        status.tools = tools;
+        status.error = error.map(str::to_owned);
+        status
+    };
+    link.give(Inbound::Done(
+        ticket,
+        Ok(OpResult::McpStatus(McpStatusResult {
+            servers: vec![
+                server("docs", ComponentState::Ready, 2, None),
+                server(
+                    "tracker",
+                    ComponentState::NeedsApproval,
+                    0,
+                    Some("it is not approved"),
+                ),
+            ],
+        })),
+    ));
+    drain(&mut app, now);
+    let all = notices(&mut app, now);
+    for shown in [
+        "docs  ready, 2 tools",
+        "tracker  needs_approval: it is not approved",
+        "`cineris mcp approve NAME`",
+    ] {
+        assert!(all.contains(shown), "{shown}: {all}");
+    }
+    assert!(!all.contains("not in this build"), "{all}");
+}
+
 #[test]
 fn config_shows_the_configuration_in_effect() {
     let now = Instant::now();

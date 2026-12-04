@@ -1,0 +1,118 @@
+# Step 30's seventh part: the project's `.mcp.json`, what `${NAME}` means,
+# the import's new files, and `cineris mcp` (docs/architecture/13-mcp.md,
+# "Managing servers"; docs/steps/30/parts/pr7-commands.md). Each rule
+# broken one at a time.
+
+# ------------------------------------------------------------ .mcp.json
+
+[break] a-projects-header-is-taken-from-any-variable
+rule: A project's `.mcp.json` header is read only from its derived variable, `${CINERIS_MCP_<SERVER>_<HEADER>}`.
+file: crates/cineris-config/src/mcp_json.rs
+in: entry_of
+find: Json::String(value) if reference(value) == Reference::Whole(derived.clone()) => {
+replace: Json::String(value) if reference(value) != Reference::Inside => {
+caught-by:
+    cineris-config::it mcp::a_projects_mcp_json_is_read_as_its_servers
+
+[break] a-reference-inside-a-value-is-passed-as-text
+rule: Nothing is expanded inside a value: a `${` in part of a variable's value refuses the server.
+file: crates/cineris-config/src/mcp_json.rs
+in: entry_of
+find:
+    Reference::Inside => {
+        refuse(format!(
+            "its variable `{}` holds `${{` in part of its value: {NOT_EXPANDED}",
+            code(variable)
+        ));
+        continue;
+    }
+replace: Reference::Inside => Value::String(value.clone()),
+caught-by:
+    cineris-config mcp_json::tests::a_reference_inside_a_value_or_a_header_of_another_variable_refuses
+
+[break] a-change-to-mcp-json-is-not-watched
+rule: A change to the project's `.mcp.json` is seen by the next reload's look.
+file: crates/cineris-config/src/reload.rs
+in: look_before
+find: stamps.push((path.clone(), watch.stamp(path)));
+replace: let _ = (path, &watch);
+caught-by:
+    cineris-config::it reloading::a_change_to_the_projects_mcp_json_is_seen_and_read
+
+# ------------------------------------------------------------ the import
+
+[break] a-reference-to-another-variable-is-imported
+rule: The import refuses an `env` value that is a whole reference to another variable than its own.
+file: crates/cineris-config/src/import.rs
+in: holds_reference
+find: Reference::Whole(source) => source != *variable,
+replace: Reference::Whole(_) => false,
+caught-by:
+    cineris-config import::tests::a_reference_is_refused_as_one_and_a_fields_value_never_leaves
+
+[break] claude-codes-project-entries-are-not-read
+rule: The import reads Claude Code's per-project entries in the user's own `~/.claude.json`.
+file: crates/cineris-config/src/import.rs
+in: json_servers
+find: take(project.get("mcpServers"))?;
+replace: let _ = project;
+caught-by:
+    cineris-config import::tests::values_are_dropped_and_names_kept
+
+[break] an-entry-is-taken-out-with-the-tables-after-it
+rule: `mcp remove` takes out the server's own tables, and nothing else.
+file: crates/cineris-config/src/write/mcp_server.rs
+in: removed_text
+find: inside = ours(&path);
+replace: inside = inside || ours(&path);
+caught-by:
+    cineris-config write::mcp_server::tests::an_entry_is_added_at_the_end_and_taken_out_whole
+
+# ------------------------------------------------------------ the core
+
+[break] a-server-is-started-by-any-hash
+rule: `approve`'s probe starts a server only by the hash of its entry as shown.
+file: crates/cineris-core/src/mcp/manage.rs
+in: Core::mcp_probe
+find: if standing::server_definition(&server).hash != *entry {
+replace: if false {
+caught-by:
+    cineris-core::it mcp_manage::servers_are_started_and_pinned_only_by_the_hashes_shown
+
+[break] a-projects-server-is-started-untrusted
+rule: A project's server is started or approved only in a trusted project.
+file: crates/cineris-core/src/mcp/manage.rs
+in: Core::mcp_probe
+find: if server.origin.is_project() && !trusted {
+replace: if false {
+caught-by:
+    cineris-core::it mcp_manage::servers_are_started_and_pinned_only_by_the_hashes_shown
+
+[break] a-projects-tools-are-pinned-as-the-users
+rule: A project's server and its tools are pinned with the project's trust, never in the user's pins.
+file: crates/cineris-core/src/mcp/manage.rs
+in: Core::approve_mcp
+find: Some(_) => Change::PinProjects(probed.pins.clone()),
+replace: Some(_) => Change::PinUsers(probed.pins.clone()),
+caught-by:
+    cineris-core::it mcp_manage::servers_are_started_and_pinned_only_by_the_hashes_shown
+
+[break] remove-keeps-the-users-entry
+rule: `mcp remove` of the user's server takes its entry out of the user's file.
+file: crates/cineris-core/src/mcp/manage.rs
+in: Core::mcp_removal
+find: file = self.user_config_file();
+replace: file = None;
+caught-by:
+    cineris-core::it mcp_manage::servers_are_started_and_pinned_only_by_the_hashes_shown
+
+# ------------------------------------------------------------ the CLI
+
+[break] approve-is-safe-under-a-session
+rule: `cineris mcp approve` is refused by the permission engine as approving.
+file: crates/cineris-cli/src/nested.rs
+in: standing
+find: McpCommand::Approve { .. } => approves("mcp approve"),
+replace: McpCommand::Approve { .. } => Standing::Safe,
+caught-by:
+    cineris-cli nested::tests::each_command_is_refused_by_the_engine_exactly_when_its_standing_says

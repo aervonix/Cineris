@@ -24,6 +24,7 @@ use cineris_core::approving::{Invocation, Kind, OwnCommands, Refusal, Standing};
 
 use crate::args::{
     AuthCommand, Choice, Command, ConfigCommand, EXT_CHECK, ExtCommand, FLAGS, Format, GUARD,
+    McpCommand,
     Nested, PermissionsCommand, ProjectCommand, Run, SANDBOX, SessionsCommand, SetupCommand,
     StatsCommand, parse,
 };
@@ -76,6 +77,15 @@ pub(crate) fn standing(command: &Command) -> Standing {
             ExtCommand::Disable { .. } => approves("ext disable"),
             ExtCommand::Remove { .. } => approves("ext remove"),
             ExtCommand::Add { .. } => approves("ext add"),
+        },
+        // `inspect` starts a server the user approved, confined as a
+        // session would; the rest approve or write (since step 30).
+        Command::Mcp(mcp) => match mcp {
+            McpCommand::List | McpCommand::Inspect { .. } => Standing::Safe,
+            McpCommand::Add { .. } => approves("mcp add"),
+            McpCommand::Import { .. } => approves("mcp import"),
+            McpCommand::Approve { .. } => approves("mcp approve"),
+            McpCommand::Remove { .. } => approves("mcp remove"),
         },
         Command::Setup(setup) => match setup {
             SetupCommand::SkillFolders { .. } => approves("setup skill-folders"),

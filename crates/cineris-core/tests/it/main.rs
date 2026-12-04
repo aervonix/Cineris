@@ -70,6 +70,7 @@ mod lifecycle;
 #[cfg(feature = "mcp")]
 mod mcp_held;
 mod mcp_lifecycle;
+mod mcp_manage;
 #[cfg(feature = "mcp")]
 mod mcp_servers;
 mod mcp_sources;

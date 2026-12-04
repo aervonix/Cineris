@@ -48,11 +48,26 @@ fn servers_of(table: &Table) -> Option<&Table> {
     table.get("mcp")?.get("servers")?.as_table()
 }
 
-/// `text` read back: it must be `meant`, exactly.
+/// `table` without its empty tables, at any depth: `[mcp.servers]` left
+/// empty by a removal reads as no table.
+fn pruned(table: &Table) -> Table {
+    table
+        .iter()
+        .filter_map(|(key, value)| match value {
+            Value::Table(inner) => {
+                let inner = pruned(inner);
+                (!inner.is_empty()).then(|| (key.clone(), Value::Table(inner)))
+            }
+            other => Some((key.clone(), other.clone())),
+        })
+        .collect()
+}
+
+/// `text` read back: it must be `meant`, exactly, but for empty tables.
 fn reads_back(text: &str, meant: &Table, why: &str) -> Result<(), WriteError> {
     let back = document::parse(text)
         .map_err(|failure| WriteError::NotRead(format!("{why}: {}", failure.message)))?;
-    if errors_of(&back).is_some() || back.table != *meant {
+    if errors_of(&back).is_some() || pruned(&back.table) != pruned(meant) {
         return Err(WriteError::NotRead(format!(
             "{why}: it would not read back as only this change"
         )));
@@ -101,7 +116,11 @@ pub fn added_text(old: &str, name: &str, entry: &Table) -> Result<String, WriteE
             servers.insert(name.to_owned(), Value::Table(entry.clone()));
         }
     }
-    reads_back(&text, &meant, "its `[mcp]` cannot take the entry at its end")?;
+    reads_back(
+        &text,
+        &meant,
+        "its `[mcp]` cannot take the entry at its end",
+    )?;
     Ok(text)
 }
 
@@ -202,8 +221,16 @@ mod tests {
     /// taken out again with the tables under it, and nothing else.
     #[test]
     fn an_entry_is_added_at_the_end_and_taken_out_whole() {
+        let alone = added_text("[model]\nmain = \"m\"\n", "a", &entry("command = \"a\"")).unwrap();
+        assert_eq!(
+            removed_text(&alone, "a").unwrap().unwrap().trim_end(),
+            "[model]\nmain = \"m\"",
+            "the only server taken out"
+        );
         let old = "# mine\n[model]\nmain = \"m\"\n\n[mcp.servers.other]\ncommand = \"o\"\n";
-        let docs = entry("command = \"docs-mcp\"\nargs = [\"--root\", \".\"]\nenv = { T = { env = \"T\" } }");
+        let docs = entry(
+            "command = \"docs-mcp\"\nargs = [\"--root\", \".\"]\nenv = { T = { env = \"T\" } }",
+        );
         let added = added_text(old, "my.docs", &docs).unwrap();
         assert!(added.starts_with(old), "{added}");
         assert!(added.contains("[mcp.servers.\"my.docs\"]"), "{added}");
@@ -215,6 +242,9 @@ mod tests {
         let inline = "[mcp.servers]\ninline = { command = \"i\" }\n";
         let refused = removed_text(inline, "inline").unwrap_err();
         assert!(refused.to_string().contains("by hand"), "{refused}");
-        assert_eq!(added_text("", "a", &entry("command = \"a\"")).unwrap(), "[mcp.servers.a]\ncommand = \"a\"\n");
+        assert_eq!(
+            added_text("", "a", &entry("command = \"a\"")).unwrap(),
+            "[mcp.servers.a]\ncommand = \"a\"\n"
+        );
     }
 }

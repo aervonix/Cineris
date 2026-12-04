@@ -282,7 +282,7 @@ struct Shared {
 }
 
 /// A server's process as the session keeps it: the same process, shared.
-struct Kept(Arc<dyn ServerProcess>);
+pub(crate) struct Kept(pub(crate) Arc<dyn ServerProcess>);
 
 impl ServerProcess for Kept {
     fn stderr_tail(&self) -> String {

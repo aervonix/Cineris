@@ -418,23 +418,30 @@ fn shown_server(server: &ImportedServer, env: &Env) -> McpServer {
             })
             .collect(),
         host: server.host(),
-        refused: server.refused.map(|refusal| {
-            match refusal {
-                Refusal::HoldsCredential => "holds a credential in its command",
-                Refusal::Unseen => "holds a character that acts unseen",
-                Refusal::Name => "has a name that cannot be a setting's",
-                Refusal::NamedValue => {
-                    "passes a value named as a credential that cannot be imported unseen \
+        refused: server
+            .refused
+            .map(|refusal| refusal_words(refusal).to_owned()),
+    }
+}
+
+/// Why a server of another client's is not imported, in words: the first
+/// run's, and `cineris mcp import`'s (since step 30).
+pub(crate) fn refusal_words(refusal: Refusal) -> &'static str {
+    {
+        match refusal {
+            Refusal::HoldsCredential => "holds a credential in its command",
+            Refusal::Unseen => "holds a character that acts unseen",
+            Refusal::Name => "has a name that cannot be a setting's",
+            Refusal::NamedValue => {
+                "passes a value named as a credential that cannot be imported unseen \
                      (move it into a variable)"
-                }
-                Refusal::NotUnderstood => "is not a server this version reads",
-                Refusal::Reference => {
-                    "passes a `${…}` reference, which Cineris does not expand there (write its \
-                     entry by hand, its variable as `{ env = \"NAME\" }`)"
-                }
             }
-            .to_owned()
-        }),
+            Refusal::NotUnderstood => "is not a server this version reads",
+            Refusal::Reference => {
+                "passes a `${…}` reference, which Cineris does not expand there (write its \
+                     entry by hand, its variable as `{ env = \"NAME\" }`)"
+            }
+        }
     }
 }
 

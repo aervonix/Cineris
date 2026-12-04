@@ -53,10 +53,9 @@ One line an item: what it covers and who settles it. It is the place to look fir
 
 - [a-projects-shortest-cooldown](a-projects-shortest-cooldown.md): A project's `model.speed_cooldown_min = "0s"` can make a fast tier the user chose change speed every half minute, each change a possible rewrite of the prompt cache. Owner: the owner.
 - [a-setting-that-restricts-reads](a-setting-that-restricts-reads.md): No setting fills the launcher's read-restricting policy (`Reach::Only`), so every sandboxed session can read everything. Owner: the owner, then step 32 unless sooner.
-- [a-variable-reference-under-a-credentials-name-refuses-its-server](a-variable-reference-under-a-credentials-name-refuses-its-server.md): The first run's import refuses a server whose credential's argument is already a `${VAR}` reference, telling the person to move it into a variable. Owner: step 30.
 - [secret-service-backend](secret-service-backend.md): The Linux Secret Service credential backend needs a non-blocking CI job against a real keyring daemon. Owner: a step the owner places.
 - [settings-a-later-step-declares](settings-a-later-step-declares.md): Reserved configuration sections, including `[models]` and `[http]`, still need their keys declared and their project rules set. Owner: steps 5, 13, 15, 16 and others, each for its own section.
-- [the-first-runs-import-and-writer-corners](the-first-runs-import-and-writer-corners.md): Small corners of the first run's import, its commands step and its configuration writer: a program-naming argument masked, names not checked before a reference is resolved, an edited command's old description, `CINERIS_CONFIG`'s edges, a writer's leftover file. Owner: step 30 for the import's names; step 32 for the rest.
+- [the-first-runs-import-and-writer-corners](the-first-runs-import-and-writer-corners.md): Small corners of the first run's commands step and its configuration writer: an edited command's old description, `CINERIS_CONFIG`'s edges, a writer's leftover file. Owner: step 32.
 
 ### cineris-core
 

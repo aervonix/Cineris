@@ -3258,7 +3258,7 @@ caught-by:
 [break] a-loose-value-does-not-say-to-move-it
 rule: The row of a server refused for a loose value under a credential's name says to move it into a variable (M-B).
 file: crates/cineris-cli/src/setup.rs
-in: shown_server
+in: refusal_words
 in-string: move it into a
 replace: keep it in a
 caught-by:

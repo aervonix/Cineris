@@ -155,7 +155,7 @@ People switching from another agent should not have to rewrite anything. The har
 | What | Where it is looked for | How it is used |
 |---|---|---|
 | Instruction files | `AGENTS.md` and `CLAUDE.md`, as in [07-sessions-and-context.md](07-sessions-and-context.md) | As project instructions. |
-| MCP server definitions | The project's `.mcp.json`, and the per-user files of common MCP clients | Offered at onboarding and by `cineris mcp import`. Project-level definitions appear as proposed servers that need the same trust and approval as any other. See [13-mcp.md](13-mcp.md). |
+| MCP server definitions | The project's `.mcp.json`, and the per-user files of common MCP clients | The user's own offered at onboarding and by `cineris mcp import`. The project's `.mcp.json` is read live as the project's servers (since step 30), proposed, each needing the same trust and approval as any other; a whole `${NAME}` value of `env` or `headers` is read from the variable `NAME`, and nothing is expanded inside a value. See [13-mcp.md](13-mcp.md), "Configuration". |
 | Agent Skills folders | `.cineris/skills/`, `.agents/skills/` and `.claude/skills/` in the project and the user's home | Listed in the prompt by name and description, and read on demand. See [12-extensions.md](12-extensions.md). |
 
 Everything else (settings, permissions, hooks, key bindings, themes) uses Cineris's own formats. Each compatibility reader can be turned off under `[compat]`, which is the user's alone: a project cannot turn a reader back on.
@@ -165,7 +165,7 @@ Everything else (settings, permissions, hooks, key bindings, themes) uses Cineri
 | Kind | In the workspace | In the home directory |
 |---|---|---|
 | Instruction files | `AGENTS.md`, `CLAUDE.md` | |
-| MCP server definitions | `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json` | `.claude.json`, `.cursor/mcp.json`, `.codex/config.toml`, and `Claude/claude_desktop_config.json` in the configuration folder |
+| MCP server definitions | `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json` | `.claude.json` (its `projects.<folder>.mcpServers` too, since step 30), `.cursor/mcp.json`, `.codex/config.toml`, and `Claude/claude_desktop_config.json` and (since step 30) VS Code's `Code/User/mcp.json` in the configuration folder |
 | Agent Skills folders | `.agents/skills/`, `.claude/skills/` | `.agents/skills/`, `.claude/skills/` |
 
 The other tools' locations were written down on 2026-11-12 and go stale. The steps that read the files confirm them against each tool's current documentation.

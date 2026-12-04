@@ -19,7 +19,7 @@ The owners follow the review's section 5: step 32 (the hardening pass) for harde
 | 20. A search answered under a dialog never reveals its match | [a-search-answered-under-a-dialog-never-reveals-its-match](../../../outstanding/a-search-answered-under-a-dialog-never-reveals-its-match.md) (new) | Step 33 |
 | 21. Re-wrapping keeps the row's number, not the place read | [a-resize-keeps-the-row-number-not-the-place-read](../../../outstanding/a-resize-keeps-the-row-number-not-the-place-read.md) (new); linked from [a-view-in-the-live-rows-moves](../../../outstanding/a-view-in-the-live-rows-moves.md) | Step 33 |
 | 22. The viewer's `/` query has no bound | [the-viewers-search-query-has-no-bound](../../../outstanding/the-viewers-search-query-has-no-bound.md) (new) | Step 33 |
-| 23. A `${VAR}` reference under a credential's name refuses its server | [a-variable-reference-under-a-credentials-name-refuses-its-server](../../../outstanding/a-variable-reference-under-a-credentials-name-refuses-its-server.md) (new) | Step 30 |
+| 23. A `${VAR}` reference under a credential's name refuses its server | `a-variable-reference-under-a-credentials-name-refuses-its-server` (new; settled in step 30, [pr7-commands](../../30/parts/pr7-commands.md)) | Step 30 |
 | Rules no test or break holds | [rules-of-step-25-that-no-test-or-break-holds](../../../outstanding/rules-of-step-25-that-no-test-or-break-holds.md) (new): the two click guards, four rules with a test and no break, three with no test. Not in it: the emergency restore's mouse-off entries, which these fixes mend, and the key typed ahead of `auth login`'s row, which these fixes' test of finding 1 holds | Step 32 |
 
 ## The notes of lower confidence, and section 5

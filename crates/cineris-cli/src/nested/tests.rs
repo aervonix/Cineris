@@ -64,6 +64,12 @@ fn each_command_is_refused_by_the_engine_exactly_when_its_standing_says() {
         (&["ext", "disable", "tracker"], true),
         (&["ext", "remove", "tracker"], true),
         (&["ext", "add", "./tracker"], true),
+        (&["mcp", "list"], false),
+        (&["mcp", "inspect", "docs"], false),
+        (&["mcp", "approve", "docs"], true),
+        (&["mcp", "remove", "docs"], true),
+        (&["mcp", "add", "docs", "--", "docs-mcp"], true),
+        (&["mcp", "import"], true),
         (&["setup", "skill-folders", "on"], true),
         (&["serve", "--stdio"], true),
         (&["attach"], true),
@@ -116,6 +122,14 @@ fn each_command_is_refused_by_the_engine_exactly_when_its_standing_says() {
                 | ExtCommand::Disable { .. }
                 | ExtCommand::Remove { .. }
                 | ExtCommand::Add { .. },
+            )
+            | Command::Mcp(
+                McpCommand::List
+                | McpCommand::Inspect { .. }
+                | McpCommand::Approve { .. }
+                | McpCommand::Remove { .. }
+                | McpCommand::Add { .. }
+                | McpCommand::Import { .. },
             )
             | Command::Setup(SetupCommand::SkillFolders { .. })
             | Command::Serve(_)
@@ -302,6 +316,7 @@ fn every_subcommand_is_in_the_table_the_parser_reads() {
         Topic::Stats,
         Topic::Project,
         Topic::Ext,
+        Topic::Mcp,
         Topic::Setup,
         Topic::Serve,
         Topic::Attach,
@@ -322,6 +337,7 @@ fn every_subcommand_is_in_the_table_the_parser_reads() {
             | Topic::Stats
             | Topic::Project
             | Topic::Ext
+            | Topic::Mcp
             | Topic::Setup
             | Topic::Serve
             | Topic::Attach => {}
