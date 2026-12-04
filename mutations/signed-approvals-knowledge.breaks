@@ -1,0 +1,128 @@
+# Signed approvals, second pull request, part "knowledge"
+# (docs/steps/signed-approvals/parts/knowledge.md): what was learned grants
+# only what the person's key signed. The private store's ledger names each
+# accepted entry by id and hash, signed under the unit `knowledge`; a
+# snapshot grants only with what the core's key verified of its own
+# ledger; grants are proposed and signed, withdrawals unsigned.
+
+# ----------------------------------------------------------- the ledger
+
+[break] a-ledger-that-does-not-check-is-taken-as-verified
+rule: A ledger whose signature the person's key does not check (unsigned, another key's, another project's) accepts nothing.
+file: crates/cineris-knowledge/src/project.rs
+packages: cineris-knowledge, cineris-core
+find: Some(signature) if check(&ledger.view(key), signature) => {
+replace: Some(_) => {
+caught-by:
+    cineris-knowledge::it ledger::a_ledger_the_person_did_not_sign_grants_nothing
+    cineris-core::it signed::what_was_learned_grants_only_what_the_persons_key_signed
+
+[break] withdrawals-are-not-taken-out-of-what-was-verified
+rule: A withdrawal beside the signed ledger takes its entry out of what is accepted at once, with no password.
+file: crates/cineris-knowledge/src/ledger.rs
+in: verified
+find: private.remove(&(id.clone(), *hash));
+replace: let _ = (id, hash);
+caught-by:
+    cineris-knowledge::it ledger::a_withdrawal_narrows_at_once_unsigned
+
+[break] a-snapshot-grants-with-another-readings-judgement
+rule: A snapshot grants only with what was judged of its own ledger and withdrawals: an Accepted of another reading, or none, grants nothing (H6).
+file: crates/cineris-knowledge/src/project.rs
+in: runs_unasked
+find: && accepted.is_of(self.private.ledger.as_ref(), &self.private.withdrawals);
+replace: ;
+caught-by:
+    cineris-knowledge::it ledger::a_snapshot_grants_nothing_without_the_check_of_its_own_ledger
+
+[break] an-entry-counts-whatever-its-hash
+rule: An accepted private entry counts only while the ledger names it at its present content hash: one the model changes in the file asks.
+file: crates/cineris-knowledge/src/project.rs
+in: runs_unasked
+find: Scope::Private => accepted.names(&entry.id, &entry.content_hash()),
+replace: Scope::Private => accepted.is_signed(),
+caught-by:
+    cineris-knowledge::it ledger::an_entry_the_model_writes_as_the_persons_own_grants_nothing
+
+# ---------------------------------------------------------- the writes
+
+[break] an-unsigned-update-grants
+rule: An update with no signature that would grant (accept, add, edit or promote a command) is refused, and writes nothing.
+file: crates/cineris-knowledge/src/project.rs
+packages: cineris-knowledge, cineris-core
+in: update
+find: Err(ChangeError::NotSigned(SIGNED_GRANT.to_owned()))
+occurrence: 1
+replace: Ok(())
+caught-by:
+    cineris-knowledge::it ledger::a_change_that_grants_is_refused_unsigned_and_changes_nothing
+    cineris-core::it signed::what_was_learned_grants_only_what_the_persons_key_signed
+
+[break] the-fold-keeps-the-withdrawals
+rule: The fold at the password takes the withdrawn entries out of the ledger the person signs, so that deleting a withdrawal brings nothing back.
+file: crates/cineris-knowledge/src/project.rs
+packages: cineris-knowledge, cineris-core
+in: prepare_fold
+find: if state.withdrawals.is_empty() {
+replace: if true {
+caught-by:
+    cineris-knowledge::it ledger::a_withdrawal_deleted_brings_the_entry_back_until_the_fold
+    cineris-core::it signed::the_password_folds_what_was_withdrawn_for_good
+
+# ------------------------------------------------------------ the core
+
+[break] the-core-takes-a-signature-it-did-not-check
+rule: project/update with a signature makes the change only when the person's open key checks it over the proposal as the store is now.
+file: crates/cineris-core/src/knowledge.rs
+in: update
+find: if !signed_by(&verifier, &prepared.view(), signature) {
+replace: if signature.is_empty() {
+caught-by:
+    cineris-core::it signed::what_was_learned_grants_only_what_the_persons_key_signed
+
+[break] an-entry-changed-since-it-was-shown-is-signed
+rule: project/update refuses a grant whose entry is not at the hash it was shown at.
+file: crates/cineris-core/src/knowledge.rs
+in: as_shown
+find: if !seen {
+replace: if false && !seen {
+caught-by:
+    cineris-core::it signed::what_was_learned_grants_only_what_the_persons_key_signed
+
+[break] a-replayed-ledger-counts
+rule: A ledger below the highest revision found signed in this process counts for nothing.
+file: crates/cineris-core/src/knowledge.rs
+in: judged
+find: if accepted.is_signed() && !person.saw_ledger(key, accepted.revision()) {
+replace: if false {
+caught-by:
+    cineris-core::it signed::what_was_learned_grants_only_what_the_persons_key_signed
+
+# ---------------------------------------------------- the front ends
+
+[break] the-application-sends-a-grant-unsigned
+rule: The application sends a change that grants with the signature the person's password made.
+file: crates/cineris-tui/src/app/state/approvals.rs
+in: knowledge_send
+find: let signed = signature.is_some();
+replace: let signed = signature.is_some(); let signature: Option<String> = None;
+caught-by:
+    cineris-tui app::state::approvals::tests::a_change_of_what_was_learned_that_grants_is_signed_and_sent_with_its_signature
+
+[break] the-application-grants-with-nothing-to-sign-with
+rule: An application with no approvals to sign with sends no change that grants.
+file: crates/cineris-tui/src/app/state/approvals.rs
+in: proposed
+find: self.knowledge_not_changed(&proposing, KNOWLEDGE_CANNOT_SIGN);
+replace: self.knowledge_send(proposing, None);
+caught-by:
+    cineris-tui app::state::approvals::tests::with_nothing_to_sign_with_a_change_that_grants_is_not_sent
+
+[break] reset-keeps-the-ledgers
+rule: A reset takes the acceptance off every project's ledger of what was learned, and keeps every entry.
+file: crates/cineris-core/src/knowledge.rs
+in: strip_ledgers
+find: match Project::new(&file, root, Arc::clone(clock)).strip_ledger() {
+replace: match Ok::<bool, cineris_knowledge::UpdateError>(true) {
+caught-by:
+    cineris-core::it signed::a_reset_takes_the_acceptance_off_what_was_learned_and_keeps_its_entries

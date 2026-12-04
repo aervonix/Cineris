@@ -39,9 +39,9 @@ caught-by:
 [break] an-active-command-runs-unasked-without-acceptance
 rule: A command that became active by itself is in the prompt and still asks: only one the user accepted, or wrote, runs without asking.
 file: crates/cineris-knowledge/src/entry.rs
-in: Entry::runs_unasked
-find: self.in_use(now) && self.is_accepted()
-replace: self.in_use(now)
+in: Entry::would_run_unasked
+find: self.grants() && self.in_use(now) && self.is_accepted()
+replace: self.grants() && self.in_use(now)
 caught-by:
     cineris-knowledge entry::tests::only_an_accepted_command_in_use_runs_unasked
     cineris-knowledge::it project::only_active_entries_are_in_use_and_only_accepted_commands_run_unasked
@@ -109,8 +109,8 @@ caught-by:
 rule: A file of a newer version is refused whole.
 file: crates/cineris-knowledge/src/file.rs
 in: check_version
-find: version == VERSION
-replace: version >= VERSION
+find: version == SHARED_VERSION
+replace: version >= SHARED_VERSION
 caught-by:
     cineris-knowledge file::tests::a_file_this_build_does_not_understand_in_full_is_refused_whole
     cineris-knowledge file::tests::a_shared_file_past_its_cap_or_of_a_later_version_is_refused
@@ -532,7 +532,7 @@ caught-by:
 [break] a-promote-writes-the-shared-file-before-the-store-is-known-to-fit
 rule: A promote is all or nothing: a store that could not take the change refuses it before the repository's file is written.
 file: crates/cineris-knowledge/src/project.rs
-in: Project::update
+in: Project::run
 find: Err(Unwritable::Full(message)) => return Err(ChangeError::Full(message))
 replace: Err(Unwritable::Full(_)) => {}
 caught-by:
@@ -722,7 +722,7 @@ caught-by:
 rule: The engine is given a rule only for a command the user accepted: one that became active by itself still asks.
 file: crates/cineris-core/src/knowledge.rs
 in: Knowledge::give_rules
-find: .runs_unasked(now)
+find: .runs_unasked(now, &accepted)
 replace: .in_use(now)
 caught-by:
     cineris-core::it knowledge::sys_a_command_seen_to_succeed_twice_is_learned_told_and_runs_unasked_once_accepted
@@ -740,7 +740,7 @@ caught-by:
 rule: Before a command is decided a session looks at its project's files, and makes its learned rules again from them when either changed.
 file: crates/cineris-core/src/knowledge.rs
 in: Knowledge::before_command
-find: if current && !expired {
+find: if current && !expired && !opened {
 replace: if true {
 caught-by:
     cineris-core::it knowledge::sys_a_command_another_process_turned_off_asks_at_its_next_run
@@ -792,7 +792,7 @@ caught-by:
 [break] an-observer-changes-the-profile
 rule: `project/update` is a `user` client's alone.
 file: crates/cineris-core/src/knowledge.rs
-in: update
+in: changing
 find: if !is_user(core, client) {
 replace: if false {
 caught-by:
@@ -881,7 +881,7 @@ caught-by:
 [break] a-credential-in-evidence-is-promoted
 rule: Everything of an entry that the repository's file would hold is looked at for a credential before a promote.
 file: crates/cineris-core/src/knowledge.rs
-in: apply
+in: screen
 find: && entry_holds(entry, &finds)
 replace: && finds(&entry.text)
 caught-by:
@@ -1072,7 +1072,7 @@ caught-by:
 [break] the-command-line-skips-the-operations-check
 rule: The command line makes its changes with the operation's own function: a text that holds what looks like a credential is refused there too.
 file: crates/cineris-core/src/knowledge.rs
-in: apply
+in: screen
 find: if change.text.as_deref().is_some_and(finds) { return Err(credential("An entry's new text")); }
 replace:
 caught-by:

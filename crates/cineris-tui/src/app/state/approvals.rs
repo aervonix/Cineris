@@ -39,16 +39,16 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 
 use cineris_base::Password;
-use cineris_protocol::jsonrpc::RequestId;
 use cineris_protocol::ErrorData;
+use cineris_protocol::jsonrpc::RequestId;
 use cineris_protocol::methods::{
     ApprovalChoice, ApprovalRequest, ApprovalResponse, Op, OpResult, ProjectUpdateParams,
     ServerResponse, TrustRequest, TrustResponse,
 };
 
 use super::App;
-use crate::app::Open;
 use super::Pending;
+use crate::app::Open;
 use crate::app::approvals::{
     Answer, Approvals, ApprovalsState, CANNOT_SIGN, HELD_CANNOT_SIGN, HELD_SKIPPED,
     KNOWLEDGE_CANNOT_SIGN, KNOWLEDGE_SKIPPED, ProposedBy, Proposing, Refused, SETS_UP, Signing,
@@ -466,7 +466,12 @@ impl App {
 
     /// Sends the change of what was learned `params` for `by` in `session`:
     /// proposed first, its result taken by [`proposed`](Self::proposed).
-    pub(super) fn propose(&mut self, session: cineris_protocol::SessionId, by: ProposedBy, params: ProjectUpdateParams) {
+    pub(super) fn propose(
+        &mut self,
+        session: cineris_protocol::SessionId,
+        by: ProposedBy,
+        params: ProjectUpdateParams,
+    ) {
         let ticket = self.link.send(Op::ProjectPropose(params.clone()));
         self.pending.insert(
             ticket,
@@ -551,7 +556,9 @@ impl App {
                 }
                 self.error(error);
             }
-            ProposedBy::FirstRun => self.first_run_done(super::first_run::Sent::Add, Err(error.clone())),
+            ProposedBy::FirstRun => {
+                self.first_run_done(super::first_run::Sent::Add, Err(error.clone()))
+            }
         }
     }
 

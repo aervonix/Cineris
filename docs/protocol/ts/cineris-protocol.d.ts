@@ -40,6 +40,8 @@ export interface ClientMethods {
   "project/detect": { params: ProjectDetectParams; result: ProjectDetectResult };
   /** Reads the project profile and memory. */
   "project/list": { params: ProjectListParams; result: ProjectEntriesResult };
+  /** What `project/update` with the same changes would write of the accepted entries, for the person to sign (since the signed approvals' second pull request). Writes nothing. Only a `user` client. */
+  "project/propose": { params: ProjectUpdateParams; result: ProjectProposeResult };
   /** Accepts, edits, disables, deletes or promotes entries. */
   "project/update": { params: ProjectUpdateParams; result: ProjectEntriesResult };
   /** Reads a stored artifact of a session. */
@@ -163,6 +165,16 @@ export type ApprovalProposal = {
     /** The revision after the change. */
     revision: number;
     unit: "stored_approvals";
+  } | {
+    /** Each accepted entry of the private store, by its id and content hash. */
+    accepted?: Array<ProposedEntry>;
+    /** Each entry of the repository's shared file accepted here, by its content hash. */
+    decisions?: Array<ProposedDecision>;
+    /** The project's key. */
+    key: ProjectKey;
+    /** The revision after the change. */
+    revision: number;
+    unit: "knowledge";
   };
 
 /** `approval/request`: may this tool call run? */
@@ -1518,7 +1530,17 @@ export interface ProjectListParams {
   workspace?: string | null;
 }
 
-/** `project/update` */
+/** The result of `project/propose` (since the signed approvals' second pull request): what `project/update` with the same changes would write of the project's accepted entries, which the person signs. */
+export interface ProjectProposeResult {
+  /** The project's accepted entries as the change would leave them (`ApprovalProposal::Knowledge`), absent when the change grants nothing and needs no signature. */
+  proposal?: ApprovalProposal | null;
+  /** Each entry the change grants as it was shown: given back to `project/update`, which refuses the change when one is another now. */
+  shown?: Array<ShownEntry>;
+  /** What the change grants, a line each, for the person to read before they sign: for every entry that will run without asking, its command line, its folder and its purpose; and what is taken away for good. */
+  summary?: Array<string>;
+}
+
+/** `project/update`, and `project/propose` (since the signed approvals' second pull request). */
 export interface ProjectUpdateParams {
   /** Entries the user writes, added after the changes. Each is active at once. Added in step 17. */
   add?: Array<NewEntry>;
@@ -1526,6 +1548,10 @@ export interface ProjectUpdateParams {
   changes?: Array<EntryChange>;
   /** A session of the project. Exactly one of this and `workspace` is set. */
   session_id?: SessionId | null;
+  /** The content hash the person was shown for each entry the changes grant (`ProjectProposeResult::shown`), since the signed approvals' second pull request: the change is refused when an entry's hash is another now. */
+  shown?: Array<ShownEntry>;
+  /** The person's signature over the proposal `project/propose` gave for these same changes, 128 lowercase hexadecimal digits (since the signed approvals' second pull request). A change that grants (one that would let a command run without asking, or as a check at a turn's end: an accept, an edit, a promote or an add of a command entry) is refused without one, and with one that is not the person's key's over what the change would write now. A change that only narrows (a disable, a delete) or grants nothing (a fact, a convention) needs none. */
+  signature?: string | null;
   /** The project's workspace root. */
   workspace?: string | null;
 }
@@ -1570,6 +1596,20 @@ export interface ProposedApproval {
   id: ApprovalId;
   /** The rule: always an `allow`. */
   rule: Rule;
+}
+
+/** One accepted entry of the shared file, in [`ApprovalProposal::Knowledge`]: its content hash, lowercase hexadecimal. */
+export interface ProposedDecision {
+  /** Its content hash. */
+  hash: string;
+}
+
+/** One accepted entry of [`ApprovalProposal::Knowledge`]: its id and content hash, lowercase hexadecimal. */
+export interface ProposedEntry {
+  /** Its content hash. */
+  hash: string;
+  /** The entry's id in the private store. */
+  id: EntryId;
 }
 
 /** One pin of an [`ApprovalProposal`]. */
@@ -2123,6 +2163,14 @@ export interface SessionUsage {
   tokens_per_second?: number | null;
   /** Everything the session has used, out-of-band requests included (compaction, titles). */
   totals?: UsageTotals;
+}
+
+/** An entry as the person was shown it: its id and its content hash, lowercase hexadecimal (since the signed approvals' second pull request). */
+export interface ShownEntry {
+  /** Its content hash. */
+  hash: string;
+  /** The entry. */
+  id: EntryId;
 }
 
 /** A speed tier, by name. Which ones a model offers is in its [`ModelInfo`](crate::model::ModelInfo). */

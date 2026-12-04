@@ -219,6 +219,23 @@ fn the_golden_values_round_trip_exactly() {
                         ));
                         "approvals"
                     }
+                    // Since the second pull request: what was learned that
+                    // is accepted, by id and hash, and the shared file's
+                    // decisions, by hash.
+                    crate::methods::ApprovalProposal::Knowledge {
+                        accepted,
+                        decisions,
+                        ..
+                    } => {
+                        assert!(!accepted.is_empty() && !decisions.is_empty());
+                        let mut later = entry["value"].clone();
+                        later["decisions"][0]["id"] = "k_9".into();
+                        assert!(
+                            serde_json::from_value::<crate::methods::ApprovalProposal>(later)
+                                .is_err()
+                        );
+                        "accepted"
+                    }
                 };
                 let mut later = entry["value"].clone();
                 later["signed_at"] = "2027-01-01T00:00:00Z".into();
@@ -260,6 +277,22 @@ fn the_golden_values_round_trip_exactly() {
                 let older: crate::methods::ApprovalRequest =
                     serde_json::from_value(older).expect("a request without them reads");
                 assert!(older.proposal.is_none() && older.signs.is_empty());
+            }
+            Some("ProjectProposeResult") => {
+                // Since the second pull request of the signed approvals:
+                // what a change of what was learned would write, for the
+                // person to sign, its lines, and each entry as it was shown.
+                let result = round_trip::<crate::methods::ProjectProposeResult>(value);
+                assert!(matches!(
+                    result.proposal,
+                    Some(crate::methods::ApprovalProposal::Knowledge { .. })
+                ));
+                assert_eq!(result.summary.len(), 1);
+                assert_eq!(result.shown.len(), 1);
+                // A change that grants nothing proposes nothing.
+                let nothing: crate::methods::ProjectProposeResult =
+                    serde_json::from_value(serde_json::json!({})).unwrap();
+                assert_eq!(nothing, crate::methods::ProjectProposeResult::default());
             }
             Some("PermissionsListResult") => {
                 // Since the second pull request: what the file holds that

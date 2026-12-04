@@ -579,7 +579,10 @@ pub fn statement_of(
                 let hash = from_hex::<32>(&decision.hash)
                     .ok_or_else(|| "the hash of a shared entry is not one".to_owned())?;
                 if shared.contains(&hash) {
-                    return Err(format!("the shared entry {} is listed twice", decision.hash));
+                    return Err(format!(
+                        "the shared entry {} is listed twice",
+                        decision.hash
+                    ));
                 }
                 shared.push(hash);
             }
@@ -840,24 +843,23 @@ mod tests {
         use cineris_protocol::methods::{ApprovalProposal, ProposedDecision, ProposedEntry};
 
         let hash = |byte: u8| to_hex(&[byte; 32]);
-        let proposal =
-            |key: &str, revision: u64, accepted: &[(&str, u8)], decisions: &[u8]| {
-                ApprovalProposal::Knowledge {
-                    key: ProjectKey::new(key),
-                    revision,
-                    accepted: accepted
-                        .iter()
-                        .map(|(id, byte)| ProposedEntry {
-                            id: EntryId::new(*id),
-                            hash: hash(*byte),
-                        })
-                        .collect(),
-                    decisions: decisions
-                        .iter()
-                        .map(|byte| ProposedDecision { hash: hash(*byte) })
-                        .collect(),
-                }
-            };
+        let proposal = |key: &str, revision: u64, accepted: &[(&str, u8)], decisions: &[u8]| {
+            ApprovalProposal::Knowledge {
+                key: ProjectKey::new(key),
+                revision,
+                accepted: accepted
+                    .iter()
+                    .map(|(id, byte)| ProposedEntry {
+                        id: EntryId::new(*id),
+                        hash: hash(*byte),
+                    })
+                    .collect(),
+                decisions: decisions
+                    .iter()
+                    .map(|byte| ProposedDecision { hash: hash(*byte) })
+                    .collect(),
+            }
+        };
         let of = |key: &str, revision: u64, accepted: &[(&str, u8)], decisions: &[u8]| {
             statement_of(&proposal(key, revision, accepted, decisions)).unwrap()
         };

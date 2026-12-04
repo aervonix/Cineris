@@ -134,17 +134,29 @@ fn signed(project: &Project) -> (cineris_knowledge::Snapshot, cineris_knowledge:
             text: None,
         })
         .collect();
-    let prepared = project.prepare(&accept, &[], &key, |_, _| false, 0).unwrap();
+    let prepared = project
+        .prepare(&accept, &[], &key, |_, _| false, 0)
+        .unwrap();
     let statement = cineris_policy::signed::statement_of(&prepared.view()).unwrap();
     let signature = person.sign(&statement).to_string();
-    let snapshot = project.commit(&prepared, &signature, None).unwrap().snapshot;
+    let snapshot = project
+        .commit(&prepared, &signature, None)
+        .unwrap()
+        .snapshot;
     let verifier = person.verifier();
     let accepted = snapshot.judge(&key, |view, signature| {
         crate::knowledge::signed_by(&verifier, view, signature)
     });
     assert!(accepted.is_signed());
     // With no check, nothing of it is run.
-    assert!(choose(&settings(&[]), Some((&snapshot, now, &cineris_knowledge::Accepted::nothing()))).checks.is_empty());
+    assert!(
+        choose(
+            &settings(&[]),
+            Some((&snapshot, now, &cineris_knowledge::Accepted::nothing()))
+        )
+        .checks
+        .is_empty()
+    );
     (snapshot, accepted)
 }
 

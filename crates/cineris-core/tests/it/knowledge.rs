@@ -413,7 +413,8 @@ fn an_accepted_command_waits_for_the_projects_trust() {
     // The user wrote the command themselves, in their own store.
     let project = other_process(&world);
     project
-        .grant(world_of(&world), 
+        .grant(
+            world_of(&world),
             &[],
             &[NewEntry {
                 kind: EntryKind::Command,
@@ -661,7 +662,8 @@ fn sys_a_change_of_level_keeps_what_was_accepted_and_nothing_that_was_turned_off
     ]);
     let project = other_process(&world);
     let added = project
-        .grant(world_of(&world), 
+        .grant(
+            world_of(&world),
             &[],
             &[NewEntry {
                 kind: EntryKind::Command,
@@ -719,7 +721,8 @@ fn sys_a_command_another_process_turned_off_asks_at_its_next_run() {
     ]);
     let project = other_process(&world);
     let added = project
-        .grant(world_of(&world), 
+        .grant(
+            world_of(&world),
             &[],
             &[NewEntry {
                 kind: EntryKind::Command,
@@ -1140,7 +1143,12 @@ fn sys_a_command_turned_off_elsewhere_asks_though_another_session_read_the_files
     ]);
     let (project, id) = learned(&world, &line);
     project
-        .grant(world_of(&world), &[change_of(&id, EntryAction::Accept)], &[], None)
+        .grant(
+            world_of(&world),
+            &[change_of(&id, EntryAction::Accept)],
+            &[],
+            None,
+        )
         .unwrap();
     let core = world.core_with(|options| options.trust_project = true);
     world.run(async {
@@ -1188,7 +1196,12 @@ fn sys_an_accepted_command_that_expires_while_a_turn_runs_asks() {
     ]);
     let (project, id) = learned(&world, &line);
     project
-        .grant(world_of(&world), &[change_of(&id, EntryAction::Accept)], &[], None)
+        .grant(
+            world_of(&world),
+            &[change_of(&id, EntryAction::Accept)],
+            &[],
+            None,
+        )
         .unwrap();
     let core = world.core_with(|options| options.trust_project = true);
     world.run(async {
@@ -1232,7 +1245,12 @@ fn an_entry_with_a_credential_in_its_evidence_is_not_promoted() {
         .unwrap();
     let id = stored.changed[0].id.clone();
     project
-        .grant(world_of(&world), &[change_of(&id, EntryAction::Accept)], &[], None)
+        .grant(
+            world_of(&world),
+            &[change_of(&id, EntryAction::Accept)],
+            &[],
+            None,
+        )
         .unwrap();
     let core = world.core();
     world.run(async {
@@ -1276,7 +1294,12 @@ fn sys_a_write_to_the_store_by_another_process_does_not_take_the_safe_list_away(
         cineris_testkit::ScriptedProvider::new([waiting("c1"), run("c2", &line), says("Done.")]);
     let (project, id) = learned(&world, &line);
     project
-        .grant(world_of(&world), &[change_of(&id, EntryAction::Accept)], &[], None)
+        .grant(
+            world_of(&world),
+            &[change_of(&id, EntryAction::Accept)],
+            &[],
+            None,
+        )
         .unwrap();
     let core = world.core_with(|options| options.trust_project = true);
     world.run(async {
@@ -1463,7 +1486,8 @@ fn a_closed_session_lets_its_knowledge_go() {
 /// is given it as an exact allow rule at its first turn.
 fn accepted(world: &World, line: &str) -> String {
     let added = other_process(world)
-        .grant(world_of(world), 
+        .grant(
+            world_of(world),
             &[],
             &[NewEntry {
                 kind: EntryKind::Command,
@@ -1632,7 +1656,10 @@ fn the_command_line_lists_and_changes_a_projects_entries() {
         .unwrap();
     assert_eq!(added.result.entries.len(), 1);
     assert!(
-        added.summary.iter().any(|line| line.contains("`cargo test`")),
+        added
+            .summary
+            .iter()
+            .any(|line| line.contains("`cargo test`")),
         "{:?}",
         added.summary
     );
@@ -1743,7 +1770,12 @@ fn sys_a_snapshot_another_change_overtook_does_not_put_a_rule_back() {
     // process's `disable` leaves it.
     let (project, id) = learned(&world, &line);
     project
-        .grant(world_of(&world), &[change_of(&id, EntryAction::Accept)], &[], None)
+        .grant(
+            world_of(&world),
+            &[change_of(&id, EntryAction::Accept)],
+            &[],
+            None,
+        )
         .unwrap();
     let file = store_file(&world, &world.workspace);
     let accepted = std::fs::read(&file).unwrap();
@@ -1832,7 +1864,12 @@ fn a_promote_waits_for_the_turn_to_end() {
         .unwrap();
     let id = stored.changed[0].id.clone();
     project
-        .grant(world_of(&world), &[change_of(&id, EntryAction::Accept)], &[], None)
+        .grant(
+            world_of(&world),
+            &[change_of(&id, EntryAction::Accept)],
+            &[],
+            None,
+        )
         .unwrap();
     let core = world.core();
     world.run(async {

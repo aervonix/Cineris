@@ -23,9 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cineris_base::{ContentHasher, FakeClock, SharedClock, UtcTime};
-use cineris_knowledge::{
-    Accepted, Entry, Ledger, Project, Scope, Snapshot, UpdateError, Updated,
-};
+use cineris_knowledge::{Accepted, Entry, Ledger, Project, Scope, Snapshot, UpdateError, Updated};
 use cineris_protocol::ids::{EntryId, ProjectKey};
 use cineris_protocol::methods::ApprovalProposal;
 use cineris_protocol::project::{EntryAction, EntryChange, NewEntry};
@@ -154,7 +152,10 @@ impl World {
         };
         let signature = sign(person, &ledger.view(&key()));
         let mut text = self.store_text();
-        assert!(!text.contains("[ledger]"), "the store holds a ledger already");
+        assert!(
+            !text.contains("[ledger]"),
+            "the store holds a ledger already"
+        );
         if let Some(rest) = text.strip_prefix("version = 1\n") {
             text = format!("version = 2\n{rest}");
         }

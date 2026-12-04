@@ -81,12 +81,11 @@ impl Machine {
 /// what it is for) is shown; it is then counted as signed by `approvals
 /// status`. Turning it off asks for no password, and narrows: it is not
 /// counted as running unasked after it (the signed approvals' second pull
-/// request).
+/// request). On Unix alone: a prompt through ConPTY costs a Windows runner
+/// a fifth to a third of a second, and its logic is tested in-process on
+/// every system (the core's `signed` stories, the application's approvals).
+#[cfg(unix)]
 #[test]
-#[cfg_attr(
-    windows,
-    ignore = "drives the password prompt through ConPTY, a fifth to a third of a second on a Windows runner; its logic is tested in-process on every system: the nightly runs it on Windows"
-)]
 fn sys_project_add_is_signed_with_the_password_at_a_terminal() {
     use crate::approvals::{PASSWORD, ended, type_password};
     use crate::tui::{LIMIT, shows_ever};
@@ -126,7 +125,12 @@ fn sys_project_add_is_signed_with_the_password_at_a_terminal() {
     );
     // Turning it off takes away, and asks for nothing.
     let off = machine.run(&["project", "disable", "k_1"]);
-    assert_eq!(off.expect_code(0).stdout, "Turned off k_1\n", "{}", shown(&off));
+    assert_eq!(
+        off.expect_code(0).stdout,
+        "Turned off k_1\n",
+        "{}",
+        shown(&off)
+    );
 }
 
 /// `permissions trust`, signed with the person's password at a terminal,

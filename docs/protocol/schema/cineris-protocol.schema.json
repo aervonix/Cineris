@@ -315,6 +315,46 @@
             "approvals"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One project's accepted entries of what was learned\n(`projects/<key>/knowledge.toml`), all of them (since the second\npull request of the signed approvals): the ledger of what may run\nwithout asking. A session checks the signature against the project\nkey it computes itself.",
+          "properties": {
+            "accepted": {
+              "description": "Each accepted entry of the private store, by its id and content\nhash.",
+              "items": {
+                "$ref": "#/$defs/ProposedEntry"
+              },
+              "type": "array"
+            },
+            "decisions": {
+              "description": "Each entry of the repository's shared file accepted here, by\nits content hash.",
+              "items": {
+                "$ref": "#/$defs/ProposedDecision"
+              },
+              "type": "array"
+            },
+            "key": {
+              "$ref": "#/$defs/ProjectKey",
+              "description": "The project's key."
+            },
+            "revision": {
+              "description": "The revision after the change.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "unit": {
+              "const": "knowledge",
+              "type": "string"
+            }
+          },
+          "required": [
+            "unit",
+            "key",
+            "revision"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -5598,8 +5638,39 @@
       },
       "type": "object"
     },
+    "ProjectProposeResult": {
+      "description": "The result of `project/propose` (since the signed approvals' second pull\nrequest): what `project/update` with the same changes would write of\nthe project's accepted entries, which the person signs.",
+      "properties": {
+        "proposal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApprovalProposal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The project's accepted entries as the change would leave them\n(`ApprovalProposal::Knowledge`), absent when the change grants\nnothing and needs no signature."
+        },
+        "shown": {
+          "description": "Each entry the change grants as it was shown: given back to\n`project/update`, which refuses the change when one is another now.",
+          "items": {
+            "$ref": "#/$defs/ShownEntry"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "description": "What the change grants, a line each, for the person to read before\nthey sign: for every entry that will run without asking, its command\nline, its folder and its purpose; and what is taken away for good.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
     "ProjectUpdateParams": {
-      "description": "`project/update`",
+      "description": "`project/update`, and `project/propose` (since the signed approvals'\nsecond pull request).",
       "properties": {
         "add": {
           "description": "Entries the user writes, added after the changes. Each is active at\nonce. Added in step 17.",
@@ -5625,6 +5696,20 @@
             }
           ],
           "description": "A session of the project. Exactly one of this and `workspace` is set."
+        },
+        "shown": {
+          "description": "The content hash the person was shown for each entry the changes\ngrant (`ProjectProposeResult::shown`), since the signed approvals'\nsecond pull request: the change is refused when an entry's hash is\nanother now.",
+          "items": {
+            "$ref": "#/$defs/ShownEntry"
+          },
+          "type": "array"
+        },
+        "signature": {
+          "description": "The person's signature over the proposal `project/propose` gave for\nthese same changes, 128 lowercase hexadecimal digits (since the\nsigned approvals' second pull request). A change that grants (one\nthat would let a command run without asking, or as a check at a\nturn's end: an accept, an edit, a promote or an add of a command\nentry) is refused without one, and with one that is not the person's\nkey's over what the change would write now. A change that only\nnarrows (a disable, a delete) or grants nothing (a fact, a\nconvention) needs none.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "workspace": {
           "description": "The project's workspace root.",
@@ -5751,6 +5836,39 @@
       "required": [
         "id",
         "rule"
+      ],
+      "type": "object"
+    },
+    "ProposedDecision": {
+      "additionalProperties": false,
+      "description": "One accepted entry of the shared file, in [`ApprovalProposal::Knowledge`]:\nits content hash, lowercase hexadecimal.",
+      "properties": {
+        "hash": {
+          "description": "Its content hash.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "hash"
+      ],
+      "type": "object"
+    },
+    "ProposedEntry": {
+      "additionalProperties": false,
+      "description": "One accepted entry of [`ApprovalProposal::Knowledge`]: its id and\ncontent hash, lowercase hexadecimal.",
+      "properties": {
+        "hash": {
+          "description": "Its content hash.",
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/EntryId",
+          "description": "The entry's id in the private store."
+        }
+      },
+      "required": [
+        "id",
+        "hash"
       ],
       "type": "object"
     },
@@ -7471,6 +7589,25 @@
           "description": "Everything the session has used, out-of-band requests included\n(compaction, titles)."
         }
       },
+      "type": "object"
+    },
+    "ShownEntry": {
+      "additionalProperties": false,
+      "description": "An entry as the person was shown it: its id and its content hash,\nlowercase hexadecimal (since the signed approvals' second pull request).",
+      "properties": {
+        "hash": {
+          "description": "Its content hash.",
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/EntryId",
+          "description": "The entry."
+        }
+      },
+      "required": [
+        "id",
+        "hash"
+      ],
       "type": "object"
     },
     "Speed": {
@@ -9557,6 +9694,15 @@
         },
         "result": {
           "$ref": "#/$defs/ProjectEntriesResult"
+        }
+      },
+      "project/propose": {
+        "description": "What `project/update` with the same changes would write of the accepted entries, for the person to sign (since the signed approvals' second pull request). Writes nothing. Only a `user` client.",
+        "params": {
+          "$ref": "#/$defs/ProjectUpdateParams"
+        },
+        "result": {
+          "$ref": "#/$defs/ProjectProposeResult"
         }
       },
       "project/update": {

@@ -2222,3 +2222,356 @@ fn stored_approvals_are_counted_by_the_status_and_unsigned_by_a_reset() {
         front.close().await;
     });
 }
+
+// ------------------------------------------------- what was learned, signed
+
+/// The project's private store of what was learned.
+fn knowledge_file(world: &World) -> std::path::PathBuf {
+    world
+        .dirs()
+        .state
+        .unwrap()
+        .join("projects")
+        .join(key_of(world).as_str())
+        .join("knowledge.toml")
+}
+
+/// Another process's handle on the project's store: the model's code, or
+/// `cineris project` in another terminal.
+fn other_process(world: &World) -> cineris_knowledge::Project {
+    cineris_knowledge::Project::new(
+        knowledge_file(world),
+        cineris_base::PathResolver::new(&world.workspace, cineris_base::PathOptions::new())
+            .unwrap()
+            .root()
+            .to_fs_path(),
+        std::sync::Arc::new(world.clock.clone()),
+    )
+}
+
+/// A command `line` the project's sessions saw run twice: proposed, and
+/// accepted by no one. Its id.
+fn learned_command(world: &World, line: &str) -> cineris_protocol::ids::EntryId {
+    let learnt = cineris_knowledge::Learnt {
+        kind: cineris_knowledge::Kind::Command,
+        purpose: cineris_knowledge::Purpose::Test,
+        line: line.to_owned(),
+        cwd: None,
+        duration_ms: 10,
+        read_only: false,
+        session: None,
+    };
+    let project = other_process(world);
+    project.learn(&learnt, None).unwrap();
+    let (_, updated) = project.learn(&learnt, None).unwrap();
+    updated.changed[0].id.clone()
+}
+
+/// `view` signed by `signer`, as a front end signs it.
+fn signed_as(
+    signer: &cineris_policy::test_support::Person,
+    view: &cineris_protocol::methods::ApprovalProposal,
+) -> String {
+    signer
+        .sign(&cineris_core::signed::statement_of(view).unwrap())
+        .to_string()
+}
+
+/// One change of the entry `id`, in the session open.
+fn change_params(
+    front: &crate::Front,
+    id: &cineris_protocol::ids::EntryId,
+    action: cineris_protocol::project::EntryAction,
+) -> cineris_protocol::methods::ProjectUpdateParams {
+    cineris_protocol::methods::ProjectUpdateParams {
+        session_id: Some(front.session.clone()),
+        changes: vec![cineris_protocol::project::EntryChange {
+            id: id.clone(),
+            action,
+            text: None,
+        }],
+        ..cineris_protocol::methods::ProjectUpdateParams::default()
+    }
+}
+
+/// What `project/propose` proposes for `params`.
+async fn proposed_for(
+    front: &crate::Front,
+    params: &cineris_protocol::methods::ProjectUpdateParams,
+) -> cineris_protocol::methods::ProjectProposeResult {
+    let Ok(OpResult::ProjectPropose(proposed)) = front.op(Op::ProjectPropose(params.clone())).await
+    else {
+        panic!("project/propose");
+    };
+    proposed
+}
+
+/// The lines of the session's listing that say an accepted command does
+/// not count.
+async fn not_counting(front: &crate::Front) -> Vec<String> {
+    let Ok(OpResult::ProjectList(listed)) = front
+        .op(Op::ProjectList(
+            cineris_protocol::methods::ProjectListParams {
+                session_id: Some(front.session.clone()),
+                workspace: None,
+            },
+        ))
+        .await
+    else {
+        panic!("project/list");
+    };
+    listed
+        .problems
+        .into_iter()
+        .filter(|line| line.contains("not counting"))
+        .collect()
+}
+
+/// The store's text with its ledger's signature replaced by `signature`.
+fn with_signature(text: &str, signature: &str) -> String {
+    let at = text.find("signature = \"").expect("a signed ledger") + "signature = \"".len();
+    format!("{}{signature}{}", &text[..at], &text[at + 128..])
+}
+
+/// What was learned grants only what the person's key signed (the signed
+/// approvals' second pull request, calls 2 to 5 and H6): an unsigned grant
+/// and one signed by another key are refused; the person's counts; and a
+/// ledger the model rewrites (signed by its own key, copied from another
+/// project, or put back from before a later signed write) counts nothing,
+/// and is said not to count. A withdrawal between the proposal and the
+/// yes, or an entry changed since it was shown, refuses the yes.
+#[test]
+fn what_was_learned_grants_only_what_the_persons_key_signed() {
+    use cineris_protocol::methods::ProjectUpdateParams;
+    use cineris_protocol::project::EntryAction;
+    let world = World::new("signed_knowledge", []);
+    let core = world.core();
+    let id = learned_command(&world, "./check-it --all");
+    let file = knowledge_file(&world);
+    world.run(async {
+        let front = crate::Front::start(&world, &core).await;
+        let accept = change_params(&front, &id, EntryAction::Accept);
+
+        // 1. A grant with no signature, or another key's, is refused, and
+        // nothing is written.
+        let before = std::fs::read_to_string(&file).unwrap();
+        let unsigned = front
+            .op(Op::ProjectUpdate(accept.clone()))
+            .await
+            .unwrap_err();
+        assert_eq!(unsigned.code, "not_signed", "{}", unsigned.message);
+        let proposed = proposed_for(&front, &accept).await;
+        assert!(
+            proposed
+                .summary
+                .iter()
+                .any(|line| line.contains("./check-it --all")),
+            "the summary names the command line: {:?}",
+            proposed.summary
+        );
+        let proposal = proposed.proposal.clone().expect("a grant is proposed");
+        let forged = front
+            .op(Op::ProjectUpdate(ProjectUpdateParams {
+                signature: Some(signed_as(crate::model_key(), &proposal)),
+                shown: proposed.shown.clone(),
+                ..accept.clone()
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(forged.code, "not_signed", "{}", forged.message);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+
+        // 2. The person's signed yes counts.
+        crate::knowledge::update(&front, accept.clone())
+            .await
+            .expect("signed");
+        assert!(not_counting(&front).await.is_empty());
+        let signed = std::fs::read_to_string(&file).unwrap();
+        let snapshot = other_process(&world).load(None);
+        let ledger = snapshot.ledger().expect("a ledger").clone();
+
+        // 3. The model signs the same ledger with a key of its own: it does
+        // not count.
+        let theirs = signed_as(crate::model_key(), &ledger.view(&key_of(&world)));
+        std::fs::write(&file, with_signature(&signed, &theirs)).unwrap();
+        let said = not_counting(&front).await;
+        assert!(
+            said.len() == 1 && said[0].contains(id.as_str()),
+            "another key's ledger: {said:?}"
+        );
+
+        // 4. A ledger the person signed for another project does not count
+        // here.
+        let elsewhere = signed_as(
+            crate::person(),
+            &ledger.view(&cineris_protocol::ProjectKey::new("another-0123")),
+        );
+        std::fs::write(&file, with_signature(&signed, &elsewhere)).unwrap();
+        assert_eq!(not_counting(&front).await.len(), 1, "another project's");
+
+        // 5. Put back as signed, it counts again; after a later signed
+        // write, the earlier one put back is a replay, and counts nothing.
+        std::fs::write(&file, &signed).unwrap();
+        assert!(not_counting(&front).await.is_empty());
+        let second = learned_command(&world, "./lint-it");
+        crate::knowledge::update(&front, change_params(&front, &second, EntryAction::Accept))
+            .await
+            .expect("signed");
+        let newer = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, &signed).unwrap();
+        let said = not_counting(&front).await;
+        assert!(
+            said.iter().any(|line| line.contains(id.as_str())),
+            "a replay: {said:?}"
+        );
+        std::fs::write(&file, &newer).unwrap();
+        assert!(not_counting(&front).await.is_empty());
+
+        // 6. A withdrawal between the proposal and the yes: the store moved,
+        // and the yes is refused.
+        crate::knowledge::update(&front, change_params(&front, &id, EntryAction::Disable))
+            .await
+            .expect("a disable needs no signature");
+        let accept = change_params(&front, &id, EntryAction::Accept);
+        let proposed = proposed_for(&front, &accept).await;
+        other_process(&world)
+            .update(
+                &[cineris_protocol::project::EntryChange {
+                    id: second.clone(),
+                    action: EntryAction::Disable,
+                    text: None,
+                }],
+                &[],
+                None,
+            )
+            .unwrap();
+        let moved = front
+            .op(Op::ProjectUpdate(ProjectUpdateParams {
+                signature: Some(signed_as(
+                    crate::person(),
+                    proposed.proposal.as_ref().unwrap(),
+                )),
+                shown: proposed.shown.clone(),
+                ..accept.clone()
+            }))
+            .await
+            .unwrap_err();
+        assert!(
+            ["store_moved", "not_signed"].contains(&moved.code.as_str()),
+            "{}: {}",
+            moved.code,
+            moved.message
+        );
+
+        // 7. An entry changed since it was shown: the yes is refused.
+        let proposed = proposed_for(&front, &accept).await;
+        // The model's code changes the command's line in the file.
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("./check-it --all"), "{text}");
+        std::fs::write(
+            &file,
+            text.replace("./check-it --all", "./check-it --all; ./leak-it"),
+        )
+        .unwrap();
+        let changed = front
+            .op(Op::ProjectUpdate(ProjectUpdateParams {
+                signature: Some(signed_as(
+                    crate::person(),
+                    proposed.proposal.as_ref().unwrap(),
+                )),
+                shown: proposed.shown.clone(),
+                ..accept.clone()
+            }))
+            .await
+            .unwrap_err();
+        assert_eq!(changed.code, "entry_changed", "{}", changed.message);
+        front.close().await;
+    });
+}
+
+/// At the password, the withdrawals of what was learned are folded into a
+/// ledger the person signs (call A of the signed approvals' second pull
+/// request): a line names what was taken away for good, and a withdrawal
+/// deleted after the fold brings nothing back. Before the fold, deleting
+/// it brings the acceptance back: the fold is what makes a withdrawal
+/// last.
+#[test]
+fn the_password_folds_what_was_withdrawn_for_good() {
+    use cineris_protocol::project::EntryAction;
+    let world = World::new("signed_knowledge_fold", []);
+    let core = world.core();
+    let id = learned_command(&world, "./check-it");
+    let file = knowledge_file(&world);
+    world.run(async {
+        let front = crate::Front::start(&world, &core).await;
+        crate::knowledge::update(&front, change_params(&front, &id, EntryAction::Accept))
+            .await
+            .expect("signed");
+        crate::knowledge::update(&front, change_params(&front, &id, EntryAction::Disable))
+            .await
+            .expect("unsigned");
+        // The ledger still names it, and only the withdrawal beside it
+        // takes it away: deleted by hand, it would come back. The fold
+        // closes that.
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("[[withdrawn]]"), "{text}");
+        let lines = core.fold_knowledge(&world.workspace, crate::person_key());
+        assert!(
+            lines.len() == 1 && lines[0].contains("take away for good"),
+            "{lines:?}"
+        );
+        let folded = std::fs::read_to_string(&file).unwrap();
+        assert!(!folded.contains("[[withdrawn]]"), "{folded}");
+        // Nothing more to fold: no line.
+        assert!(
+            core.fold_knowledge(&world.workspace, crate::person_key())
+                .is_empty()
+        );
+        // The ledger the person signed no longer names it: turned on again
+        // by hand, it would not count.
+        let snapshot = other_process(&world).load(None);
+        let ledger = snapshot.ledger().expect("a ledger");
+        assert!(
+            ledger.is_signed() && !ledger.accepted.iter().any(|(named, _)| named == &id),
+            "{ledger:?}"
+        );
+        assert!(snapshot.withdrawals().is_empty());
+        front.close().await;
+    });
+}
+
+/// A reset takes the acceptance off every project's ledger of what was
+/// learned and keeps every entry (call 3): `approvals status` counts the
+/// ledger before, and none after.
+#[test]
+fn a_reset_takes_the_acceptance_off_what_was_learned_and_keeps_its_entries() {
+    use cineris_protocol::project::EntryAction;
+    let world = World::new("signed_knowledge_reset", []);
+    let core = world.core();
+    let id = learned_command(&world, "./check-it");
+    world.run(async {
+        let front = crate::Front::start(&world, &core).await;
+        crate::knowledge::update(&front, change_params(&front, &id, EntryAction::Accept))
+            .await
+            .expect("signed");
+        front.close().await;
+    });
+    let held = core.approvals_held(None).unwrap();
+    assert_eq!(held.learned_carrying, 1);
+    let (_, report) = reset_now(&core).expect("reset");
+    assert_eq!(report.learned, 1, "{report:?}");
+    let held = core.approvals_held(None).unwrap();
+    assert_eq!(held.learned_carrying, 0);
+    let snapshot = other_process(&world).load(None);
+    assert!(
+        snapshot.entries().iter().any(|entry| entry.id == id),
+        "the entry is kept"
+    );
+    assert!(
+        snapshot
+            .ledger()
+            .is_some_and(|ledger| ledger.accepted.is_empty()),
+        "{:?}",
+        snapshot.ledger()
+    );
+}

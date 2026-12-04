@@ -318,9 +318,7 @@ pub(crate) fn judged(person: &Opened, key: &ProjectKey, snapshot: &Snapshot) -> 
     let Some(verifier) = person.verifier() else {
         return Accepted::nothing();
     };
-    let accepted = snapshot.judge(key, |view, signature| {
-        signed_by(&verifier, view, signature)
-    });
+    let accepted = snapshot.judge(key, |view, signature| signed_by(&verifier, view, signature));
     if accepted.is_signed() && !person.saw_ledger(key, accepted.revision()) {
         return Accepted::nothing();
     }
@@ -1359,8 +1357,20 @@ pub(crate) async fn propose(
     let verifier = proposing_key(core)?;
     let core = core.clone();
     Core::blocking(move || {
-        screen(&project, &filter, held.as_deref(), &params.changes, &params.add)?;
-        let prepared = prepared(&core, &project, &key, verifier, (&params.changes, &params.add))?;
+        screen(
+            &project,
+            &filter,
+            held.as_deref(),
+            &params.changes,
+            &params.add,
+        )?;
+        let prepared = prepared(
+            &core,
+            &project,
+            &key,
+            verifier,
+            (&params.changes, &params.add),
+        )?;
         if !prepared.grants() {
             return Ok(ProjectProposeResult::default());
         }
@@ -1420,7 +1430,13 @@ pub(crate) async fn update(
                 &params.add,
             );
         };
-        screen(&project, &filter, held.as_deref(), &params.changes, &params.add)?;
+        screen(
+            &project,
+            &filter,
+            held.as_deref(),
+            &params.changes,
+            &params.add,
+        )?;
         let prepared = prepared(
             &core_now,
             &project,
