@@ -117,7 +117,7 @@ fn the_documented_classes_hold() {
     }
     // Can widen access.
     assert_eq!(class_of("sandbox.write"), Trust::WidensAccess);
-    assert_eq!(class_of("sandbox.sysv_ipc"), Trust::WidensAccess);
+    assert_eq!(class_of("sandbox.sysv_ipc"), Trust::ByAllowing);
     assert_eq!(class_of("permissions.rules"), Trust::ByRuleAction);
     assert_eq!(class_of("sandbox.network"), Trust::ByNetwork);
     assert_eq!(class_of("permissions.mode"), Trust::ByLevel);
@@ -882,5 +882,12 @@ fn a_projects_sysv_ipc_waits_for_trust() {
     assert!(loaded.withheld.is_empty(), "{:?}", loaded.withheld);
     assert_eq!(value(&loaded, "sandbox.sysv_ipc"), "true");
     assert!(loaded.settings.sandbox.sysv_ipc);
+    assert_eq!(layer_of(&loaded, "sandbox.sysv_ipc"), "project");
+
+    // Off is a preference: it applies untrusted and is held for nothing.
+    let mut machine = Machine::new("trust_sysv_ipc_off");
+    machine.layer(LayerKind::Project, "[sandbox]\nsysv_ipc = false\n");
+    let loaded = machine.load();
+    assert!(loaded.withheld.is_empty(), "{:?}", loaded.withheld);
     assert_eq!(layer_of(&loaded, "sandbox.sysv_ipc"), "project");
 }

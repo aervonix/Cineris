@@ -606,7 +606,7 @@ settings! {
         /// of programs running outside the harness included. Off: the
         /// calls fail with `EPERM`. On: for a test suite that starts a
         /// PostgreSQL server, or anything else that needs them.
-        [WidensAccess, Now]
+        [ByAllowing, Now]
         pub sysv_ipc: bool = false,
     }
 }

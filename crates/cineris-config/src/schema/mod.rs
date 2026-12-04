@@ -110,6 +110,9 @@ pub enum Trust {
     /// The sandbox's network setting: `off` is a preference, `full` widens
     /// access.
     ByNetwork,
+    /// A switch that allows something when on (`sandbox.sysv_ipc`, since
+    /// the sandbox fixes): `false` is a preference, `true` widens access.
+    ByAllowing,
     /// A speed tier: `standard` is a preference, and any other tier raises
     /// cost. A fast tier costs about twice as much per token, and an
     /// untrusted repository must not be able to raise what its user spends.
@@ -221,6 +224,10 @@ impl Trust {
                     (None, _) => TrustClass::UserOnly,
                 }
             }
+            Self::ByAllowing => match value.as_bool() {
+                Some(false) => TrustClass::Preference,
+                _ => TrustClass::WidensAccess,
+            },
             Self::ByNetwork => match value.as_str() {
                 Some("off") => TrustClass::Preference,
                 _ => TrustClass::WidensAccess,
@@ -268,6 +275,7 @@ impl Trust {
                  widens access, above it user only"
             }
             Self::ByNetwork => "by value: `off` is a preference, `full` widens access",
+            Self::ByAllowing => "by value: `false` is a preference, `true` widens access",
             Self::BySpeed => "by value: `standard` is a preference, any other tier raises cost",
             Self::ByVerifyMode => {
                 "lower only: at or below the mode in effect (`off` < `ask` < `auto`) is a \
