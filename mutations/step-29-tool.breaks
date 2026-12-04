@@ -23,7 +23,8 @@ caught-by:
 [break] a-yes-is-taken-unsigned
 rule: A yes to a review is the person's signature over exactly the proposal asked: one that is not is refused, and the question stays open.
 file: crates/cineris-core/src/clients.rs
-find: unsigned_yes(&asked.proposal, answer.signature.as_deref(), verifier)
+in: review_answer_problem
+find: unsigned_yes(proposal, answer.signature.as_deref(), verifier)
 replace: None
 caught-by:
     cineris-core::it proposing::a_yes_not_signed_over_the_proposal_asked_leaves_the_review_open
@@ -210,8 +211,8 @@ caught-by:
 [break] the-checks-run-before-the-locked-refusal
 rule: While the person's approvals are locked, the tool is refused at once, before any check (call 12).
 file: crates/cineris-core/src/ext/propose.rs
-find: let Some(verifier) = core.person.verifier() else {
-replace: if let Err(error) = cineris_ext::proposal::snapshot(&proposal.files) { return ToolResult::error(error.to_string()); } let Some(verifier) = core.person.verifier() else {
+find: if core.person.verifier().is_none() && !self.parts.unlocks {
+replace: if let Err(error) = cineris_ext::proposal::snapshot(&proposal.files) { return ToolResult::error(error.to_string()); } if core.person.verifier().is_none() && !self.parts.unlocks {
 caught-by:
     cineris-core::it proposing::while_the_approvals_are_locked_it_is_refused_before_any_check
 

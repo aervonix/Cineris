@@ -962,7 +962,7 @@ caught-by:
 [break] a-piece-forgets-the-character-before-it
 rule: A piece of a longer text, escaped after the character before it, keeps a variation selector at its start when that character is shown as it is: pieces read as the whole does.
 file: crates/cineris-base/src/visible.rs
-in: visible_keeping_after
+in: escaped_counting
 find: let mut base = before.is_some_and(|c| !is_selector(c) && !acts_unseen(c) && !keep.contains(&c));
 replace: let mut base = before.is_some_and(|_| false);
 packages: cineris-base, cineris-term
