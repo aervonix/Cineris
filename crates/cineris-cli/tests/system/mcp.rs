@@ -24,7 +24,8 @@ fn hash_after(run: &Run, label: &str) -> String {
 /// pins it and its tool is signed (the signed approvals step): with no
 /// terminal both hashes pin nothing, and at a terminal the person's
 /// password does. `remove` takes its pins and its entry on the password,
-/// and not on its hash alone. A project's
+/// and not on its hash alone. Without the password, `list` and `inspect`
+/// say what the stores name is not checked here, and start nothing. A project's
 /// `.mcp.json` server is listed and never started in an untrusted project.
 /// The other clients' files of the user's are imported on their hash, none
 /// approved.
@@ -122,18 +123,21 @@ fn sys_mcp_adds_approves_inspects_and_removes_by_the_hashes_shown() {
         "{}",
         approved.screen
     );
+    // Without the password nothing is checked here: `list` says the pin
+    // is named and not checked, and `inspect` says so and starts nothing
+    // (the maintainers' choice for `cineris mcp` under signed approvals).
+    let named = cineris_core::mcp::NAMED_NOT_CHECKED;
     let listed = run(&["mcp", "list"]);
     listed.expect_code(0);
     assert!(
-        listed.stdout.contains("`echo`  approved, yours"),
+        listed.stdout.contains(&format!("`echo`  {named}, yours")),
         "{}",
         listed.stdout
     );
     let inspected = run(&["mcp", "inspect", "echo"]);
     inspected.expect_code(0);
-    assert!(inspected.stdout.contains(READY), "{}", inspected.stdout);
     assert!(
-        inspected.stdout.contains("(approved)"),
+        inspected.stdout.contains(named) && !inspected.stdout.contains(READY),
         "{}",
         inspected.stdout
     );

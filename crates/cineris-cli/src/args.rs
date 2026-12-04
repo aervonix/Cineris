@@ -419,11 +419,12 @@ pub(crate) enum McpCommand {
     Inspect { name: String },
     /// `approve NAME [--hash H]…`: the entry shown and, on a yes, the
     /// server started once and its tools shown; on a yes to them, the
-    /// server and every tool shown pinned. Each `--hash` answers the next
-    /// question where there is no terminal to ask at.
+    /// server and every tool shown pinned, at the person's password. Each
+    /// `--hash` answers the next question where there is no terminal to ask
+    /// at; the second only checks the tools' hash, since what pins is signed.
     Approve { name: String, hashes: Vec<String> },
     /// `remove NAME [--hash H]`: its pins taken away and, for the user's,
-    /// its entry, on one yes.
+    /// its entry, on one yes: the person's password where something pins it.
     Remove { name: String, hash: Option<String> },
     /// `add NAME [--url URL] [--header NAME=VAR]… [--env NAME[=VAR]]…
     /// [--network] [--hash H]… [-- COMMAND ARGS…]`: written into the
