@@ -76,12 +76,12 @@ replace: if false {
 caught-by:
     cineris-core::it proposing::while_locked_a_review_with_no_proposal_is_signed_once_the_core_proposes_it
 
-[break] propose-review-runs-while-locked
-rule: The core proposes the pins for a review only with the approvals open, by the key the person's password made, never the key file's.
-file: crates/cineris-core/src/core.rs
-in: propose_review
-find: let Some(verifier) = self.inner.person.verifier() else {
-replace: let Some(verifier) = self.inner.person.verifier().or_else(|| self.approval_key().ok().flatten().map(|file| file.verifier())) else {
+[break] propose-review-ignores-the-hash
+rule: The core proposes the pins only for the review of the hash the application asks about, the one waiting in that session.
+file: crates/cineris-core/src/ext/propose.rs
+in: propose
+find: slot.as_mut().filter(|locked| locked.hash.to_hex() == hash)
+replace: slot.as_mut()
 caught-by:
     cineris-core::it proposing::propose_review_is_refused_while_locked_for_another_hash_or_session
 
