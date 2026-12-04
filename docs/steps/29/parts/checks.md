@@ -25,7 +25,7 @@ The first of step 29's four pull requests ([../answered.md](../answered.md), "Th
 | List | Breaks | Verdicts |
 |---|---|---|
 | `mutations/step-29-checks-lib.breaks` | 19 | 19 caught |
-| `mutations/step-29-bare-child.breaks` | 23 (17 Linux, 6 Windows) | Linux: 17 caught at the desk. Windows: 8 of 9 caught on a hosted runner; the ninth's replacement did not compile, was corrected, and is re-run below |
+| `mutations/step-29-bare-child.breaks` | 23 (17 Linux, 6 Windows) | Linux: 17 caught locally. Windows: 8 of 9 caught on a hosted runner; the ninth's replacement did not compile, was corrected, and is re-run below |
 | `mutations/step-29-wiring.breaks` | 22 | 22 caught |
 
 ## Measured
