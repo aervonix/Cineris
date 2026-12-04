@@ -1,5 +1,5 @@
 //! A proposal's rules: the files of an extension the model proposes, made
-//! into a [`Snapshot`] in memory (`docs/steps/29/answered.md`, section 1,
+//! into a [`Snapshot`] in memory (step 29's design, section 1,
 //! "What a proposal may hold").
 //!
 //! - **At most [`MAX_FILES`] files and [`MAX_TOTAL_BYTES`] in all.**

@@ -1,4 +1,4 @@
-//! The host behind a check's script: it does nothing (`docs/steps/29/answered.md`,
+//! The host behind a check's script: it does nothing (step 29's design,
 //! section 2, "No host function does anything").
 
 use std::collections::VecDeque;

@@ -24,7 +24,7 @@
 //! - [`skills`]: the skills in the project's and the user's folders, and
 //!   the list of them in section 6 of the system prompt.
 //!
-//! For self-written extensions (step 29, `docs/steps/29/answered.md`):
+//! For self-written extensions (step 29):
 //!
 //! - [`proposal`]: the rules of a proposal's files, made into a snapshot
 //!   in memory;

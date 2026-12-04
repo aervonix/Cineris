@@ -1,7 +1,7 @@
 //! The approved copy of an extension's version: the bytes its folder's
 //! hash is taken over, kept so that a later change can be shown as a diff
 //! against what the person approved, and so that the model can be given
-//! the files as they were approved (`docs/steps/29/answered.md`, section
+//! the files as they were approved (step 29's design, section
 //! 5, "An approved copy", and section 8).
 //!
 //! **It can never be loaded as the extension.** It is read only into

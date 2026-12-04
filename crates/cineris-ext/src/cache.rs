@@ -184,7 +184,7 @@ impl Entry {
     }
 
     /// The entry's hash, which the signed pin of an extension carries beside
-    /// its folder's (`docs/steps/29/answered.md`, call 8): SHA-256 through
+    /// its folder's (step 29's design, call 8): SHA-256 through
     /// [`ContentHasher`](cineris_base::ContentHasher), with no label of its
     /// own, over the entry as its JSON value as it serializes (`name`,
     /// `api`, `tools`, `commands`, `hooks`, and `prompt` when there is one),

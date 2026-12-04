@@ -1,5 +1,5 @@
 //! What the checks found, as the child writes it and the core reads it
-//! (`docs/steps/29/answered.md`, section 2, "The core trusts nothing in the
+//! (step 29's design, section 2, "The core trusts nothing in the
 //! report").
 //!
 //! The report is JSON, read strictly within [`MAX_BYTES`]: every object
@@ -10,7 +10,9 @@
 use cineris_base::visible::visible_to_the_model;
 use serde::{Deserialize, Serialize};
 
-use super::{Expect, cut};
+#[cfg(feature = "scripts")]
+use super::Expect;
+use super::cut;
 use crate::cache::Entry;
 use crate::folder::Snapshot;
 use crate::manifest::Manifest;
@@ -212,6 +214,7 @@ impl Report {
     /// Leaves out what keeps the report's JSON over [`MAX_BYTES`]: the
     /// later calls of each test first, then the items' texts cut shorter,
     /// then the later tests. What it registered is never cut.
+    #[cfg(feature = "scripts")]
     pub(crate) fn fit(&mut self) {
         let fits = |report: &Self| report.to_bytes().len() <= MAX_BYTES;
         if fits(self) {
@@ -400,6 +403,7 @@ impl Words {
 }
 
 /// An expectation as a report shows it.
+#[cfg(feature = "scripts")]
 pub(crate) fn shown_expectation(expect: &Expect) -> String {
     match expect {
         Expect::Result(value) => cut(&value.to_string(), ITEM_BYTES),

@@ -807,7 +807,7 @@ caught-by:
 [break] a-start-out-of-time-gives-its-runtime
 rule: A start whose main module is evaluated in its grace, its time up, gives no runtime, and its thread ends rather than wait for a call for ever.
 file: crates/cineris-ext/src/engine/mod.rs
-in: ScriptRuntime::start_watched
+in: ScriptRuntime::start_inner
 find: Some(Ok(_)) if grace.is_some() => Err(LoadError::Limit(Limit::Time)),
 replace: Some(Ok(_)) if false => Err(LoadError::Limit(Limit::Time)),
 packages: cineris-ext

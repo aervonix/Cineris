@@ -1,5 +1,5 @@
 //! Broad capabilities: what an extension's manifest and registration allow
-//! that reaches far beyond what one tool needs (`docs/steps/29/answered.md`,
+//! that reaches far beyond what one tool needs (step 29's design,
 //! section 4). They are flagged, not refused: the flags lead the review and
 //! the password row, and the same words are used wherever an extension is
 //! approved.
