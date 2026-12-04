@@ -180,9 +180,10 @@ impl Bare {
     }
 
     /// Started through `launcher`, which confines it before it becomes the
-    /// child: [`Launcher::bare`], wherever the sandbox enforces. Its input
-    /// then follows the policy on the launcher's, and is at most
-    /// [`crate::policy::MAX_INPUT`] bytes.
+    /// child: [`Launcher::bare`], wherever the sandbox enforces. It is
+    /// started in the launcher's live-input mode ([`Launcher::wrap_live`]):
+    /// [`Input::send`] writes the policy first and then the input, which
+    /// the child reads from the same pipe.
     #[must_use]
     pub fn through(mut self, launcher: Launcher) -> Self {
         self.launcher = Some(launcher);
@@ -217,15 +218,17 @@ impl Bare {
     ///
     /// # Errors
     ///
-    /// When the folder cannot be made, the input is too long for the
-    /// launcher, or the child cannot be started. Nothing is left running.
+    /// When the folder cannot be made or the child cannot be started.
+    /// Nothing is left running.
     pub fn start(&self, input: &[u8], guard: Option<&Guard>) -> io::Result<Started> {
         let (program, arguments, bytes) = match &self.launcher {
             Some(launcher) => {
-                let wrapped = launcher
-                    .wrap_with_input(self.program.as_os_str(), &self.arguments, input)
-                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-                (wrapped.program, wrapped.arguments, wrapped.stdin)
+                // The policy first and whole, then the child's input, on
+                // the one pipe that stays the child's.
+                let wrapped = launcher.wrap_live(self.program.as_os_str(), &self.arguments);
+                let mut bytes = wrapped.stdin;
+                bytes.extend_from_slice(input);
+                (wrapped.program, wrapped.arguments, bytes)
             }
             None => (self.program.clone(), self.arguments.clone(), input.to_vec()),
         };
