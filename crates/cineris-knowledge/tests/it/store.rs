@@ -144,14 +144,14 @@ fn writers_at_once_all_keep_their_changes() {
 #[test]
 fn an_invalid_store_is_reported_and_never_written_over() {
     let world = World::new(scratch!("store_invalid"));
-    world.write_store(MIXED);
+    let mixed = world.write_signed(MIXED);
     // A first load is of a valid store, and keeps a good copy of it.
     let before = world.load();
     assert_eq!(before.entries().len(), 5);
-    assert_eq!(std::fs::read_to_string(world.good_copy()).unwrap(), MIXED);
+    assert_eq!(std::fs::read_to_string(world.good_copy()).unwrap(), mixed);
 
     // A person's edit goes wrong.
-    let broken = MIXED.replace("status = \"disabled\"", "status = \"disbled\"");
+    let broken = mixed.replace("status = \"disabled\"", "status = \"disbled\"");
     world.write_store(&broken);
 
     // A process that starts now: the old state from the good copy, with
@@ -192,10 +192,10 @@ fn an_invalid_store_is_reported_and_never_written_over() {
         broken,
         "the file is as the person left it"
     );
-    assert_eq!(std::fs::read_to_string(world.good_copy()).unwrap(), MIXED);
+    assert_eq!(std::fs::read_to_string(world.good_copy()).unwrap(), mixed);
 
     // Put right, it is taken up, with the edit that was meant.
-    world.write_store(&MIXED.replace("status = \"disabled\"", "status = \"active\""));
+    world.write_store(&mixed.replace("status = \"disabled\"", "status = \"active\""));
     let fixed = world.load();
     assert!(fixed.problems().is_empty());
     assert!(!fixed.is_degraded());
@@ -515,7 +515,7 @@ fn an_edit_saved_while_a_change_is_written_is_seen() {
 #[test]
 fn a_change_made_by_another_right_after_ours_is_seen() {
     let world = World::new(scratch!("store_stamp_under_lock"));
-    world.write_store(MIXED);
+    world.write_signed(MIXED);
     let hold = cineris_testkit::Hold::new(cineris_knowledge::project::BEFORE_THE_SNAPSHOT);
     let project = world.project();
     let ours = {

@@ -21,6 +21,7 @@ pub mod detect;
 pub mod entry;
 pub mod file;
 pub mod learn;
+pub mod ledger;
 pub mod observe;
 pub mod project;
 pub mod render;
@@ -29,9 +30,11 @@ pub mod store;
 pub use entry::{Basis, Check, Command, Entry, Kind, Learned, Purpose, Scope, Status};
 pub use file::{Decision, PrivateState, Problem};
 pub use learn::Outcome;
+pub use ledger::{Accepted, Ledger, Withdrawal};
 pub use observe::{Ending, Learnt, Run, Watch, classify, normal_line};
 pub use project::{
-    ChangeError, Project, ProposalOutcome, Proposed, Snapshot, UpdateError, Updated, error_code,
+    ChangeError, Prepared, Project, ProposalOutcome, Proposed, Snapshot, UpdateError, Updated,
+    error_code,
 };
 pub use render::{Section, render};
 pub use store::{Store, StoreError};

@@ -77,9 +77,9 @@ fn a_command_seen_to_succeed_twice_becomes_active_and_can_be_undone() {
             .text
             .ends_with("Commands:\n- test: `cargo test`")
     );
-    // Accepted, it runs without asking.
-    let accepted = project
-        .update(&[change("k_1", EntryAction::Accept)], &[], None)
+    // Accepted with the person's password, it runs without asking.
+    let accepted = world
+        .grant(&[change("k_1", EntryAction::Accept)], &[], None)
         .unwrap();
     assert_eq!(unasked(&world, &accepted.snapshot), ["cargo test"]);
 
@@ -223,7 +223,7 @@ fn an_entry_that_lapsed_comes_back_unaccepted_when_it_is_seen_again() {
         } else {
             "learn_lapsed_unmarked"
         }));
-        world.write_store(MIXED);
+        world.write_signed(MIXED);
         let project = world.project();
         assert_eq!(unasked(&world, &project.load(None)), ["cargo test"]);
         world.clock.advance(91 * DAY);
@@ -273,8 +273,8 @@ fn a_command_somebody_wrote_is_not_learned_beside_it() {
     let shared = command("make", Purpose::Build);
     assert!(snapshot.wants(&shared, world.now()));
     // Accepted, it is known.
-    let accepted = project
-        .update(
+    let accepted = world
+        .grant(
             &[change(
                 snapshot.entries()[1].id.as_str(),
                 EntryAction::Accept,

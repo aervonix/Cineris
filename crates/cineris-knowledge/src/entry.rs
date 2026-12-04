@@ -9,11 +9,18 @@
 //! | Question | Asked by | True when |
 //! |---|---|---|
 //! | [`Entry::in_use`] | The prompt, verification | It is active and not past its expiry. |
-//! | [`Entry::is_accepted`] | The safe list | The user accepted it, or wrote it in their own store. |
-//! | [`Entry::runs_unasked`] | The safe list | It is a command, in use and accepted. |
+//! | [`Entry::is_accepted`] | The safe list | The file says the user accepted it, or wrote it in their own store. |
+//! | [`Entry::would_run_unasked`] | The safe list | It is a command, in use and accepted, as the file says. |
 //!
 //! An entry that became active by itself (a command seen to succeed twice)
 //! is in use and not accepted: it is in the prompt, and it still asks.
+//!
+//! **What the file says is not enough to grant** (since the signed
+//! approvals' second pull request): the model can write the file. A command
+//! runs unasked, or as a check at a turn's end, only when the ledger signed
+//! with the person's key names it at its content hash as well
+//! ([`Snapshot::runs_unasked`](crate::Snapshot::runs_unasked), which takes
+//! what the core checked of it).
 
 use std::time::Duration;
 
@@ -421,16 +428,26 @@ impl Entry {
         self.accepted.is_some() || (self.scope == Scope::Private && self.learned.is_none())
     }
 
-    /// Whether the entry's command may run without asking at `now`, as far
-    /// as the profile is concerned: a command entry, in use and accepted.
-    /// The permission engine still holds the rule back until the project
-    /// is trusted.
+    /// Whether the entry's command would run without asking at `now`, as
+    /// far as its own fields say: a command entry, in use and accepted. Not
+    /// a grant: the ledger signed with the person's key must name it too
+    /// ([`Snapshot::runs_unasked`](crate::Snapshot::runs_unasked)). The
+    /// permission engine still holds the rule back until the project is
+    /// trusted.
     #[must_use]
-    pub fn runs_unasked(&self, now: UtcTime) -> bool {
-        self.kind == Kind::Command
-            && self.command.is_some()
-            && self.in_use(now)
-            && self.is_accepted()
+    pub fn would_run_unasked(&self, now: UtcTime) -> bool {
+        self.grants() && self.in_use(now) && self.is_accepted()
+    }
+
+    /// Whether accepting the entry grants anything: it is a command entry,
+    /// whose command may come to run without asking and as a check at a
+    /// turn's end. Only such an entry is in the signed ledger, and only a
+    /// change to one needs the person's password (the calls of the signed
+    /// approvals' second pull request, call 5: a fact or a convention goes
+    /// into the prompt whether or not it is accepted).
+    #[must_use]
+    pub fn grants(&self) -> bool {
+        self.kind == Kind::Command && self.command.is_some()
     }
 
     /// The hash of what the entry says: its kind, its text, its command
@@ -753,22 +770,22 @@ mod tests {
         // Active by itself: in use, and it still asks.
         assert!(observed.in_use(now));
         assert!(!observed.is_accepted());
-        assert!(!observed.runs_unasked(now));
+        assert!(!observed.would_run_unasked(now));
         observed.accepted = Some(now);
-        assert!(observed.runs_unasked(now));
+        assert!(observed.would_run_unasked(now));
         // Not when disabled, proposed or past its expiry.
         for status in [Status::Proposed, Status::Disabled] {
             let mut other = observed.clone();
             other.status = status;
-            assert!(!other.runs_unasked(now), "{status:?}");
+            assert!(!other.would_run_unasked(now), "{status:?}");
         }
         let mut expired = observed.clone();
         expired.expires = Some(now);
-        assert!(!expired.runs_unasked(now));
+        assert!(!expired.would_run_unasked(now));
         // Not an entry of another kind, whatever it carries.
         let mut flaky = observed.clone();
         flaky.kind = Kind::Flaky;
-        assert!(!flaky.runs_unasked(now));
+        assert!(!flaky.would_run_unasked(now));
     }
 
     #[test]
@@ -782,14 +799,14 @@ mod tests {
         );
         shared.command = Some(command("cargo test"));
         assert!(!shared.is_accepted());
-        assert!(!shared.runs_unasked(now));
+        assert!(!shared.would_run_unasked(now));
         shared.accepted = Some(now);
-        assert!(shared.runs_unasked(now));
+        assert!(shared.would_run_unasked(now));
         // The same entry in the user's own store is the user's word.
         let mut own = shared.clone();
         own.scope = Scope::Private;
         own.accepted = None;
-        assert!(own.runs_unasked(now));
+        assert!(own.would_run_unasked(now));
     }
 
     #[test]

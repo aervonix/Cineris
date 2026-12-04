@@ -3,7 +3,7 @@
 //!
 //! | File | Read by | Written by |
 //! |---|---|---|
-//! | `knowledge.toml`, the private store | [`parse_private`] | [`write_private`], whole, on every change |
+//! | `knowledge.toml`, the private store (version 2) | [`parse_private`] | [`write_private`], whole, on every change |
 //! | `.cineris/profile.toml`, the shared file | [`parse_shared`] | [`append_shared`], which adds one entry to the end and keeps every byte a person wrote |
 //!
 //! # Both are read strictly
@@ -14,6 +14,16 @@
 //! is a value the harness enforces
 //! (`docs/decisions/0028-enforced-values-fail-closed.md`): a field that is
 //! not understood could be the one that narrows it.
+//!
+//! # The private store's ledger
+//!
+//! Version 2 of the private store (since the signed approvals' second pull
+//! request) holds a `[ledger]`, the accepted entries signed whole with the
+//! person's key, and `[[withdrawn]]`, the acceptances taken away since it
+//! was signed (`crate::ledger`). A version 1 store is read with its entries
+//! kept and nothing in it accepted: what it accepted was signed by no one,
+//! and asks again ([`PrivateState::older`]). The shared file stays at
+//! version 1: it says nothing of acceptance.
 //!
 //! # What the shared file cannot say
 //!
@@ -29,9 +39,19 @@ use serde::{Deserialize, Serialize};
 use toml::Spanned;
 
 use crate::entry::{Basis, Check, Command, Entry, Kind, Learned, Purpose, Scope, Status};
+use crate::ledger::{Ledger, MAX_LEDGER, Withdrawal, is_signature};
 
-/// The version of both formats this build writes and reads.
-pub const VERSION: u32 = 1;
+/// The version of the private store this build writes, and the newest it
+/// reads (since the signed approvals' second pull request).
+pub const PRIVATE_VERSION: u32 = 2;
+
+/// The oldest version of the private store this build reads: version 1,
+/// which has no ledger, and whose acceptances count for nothing.
+pub const OLDEST_PRIVATE: u32 = 1;
+
+/// The version of the repository's shared file this build writes and
+/// reads.
+pub const SHARED_VERSION: u32 = 1;
 
 /// The largest file read, and the largest written, in bytes. It binds
 /// before the cap on entries does when the entries are long: 243 of the
@@ -112,6 +132,14 @@ pub struct PrivateState {
     /// deleted is not given again, so a change sent for an id names the
     /// entry the sender was shown, or nothing.
     pub next: u64,
+    /// The accepted entries, signed (`crate::ledger`): what the file says,
+    /// checked by no one here.
+    pub ledger: Option<Ledger>,
+    /// The acceptances taken away since the ledger was signed.
+    pub withdrawals: Vec<Withdrawal>,
+    /// The file was version 1, which signed nothing: no acceptance of it
+    /// counts until it is accepted again with the person's password.
+    pub older: bool,
 }
 
 impl PrivateState {
@@ -135,6 +163,42 @@ impl PrivateState {
         self.decisions
             .iter()
             .find(|decision| decision.hash == *hash)
+    }
+
+    /// Takes away the acceptance of the private entry `id`, unsigned: the
+    /// ledger's hash for it is withdrawn, where the ledger names it. Nothing
+    /// when it does not: what is not in the ledger counts already for
+    /// nothing.
+    pub fn withdraw(&mut self, id: &EntryId) {
+        let Some(hash) = self.ledger.as_ref().and_then(|ledger| {
+            ledger
+                .accepted
+                .iter()
+                .find(|(named, _)| named == id)
+                .map(|(_, hash)| *hash)
+        }) else {
+            return;
+        };
+        let withdrawal = Withdrawal::Private {
+            id: id.clone(),
+            hash,
+        };
+        if !self.withdrawals.contains(&withdrawal) {
+            self.withdrawals.push(withdrawal);
+        }
+    }
+
+    /// Takes away the acceptance of the shared entry with `hash`, unsigned,
+    /// where the ledger names it.
+    pub fn withdraw_shared(&mut self, hash: &ContentHash) {
+        let named = self
+            .ledger
+            .as_ref()
+            .is_some_and(|ledger| ledger.decisions.contains(hash));
+        let withdrawal = Withdrawal::Shared { hash: *hash };
+        if named && !self.withdrawals.contains(&withdrawal) {
+            self.withdrawals.push(withdrawal);
+        }
     }
 
     /// Records a decision about a shared entry, in place of any earlier
@@ -248,12 +312,49 @@ struct RawDecision {
     at: String,
 }
 
+/// An accepted entry of the private store, in the ledger.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAccepted {
+    id: String,
+    hash: String,
+}
+
+/// The ledger (version 2). Plain values come before tables.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLedger {
+    key: String,
+    revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    signature: Option<String>,
+    /// The accepted entries of the shared file, by hash.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    shared: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    accepted: Vec<RawAccepted>,
+}
+
+/// An acceptance withdrawn (version 2): a private entry by id and hash, a
+/// shared one by hash alone.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawWithdrawn {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    hash: String,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PrivateRead {
     version: u32,
     #[serde(default)]
     next: Option<u64>,
+    #[serde(default)]
+    ledger: Option<Spanned<RawLedger>>,
+    #[serde(default, rename = "withdrawn")]
+    withdrawals: Vec<Spanned<RawWithdrawn>>,
     #[serde(default, rename = "entry")]
     entries: Vec<Spanned<RawPrivate>>,
     #[serde(default, rename = "shared")]
@@ -264,6 +365,10 @@ struct PrivateRead {
 struct PrivateWrite {
     version: u32,
     next: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ledger: Option<RawLedger>,
+    #[serde(rename = "withdrawn", skip_serializing_if = "Vec::is_empty")]
+    withdrawals: Vec<RawWithdrawn>,
     #[serde(rename = "entry", skip_serializing_if = "Vec::is_empty")]
     entries: Vec<RawPrivate>,
     #[serde(rename = "shared", skip_serializing_if = "Vec::is_empty")]
@@ -333,17 +438,93 @@ fn syntax(file: &str, text: &str, error: &toml::de::Error) -> Problem {
 }
 
 fn check_version(file: &str, version: u32) -> Result<(), Problem> {
-    if version == VERSION {
+    if version == SHARED_VERSION {
         Ok(())
     } else {
         Err(Problem::new(
             file,
             format!(
                 "its version is {version}, and this version of Cineris reads version \
-                 {VERSION}"
+                 {SHARED_VERSION}"
             ),
         ))
     }
+}
+
+fn check_private_version(file: &str, version: u32) -> Result<(), Problem> {
+    if (OLDEST_PRIVATE..=PRIVATE_VERSION).contains(&version) {
+        Ok(())
+    } else {
+        Err(Problem::new(
+            file,
+            format!(
+                "its version is {version}, and this version of Cineris reads versions \
+                 {OLDEST_PRIVATE} to {PRIVATE_VERSION}"
+            ),
+        ))
+    }
+}
+
+/// The ledger the file holds, read strictly: every hash one, every id once,
+/// every shared hash once, a signature of the form written.
+fn ledger_of(raw: &RawLedger) -> Result<Ledger, String> {
+    if let Some(signature) = &raw.signature
+        && !is_signature(signature)
+    {
+        return Err("`signature` is not 128 lowercase hexadecimal digits".to_owned());
+    }
+    if raw.accepted.len() > MAX_LEDGER || raw.shared.len() > MAX_LEDGER {
+        return Err(format!("it names more than {MAX_LEDGER} entries"));
+    }
+    if raw.revision > MAX_NUMBER {
+        return Err(format!("`revision` is past {MAX_NUMBER}"));
+    }
+    let mut accepted: Vec<(EntryId, ContentHash)> = Vec::with_capacity(raw.accepted.len());
+    for entry in &raw.accepted {
+        let hash = ContentHash::from_hex(&entry.hash).ok_or_else(|| {
+            format!(
+                "the hash of `{}` is not a content hash",
+                cineris_base::visible(&entry.id)
+            )
+        })?;
+        if accepted.iter().any(|(id, _)| id.as_str() == entry.id) {
+            return Err(format!(
+                "it names the entry `{}` twice",
+                cineris_base::visible(&entry.id)
+            ));
+        }
+        accepted.push((EntryId::new(entry.id.clone()), hash));
+    }
+    accepted.sort();
+    let mut decisions: Vec<ContentHash> = Vec::with_capacity(raw.shared.len());
+    for text in &raw.shared {
+        let hash = ContentHash::from_hex(text)
+            .ok_or_else(|| "a hash in `shared` is not a content hash".to_owned())?;
+        if decisions.contains(&hash) {
+            return Err(format!("it names the shared entry {hash} twice"));
+        }
+        decisions.push(hash);
+    }
+    decisions.sort();
+    Ok(Ledger {
+        key: raw.key.clone(),
+        revision: raw.revision,
+        accepted,
+        decisions,
+        signature: raw.signature.clone(),
+    })
+}
+
+fn withdrawal_of(raw: &RawWithdrawn) -> Result<Withdrawal, String> {
+    let hash = ContentHash::from_hex(&raw.hash)
+        .ok_or_else(|| "`hash` is not a content hash".to_owned())?;
+    Ok(match &raw.id {
+        Some(id) => Withdrawal::Private {
+            id: EntryId::new(id.clone()),
+            hash,
+        },
+        None => Withdrawal::Shared { hash },
+    })
 }
 
 fn time(name: &str, text: &str) -> Result<UtcTime, String> {
@@ -486,7 +667,15 @@ fn private_entry(raw: &RawPrivate, id: EntryId) -> Result<Entry, String> {
 pub fn parse_private(text: &str, file: &str) -> Result<PrivateState, Problem> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let read: PrivateRead = toml::from_str(text).map_err(|error| syntax(file, text, &error))?;
-    check_version(file, read.version)?;
+    check_private_version(file, read.version)?;
+    // A version 1 store has no ledger and no withdrawals: one that says it
+    // has is not one any build wrote.
+    if read.version < PRIVATE_VERSION && (read.ledger.is_some() || !read.withdrawals.is_empty()) {
+        return Err(Problem::new(
+            file,
+            "it is version 1, which has no `[ledger]` or `[[withdrawn]]`",
+        ));
+    }
     if read.entries.len() > MAX_PRIVATE_ENTRIES {
         return Err(Problem::new(
             file,
@@ -586,6 +775,42 @@ pub fn parse_private(text: &str, file: &str) -> Result<PrivateState, Problem> {
             ),
         ));
     }
+    if let Some(spanned) = &read.ledger {
+        state.ledger = Some(ledger_of(spanned.get_ref()).map_err(|message| {
+            Problem::new(
+                file,
+                format!(
+                    "the `[ledger]` at line {}: {message}",
+                    line_of(text, spanned.span().start)
+                ),
+            )
+        })?);
+    }
+    if read.withdrawals.len() > MAX_LEDGER * 2 {
+        return Err(Problem::new(
+            file,
+            format!(
+                "it holds {} `[[withdrawn]]` tables, and may hold up to {}",
+                read.withdrawals.len(),
+                MAX_LEDGER * 2
+            ),
+        ));
+    }
+    for spanned in &read.withdrawals {
+        let withdrawal = withdrawal_of(spanned.get_ref()).map_err(|message| {
+            Problem::new(
+                file,
+                format!(
+                    "the `[[withdrawn]]` table at line {}: {message}",
+                    line_of(text, spanned.span().start)
+                ),
+            )
+        })?;
+        if !state.withdrawals.contains(&withdrawal) {
+            state.withdrawals.push(withdrawal);
+        }
+    }
+    state.older = read.version < PRIVATE_VERSION;
     // The counter after every id is given: past the bound, no change
     // could be written back.
     if next > MAX_NUMBER {
@@ -638,9 +863,40 @@ pub fn write_private(state: &PrivateState) -> String {
             at: decision.at.to_timestamp().into_string(),
         })
         .collect();
+    let ledger = state.ledger.as_ref().map(|ledger| RawLedger {
+        key: ledger.key.clone(),
+        revision: ledger.revision,
+        signature: ledger.signature.clone(),
+        shared: ledger.decisions.iter().map(ContentHash::to_hex).collect(),
+        accepted: ledger
+            .accepted
+            .iter()
+            .map(|(id, hash)| RawAccepted {
+                id: id.as_str().to_owned(),
+                hash: hash.to_hex(),
+            })
+            .collect(),
+    });
+    let withdrawals = state
+        .withdrawals
+        .iter()
+        .map(|withdrawal| match withdrawal {
+            Withdrawal::Private { id, hash } => RawWithdrawn {
+                id: Some(id.as_str().to_owned()),
+                hash: hash.to_hex(),
+            },
+            Withdrawal::Shared { hash } => RawWithdrawn {
+                id: None,
+                hash: hash.to_hex(),
+            },
+        })
+        .collect();
+    // Whatever version was read, what is written is this build's.
     let body = toml::to_string(&PrivateWrite {
-        version: VERSION,
+        version: PRIVATE_VERSION,
         next: state.next_number(),
+        ledger,
+        withdrawals,
         entries,
         decisions,
     })
@@ -784,7 +1040,7 @@ pub fn append_shared(
     let block = toml::to_string(&one).unwrap_or_default();
     let mut text = match existing {
         Some(text) => text.to_owned(),
-        None => format!("{SHARED_HEADER}\nversion = {VERSION}\n"),
+        None => format!("{SHARED_HEADER}\nversion = {SHARED_VERSION}\n"),
     };
     if !text.ends_with('\n') {
         text.push('\n');
@@ -821,7 +1077,7 @@ mod tests {
     const SHARED: &str = ".cineris/profile.toml";
 
     const FULL: &str = r#"
-version = 1
+version = 2
 
 [[entry]]
 id = "k_3"
@@ -940,9 +1196,72 @@ at = "2026-11-16T10:06:00Z"
     }
 
     #[test]
+    fn the_ledger_and_the_withdrawals_are_written_back_as_they_were_read() {
+        let hash = "9f2c000000000000000000000000000000000000000000000000000000000000";
+        let signature = "ab".repeat(64);
+        let text = format!(
+            "version = 2\n[ledger]\nkey = \"p\"\nrevision = 7\nsignature = \"{signature}\"\nshared = [\"{hash}\"]\n[[ledger.accepted]]\nid = \"k_2\"\nhash = \"{hash}\"\n[[ledger.accepted]]\nid = \"k_1\"\nhash = \"{hash}\"\n[[withdrawn]]\nid = \"k_1\"\nhash = \"{hash}\"\n[[withdrawn]]\nhash = \"{hash}\"\n"
+        );
+        let state = parse_private(&text, NAME).unwrap();
+        let ledger = state.ledger.as_ref().unwrap();
+        assert_eq!(ledger.revision, 7);
+        assert_eq!(ledger.signature.as_deref(), Some(signature.as_str()));
+        // In the order of id, whatever the file's.
+        assert_eq!(ledger.accepted[0].0.as_str(), "k_1");
+        assert_eq!(ledger.decisions.len(), 1);
+        assert_eq!(state.withdrawals.len(), 2);
+        assert!(!state.older);
+        let written = write_private(&state);
+        assert_eq!(parse_private(&written, NAME).unwrap(), state);
+        assert_eq!(write_private(&parse_private(&written, NAME).unwrap()), written);
+        // The same id twice is no ledger any build wrote.
+        let twice = text.replace("id = \"k_2\"", "id = \"k_1\"");
+        assert!(
+            parse_private(&twice, NAME)
+                .unwrap_err()
+                .message
+                .contains("names the entry `k_1` twice")
+        );
+    }
+
+    #[test]
+    fn a_store_of_version_1_is_read_with_its_entries_and_written_as_version_2() {
+        let older = FULL.replacen("version = 2", "version = 1", 1);
+        let state = parse_private(&older, NAME).unwrap();
+        assert!(state.older);
+        assert_eq!(state.entries.len(), 2);
+        assert!(state.ledger.is_none());
+        let written = write_private(&state);
+        assert!(written.contains("version = 2"));
+        let again = parse_private(&written, NAME).unwrap();
+        assert!(!again.older);
+        assert_eq!(again.entries, state.entries);
+    }
+
+    #[test]
     fn a_file_this_build_does_not_understand_in_full_is_refused_whole() {
         let cases = [
-            ("version = 2\n", "its version is 2"),
+            ("version = 3\n", "its version is 3"),
+            (
+                "version = 1\n[ledger]\nkey = \"k\"\nrevision = 1\n",
+                "it is version 1, which has no `[ledger]`",
+            ),
+            (
+                "version = 2\n[ledger]\nkey = \"k\"\nrevision = 1\nsignature = \"ab\"\n",
+                "`signature` is not 128",
+            ),
+            (
+                "version = 2\n[ledger]\nkey = \"k\"\nrevision = 1\n[[ledger.accepted]]\nid = \"k_1\"\nhash = \"zz\"\n",
+                "the hash of `k_1` is not a content hash",
+            ),
+            (
+                "version = 2\n[[withdrawn]]\nid = \"k_1\"\nhash = \"zz\"\n",
+                "the `[[withdrawn]]` table at line 2",
+            ),
+            (
+                "version = 2\n[ledger]\nkey = \"k\"\nrevision = 1\nlater = 1\n",
+                "unknown field `later`",
+            ),
             ("version = 1\nlater = true\n", "line 2"),
             (
                 "version = 1\n[[entry]]\nkind = \"fact\"\ntext = \"x\"\nstatus = \"active\"\nscope = \"all\"\n",
@@ -1273,7 +1592,7 @@ text = "Errors are returned, never panicked on."
         assert!(parse_private(by_hand, NAME).is_err());
         // The largest counter that is read: every store that is read can be
         // written back as it is.
-        let state = parse_private("version = 1\nnext = 9007199254740992\n", NAME).unwrap();
+        let state = parse_private("version = 2\nnext = 9007199254740992\n", NAME).unwrap();
         assert_eq!(parse_private(&write_private(&state), NAME).unwrap(), state);
         // An id whose number is no number is a name like any other.
         let named = "version = 1\n[[entry]]\nid = \"k_99999999999999999999999\"\nkind = \"fact\"\ntext = \"x\"\nstatus = \"active\"\n";
