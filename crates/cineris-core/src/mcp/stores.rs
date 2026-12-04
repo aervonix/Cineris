@@ -66,6 +66,18 @@ pub(crate) enum Change {
         )
     )]
     UnpinUsers(TrustResourceKind, String),
+    /// Takes the session's project's approval of each of these away, each
+    /// only while it is still at the hash given (`TrustStore::drop_pins`,
+    /// step 28's fixes).
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "`cineris mcp remove`'s of a project's server or tool, in a later part of \
+                      step 30"
+        )
+    )]
+    UnpinProjects(Vec<Definition>),
 }
 
 /// A change proposed to a person: what it writes, and the same in words.
@@ -96,7 +108,7 @@ impl Proposal {
                 .iter()
                 .map(|definition| pin(definition, self.project.clone()))
                 .collect(),
-            Change::UnpinUsers(..) => Vec::new(),
+            Change::UnpinUsers(..) | Change::UnpinProjects(..) => Vec::new(),
         }
     }
 }
@@ -145,6 +157,18 @@ impl Stores {
                     code(name)
                 )]
             }
+            Change::UnpinProjects(definitions) => definitions
+                .iter()
+                .map(|definition| {
+                    format!(
+                        "Take this project's approval of the {} `{}` away, while it is at the \
+                         hash {}.",
+                        definition.kind,
+                        code(&definition.name),
+                        definition.hash
+                    )
+                })
+                .collect(),
         };
         Proposal {
             project: self.project.as_ref().map(|(_, key)| key.clone()),
@@ -168,7 +192,7 @@ impl Stores {
                 }
                 Ok(())
             }
-            Change::PinProjects(definitions) => {
+            Change::PinProjects(definitions) | Change::UnpinProjects(definitions) => {
                 let (store, key) = self.project.as_ref().ok_or_else(nowhere)?;
                 // Proposed for another project: never written to this one.
                 if proposal.project.as_ref() != Some(key) {
@@ -176,10 +200,12 @@ impl Stores {
                         "it was proposed for another project's trust".to_owned(),
                     ));
                 }
-                store
-                    .approve(key, definitions, false)
-                    .map(drop)
-                    .map_err(|failure| NotCommitted::Failed(failure.to_string()))
+                let written = if matches!(proposal.change, Change::PinProjects(_)) {
+                    store.approve(key, definitions, false).map(drop)
+                } else {
+                    store.drop_pins(key, definitions).map(drop)
+                };
+                written.map_err(|failure| NotCommitted::Failed(failure.to_string()))
             }
             Change::UnpinUsers(kind, name) => {
                 let store = self.user.as_ref().ok_or_else(nowhere)?;
@@ -252,6 +278,29 @@ mod tests {
                 .unwrap()
                 .pinned_of(&TrustResourceKind::McpTool),
             [("docs/search".to_owned(), tool.hash)]
+        );
+
+        // A project's approval goes by the hash given, and only by it.
+        let other = Definition::of(TrustResourceKind::McpTool, "docs/search", ["v2"]);
+        let stale = stores.propose(Change::UnpinProjects(vec![other]));
+        assert!(stale.writes().is_empty());
+        stores.commit(&stale).unwrap();
+        assert_eq!(
+            project_trust(&trust, &key)
+                .unwrap()
+                .pinned_of(&TrustResourceKind::McpTool)
+                .len(),
+            1,
+            "at another hash: kept"
+        );
+        stores
+            .commit(&stores.propose(Change::UnpinProjects(vec![tool.clone()])))
+            .unwrap();
+        assert!(
+            project_trust(&trust, &key)
+                .unwrap()
+                .pinned_of(&TrustResourceKind::McpTool)
+                .is_empty()
         );
 
         let removal = stores.propose(Change::UnpinUsers(tool.kind.clone(), tool.name.clone()));

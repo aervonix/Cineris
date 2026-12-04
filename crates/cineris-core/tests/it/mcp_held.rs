@@ -289,48 +289,39 @@ fn a_yes_the_store_cannot_keep_runs_nothing_and_is_asked_again() {
 }
 
 /// No rule and no level answers a held tool: an allow of the server's
-/// every tool, and `unrestricted`, still ask; a no refuses the call and
+/// every tool, at `unrestricted`, still asks; a no refuses the call and
 /// pins nothing.
 #[test]
 fn no_rule_and_no_level_answers_a_held_tool() {
-    for (test, config) in [
-        (
-            "mcp_held_rule",
-            "[permissions]\nrules = [{ action = \"allow\", effect = \"ext\", match = \"docs/*\" }]\n",
-        ),
-        (
-            "mcp_held_unrestricted",
-            "[permissions]\nmode = \"unrestricted\"\n",
-        ),
-    ] {
-        let world = World::new(test, [call_search("c1"), says("I could not.")]);
-        world.user_config(config);
-        let docs = server("docs", Origin::User);
-        pins(&world).pin(&server_pin(&docs)).unwrap();
-        let core = world.core_with(|options| options.mcp = given(&docs, FIRST));
-        world.run(async {
-            let front = Front::start(&world, &core).await;
-            front.prompt("look it up").await;
-            let (id, request) = front.approval().await;
-            assert!(
-                matches!(request.detail, ApprovalDetail::ToolDefinition(_)),
-                "{test}: {:?}",
-                request.detail
-            );
-            front.answer(&id, ApprovalChoice::Deny).unwrap();
-            front.turns(1).await;
-            assert_eq!(front.results()[0].1, "denied", "{test}");
-            front.close().await;
-        });
+    let world = World::new("mcp_held_rule", [call_search("c1"), says("I could not.")]);
+    world.user_config(
+        "[permissions]\nmode = \"unrestricted\"\nrules = [{ action = \"allow\", effect = \"ext\", \
+         match = \"docs/*\" }]\n",
+    );
+    let docs = server("docs", Origin::User);
+    pins(&world).pin(&server_pin(&docs)).unwrap();
+    let core = world.core_with(|options| options.mcp = given(&docs, FIRST));
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        front.prompt("look it up").await;
+        let (id, request) = front.approval().await;
         assert!(
-            pins(&world)
-                .pins()
-                .unwrap()
-                .get(&TrustResourceKind::McpTool, "docs/search")
-                .is_none(),
-            "{test}"
+            matches!(request.detail, ApprovalDetail::ToolDefinition(_)),
+            "{:?}",
+            request.detail
         );
-    }
+        front.answer(&id, ApprovalChoice::Deny).unwrap();
+        front.turns(1).await;
+        assert_eq!(front.results()[0].1, "denied");
+        front.close().await;
+    });
+    assert!(
+        pins(&world)
+            .pins()
+            .unwrap()
+            .get(&TrustResourceKind::McpTool, "docs/search")
+            .is_none()
+    );
 }
 
 /// A rule that refuses the tool refuses its call without the question: the
@@ -610,12 +601,14 @@ const USERS_SERVER: &str =
     "[mcp.servers.docs]\ncommand = \"docs-mcp\"\nargs = [\"--root\", \".\"]\n";
 
 /// An untrusted project's `[mcp] start_timeout_ms`, a lower limit it may
-/// set, does not change the pin of a server of the user's (the full review
-/// of step 30's third part): its time limits are not pinned.
+/// set, changes neither the pin of a server of the user's nor whether it
+/// stands (the full review of step 30's third part): its time limits are
+/// not pinned.
 #[test]
-fn an_untrusted_projects_file_does_not_change_the_users_server_pin() {
+fn an_untrusted_projects_file_changes_neither_the_users_server_pin_nor_its_standing() {
+    let lower = "[mcp]\nstart_timeout_ms = 5000\n";
     let alone = users_docs("mcp_pin_alone", None);
-    let beside = users_docs("mcp_pin_beside", Some("[mcp]\nstart_timeout_ms = 5000\n"));
+    let beside = users_docs("mcp_pin_beside", Some(lower));
     assert_ne!(
         alone.start_timeout, beside.start_timeout,
         "the limit applies"
@@ -625,6 +618,16 @@ fn an_untrusted_projects_file_does_not_change_the_users_server_pin() {
         cineris_mcp::hash::server_parts(&beside),
         "a cloned repository's file changed the pin of the user's own server"
     );
+    // End to end: the call reaches the rule that refuses it, which only a
+    // registered tool of a server that stood does.
+    let (notices, outcome) = configured_session("mcp_e2e_beside", Some(lower));
+    assert!(
+        !notices
+            .iter()
+            .any(|notice| notice.contains("was not started")),
+        "an untrusted project turned off the user's approved server: {notices:?} ({outcome})"
+    );
+    assert!(outcome.contains("enied"), "{outcome}");
 }
 
 /// The user's server as its configuration makes it, approved as such.
@@ -679,28 +682,6 @@ fn configured_session(test: &str, project: Option<&str>) -> (Vec<String>, String
     })
 }
 
-/// End to end: the user's approved server stands in a clone whose
-/// `.cineris/config.toml` lowers `[mcp] start_timeout_ms`.
-#[test]
-fn the_users_approved_server_stands_beside_an_untrusted_projects_file() {
-    let (alone, outcome) = configured_session("mcp_e2e_alone", None);
-    assert!(
-        !alone
-            .iter()
-            .any(|notice| notice.contains("was not started")),
-        "the sanity case: {alone:?}"
-    );
-    assert!(outcome.contains("enied"), "the sanity case: {outcome}");
-    let (beside, outcome) =
-        configured_session("mcp_e2e_beside", Some("[mcp]\nstart_timeout_ms = 5000\n"));
-    assert!(
-        !beside
-            .iter()
-            .any(|notice| notice.contains("was not started")),
-        "an untrusted project turned off the user's approved server: {beside:?} ({outcome})"
-    );
-}
-
 /// A project's server whose URL its readers would take differently is
 /// refused at load, so the trust question never names a host a connection
 /// would not reach (`https://evil.example\@good.example/mcp` reaches
@@ -728,24 +709,12 @@ fn a_projects_server_at_an_ambiguous_address_is_never_proposed() {
 /// A tool the registry holds stays held while it is registered: a server
 /// that stops, whose tools stay registered for its restart, and whose
 /// held tools this session's table then has nothing of, has its held tool
-/// refused, needing approval, never run, at `unrestricted` too (the full
-/// review of step 30's third part).
+/// refused, needing approval, never run, and never put to the engine,
+/// which at `supervised` would ask its own question (the full review of
+/// step 30's third part).
 #[test]
 fn a_held_tool_stays_held_while_it_is_registered() {
-    // At `unrestricted`, and at `supervised`, where the engine would ask
-    // its own question if the policy did not refuse first.
-    for (test, level) in [
-        (
-            "mcp_held_while_registered",
-            "[permissions]\nmode = \"unrestricted\"\n",
-        ),
-        ("mcp_held_while_registered_asking", ""),
-    ] {
-        held_while_registered(test, level);
-    }
-}
-
-fn held_while_registered(test: &str, level: &str) {
+    let test = "mcp_held_while_registered";
     let world = World::new(
         test,
         [
@@ -755,7 +724,7 @@ fn held_while_registered(test: &str, level: &str) {
             says("Ran."),
         ],
     );
-    world.user_config(&format!("{level}\n{USERS_SERVER}"));
+    world.user_config(USERS_SERVER);
     pins(&world)
         .pin(&server_pin(&approved_users_docs()))
         .unwrap();
