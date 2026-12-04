@@ -213,6 +213,16 @@ pub(crate) struct Dialog {
     /// It took keys once: what is typed after that, at a pace, is typing
     /// that goes on where it was going.
     was_ready: bool,
+    /// A review's sections' rows, made once for the width they were made
+    /// at (step 29): the dialog and the viewer draw from them, never a
+    /// proposal's thousands of rows again at each frame.
+    review_rows: Option<(usize, std::sync::Arc<Vec<Line>>)>,
+    /// A review's rows whole, for the viewer: for the width and whether it
+    /// was being signed.
+    review_whole: Option<(usize, bool, std::sync::Arc<Vec<Line>>)>,
+    /// How many times a review's rows were made.
+    #[cfg(test)]
+    pub(crate) rows_made: usize,
 }
 
 /// What a key did to a dialog.
@@ -251,6 +261,10 @@ impl Dialog {
             cache: None,
             seen_whole: false,
             was_ready: false,
+            review_rows: None,
+            review_whole: None,
+            #[cfg(test)]
+            rows_made: 0,
         }
     }
 
@@ -320,6 +334,62 @@ impl Dialog {
         if matches!(self.asks, Asks::Review { .. }) {
             self.seen_whole = false;
             self.cache = None;
+            // What it offered was offered for the rows of the old width.
+            self.hide();
+        }
+    }
+
+    /// A review's sections' rows at `width`, made now unless they were made
+    /// for it already: before a frame draws the dialog; and, for the
+    /// viewer (`whole`), its rows whole.
+    pub(crate) fn prepare(&mut self, width: usize, look: &Look, whole: bool) {
+        let Asks::Review { shown, signing, .. } = &self.asks else {
+            return;
+        };
+        let signing = *signing;
+        if !self
+            .review_rows
+            .as_ref()
+            .is_some_and(|(made, _)| *made == width)
+        {
+            self.review_rows = Some((width, dialog::review_sections(shown, width, look)));
+            self.review_whole = None;
+            #[cfg(test)]
+            {
+                self.rows_made += 1;
+            }
+        }
+        if whole
+            && !self
+                .review_whole
+                .as_ref()
+                .is_some_and(|(made, was, _)| *made == width && *was == signing)
+        {
+            let rows = self.rows_at(width, look);
+            let mut lines = rows.head;
+            lines.extend_from_slice(&rows.sections);
+            self.review_whole = Some((width, signing, std::sync::Arc::new(lines)));
+        }
+    }
+
+    /// A review's rows at `width`: its head made now, its sections those
+    /// made for the width, or made now when they were not.
+    fn rows_at(&self, width: usize, look: &Look) -> dialog::ReviewRows {
+        let Asks::Review {
+            shown,
+            cannot_sign,
+            signing,
+            ..
+        } = &self.asks
+        else {
+            return dialog::ReviewRows::default();
+        };
+        dialog::ReviewRows {
+            head: dialog::review_head(shown, cannot_sign.as_deref(), *signing, width, look),
+            sections: match &self.review_rows {
+                Some((made, rows)) if *made == width => std::sync::Arc::clone(rows),
+                _ => dialog::review_sections(shown, width, look),
+            },
         }
     }
 
@@ -384,6 +454,8 @@ impl Dialog {
     /// The look changed: the rows are drawn again.
     pub(crate) fn restyled(&mut self) {
         self.cache = None;
+        self.review_rows = None;
+        self.review_whole = None;
     }
 
     /// Input no dialog took was read at `at`, while the dialog was up or
@@ -548,9 +620,10 @@ impl Dialog {
         if !self.takes_keys(at) {
             // Showing the request whole answers nothing: it is the
             // dialog's once its first frame is up.
+            // A review is the viewer's from the start: it opened there.
             if action == Some(Action::ShowWhole)
                 && typed(key).is_none()
-                && self.ready.shown().is_some()
+                && (self.ready.shown().is_some() || matches!(self.asks, Asks::Review { .. }))
                 && matches!(
                     self.asks,
                     Asks::Approval { .. }
@@ -719,7 +792,19 @@ impl Dialog {
 
     /// The request drawn whole, `width` columns wide, for the viewer: its
     /// question and all its detail, without its answers.
-    pub(crate) fn whole(&self, width: usize, look: &Look) -> Vec<Line> {
+    pub(crate) fn whole(&self, width: usize, look: &Look) -> std::sync::Arc<Vec<Line>> {
+        if let Asks::Review { signing, .. } = &self.asks {
+            if let Some((made, was, lines)) = &self.review_whole
+                && *made == width
+                && was == signing
+            {
+                return std::sync::Arc::clone(lines);
+            }
+            let rows = self.rows_at(width, look);
+            let mut lines = rows.head;
+            lines.extend_from_slice(&rows.sections);
+            return std::sync::Arc::new(lines);
+        }
         let mut lines = self
             .render(
                 &Shape {
@@ -736,7 +821,7 @@ impl Dialog {
         while lines.last().is_some_and(|line| line.width() == 0) {
             lines.pop();
         }
-        lines
+        std::sync::Arc::new(lines)
     }
 
     /// The dialog's rows at `now`, at most `rows` of them and `width`
@@ -749,6 +834,7 @@ impl Dialog {
         look: &Look,
         now: Instant,
     ) -> Vec<Line> {
+        self.prepare(width, look, false);
         let ready = self.ready.ready(now);
         let drawn_for = Drawn {
             rows,
@@ -822,20 +908,13 @@ impl Dialog {
                 width,
                 look,
             ),
-            Asks::Review {
-                shown,
-                cannot_sign,
-                signing,
-                ..
-            } => dialog::review(
-                shown,
+            Asks::Review { .. } => dialog::review(
+                &self.rows_at(width, look),
                 &ReviewView {
                     answers: shape.answers.clone(),
                     answers_hidden: shape.hidden,
                     detail_rows: shape.detail_rows,
                     note: self.note.as_deref(),
-                    cannot_sign: cannot_sign.as_deref(),
-                    signing: *signing,
                 },
                 width,
                 look,
@@ -1060,7 +1139,12 @@ impl Dialog {
                     answers.push(act(Action::AllowOnce, "Approve and sign"));
                 }
                 answers.push(act(Action::Deny, "Reject"));
-                answers.push(act(Action::DenyWithNote, "Reject with a note"));
+                // A note begun while the yes is signed would be overtaken
+                // by the signature: only the plain rejection, which wins
+                // over it, is offered then.
+                if !*signing {
+                    answers.push(act(Action::DenyWithNote, "Reject with a note"));
+                }
                 answers
             }
             Asks::Question { request } if request.choices.is_empty() => vec![

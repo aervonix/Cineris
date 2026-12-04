@@ -42,6 +42,9 @@ pub(super) struct Here {
     owed: usize,
     /// The reviews being worded, not withdrawn.
     showing: Vec<RequestId>,
+    /// No thread may be made for a call: for the tests of what that does.
+    #[cfg(test)]
+    no_thread: bool,
 }
 
 impl std::fmt::Debug for Here {
@@ -62,6 +65,8 @@ impl Here {
             answers,
             owed: 0,
             showing: Vec::new(),
+            #[cfg(test)]
+            no_thread: false,
         }
     }
 }
@@ -114,12 +119,14 @@ impl App {
     }
 
     /// The core withdrew the request `id`, or every request (`None`): a
-    /// review being worded for it is not shown.
+    /// review being worded for it is not shown, and the password asked for
+    /// its yes is closed.
     pub(super) fn review_withdrawn(&mut self, id: Option<&RequestId>) {
         if let Some(here) = self.reviews.as_mut() {
             here.showing
                 .retain(|showing| id.is_some_and(|id| id != showing));
         }
+        self.close_review_passwords(id);
     }
 
     /// The dialog in front is a review not yet opened: it opens in the
@@ -173,7 +180,7 @@ impl App {
         if let Some(dialog) = self.dialogs.front_mut() {
             dialog.signing(true);
         }
-        self.ask_password(ask, move |app, password| match password {
+        self.ask_password_for_review(id.clone(), ask, move |app, password| match password {
             Some(password) => app.review_call(Call::Sign {
                 id,
                 request,
@@ -235,21 +242,28 @@ impl App {
         let sender = here.sender.clone();
         let waker = self.waker.clone();
         here.owed += 1;
-        let made = std::thread::Builder::new()
-            .name("cineris-review".to_owned())
-            .spawn(move || {
-                let answer = guarded(reviews.as_ref(), call);
-                if sender.send(answer).is_ok()
-                    && let Some(waker) = waker
-                {
-                    waker.wake();
-                }
-            });
+        // What is answered when no thread can be made for the call: a show
+        // is rejected, saying why; a signing has failed.
+        let unmade = failed(&call, String::new());
+        let make = std::thread::Builder::new().name("cineris-review".to_owned());
+        let run = move || {
+            let answer = guarded(reviews.as_ref(), call);
+            if sender.send(answer).is_ok()
+                && let Some(waker) = waker
+            {
+                waker.wake();
+            }
+        };
+        #[cfg(test)]
+        let made = if here.no_thread {
+            Err(std::io::Error::other("the test makes none"))
+        } else {
+            make.spawn(run)
+        };
+        #[cfg(not(test))]
+        let made = make.spawn(run);
         if let Err(error) = made {
-            here.owed -= 1;
-            self.say(&format!(
-                "The extension could not be reviewed: no thread could be made ({error})."
-            ));
+            self.review_answer(unmade.because(format!("no thread could be made for it ({error})")));
         }
     }
 
@@ -309,7 +323,7 @@ impl App {
                     }
                     Err(why) => {
                         self.say(&format!(
-                            "The extension {} could not be shown for review, so it was not \
+                            "The extension `{}` could not be shown for review, so it was not \
                              approved: {why}",
                             cineris_base::in_code(&request.name)
                         ));
@@ -346,20 +360,45 @@ impl App {
 
 /// [`run`], and a failure for its answer when the call panics.
 fn guarded(reviews: &dyn Reviews, call: Call) -> Answer {
-    let failed = "it failed inside the program; the log says how";
-    let fallback = match &call {
+    let fallback = failed(
+        &call,
+        "it failed inside the program; the log says how".to_owned(),
+    );
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(reviews, call)))
+        .unwrap_or(fallback)
+}
+
+/// What `call` answers when it could not be made, for `why`: a show
+/// refused, a signing failed.
+fn failed(call: &Call, why: String) -> Answer {
+    match call {
         Call::Show { id, request } => Answer::Shown {
             id: id.clone(),
             request: request.clone(),
-            result: Err(failed.to_owned()),
+            result: Err(why),
         },
         Call::Sign { id, .. } => Answer::Signed {
             id: id.clone(),
-            result: Err(Refused::Failed(failed.to_owned())),
+            result: Err(Refused::Failed(why)),
         },
-    };
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(reviews, call)))
-        .unwrap_or(fallback)
+    }
+}
+
+impl Answer {
+    /// A failure's answer, saying `why` it failed.
+    fn because(self, why: String) -> Self {
+        match self {
+            Self::Shown { id, request, .. } => Self::Shown {
+                id,
+                request,
+                result: Err(why),
+            },
+            Self::Signed { id, .. } => Self::Signed {
+                id,
+                result: Err(Refused::Failed(why)),
+            },
+        }
+    }
 }
 
 /// Makes `call` with `reviews`, on the call's own thread: the password is
