@@ -229,7 +229,7 @@ caught-by:
 rule: The lifecycle starts a remote server through the HTTP transport.
 file: crates/cineris-core/src/mcp/lifecycle.rs
 in: Server::connect
-find: return self.connect_remote(shared).await;
+find: return self.connect_remote(shared, attempt).await;
 replace: return Err("skipped".to_owned());
 caught-by:
     cineris-core::it mcp_lifecycle::a_remote_server_starts_over_http_and_a_credential_it_echoes_is_masked

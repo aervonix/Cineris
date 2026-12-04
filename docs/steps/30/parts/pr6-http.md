@@ -74,7 +74,7 @@ pub mod mcp_http {
 // cineris-core
 pub struct mcp::Given { …, pub http: Option<Arc<dyn cineris_mcp::http::Connector>> }   // added field
 // crate-internal: mcp::remote::{Remote, connect, resolve}; mcp::lifecycle::Live (expired, left_out),
-// lifecycle::Parts::remote; Server::{connect_remote, keep_era}
+// lifecycle::Parts::remote; Server::connect_remote
 ```
 
 `cineris-llm`'s `tokio` takes the `sync` feature (the lookups' semaphore); no dependency is added.
@@ -106,7 +106,7 @@ pub struct mcp::Given { …, pub http: Option<Arc<dyn cineris_mcp::http::Connect
 
 **Time:** the new tests (with the full review's four more and the second round's four) take about 0.18 s together in a debug build on the reference machine (`cineris-mcp`'s five integration tests 0.005 to 0.010 s each, the two unit tests under 0.05 s; `cineris-llm`'s three 0.003 to 0.023 s; `cineris-core`'s three 0.008 to 0.066 s). All but the two that open a socket are in memory with the fake timer. Windows' tier 2 should take well under the +1 s the step allows; nothing needs folding.
 
-The breaks are in [mutations/step-30-pr6-http.breaks](../../../../mutations/step-30-pr6-http.breaks), one a rule (48: eleven of them from the full review, six from the second round). Part 5's break `the-era-is-not-kept` follows its line to `Server::keep_era`.
+The breaks are in [mutations/step-30-pr6-http.breaks](../../../../mutations/step-30-pr6-http.breaks), one a rule (48: eleven of them from the full review, six from the second round). Part 5's breaks are unchanged by this part.
 
 ## Left open, and decided here
 
@@ -145,4 +145,16 @@ A second reviewer read the fixes above: 3 medium and 3 low findings, each a gap 
 | **Low:** the trim of a value's start left at the end of the cut had no test | Taken out: with masking before the cut, a whole value is masked wherever it lies, and the start of one is left at the end only when the server echoed a fragment, which no cut can tell from text | the first round's echo test still holds without it |
 | **Low:** the 5 s POST limit had no test or break, nor the counting of reopenings | A test of each | `cineris-mcp::it http::an_answer_the_server_never_takes_frees_its_place_after_its_limit` (eight answers held, a ninth dropped, one sent after 5 s); the reopening test above. The count of each `subscriptions/listen` POST and of each empty event over HTTP still has no test of its own |
 
-A renewal's link error put through `shown` has no test or break. **Left open:** a server that echoes its credential in a tool's result has it given to the model; masking the credential's parts in a result in the transport would close it, at the cost of a pass over every result. Recommendation: do it in the part that wires results into the loop, where the filter is at hand.
+A renewal's link error put through `shown` has no test or break. A credential a server echoes in a tool's result is masked by the lifecycle's own masking of what a call returns (part 5), since every part of each header's value is in the session's filter; the rebase below adds a check of it.
+
+## The rebase onto part 5's settled lifecycle
+
+The part was rebased onto part 5 after both rounds of its review. What changed here:
+
+- **A kept era** is forgotten for a remote server by part 5's own rule (`forgets`): on a failure that names the other era, on a kept legacy era running out of time, or on a kept modern one running out of time twice in a row; anything else says nothing of the era. `Server::connect_remote` counts its timeouts in the server's counter as `connect` does, and probes at once within the start's limit when it forgets on a failure that names the other era; there is no process to wait for first. The helper `Server::keep_era` this part had added is gone; both starts note the era as part 5's `connect` does. Over HTTP the client already handles the commonest wrong era itself: kept legacy, a server that answers `initialize` with a JSON-RPC error is probed at once in the same start. `cineris-core::it mcp_lifecycle::a_remote_server_starts_over_http_and_a_credential_it_echoes_is_masked` now keeps `legacy` for the modern fake and checks that `modern` is kept after. The lifecycle's own forgetting for a remote server is reached only by its timeouts, so it has no break of its own here; part 5's breaks of `forgets` hold for both.
+- **A start's check:** before its link is opened, a remote start takes the server's `registering` lock and checks that the start is still its own and still allowed (`still(attempt)`, `may_start`), as a local start does before it spawns. The lock is not held across the connection, which awaits; the registration after it is checked again under the lock by part 5. It has no test of its own.
+- **The filter:** the remote servers' `Remote::filter` is the session's filter that part 5's `Parts::filter` holds, so its masking of notices, failures, left-out texts and what a call returns covers every part of a header's value. The tools an HTTP client leaves out are joined to the left-out texts before part 5's masking, through the same path. The test above now also checks that the call's result the model is given holds no part of the credential.
+- **A restart** of a remote server goes through `start(…, again)`, which judges `server_standing` again for every launch, local or remote.
+- **Shutdown:** an HTTP client has no process, so part 5's wait for kept processes has none of its; its DELETE is bounded by the grace in `HttpTransport::shutdown`, awaited with the other clients.
+- **Respawn and the spawner:** nothing of this part used them.
+

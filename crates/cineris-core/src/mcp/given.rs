@@ -232,6 +232,7 @@ mod tests {
                 ))),
             }],
             spawner: None,
+            http: None,
         };
         let reading = standing::Pins {
             user: Some(&older),

@@ -786,7 +786,8 @@ fn remote(name: &str, headers: &[(&str, &str)]) -> ServerDefinition {
 /// A remote server starts over HTTP with its header read from the user's
 /// variable as it connects, and a credential it echoes is masked in what
 /// the model is given; one whose address the rules refuse fails to start,
-/// saying why.
+/// saying why. A wrong era kept for it costs only a probe, as a local
+/// server's does.
 #[test]
 fn a_remote_server_starts_over_http_and_a_credential_it_echoes_is_masked() {
     const TOKEN: &str = "Bearer remote-token-0123456789";
@@ -822,6 +823,10 @@ fn a_remote_server_starts_over_http_and_a_credential_it_echoes_is_masked() {
             tool_pin("tracker", tool("echo")),
         ],
     );
+    let eras_file = state(&world).mcp_dir().join("eras.json");
+    std::fs::create_dir_all(state(&world).mcp_dir()).unwrap();
+    let key = server_pin(&tracker).hash.to_hex();
+    std::fs::write(&eras_file, json!({ key: "legacy" }).to_string()).unwrap();
     let remotes = Arc::new(Remotes(BTreeMap::from([
         ("tracker".to_owned(), tracker_fake.clone()),
         ("meta".to_owned(), blocked),
@@ -847,6 +852,8 @@ fn a_remote_server_starts_over_http_and_a_credential_it_echoes_is_masked() {
         let results = front.results();
         assert_eq!(results.len(), 1, "{results:?}");
         assert!(results[0].2.contains("you sent"), "{results:?}");
+        // What the call returned was masked before the model had it.
+        assert!(!results[0].2.contains("remote-token"), "{results:?}");
         // The value was given to the session's filter as the server
         // connected: the log has it masked.
         let log = serde_json::to_string(&front.log(&world)).unwrap();
@@ -856,4 +863,10 @@ fn a_remote_server_starts_over_http_and_a_credential_it_echoes_is_masked() {
     for seen in tracker_fake.seen() {
         assert_eq!(seen.header("authorization"), Some(TOKEN));
     }
+    assert!(
+        tracker_fake.of("initialize").len() == 1,
+        "the kept era was tried"
+    );
+    let eras = std::fs::read_to_string(&eras_file).unwrap();
+    assert!(eras.contains("modern"), "the wrong era was kept: {eras}");
 }

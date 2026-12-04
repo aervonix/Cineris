@@ -245,7 +245,7 @@ async fn probe(transport: &HttpTransport, rpc: &Rpc) -> Result<Agreed, ClientErr
         };
         return match probed(answered, version) {
             Probe::Modern(agreed) => Ok(agreed),
-            Probe::Legacy => legacy(rpc).await,
+            Probe::Legacy(_) => legacy(rpc).await,
             Probe::Unsupported(supported) if only_legacy(&supported) => legacy(rpc).await,
             Probe::Unsupported(supported) => Err(ClientError::NotStarted(format!(
                 "it speaks the modern era, and none of the {} revisions it named is one this \

@@ -123,10 +123,10 @@ One line an item: what it covers and who settles it. It is the place to look fir
 
 ### cineris-mcp
 
+- [a-proxy-for-remote-mcp-servers-that-keeps-the-address-checks](a-proxy-for-remote-mcp-servers-that-keeps-the-address-checks.md): A remote MCP server cannot be reached through a proxy: the client uses none, since a proxy would resolve the server's name after the address checks and out of their sight. Owner: a later step.
 - [an-mcp-message-is-parsed-whole-before-it-is-counted](an-mcp-message-is-parsed-whole-before-it-is-counted.md): A line an MCP server writes is parsed into a JSON value whole before the client counts it, so a line at the 4 MiB cap can briefly take about 64 MiB of memory while it is parsed. Owner: step 32 (hardening pass).
 - [an-mcp-servers-own-text-is-not-masked-everywhere](an-mcp-servers-own-text-is-not-masked-everywhere.md): Some of what an MCP server writes itself reaches the model or a client without the session's secret filter. Owner: step 32.
 - [an-mcp-servers-own-text-is-not-masked-everywhere](an-mcp-servers-own-text-is-not-masked-everywhere.md): Some of what an MCP server writes itself reaches the model or a client without the session's secret filter. Owner: the maintainers.
-- [a-proxy-for-remote-mcp-servers-that-keeps-the-address-checks](a-proxy-for-remote-mcp-servers-that-keeps-the-address-checks.md): A remote MCP server cannot be reached through a proxy: the client uses none, since a proxy would resolve the server's name after the address checks and out of their sight. Owner: a later step.
 - [legacy-mcp-http-stream-resumption-and-polling](legacy-mcp-http-stream-resumption-and-polling.md): A legacy remote MCP server's stream that drops is not resumed with `Last-Event-ID`, and `2025-11-25`'s polling is not done: a response that would only come after a reconnection fails its request. Owner: the maintainers.
 
 ### cineris-policy
