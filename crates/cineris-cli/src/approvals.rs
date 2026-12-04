@@ -461,9 +461,20 @@ pub(crate) fn open_for_serve(
     terminal: Option<PasswordTerminal>,
     over_stdio: bool,
 ) -> AtStart {
-    let to_use = core
-        .approvals_held(None)
-        .is_ok_and(|held| serves_with(&held));
+    // A store that cannot be read is said, once: the server goes on
+    // without the approvals, as with no terminal (the security review of
+    // the part, L2: it said nothing).
+    let to_use = match core.approvals_held(None) {
+        Ok(held) => serves_with(&held),
+        Err(why) => {
+            if let Some(terminal) = terminal {
+                let _ = terminal.put_back();
+            }
+            return AtStart::GoesOn(Some(format!(
+                "your approvals could not be read ({why}): {SERVE_WITHOUT}"
+            )));
+        }
+    };
     let mut terminal = match terminal {
         Some(terminal) if !to_use => {
             let _ = terminal.put_back();

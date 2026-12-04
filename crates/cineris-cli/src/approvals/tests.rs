@@ -524,3 +524,22 @@ fn a_headless_runs_password_opens_the_approvals_or_goes_on_without_them() {
     );
     assert!(!core.approvals_open());
 }
+
+/// A server whose stores cannot be read goes on without the approvals and
+/// says why, once, as with no terminal; it asks nothing (the security
+/// review of the serve and attach part, L2: it said nothing).
+#[test]
+fn a_server_whose_stores_cannot_be_read_says_so_and_asks_nothing() {
+    let home = Home::new("approvals_serve_unreadable");
+    home.put_key();
+    let state = home.core.state_dir().unwrap();
+    std::fs::create_dir_all(state.root()).unwrap();
+    std::fs::write(state.pins_file(), "this is [not toml\n").unwrap();
+    let core = home.another_core();
+    let AtStart::GoesOn(Some(said)) = open_for_serve(&core, None, false) else {
+        panic!("nothing was said");
+    };
+    assert!(said.contains("could not be read"), "{said}");
+    assert!(said.contains(SERVE_WITHOUT), "{said}");
+    assert!(!core.approvals_open());
+}
