@@ -264,3 +264,13 @@ replace: let _ = ENTRY_IOCTLS;
 packages: cineris-sandbox, cineris-core
 caught-by:
     cineris-sandbox confine::filter::tests::the_entry_ioctls_are_the_kernels_numbers
+
+[break] another-processs-policy-changed
+rule: `sched_setattr`, which sets a niceness or `SCHED_IDLE` as `setpriority` does, changes only the command's own process.
+file: crates/cineris-sandbox/src/confine/filter.rs
+in: main
+find: libc::SYS_sched_setattr
+replace: libc::SYS_sched_getattr
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it confined::sys_another_processs_scheduling_and_limits_cannot_be_changed

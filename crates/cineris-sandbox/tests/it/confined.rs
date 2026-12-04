@@ -1215,8 +1215,13 @@ fn sys_no_terminal_can_be_opened_from_inside_the_sandbox() {
         PathBuf::from("/dev"),
         follower_path.clone(),
         PathBuf::from("/dev/tty"),
-        PathBuf::from("/dev/ptmx"),
     ]);
+    // Where `/dev/ptmx` is a link to `pts/ptmx` (in a container), a root
+    // named through a link refuses the command: it is named only where it
+    // is the device itself.
+    if std::fs::symlink_metadata("/dev/ptmx").is_ok_and(|meta| !meta.file_type().is_symlink()) {
+        dev_written.write.push(PathBuf::from("/dev/ptmx"));
+    }
     for policy in [everything, root_named, dev_written] {
         let ran = sh(&place, policy.clone(), &script);
         assert!(!ran.output.contains("typed"), "{policy:?}: {ran:?}");
@@ -1453,8 +1458,15 @@ fn sys_the_newer_attribute_calls_and_every_call_above_the_ceiling_are_refused() 
         reach(&place, policy(), "number", &[&CEILING.to_string()]),
         "EPERM"
     );
-    // The main filter, `clone3`'s, `setsid`'s and the ceiling's.
-    assert_eq!(reach(&place, policy(), "filters", &[]), "4");
+    // The main filter, `clone3`'s, `setsid`'s and the ceiling's, on top of
+    // any the test runs under (a container's, a service's).
+    let outside: u32 = reach(&place, None, "filters", &[])
+        .parse()
+        .expect("a count of filters");
+    assert_eq!(
+        reach(&place, policy(), "filters", &[]),
+        (outside + 4).to_string()
+    );
 }
 
 /// System V IPC is refused unless the policy allows it: a segment, a set of
@@ -1530,15 +1542,15 @@ impl Drop for Outsider {
     }
 }
 
-/// The priority, I/O priority and limits of a process outside the sandbox
-/// cannot be changed, and a whole user's priority is never named; the
-/// command's own stay its to change, and another's limits can still be
-/// read (the sandbox fixes, finding 4). Outside the sandbox each change
-/// works on a process of the user's own, which shows the refusal is the
-/// filter's. The CPUs and the policy stay allowed, so that a thread can
-/// set its own by its id, as glibc's `pthread_setaffinity_np` does: that
-/// another process's can be set too is a stated limit (the full review of
-/// the sandbox fixes).
+/// The priority, scheduling, I/O priority and limits of a process outside
+/// the sandbox cannot be changed, and a whole user's priority is never
+/// named; the command's own stay its to change, and another's limits can
+/// still be read (the sandbox fixes, finding 4). Outside the sandbox each
+/// change works on a process of the user's own, which shows the refusal is
+/// the filter's. The CPUs stay allowed, so that a thread can set its own
+/// by its id, as glibc's `pthread_setaffinity_np` does: that another
+/// process's can be set too is a stated limit (the full review of the
+/// sandbox fixes).
 #[test]
 fn sys_another_processs_scheduling_and_limits_cannot_be_changed() {
     let Some(landlock) = enforcing() else { return };
@@ -1546,7 +1558,15 @@ fn sys_another_processs_scheduling_and_limits_cannot_be_changed() {
     let outsider = Outsider::new();
     let target = outsider.id();
     let policy = || Some(place.policy(Network::Off, landlock));
-    for name in ["nice-process", "nice-group", "ioprio", "prlimit-set"] {
+    for name in [
+        "nice-process",
+        "nice-group",
+        "setparam",
+        "setscheduler",
+        "setattr",
+        "ioprio",
+        "prlimit-set",
+    ] {
         assert_eq!(reach(&place, policy(), name, &[&target]), "EPERM", "{name}");
         assert_eq!(
             reach(&place, None, name, &[&target]),
@@ -1566,10 +1586,8 @@ fn sys_another_processs_scheduling_and_limits_cannot_be_changed() {
     assert_eq!(reach(&place, policy(), "nice-self", &[]), "ok");
     // A thread's own CPUs, by the thread's id.
     assert_eq!(reach(&place, policy(), "thread-affinity", &[]), "ok");
-    // The stated limit: another's CPUs and policy.
-    for name in ["affinity", "setparam", "setscheduler", "setattr"] {
-        assert_eq!(reach(&place, policy(), name, &[&target]), "ok", "{name}");
-    }
+    // The stated limit: another's CPUs.
+    assert_eq!(reach(&place, policy(), "affinity", &[&target]), "ok");
     // Reading another's limits stays allowed.
     assert_eq!(reach(&place, policy(), "prlimit-get", &[&target]), "ok");
 }
