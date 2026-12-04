@@ -261,3 +261,79 @@ fn the_imports_hash_is_of_what_it_writes() {
     assert_eq!(trackers[0].offered, None);
     assert_eq!(trackers[1].offered.as_ref(), Some(&trackers[0].from));
 }
+
+/// What newly stands starts at the next turn's look, as at the open: a
+/// user's server not approved as the session opened, approved beside it
+/// through the stores as `cineris mcp approve` writes them, goes from
+/// `needs_approval` to `ready` with its tool registered; a project's server
+/// of a trusted project, not approved as the session opened, does the same
+/// once its entry is pinned with the project's trust mid-session (the
+/// maintainers' gap, in step 30's seventh part).
+#[test]
+fn what_newly_stands_starts_at_the_next_look() {
+    let world = World::new("mcp_newly_standing", [says("One."), says("Two.")]);
+    world.put(
+        ".mcp.json",
+        r#"{"mcpServers": {"docs": {"command": "docs-mcp"}}}"#,
+    );
+    let docs = FakeServer::legacy("2025-06-18").tools(vec![tool("find")]);
+    let mine = FakeServer::legacy("2025-06-18").tools(vec![tool("look")]);
+    let spawned = Spawned::with(&[("docs", &[&docs]), ("mine", &[&mine])]);
+    let core = {
+        let spawned = Arc::clone(&spawned);
+        world.core_with(move |options| {
+            options.mcp = Given {
+                servers: Vec::new(),
+                tools: Vec::new(),
+                spawner: Some(spawned),
+                http: None,
+            };
+        })
+    };
+    let project = core.project(&world.workspace).unwrap();
+    core.add_mcp(
+        &project,
+        "mine",
+        &McpEntry {
+            command: vec!["mine-mcp".to_owned()],
+            ..McpEntry::default()
+        },
+    )
+    .unwrap();
+    // Trusted, with nothing of its servers pinned.
+    core.trust_project_with(&project, &cineris_core::Approving::default())
+        .unwrap();
+    let hash_of = |name: &str| {
+        core.mcp_servers(&project)
+            .unwrap()
+            .into_iter()
+            .find(|one| one.name == name)
+            .unwrap()
+            .hash
+            .unwrap()
+    };
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        until(&front, "mine", ComponentState::NeedsApproval).await;
+        until(&front, "docs", ComponentState::NeedsApproval).await;
+        // Approved beside the session: the probe's start, then the pins.
+        let probed = core
+            .mcp_probe(&project, "mine", &hash_of("mine"))
+            .await
+            .unwrap();
+        core.approve_mcp(&project, &probed).unwrap();
+        front.turn("one").await;
+        let ready = until(&front, "mine", ComponentState::Ready).await;
+        assert_eq!(ready.tools, 1, "{ready:?}");
+        // The project's, pinned with its trust mid-session.
+        let probed = core
+            .mcp_probe(&project, "docs", &hash_of("docs"))
+            .await
+            .unwrap();
+        core.approve_mcp(&project, &probed).unwrap();
+        front.turn("two").await;
+        let ready = until(&front, "docs", ComponentState::Ready).await;
+        assert_eq!(ready.tools, 1, "{ready:?}");
+        front.close().await;
+    });
+}

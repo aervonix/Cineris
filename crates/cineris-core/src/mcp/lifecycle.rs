@@ -28,6 +28,14 @@
 //!   the model by section 6's notice.
 //! - **A start after the first** reads the approvals again: a server that
 //!   no longer stands leaves in place of starting.
+//! - **What newly stands starts:** at each turn's start and each reload, a
+//!   server of the configuration in force that the session has not
+//!   started, and that stands approved as it is now (the stores read then,
+//!   through [`PinsSource`]), is started as at the open: one `cineris mcp
+//!   approve` approved beside the session, a project's whose entry a trust
+//!   yes or `approve` pinned mid-session in a project the session trusts,
+//!   one new in the configuration. One that left the session is not
+//!   started again in it, and a session that opened untrusted stays so.
 //! - **A server's own words** (its errors, why it stopped) are masked by
 //!   the session's filter before `mcp/status` or a notice holds them.
 //! - **The end:** every client shut down together, its input closed, its
@@ -157,6 +165,9 @@ pub(crate) struct Parts {
     pub(crate) given: Vec<ServerDefinition>,
     /// What remote servers are connected with.
     pub(crate) remote: super::remote::Remote,
+    /// The names the session's extensions take, as it opened: a server
+    /// that newly stands keeps its name by them as one at the open does.
+    pub(crate) names: super::names::ExtensionNames,
 }
 
 /// A connected server, local or remote, as the lifecycle keeps it.
@@ -268,8 +279,11 @@ fn forgets(kept: cineris_mcp::Era, failure: &ClientError, timeouts: u32) -> bool
 
 struct Shared {
     parts: Parts,
-    servers: BTreeMap<String, Arc<Server>>,
-    others: Vec<ComponentStatus>,
+    /// The servers the session started, by name: those at its open, and
+    /// each that newly stood at a look.
+    servers: Mutex<BTreeMap<String, Arc<Server>>>,
+    /// The status of each configured server that is not started.
+    others: Mutex<Vec<ComponentStatus>>,
     /// Every process the session started that may not have ended: its end
     /// waits for each, whatever let it go.
     processes: Mutex<Vec<Arc<dyn ServerProcess>>>,
@@ -321,7 +335,7 @@ pub(crate) struct Servers {
 impl std::fmt::Debug for Servers {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Servers")
-            .field("servers", &self.shared.servers.keys().collect::<Vec<_>>())
+            .field("servers", &self.shared.server_names())
             .finish_non_exhaustive()
     }
 }
@@ -502,35 +516,12 @@ impl Servers {
             let servers = planned
                 .start
                 .into_iter()
-                .map(|named| {
-                    let key = standing::server_definition(&named.server).hash.to_hex();
-                    let server = Arc::new_cyclic(|me| Server {
-                        definition: named.server.clone(),
-                        key,
-                        takes_over: named.takes_over,
-                        me: me.clone(),
-                        shared: shared.clone(),
-                        phase: tokio::sync::watch::channel(Phase::Idle).0,
-                        failures: AtomicU32::new(0),
-                        generation: AtomicU64::new(0),
-                        attempt: AtomicU64::new(0),
-                        started: AtomicBool::new(false),
-                        in_workspace: AtomicBool::new(false),
-                        tools: AtomicUsize::new(0),
-                        left_out: Mutex::new(Vec::new()),
-                        stale: AtomicBool::new(false),
-                        registering: Mutex::new(()),
-                        last: Mutex::new(None),
-                        timeouts: AtomicU32::new(0),
-                        stop: Mutex::new(CancelToken::new()),
-                    });
-                    (named.server.name, server)
-                })
+                .map(|named| (named.server.name.clone(), Server::new(named, shared)))
                 .collect();
             Shared {
                 parts,
-                servers,
-                others: planned.others,
+                servers: Mutex::new(servers),
+                others: Mutex::new(planned.others),
                 processes: Mutex::new(Vec::new()),
                 remotes: Mutex::new(Vec::new()),
                 closing: Mutex::new(Vec::new()),
@@ -541,15 +532,21 @@ impl Servers {
 
     /// Starts every server, each in a task of its own: nothing waits.
     pub(crate) fn start(&self) {
-        for server in self.shared.servers.values() {
+        for server in self.shared.all() {
             server.begin();
         }
     }
 
     /// Each server's state, those that do not start included, by name.
     pub(crate) fn status(&self) -> Vec<ComponentStatus> {
-        let mut all: Vec<ComponentStatus> = self.shared.others.clone();
-        for (name, server) in &self.shared.servers {
+        let mut all: Vec<ComponentStatus> = self
+            .shared
+            .others
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        for server in self.shared.all() {
+            let name = &server.definition.name;
             let tools = server.tools.load(Ordering::SeqCst);
             let left_out = server
                 .left_out
@@ -575,20 +572,21 @@ impl Servers {
     /// servers the configuration in force defines, and `trusted`, whether
     /// the session still trusts the project. Stops each running server that
     /// no longer stands, its source out of the registry before the next
-    /// request; lists again what went stale; tries again what never started
-    /// once its wait is over.
+    /// request; starts what newly stands ([`Self::start_newly_standing`]);
+    /// lists again what went stale; tries again what never started once its
+    /// wait is over.
     pub(crate) async fn look(&self, now: Vec<ServerDefinition>, trusted: bool) {
         let shared = &self.shared;
-        if shared.servers.is_empty() {
-            return;
-        }
         if !trusted {
             shared.parts.pins.trusted.store(false, Ordering::SeqCst);
             shared.parts.spawner.untrust();
         }
+        let mut now = now;
+        now.extend(shared.parts.given.iter().cloned());
+        let pins = shared.read_pins().await;
         let running: Vec<Running> = shared
-            .servers
-            .values()
+            .all()
+            .iter()
             .filter(|server| server.started.load(Ordering::SeqCst) && !server.is_gone())
             .map(|server| {
                 Running::of(
@@ -598,16 +596,14 @@ impl Servers {
             })
             .collect();
         if !running.is_empty() {
-            let mut now = now;
-            now.extend(shared.parts.given.iter().cloned());
-            let pins = shared.read_pins().await;
             for (name, leaving) in standing::no_longer_standing(&running, &now, &pins.pins()) {
-                if let Some(server) = shared.servers.get(&name) {
+                if let Some(server) = shared.get(&name) {
                     server.leave(shared, leaving);
                 }
             }
         }
-        for server in shared.servers.values() {
+        self.start_newly_standing(&now, &pins);
+        for server in &shared.all() {
             let phase = server.phase.borrow().clone();
             match phase {
                 Phase::Ready(client) if server.stale.swap(false, Ordering::SeqCst) => {
@@ -635,8 +631,8 @@ impl Servers {
         self.shared.parts.cancel.cancel();
         let clients: Vec<Arc<dyn Live>> = self
             .shared
-            .servers
-            .values()
+            .all()
+            .iter()
             .filter_map(|server| {
                 match server
                     .phase
@@ -696,7 +692,109 @@ impl Servers {
     }
 }
 
+impl Servers {
+    /// Starts each server of `now` that the session has not started and
+    /// that stands approved by `pins`, read at this look, keeping its name
+    /// by the extensions' as at the open: its status goes from why it was
+    /// not started to `starting`, then `ready`, and its tools register held
+    /// or not by their pins, as at the open. One whose name an extension
+    /// takes is said once, as at the open.
+    fn start_newly_standing(&self, now: &[ServerDefinition], pins: &PinsNow) {
+        let shared = &self.shared;
+        let pins = pins.pins();
+        let candidates: Vec<ServerDefinition> = {
+            let servers = shared
+                .servers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            now.iter()
+                .filter(|server| !servers.contains_key(&server.name))
+                .filter(|server| {
+                    standing::server_standing(server, &pins) == ServerStanding::Approved
+                })
+                .cloned()
+                .collect()
+        };
+        if candidates.is_empty() {
+            return;
+        }
+        let decided = super::names::decide(candidates, &shared.parts.names);
+        let mut begun = Vec::new();
+        let mut told = Vec::new();
+        {
+            let mut servers = shared
+                .servers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let mut others = shared.others.lock().unwrap_or_else(PoisonError::into_inner);
+            for (name, why) in decided.left_out {
+                let said = others
+                    .iter()
+                    .any(|other| other.name == name && other.error.as_deref() == Some(&why));
+                if !said {
+                    others.retain(|other| other.name != name);
+                    others.push(status(
+                        &name,
+                        ComponentState::Disabled,
+                        0,
+                        Some(why.clone()),
+                    ));
+                    told.push(why);
+                }
+            }
+            for named in decided.named {
+                let name = named.server.name.clone();
+                if servers.contains_key(&name) {
+                    continue;
+                }
+                let server = Server::new(named, &Arc::downgrade(shared));
+                others.retain(|other| other.name != name);
+                servers.insert(name, Arc::clone(&server));
+                begun.push(server);
+            }
+        }
+        for why in told {
+            shared.tell(why);
+        }
+        for server in begun {
+            shared.tell(format!(
+                "The MCP server {} stands approved now, and is started.",
+                server.name()
+            ));
+            server.begin();
+        }
+    }
+}
+
 impl Shared {
+    /// Every server the session started, at this moment.
+    fn all(&self) -> Vec<Arc<Server>> {
+        self.servers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    /// The server named `name`, if the session started one.
+    fn get(&self, name: &str) -> Option<Arc<Server>> {
+        self.servers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(name)
+            .cloned()
+    }
+
+    fn server_names(&self) -> Vec<String> {
+        self.servers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect()
+    }
+
     /// Ends `client` in a task of its own, which the session's end waits
     /// for.
     fn close(&self, client: Arc<dyn Live>) {
@@ -750,6 +848,31 @@ impl Shared {
 }
 
 impl Server {
+    /// `named`, not started yet, one of `shared`'s.
+    fn new(named: Named, shared: &Weak<Shared>) -> Arc<Self> {
+        let key = standing::server_definition(&named.server).hash.to_hex();
+        Arc::new_cyclic(|me| Self {
+            definition: named.server,
+            key,
+            takes_over: named.takes_over,
+            me: me.clone(),
+            shared: shared.clone(),
+            phase: tokio::sync::watch::channel(Phase::Idle).0,
+            failures: AtomicU32::new(0),
+            generation: AtomicU64::new(0),
+            attempt: AtomicU64::new(0),
+            started: AtomicBool::new(false),
+            in_workspace: AtomicBool::new(false),
+            tools: AtomicUsize::new(0),
+            left_out: Mutex::new(Vec::new()),
+            stale: AtomicBool::new(false),
+            registering: Mutex::new(()),
+            last: Mutex::new(None),
+            timeouts: AtomicU32::new(0),
+            stop: Mutex::new(CancelToken::new()),
+        })
+    }
+
     fn me(&self) -> Option<Arc<Self>> {
         self.me.upgrade()
     }
