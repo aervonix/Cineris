@@ -2,8 +2,10 @@
 //! the dialog is given to draw is `cineris-tui`'s to test, on its fake
 //! terminal.
 
+use std::cell::Cell;
+
 use cineris_base::secret_buf::SecretBuf;
-use cineris_core::signed::Signature;
+use cineris_core::signed::{Cost, KeyFile, PersonKey, Salt, Signature};
 use cineris_protocol::SessionId;
 use cineris_protocol::methods::{
     ApprovalProposal, Empty, ExtensionReviewRequest, ProposedPin, ReviewApproved, ReviewFile,
@@ -13,7 +15,7 @@ use cineris_tui::app::Reviews as _;
 use cineris_tui::app::approvals::Refused;
 use cineris_tui::app::reviews::ShownKind;
 
-use super::{CoreReviews, LOCKED, SIMULATED, sign_with};
+use super::{CHANGES, CoreReviews, LOCKED, LOCKED_ALSO, SIMULATED, Signing, sign_with};
 use crate::test_home::{Home, PASSWORD};
 
 const NAME: &str = "probe";
@@ -90,9 +92,64 @@ fn pins_at(hash: &str, registration: &str) -> ApprovalProposal {
 }
 
 fn reviews(home: &Home) -> CoreReviews {
-    CoreReviews {
-        core: home.core.clone(),
-        may_ask: allowed,
+    CoreReviews::new(home.core.clone(), allowed)
+}
+
+/// A home whose core has the person's approvals open, as the core that
+/// puts a review with a proposal has them.
+fn opened(test: &str) -> (Home, PersonKey) {
+    let home = Home::new(test);
+    let key = home.put_key();
+    home.core.open_approvals(&key).unwrap();
+    (home, key)
+}
+
+/// The hash `files` make as an extension's folder.
+fn hash_of(files: &[ReviewFile]) -> String {
+    let mut of = request();
+    of.files = files.to_vec();
+    cineris_core::ext::review::read(&of, false).unwrap().hash
+}
+
+/// `request` with the proposal the person's pins' store makes for it now,
+/// as the core puts it.
+fn as_the_core_puts(home: &Home, mut request: ExtensionReviewRequest) -> ExtensionReviewRequest {
+    let read = cineris_core::ext::review::read(&request, false).unwrap();
+    let now = home.core.pins_now(&request, &read).unwrap().expect("open");
+    request.proposal = Some(now.proposal);
+    request
+}
+
+/// A key the person's password does not make: pins signed with it do not
+/// count with theirs, and are carried as held.
+fn another_key() -> PersonKey {
+    KeyFile::make(
+        b"somebody else's password, not the person's",
+        Salt::from_bytes([9; Salt::LEN]),
+        Cost::new(64, 1, 1).unwrap(),
+        cineris_protocol::ids::Timestamp::new("2026-11-25T10:00:00Z"),
+    )
+    .unwrap()
+    .1
+}
+
+/// The user's pins holding `other`, signed by a key that is not the
+/// person's: with their key it counts for nothing, and is carried as held.
+fn a_pin_not_theirs(home: &Home) {
+    home.core
+        .pin_extension_for_tests(&another_key(), "other", &"9a".repeat(32), &"9b".repeat(32))
+        .unwrap();
+}
+
+fn signing<'a>(
+    shown_changes: Option<Vec<String>>,
+    propose: &'a dyn Fn() -> Result<ApprovalProposal, String>,
+    again: &'a dyn Fn() -> bool,
+) -> Signing<'a> {
+    Signing {
+        shown_changes,
+        propose,
+        again,
     }
 }
 
@@ -100,7 +157,7 @@ fn reviews(home: &Home) -> CoreReviews {
 /// it carries a proposal: what would be approved is not what is shown.
 #[test]
 fn a_review_whose_files_do_not_hash_to_its_hash_is_refused() {
-    let home = Home::new("review_hash");
+    let (home, _key) = opened("review_hash");
     let reviews = reviews(&home);
     assert!(reviews.shown(&request()).is_ok());
     let mut other = request();
@@ -126,7 +183,7 @@ fn a_review_whose_files_do_not_hash_to_its_hash_is_refused() {
 /// is refused too.
 #[test]
 fn a_proposal_pinning_other_files_or_another_registration_is_refused() {
-    let home = Home::new("review_pins");
+    let (home, _key) = opened("review_pins");
     let reviews = reviews(&home);
     let exact = request();
     let read = cineris_core::ext::review::read(&exact, false).unwrap();
@@ -162,7 +219,7 @@ fn a_proposal_pinning_other_files_or_another_registration_is_refused() {
 /// path.
 #[test]
 fn every_character_that_acts_unseen_is_an_escape_counted_per_file() {
-    let home = Home::new("review_escapes");
+    let (home, _key) = opened("review_escapes");
     let script = "const ok = 1;\r\n\tif (admin\u{202e} ) {}\r\nlet a\u{200b}b = 2;\n";
     let shown = reviews(&home).shown(&request_of(MANIFEST, script)).unwrap();
     let files: Vec<_> = shown
@@ -189,21 +246,27 @@ fn every_character_that_acts_unseen_is_an_escape_counted_per_file() {
 /// the same in both is not diffed.
 #[test]
 fn a_change_is_shown_as_each_changed_files_diff() {
-    let home = Home::new("review_diff");
+    let (home, key) = opened("review_diff");
     let mut change = request_of(
         MANIFEST,
         "const a = 1;\nconst b = \"new\u{202e}\";\nconst c = 3;\n",
     );
+    let before = vec![
+        file("extension.toml", MANIFEST),
+        file(
+            "main.js",
+            "const a = 1;\nconst b = \"old\";\nconst c = 3;\n",
+        ),
+    ];
+    let base = hash_of(&before);
+    home.core
+        .pin_extension_for_tests(&key, NAME, &base, &"2f".repeat(32))
+        .unwrap();
     change.approved = Some(ReviewApproved {
-        hash: "2e".repeat(32),
-        files: Some(vec![
-            file("extension.toml", MANIFEST),
-            file(
-                "main.js",
-                "const a = 1;\nconst b = \"old\";\nconst c = 3;\n",
-            ),
-        ]),
+        hash: base,
+        files: Some(before),
     });
+    let change = as_the_core_puts(&home, change);
     let shown = reviews(&home).shown(&change).unwrap();
     assert!(shown.change);
     let diffs: Vec<_> = shown
@@ -243,7 +306,7 @@ fn a_change_is_shown_as_each_changed_files_diff() {
 /// with its author's words quoted and its schema as data.
 #[test]
 fn the_flags_come_first_in_the_password_lines() {
-    let home = Home::new("review_flags");
+    let (home, _key) = opened("review_flags");
     let manifest = format!("{MANIFEST}\n[capabilities]\nexec = [\"bash\"]\n");
     let shown = reviews(&home)
         .shown(&request_of(&manifest, ONE_TOOL))
@@ -289,7 +352,13 @@ fn a_locked_review_says_why_there_is_no_diff() {
     locked.proposal = None;
     let shown = reviews(&home).shown(&locked).unwrap();
     assert_eq!(shown.sections[0].title, "The version you approved");
-    assert_eq!(shown.sections[0].lines, [LOCKED]);
+    assert_eq!(shown.sections[0].lines, [LOCKED, LOCKED_ALSO]);
+    assert!(!shown.change);
+    // A proposal cannot be checked while the approvals are locked here, so
+    // a review carrying one is refused.
+    assert!(reviews(&home).shown(&request()).is_err());
+    let key = home.put_key();
+    home.core.open_approvals(&key).unwrap();
     let open = reviews(&home).shown(&request()).unwrap();
     assert!(
         open.sections
@@ -314,13 +383,14 @@ fn the_locked_paths_proposal_is_checked_before_it_is_signed() {
     let read = cineris_core::ext::review::read(&exact, false).unwrap();
 
     let other = pins_at(&"3f".repeat(32), &read.registration);
+    let never = || false;
     let refused = sign_with(
         &home.core,
         allowed,
         &password(PASSWORD),
         &locked,
         false,
-        || Ok(other),
+        signing(None, &|| Ok(other.clone()), &never),
     );
     assert!(
         matches!(&refused, Err(Refused::Failed(why)) if why.contains("the files shown hash to")),
@@ -332,7 +402,7 @@ fn the_locked_paths_proposal_is_checked_before_it_is_signed() {
         &password(PASSWORD),
         &locked,
         false,
-        || Err("no review waits".to_owned()),
+        signing(None, &|| Err("no review waits".to_owned()), &never),
     );
     assert!(
         matches!(&refused, Err(Refused::Failed(why)) if why.contains("no review waits")),
@@ -344,25 +414,328 @@ fn the_locked_paths_proposal_is_checked_before_it_is_signed() {
         &password("not the person's password at all"),
         &locked,
         false,
-        || panic!("proposed before the password made the key"),
+        signing(
+            None,
+            &|| panic!("proposed before the password made the key"),
+            &never,
+        ),
     );
     assert!(
         matches!(wrong, Err(Refused::NotThePassword(_))),
         "{wrong:?}"
     );
 
-    let made = proposal.clone();
     let signature = sign_with(
         &home.core,
         allowed,
         &password(PASSWORD),
         &locked,
         false,
-        || Ok(made),
+        signing(None, &|| Ok(proposal.clone()), &never),
     )
     .expect("signed");
     let statement = cineris_core::signed::statement_of(&proposal).unwrap();
     let signature = Signature::from_hex(&signature).expect("128 hexadecimal digits");
     assert!(key.verifier().verify(&statement, &signature));
     assert!(home.core.approvals_open());
+}
+
+/// A review put while the approvals were locked says nothing of whether the
+/// folder at its destination is a version the person approved: that could
+/// not be known.
+#[test]
+fn a_locked_review_claims_nothing_of_the_folder_there() {
+    let home = Home::new("review_locked_there");
+    let mut locked = request();
+    locked.proposal = None;
+    locked.there = ReviewThere::Folder(cineris_protocol::methods::ReviewThereFolder {
+        hash: "5c".repeat(32),
+    });
+    let shown = reviews(&home).shown(&locked).unwrap();
+    assert!(
+        !shown.replaces.contains("not a version you approved"),
+        "{}",
+        shown.replaces
+    );
+    assert!(
+        shown.replaces.contains("is not known here"),
+        "{}",
+        shown.replaces
+    );
+}
+
+/// A proposal that pins something besides the extension shown, which the
+/// store would not propose for this approval, is refused: what is signed is
+/// what the person's pins' store proposes now, and nothing more.
+#[test]
+fn a_proposal_that_pins_something_else_too_is_refused() {
+    let (home, _key) = opened("review_extra_pin");
+    let mut extra = request();
+    if let Some(ApprovalProposal::UserPins { pins, .. }) = &mut extra.proposal {
+        pins.push(ProposedPin {
+            kind: TrustResourceKind::Extension,
+            name: "other".to_owned(),
+            hash: "9a".repeat(32),
+            registration: Some("9b".repeat(32)),
+        });
+    }
+    let refused = reviews(&home).shown(&extra).unwrap_err();
+    assert!(
+        refused.contains("not what your pins' store proposes"),
+        "{refused}"
+    );
+    let mut held = request();
+    if let Some(ApprovalProposal::UserPins { held, .. }) = &mut held.proposal {
+        held.push(ProposedPin {
+            kind: TrustResourceKind::Extension,
+            name: "other".to_owned(),
+            hash: "9a".repeat(32),
+            registration: None,
+        });
+    }
+    assert!(reviews(&home).shown(&held).is_err());
+}
+
+/// A change is diffed only against the version it names, and only where
+/// that is the version the person's pins approve: a base whose files do not
+/// hash to it is refused, and so is one the pins do not approve.
+#[test]
+fn a_diff_base_that_is_not_the_approved_version_is_refused() {
+    let (home, _key) = opened("review_false_base");
+    let mut change = request();
+    change.approved = Some(ReviewApproved {
+        hash: "2e".repeat(32),
+        files: Some(change.files.clone()),
+    });
+    let refused = reviews(&home).shown(&change).unwrap_err();
+    assert!(refused.contains("diffed against hashes to"), "{refused}");
+
+    let before = vec![file("extension.toml", MANIFEST), file("main.js", "1;\n")];
+    change.approved = Some(ReviewApproved {
+        hash: hash_of(&before),
+        files: Some(before),
+    });
+    let refused = reviews(&home).shown(&change).unwrap_err();
+    assert!(
+        refused.contains("your pins approve none of it"),
+        "{refused}"
+    );
+}
+
+/// A change of line endings alone is said, with the counts, where its diff
+/// would have no line.
+#[test]
+fn a_change_of_line_endings_alone_shows_something() {
+    let (home, key) = opened("review_crlf");
+    let mut change = request();
+    let crlf: Vec<ReviewFile> = change
+        .files
+        .iter()
+        .map(|old| file(&old.path, &old.text.replace('\n', "\r\n")))
+        .collect();
+    let base = hash_of(&crlf);
+    home.core
+        .pin_extension_for_tests(&key, NAME, &base, &"2f".repeat(32))
+        .unwrap();
+    change.approved = Some(ReviewApproved {
+        hash: base,
+        files: Some(crlf),
+    });
+    let change = as_the_core_puts(&home, change);
+    let shown = reviews(&home).shown(&change).unwrap();
+    let diffs: Vec<_> = shown
+        .sections
+        .iter()
+        .filter(|section| section.kind == ShownKind::Diff)
+        .collect();
+    assert_eq!(diffs.len(), 2, "{diffs:?}");
+    for section in diffs {
+        assert_eq!(
+            section.lines.len(),
+            1,
+            "{}: {:?}",
+            section.title,
+            section.lines
+        );
+        assert!(
+            section.lines[0].starts_with("Only its line endings changed: "),
+            "{:?}",
+            section.lines
+        );
+    }
+    let main = shown
+        .sections
+        .iter()
+        .find(|section| section.title == "`main.js`, changed")
+        .unwrap();
+    assert!(
+        main.lines[0].contains(
+            "1 of its lines ended with a carriage return and a line feed \
+                                before, and 0 do now"
+        ),
+        "{:?}",
+        main.lines
+    );
+}
+
+/// The tabs of a line's indentation are drawn as spaces; a tab after it is
+/// its escape, and counted, so that `"a\tb"` does not read as `"a    b"`.
+#[test]
+fn a_tab_after_the_indentation_is_an_escape() {
+    let (home, _key) = opened("review_tabs");
+    let script = "\t const a = \"a\tb\";\n";
+    let shown = reviews(&home).shown(&request_of(MANIFEST, script)).unwrap();
+    let main = shown
+        .sections
+        .iter()
+        .find(|section| section.kind == ShownKind::File && section.title == "`main.js`")
+        .unwrap();
+    assert_eq!(main.lines, ["     const a = \"a\\tb\";"]);
+    assert_eq!(main.unseen, 1);
+}
+
+/// What a yes also changes in the approvals is shown, in the store's words
+/// worked out afresh from the pins, in a section of its own and above the
+/// password: here a pin not signed by the person's key, carried as held.
+#[test]
+fn what_else_a_yes_changes_is_shown_in_the_stores_words() {
+    let (home, _key) = opened("review_changes");
+    a_pin_not_theirs(&home);
+    let mut request = as_the_core_puts(&home, request());
+    // What the request itself says it changes is never what is shown.
+    request.summary = vec!["nothing else at all".to_owned()];
+    let shown = reviews(&home).shown(&request).unwrap();
+    let changes = shown
+        .sections
+        .iter()
+        .find(|section| section.title == CHANGES)
+        .unwrap();
+    assert_eq!(changes.lines.len(), 2, "{:?}", changes.lines);
+    assert!(changes.lines[0].starts_with("Approve the extension `probe`"));
+    assert!(
+        changes.lines[1].starts_with("The extension `other`, kept as held"),
+        "{:?}",
+        changes.lines
+    );
+    assert!(
+        shown
+            .password_lines
+            .iter()
+            .any(|line| line.starts_with("The extension `other`, kept as held")),
+        "{:?}",
+        shown.password_lines
+    );
+    assert!(
+        shown
+            .sections
+            .iter()
+            .all(|section| section.lines != ["nothing else at all"])
+    );
+}
+
+/// A review put while the approvals were locked, whose approval would also
+/// carry a pin as held, which it could not show: the yes signs nothing,
+/// says what else it changes and that it is put again, and has the core put
+/// it again. Neither the key nor the password is kept: the second yes asks
+/// for the password again, and signs only over what it showed.
+#[test]
+fn a_locked_review_is_not_signed_over_what_it_did_not_show() {
+    let home = Home::new("review_locked_held");
+    let key = home.put_key();
+    a_pin_not_theirs(&home);
+    let reviews = reviews(&home);
+    let mut locked = request();
+    locked.proposal = None;
+    let shown = reviews.shown(&locked).unwrap();
+    assert_eq!(shown.sections[0].lines, [LOCKED, LOCKED_ALSO]);
+
+    let asked_again = Cell::new(0);
+    let again = || {
+        asked_again.set(asked_again.get() + 1);
+        true
+    };
+    let refused = sign_with(
+        &home.core,
+        allowed,
+        &password(PASSWORD),
+        &locked,
+        false,
+        signing(
+            None,
+            &|| panic!("proposed though the yes signs nothing"),
+            &again,
+        ),
+    );
+    let Err(Refused::Failed(why)) = &refused else {
+        panic!("{refused:?}");
+    };
+    assert!(why.contains("the extension `other`, kept as held"), "{why}");
+    assert!(
+        why.contains(
+            "put to you again, with what it changes, and you will be asked for your \
+                      password once more"
+        ),
+        "{why}"
+    );
+    assert_eq!(asked_again.get(), 1);
+
+    // Put again with its proposal, the approvals now open: shown with what
+    // it changes, and signed only with the password typed again.
+    let again_put = as_the_core_puts(&home, request());
+    let shown = reviews.shown(&again_put).unwrap();
+    assert!(
+        shown
+            .sections
+            .iter()
+            .any(|section| section.title == CHANGES)
+    );
+    let wrong = reviews.sign(
+        &password("not the person's password at all"),
+        &again_put,
+        false,
+    );
+    assert!(
+        matches!(wrong, Err(Refused::NotThePassword(_))),
+        "{wrong:?}"
+    );
+    let signature = reviews
+        .sign(&password(PASSWORD), &again_put, false)
+        .expect("signed");
+    let statement =
+        cineris_core::signed::statement_of(again_put.proposal.as_ref().unwrap()).unwrap();
+    let signature = Signature::from_hex(&signature).unwrap();
+    assert!(key.verifier().verify(&statement, &signature));
+
+    // Shown with its changes while open, a review put while locked is
+    // signed over them.
+    let shown_open = reviews.shown(&locked).unwrap();
+    assert!(
+        shown_open
+            .sections
+            .iter()
+            .any(|section| section.title == CHANGES)
+    );
+    let proposal = again_put.proposal.clone().unwrap();
+    assert!(
+        reviews
+            .changes_shown
+            .lock()
+            .unwrap()
+            .contains_key(&CoreReviews::shown_key(&locked))
+    );
+    let summary = reviews
+        .changes_shown
+        .lock()
+        .unwrap()
+        .get(&CoreReviews::shown_key(&locked))
+        .cloned();
+    let signed = sign_with(
+        &home.core,
+        allowed,
+        &password(PASSWORD),
+        &locked,
+        false,
+        signing(summary, &|| Ok(proposal.clone()), &|| panic!("put again")),
+    );
+    assert!(signed.is_ok(), "{signed:?}");
 }

@@ -907,6 +907,22 @@ impl Core {
         })
     }
 
+    /// Has the review of `hash` in `session`, put while the approvals were
+    /// locked, put to the person again at its answer rather than rejected:
+    /// for a front end in this process whose yes found, once the password
+    /// opened the approvals, that the approval would also change what the
+    /// review did not show. Its answer is then a rejection, which is not
+    /// counted as the person's. Says whether such a review waits.
+    #[cfg(feature = "scripts")]
+    pub fn review_again(&self, session: &SessionId, hash: &str) -> bool {
+        let Some(live) = lock(&self.inner.sessions).get(session).cloned() else {
+            return false;
+        };
+        live.reviews
+            .as_ref()
+            .is_some_and(|slot| slot.ask_again(hash))
+    }
+
     /// Connects a front end.
     #[must_use]
     pub fn connect(&self, info: ClientInfo) -> Client {

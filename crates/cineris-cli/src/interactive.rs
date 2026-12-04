@@ -146,7 +146,7 @@ pub(crate) fn run(run: Run, name: &'static str, _started: Instant) -> u8 {
 
     // A rule the command line gives that cannot be read stops the program,
     // as it does a headless run: a deny that was mistyped must not be lost.
-    let mut options = match core_options(&run, &env, &loaded, log.as_ref()) {
+    let mut options = match app_core_options(&run, &env, &loaded, log.as_ref()) {
         Ok(options) => options,
         Err(message) => {
             eprintln!("{name}: {}", crate::visible(&message));
@@ -220,10 +220,10 @@ pub(crate) fn run(run: Run, name: &'static str, _started: Instant) -> u8 {
     // program (step 29); none in a build without the script engine, whose
     // sessions propose nothing.
     #[cfg(feature = "scripts")]
-    let reviews: Option<Arc<dyn app::Reviews>> = Some(Arc::new(crate::review::CoreReviews {
-        core: core.core.clone(),
-        may_ask: crate::approvals::may_ask,
-    }));
+    let reviews: Option<Arc<dyn app::Reviews>> = Some(Arc::new(crate::review::CoreReviews::new(
+        core.core.clone(),
+        crate::approvals::may_ask,
+    )));
     #[cfg(not(feature = "scripts"))]
     let reviews: Option<Arc<dyn app::Reviews>> = None;
 
@@ -616,10 +616,24 @@ pub(crate) fn core_options(
         }));
     }
     // A person here can review what the model proposes and sign it
-    // (step 29): its sessions declare `propose_extension`. Its dialog is in
-    // this process, so it opens the person's approvals at the yes, and a
-    // proposal made while they are locked is put to it (`Start.reviews`).
+    // (step 29): its sessions declare `propose_extension`. A server takes
+    // these options too, and keeps this (`crate::serve::server_options`).
     options.reviews = true;
+    Ok(options)
+}
+
+/// The application's own core options: [`core_options`], and, since its
+/// dialog is in this process and opens the person's approvals at the yes,
+/// a proposal made while they are locked is put to it (`Start.reviews`)
+/// rather than refused. Only the application sets `unlocks`: a server's
+/// clients could never sign such a review.
+pub(crate) fn app_core_options(
+    run: &Run,
+    env: &Env,
+    loaded: &Loaded,
+    log: Option<&Arc<LogHandle>>,
+) -> Result<CoreOptions, String> {
+    let mut options = core_options(run, env, loaded, log)?;
     options.unlocks = true;
     Ok(options)
 }
@@ -1596,8 +1610,16 @@ mod tests {
             cineris_config::UserPinState::NoPin,
         ))
         .unwrap();
-        let options = super::core_options(&run, &env, &loaded, None).unwrap();
+        let options = super::app_core_options(&run, &env, &loaded, None).unwrap();
         assert!(options.reviews && options.unlocks);
+        // A server takes the shared options, and never unlocks: its
+        // clients, over RPC, could never sign a review put while the
+        // approvals are locked.
+        let serve = crate::args::Serve::default();
+        let served = crate::serve::server_options(&serve, &env, &loaded, None).unwrap();
+        assert!(served.reviews && !served.unlocks);
+        let shared = super::core_options(&run, &env, &loaded, None).unwrap();
+        assert!(!shared.unlocks);
     }
 
     /// The application's approvals (`CoreApprovals`), on a core in this
