@@ -38,7 +38,7 @@ use std::sync::{Mutex, PoisonError};
 use cineris_base::Password;
 use cineris_core::signed::{PersonKey, Statement, statement_of};
 use cineris_core::{Core, KeyRefusal, OwnProposal};
-use cineris_protocol::methods::{ApprovalProposal, ProposedPin};
+use cineris_protocol::methods::{ApprovalProposal, ProposedPin, TrustResourceKind};
 use cineris_tui::app::approvals::Refused;
 use cineris_tui::app::{self, Yes};
 
@@ -56,6 +56,10 @@ pub(crate) const UNKNOWN_KIND: &str = "`cineris attach` signs only the trust que
 pub(crate) const REGISTRATION: &str = "what the server asks you to sign names what an extension \
      registered, which neither the trust question nor a tool's pin does: nothing was signed. \
      Answer in your own terminal.";
+
+/// What `attach` says when the key the password makes is not the one it
+/// read the person's files with earlier: the password was reset since.
+pub(crate) const KEY_CHANGED: &str = "your approvals' key has changed since this terminal first      read your files with it (the password was reset in another terminal): nothing was signed.      Start `cineris attach` again to sign with the new one.";
 
 /// What `attach` says when it has no key to sign with.
 pub(crate) const NO_KEY: &str = "no password is set for your approvals here: `cineris approvals \
@@ -215,9 +219,23 @@ impl app::Approvals for AttachApprovals {
     }
 }
 
-/// The proposal of a yes `attach` knows how to build, with no
-/// registration in it.
+/// The proposal of a yes `attach` knows how to build, whose pins the yes
+/// adds carry no registration.
+///
+/// A trust question's proposal is a project's entry, whose pins carry none
+/// (the trust question evaluates nothing). A held tool's is the user's
+/// whole pins, or the project's entry, where an extension `cineris ext add`
+/// approved carries what it registered: only the tool's own pin, the one
+/// the yes adds, must carry none. The rest are the store's as it is, and
+/// [`same_statement`] holds them, registrations included, to what this
+/// terminal reads with the key (the security review of the part, L1).
 fn known<'a>(yes: Yes<'a>) -> Result<&'a ApprovalProposal, Refused> {
+    let added = |pin: &ProposedPin| match yes {
+        Yes::HeldTool(detail) => {
+            pin.kind == TrustResourceKind::McpTool && pin.name == detail.tool
+        }
+        _ => true,
+    };
     match yes {
         Yes::Trust(_) | Yes::HeldTool(_) => {}
         _ => return Err(Refused::Failed(UNKNOWN_KIND.to_owned())),
@@ -229,7 +247,7 @@ fn known<'a>(yes: Yes<'a>) -> Result<&'a ApprovalProposal, Refused> {
     if pins
         .iter()
         .chain(held)
-        .any(|pin| pin.registration.is_some())
+        .any(|pin| added(pin) && pin.registration.is_some())
     {
         return Err(Refused::Failed(REGISTRATION.to_owned()));
     }
@@ -237,12 +255,14 @@ fn known<'a>(yes: Yes<'a>) -> Result<&'a ApprovalProposal, Refused> {
 }
 
 /// A refusal of the key, as the application takes it: a password that is
-/// not the person's asks again.
+/// not the person's asks again. A key that is not the one this terminal's
+/// core opened its approvals with (the password reset in another terminal
+/// since) is no password to try again: it is said, with what to do (the
+/// security review of the part, L3).
 fn refused(refusal: KeyRefusal) -> Refused {
     match refusal {
-        KeyRefusal::NotThePassword { .. } | KeyRefusal::NotTheOpenKey => {
-            Refused::NotThePassword(refusal.to_string())
-        }
+        KeyRefusal::NotThePassword { .. } => Refused::NotThePassword(refusal.to_string()),
+        KeyRefusal::NotTheOpenKey => Refused::Failed(KEY_CHANGED.to_owned()),
         other => Refused::Failed(format!("{other}. Nothing was signed.")),
     }
 }
@@ -398,7 +418,7 @@ pub(crate) fn summary_of(proposal: &ApprovalProposal) -> Vec<String> {
             "{verb} the {} `{}`, by the hash {}.",
             pin.kind,
             cineris_base::in_code(&pin.name),
-            pin.hash
+            cineris_base::visible(&pin.hash)
         )
     };
     let mut lines = Vec::new();
@@ -414,7 +434,7 @@ pub(crate) fn summary_of(proposal: &ApprovalProposal) -> Vec<String> {
             lines.push(format!(
                 "Trust the project at {} (its key {}), as revision {revision} of its entry.",
                 cineris_base::visible(root),
-                key.as_str()
+                cineris_base::visible(key.as_str())
             ));
             lines.push(if *git_trusted {
                 "Git may read the repository's own configuration.".to_owned()

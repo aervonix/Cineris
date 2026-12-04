@@ -13,7 +13,7 @@ use cineris_tui::app::Approvals as _;
 use cineris_tui::app::Yes;
 use cineris_tui::app::approvals::Refused;
 
-use super::{AttachApprovals, CLOSED, NO_KEY, REGISTRATION, SHOWN, same_statement};
+use super::{AttachApprovals, CLOSED, KEY_CHANGED, NO_KEY, REGISTRATION, SHOWN, same_statement};
 use crate::test_home::{Home, PASSWORD};
 
 fn password(text: &str) -> cineris_base::Password {
@@ -330,4 +330,115 @@ fn a_held_tools_allow_is_signed_only_at_the_hash_of_the_definition_shown() {
     );
     let refused = approvals.sign_yes(&password(PASSWORD), Yes::HeldTool(&harmless));
     assert!(matches!(refused, Err(Refused::Failed(_))), "{refused:?}");
+}
+
+/// A held tool's allow among the user's pins, where an extension
+/// `cineris ext add` approved carries what it registered: the pin the yes
+/// adds carries none, and the extension's registration, which this side
+/// reads in the signed store too, is signed with the rest (the security
+/// review of the serve and attach part, L1: every such allow was refused
+/// from the first `ext add`). The held tool's own pin with a registration
+/// is still refused, before the password.
+#[cfg(all(feature = "mcp", feature = "scripts"))]
+#[test]
+fn a_held_tools_allow_is_signed_beside_an_extension_ext_add_approved() {
+    let home = Home::new("attach_held_beside_ext");
+    let key = home.put_key();
+    home.core.open_approvals(&key).unwrap();
+    let project = home.core.project(&home.workspace).unwrap();
+    let source = home.dir.join("src/tracker");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(
+        source.join("extension.toml"),
+        "api = 1\nname = \"tracker\"\nversion = \"0.1.0\"\ndescription = \"Finds things.\"\n\
+         main = \"main.js\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        source.join("main.js"),
+        "cineris.tool({ name: \"find\", description: \"Finds.\", input: { type: \"object\" }, \
+         async run() { return {}; } });\n",
+    )
+    .unwrap();
+    let to_add = home.core.extension_to_add(&project, &source).unwrap();
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(home.core.add_extension(to_add, &key))
+        .unwrap();
+
+    let shown = serde_json::json!({"name": "lookup", "description": "Looks a word up."});
+    let (hash, own) = home
+        .core
+        .own_held_tool(&home.workspace, "words/lookup", &shown, false, &key)
+        .unwrap();
+    let proposal = own.expect("a pin to propose").proposal;
+    let ApprovalProposal::UserPins { pins: user, .. } = &proposal else {
+        panic!("{proposal:?}");
+    };
+    assert!(
+        user.iter()
+            .any(|pin| pin.name == "tracker" && pin.registration.is_some()),
+        "the extension's pin carries no registration: {user:#?}"
+    );
+    let detail = |proposal: ApprovalProposal| ToolDefinitionDetail {
+        tool: "words/lookup".to_owned(),
+        definition: shown.clone(),
+        hash: hash.clone(),
+        held: ToolHold::New,
+        arguments: serde_json::json!({}),
+        pins: Vec::new(),
+        proposal: Some(proposal),
+        summary: Vec::new(),
+    };
+    let approvals = attached(&home, true);
+    let asked = detail(proposal.clone());
+    assert!(approvals.review(Yes::HeldTool(&asked)).is_ok());
+    let signature = approvals
+        .sign_yes(&password(PASSWORD), Yes::HeldTool(&asked))
+        .unwrap();
+    let statement = cineris_core::signed::statement_of(&proposal).unwrap();
+    assert_eq!(signature, key.sign(&statement).to_string());
+
+    // The tool's own pin with a registration: refused before the password.
+    let mut registered = proposal;
+    for pin in pins(&mut registered) {
+        if pin.name == "words/lookup" {
+            pin.registration = Some("f".repeat(64));
+        }
+    }
+    assert_eq!(
+        approvals.review(Yes::HeldTool(&detail(registered))),
+        Err(Refused::Failed(REGISTRATION.to_owned()))
+    );
+}
+
+/// A key that is not the one this terminal's core opened its approvals
+/// with (the password reset in another terminal since) is said to have
+/// changed, with what to do, and asks no password again (the security
+/// review of the serve and attach part, L3: it asked again forever).
+#[test]
+fn a_key_changed_since_is_said_and_not_asked_again() {
+    let home = Home::new("attach_key_changed");
+    let proposal = project_to_trust(&home);
+    let request = trust_request(proposal);
+    let approvals = attached(&home, true);
+    approvals
+        .sign_yes(&password(PASSWORD), Yes::Trust(&request))
+        .unwrap();
+    // Another key, set up in another terminal, under another password.
+    let (file, _) = cineris_core::signed::KeyFile::make(
+        b"another password altogether",
+        cineris_core::signed::Salt::from_bytes([9; cineris_core::signed::Salt::LEN]),
+        cineris_core::signed::Cost::new(64, 1, 1).unwrap(),
+        cineris_protocol::ids::Timestamp::new("2026-12-04T10:00:00Z"),
+    )
+    .unwrap();
+    std::fs::remove_file(home.key_file()).unwrap();
+    file.write(&home.key_file(), &cineris_base::SystemClock::new())
+        .unwrap();
+    assert_eq!(
+        approvals.sign_yes(&password("another password altogether"), Yes::Trust(&request)),
+        Err(Refused::Failed(KEY_CHANGED.to_owned()))
+    );
 }
