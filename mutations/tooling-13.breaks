@@ -208,7 +208,7 @@ find: runner.keep_failed_baseline();
 replace:
 caught-by:
     mutate::drive::tests::a_test_that_fails_with_nothing_broken_stops_the_run
-    mutate::drive::tests::a_known_flake_that_fails_with_nothing_broken_is_run_again_once_and_the_run_goes_on
+    mutate::drive::tests::a_known_flake_that_fails_again_or_beside_another_failure_stops_the_run
 
 [break] gather-forgets-what-a-share-said-of-nothing
 rule: When the run chose no break, the gathering says what the shares said of it, as the run does.
@@ -236,7 +236,6 @@ find: share.choose(every_chosen, elsewhere, here)
 replace: share.choose(here, &[], here)
 caught-by:
     mutate::drive::tests::a_run_cut_into_shares_and_gathered_says_and_ends_as_the_run_whole_does
-    mutate::drive::tests::a_share_is_told_its_part_and_one_with_none_of_several_runs_nothing
 
 [break] shard-with-budget-taken
 rule: `mutate --shard` refuses `--budget`: a share runs its part to the end.
