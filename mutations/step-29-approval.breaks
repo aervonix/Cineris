@@ -34,9 +34,10 @@ caught-by:
 rule: An approval writes the approved copy of what it pins, before the pin.
 file: crates/cineris-core/src/ext/approving/session.rs
 find: copies::write(state, &snapshot, &**places.clock)
+occurrence: 1
 replace: Ok::<(), String>(())
 caught-by:
-    cineris-core::it extensions_approving::an_approved_proposal_is_written_pinned_and_callable_at_once
+    cineris-core::it extensions_approving::a_copy_and_registration_pruned_before_the_commit_are_written_again
 
 [break] ext-add-keeps-no-copy
 rule: `cineris ext add` keeps the approved copy of what it pinned.
@@ -234,3 +235,43 @@ find: .map(|command| format!("{name}:{}", command.name))
 replace: .map(|command| command.name.clone())
 caught-by:
     cineris-core::it proposing::a_new_command_is_named_to_the_model_as_it_is_typed
+
+[break] a-live-registration-other-than-the-signed-one-is-loaded
+rule: An approved extension the cache misses is registered again from its code, and loaded only if that registers what the person signed in the pin.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+find: Some(signed) if entry.hash() != signed =>
+replace: Some(signed) if false && entry.hash() != signed =>
+caught-by:
+    cineris-core::it extensions_approving::a_live_registration_other_than_the_signed_one_is_not_loaded
+
+[break] a-pruned-copy-is-not-written-again
+rule: Once the pin names the hash, an approval writes again an approved copy another session's prune took before the commit.
+file: crates/cineris-core/src/ext/approving/session.rs
+find: if copies::read(state, &hash).is_err() {
+replace: if false {
+caught-by:
+    cineris-core::it extensions_approving::a_copy_and_registration_pruned_before_the_commit_are_written_again
+
+[break] a-projects-trust-is-read-with-the-key-opened-later
+rule: A project's trust is read with the key as the session opened, so that it stays as the session opened with it when the approvals open later.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+find: match store.project(key, inputs.trust_verifier.as_ref()) {
+replace: match store.project(key, inputs.verifier.as_ref()) {
+caught-by:
+    cineris-core::it extensions_approving::a_projects_trust_stays_as_the_session_opened_when_the_approvals_open_later
+
+[break] the-result-says-written-when-not
+rule: The model is told the folder was written only when it was.
+file: crates/cineris-core/src/ext/propose.rs
+find: let mut lines = vec![if approved.written {
+replace: let mut lines = vec![if true {
+caught-by:
+    cineris-core ext::propose::tests::the_result_says_the_folder_was_written_only_when_it_was
+
+[break] no-registration-is-kept-before-the-pin
+rule: An approval keeps the registration it pins in the cache before the pin.
+file: crates/cineris-core/src/ext/approving/session.rs
+find: .put(&hash, entry)
+replace: .load().cache.get(&hash).map_or(Ok(()), |_| Ok::<(), cineris_ext::cache::CacheError>(())).map(|()| drop(entry))
+caught-by:
+    cineris-core::it extensions_approving::a_copy_and_registration_pruned_before_the_commit_are_written_again

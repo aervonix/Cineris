@@ -1443,6 +1443,36 @@ pub async fn register(
     ))
 }
 
+/// [`register`], of the extension found in `found` under its manifest's
+/// name: its start waits for a thread of that extension being stopped
+/// under any hash, an older version's dropped at a reload included, as a
+/// start of it to load waits ([`ScriptRuntime::start_watched`]). What a
+/// session registers when the cache misses an approved extension.
+///
+/// # Errors
+///
+/// As [`register`].
+pub async fn register_found(
+    snapshot: Arc<Snapshot>,
+    found: crate::source::Source,
+    timer: &dyn Timer,
+) -> Result<(Manifest, Registration), LoadError> {
+    let name = Manifest::of(&snapshot)?.name;
+    let runtime = ScriptRuntime::start_watched(
+        &name,
+        Source::Snapshot(snapshot),
+        Some(found),
+        None,
+        timer,
+        &StartWatch::default(),
+    )
+    .await?;
+    Ok((
+        runtime.loaded.manifest.clone(),
+        runtime.loaded.registration.clone(),
+    ))
+}
+
 /// A module of an extension that does not parse.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyntaxError {
