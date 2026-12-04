@@ -3838,6 +3838,7 @@ fn mcp_servers(session: McpSession<'_>) -> Option<Arc<crate::mcp::lifecycle::Ser
     }
     let mut planned = lifecycle::plan(servers, &found.refused, &names, &now.pins());
     session.told.append(&mut planned.told);
+    let remote = remote_parts(options, &session.spawner);
     let own = session.state.map(|state| {
         Arc::new(crate::mcp::ServerSpawner::new(crate::mcp::SpawnerOptions {
             workspace: session.spawner.workspace,
@@ -3888,9 +3889,32 @@ fn mcp_servers(session: McpSession<'_>) -> Option<Arc<crate::mcp::lifecycle::Ser
             cancel: options.cancel.child(),
             client: cineris_mcp::ClientOptions::default(),
             given: options.mcp.servers.clone(),
+            remote,
         },
         planned,
     )))
+}
+
+/// What the session's remote servers are connected with: the harness's
+/// HTTP, or a test's (`CoreOptions::mcp`).
+#[cfg(feature = "mcp")]
+fn remote_parts(
+    options: &crate::CoreOptions,
+    spawner: &SpawnerParts,
+) -> crate::mcp::remote::Remote {
+    crate::mcp::remote::Remote {
+        connector: options
+            .mcp
+            .http
+            .clone()
+            .unwrap_or_else(crate::mcp::remote::Remote::system),
+        inherited: options
+            .shell_env
+            .clone()
+            .unwrap_or_else(|| std::env::vars_os().collect()),
+        withheld: spawner.withheld.clone(),
+        filter: Arc::clone(&spawner.filter),
+    }
 }
 
 #[cfg(all(test, unix))]

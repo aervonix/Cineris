@@ -2,7 +2,7 @@
 //! "Lifecycle"; `docs/steps/30/answered.md`, points 3.1, 3.7 and 5).
 //!
 //! - **What starts:** each server that stands approved as it is now
-//!   ([`super::standing::server_standing`]), local, and whose name it keeps
+//!   ([`super::standing::server_standing`]), local or remote, and whose name it keeps
 //!   ([`super::names`]): in the background, all at once, once the session
 //!   is open. Nothing a session opens or a turn sends waits for one.
 //! - **Its era** is kept by the hash of its entry ([`super::eras`]) and
@@ -44,7 +44,7 @@ use std::time::Duration;
 use cineris_base::{CancelToken, SharedClock, SharedTimer, in_code};
 use cineris_config::StateDir;
 use cineris_mcp::{
-    CallOutput, Client, ClientError, ClientOptions, Content, Launch, McpTool, Respawn,
+    CallOutput, Client, ClientError, ClientOptions, Content, HttpClient, Launch, McpTool, Respawn,
     ServerDefinition, ServerPipes, ServerProcess, SpawnError, Spawner, StdioClient, ToolCaller,
     ToolDefinition, admit_all, register, unregister,
 };
@@ -155,6 +155,37 @@ pub(crate) struct Parts {
     /// Servers a test handed in, beside the configuration's
     /// (`CoreOptions::mcp`).
     pub(crate) given: Vec<ServerDefinition>,
+    /// What remote servers are connected with.
+    pub(crate) remote: super::remote::Remote,
+}
+
+/// A connected server, local or remote, as the lifecycle keeps it.
+pub(crate) trait Live: Client {
+    /// As [`StdioClient::expired`].
+    fn expired(&self) -> tokio::sync::watch::Receiver<u64>;
+    /// The tools the client itself left out of its last listing, each
+    /// with why.
+    fn left_out(&self) -> Vec<(String, String)>;
+}
+
+impl Live for StdioClient {
+    fn expired(&self) -> tokio::sync::watch::Receiver<u64> {
+        StdioClient::expired(self)
+    }
+
+    fn left_out(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+}
+
+impl Live for HttpClient {
+    fn expired(&self) -> tokio::sync::watch::Receiver<u64> {
+        HttpClient::expired(self)
+    }
+
+    fn left_out(&self) -> Vec<(String, String)> {
+        HttpClient::left_out(self)
+    }
 }
 
 /// One of a session's servers, as far as it got.
@@ -165,7 +196,7 @@ enum Phase {
     /// Being started.
     Starting,
     /// Connected, its tools listed.
-    Ready(Arc<StdioClient>),
+    Ready(Arc<dyn Live>),
     /// It failed to start, or stopped. Started again once `retry`.
     Down {
         why: String,
@@ -344,20 +375,7 @@ pub(crate) fn plan(
         let standing = standing::server_standing(&server, pins);
         let (state, why) = match standing {
             ServerStanding::Approved => {
-                if matches!(server.launch, Launch::Remote { .. }) {
-                    let why = "this build does not connect to remote servers yet".to_owned();
-                    planned
-                        .told
-                        .push(format!("The MCP server `{code}` is not started: {why}."));
-                    planned.others.push(status(
-                        &server.name,
-                        ComponentState::Disabled,
-                        0,
-                        Some(why),
-                    ));
-                } else {
-                    startable.push(server);
-                }
+                startable.push(server);
                 continue;
             }
             ServerStanding::TurnedOff => (ComponentState::Disabled, "its entry is turned off"),
@@ -603,7 +621,7 @@ impl Servers {
     /// that left or stopped). Nothing of a server outlives it.
     pub(crate) async fn shutdown(&self) {
         self.shared.parts.cancel.cancel();
-        let clients: Vec<Arc<StdioClient>> = self
+        let clients: Vec<Arc<dyn Live>> = self
             .shared
             .servers
             .values()
@@ -784,11 +802,10 @@ impl Server {
     /// way that names the other era forgets it, waits for its process to
     /// end and probes at once, within the start's limit: a wrong era costs
     /// only a probe ([`forgets`]).
-    async fn connect(
-        &self,
-        shared: &Arc<Shared>,
-        attempt: u64,
-    ) -> Result<Arc<StdioClient>, String> {
+    async fn connect(&self, shared: &Arc<Shared>, attempt: u64) -> Result<Arc<dyn Live>, String> {
+        if matches!(self.definition.launch, Launch::Remote { .. }) {
+            return self.connect_remote(shared, attempt).await;
+        }
         let definition = &self.definition;
         let limit = definition.start_timeout;
         let mut deadline = std::pin::pin!(shared.parts.timer.sleep(limit));
@@ -902,13 +919,85 @@ impl Server {
         Ok(Arc::new(client))
     }
 
+    /// Connects a remote server, the start numbered `attempt`: its headers
+    /// resolved now, over HTTP, by the era kept. As a local server's start
+    /// is checked as it spawns, it is checked to be still its own and still
+    /// allowed before its link is opened. A kept era is forgotten by the
+    /// same rule as a local server's ([`forgets`]); there is no process to
+    /// wait for before the probe.
+    async fn connect_remote(
+        &self,
+        shared: &Arc<Shared>,
+        attempt: u64,
+    ) -> Result<Arc<dyn Live>, String> {
+        {
+            let _registering = self
+                .registering
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if !self.still(attempt) || !self.may_start(shared) {
+                return Err("it no longer stands as it was started".to_owned());
+            }
+        }
+        let limit = self.definition.start_timeout;
+        let mut deadline = std::pin::pin!(shared.parts.timer.sleep(limit));
+        let connect = |era| {
+            super::remote::connect(
+                &self.definition,
+                &shared.parts.remote,
+                era,
+                Arc::clone(&shared.parts.timer),
+                shared.parts.client.clone(),
+            )
+        };
+        let kept = shared.parts.eras.of(&self.key);
+        let client = match (connect(kept).await, kept) {
+            (Ok(client), _) => client,
+            (Err(failure), Some(era)) => {
+                let timeouts = if matches!(failure, ClientError::TimedOut { .. }) {
+                    self.timeouts.fetch_add(1, Ordering::SeqCst) + 1
+                } else {
+                    self.timeouts.store(0, Ordering::SeqCst);
+                    0
+                };
+                if !forgets(era, &failure, timeouts) {
+                    return Err(failure.to_string());
+                }
+                self.timeouts.store(0, Ordering::SeqCst);
+                if shared.parts.eras.forget(&self.key) {
+                    shared.write_eras().await;
+                }
+                // Out of time, the next start probes.
+                if timeouts > 0 {
+                    return Err(failure.to_string());
+                }
+                match either(connect(None), deadline.as_mut()).await {
+                    Either::Left(probed) => probed.map_err(|failure| failure.to_string())?,
+                    Either::Right(()) => {
+                        return Err(ClientError::TimedOut {
+                            what: "start",
+                            limit,
+                        }
+                        .to_string());
+                    }
+                }
+            }
+            (Err(failure), None) => return Err(failure.to_string()),
+        };
+        self.timeouts.store(0, Ordering::SeqCst);
+        if shared.parts.eras.note(&self.key, client.info().era) {
+            shared.write_eras().await;
+        }
+        Ok(Arc::new(client))
+    }
+
     /// Lists its tools and registers them, each judged against its pin, in
     /// place of what it had: unless the start numbered `attempt` is no
     /// longer its own.
     async fn list(
         &self,
         shared: &Arc<Shared>,
-        client: &Arc<StdioClient>,
+        client: &Arc<dyn Live>,
         attempt: u64,
     ) -> Result<(), String> {
         let listed = client
@@ -984,7 +1073,14 @@ impl Server {
         let left: Vec<String> = admitted
             .left_out
             .iter()
-            .map(|left| shared.masked(&left.to_string()))
+            .map(ToString::to_string)
+            .chain(
+                client
+                    .left_out()
+                    .into_iter()
+                    .map(|(tool, why)| format!("`{}` is left out: {why}", in_code(&tool))),
+            )
+            .map(|left| shared.masked(&left))
             .collect();
         let before = std::mem::replace(
             &mut *self.left_out.lock().unwrap_or_else(PoisonError::into_inner),
@@ -1102,7 +1198,7 @@ impl Server {
 
     /// Waits until it is ready, starting it when it is down and its wait is
     /// over, up to its start's limit.
-    async fn ready(&self, cancel: &CancelToken) -> Result<Arc<StdioClient>, ClientError> {
+    async fn ready(&self, cancel: &CancelToken) -> Result<Arc<dyn Live>, ClientError> {
         let Some(shared) = self.shared.upgrade() else {
             return Err(ClientError::Stopped("the session ended".to_owned()));
         };
@@ -1330,7 +1426,7 @@ async fn start(server: Arc<Server>, attempt: u64, again: bool) {
 async fn watch(
     server: Arc<Server>,
     shared: Arc<Shared>,
-    client: Arc<StdioClient>,
+    client: Arc<dyn Live>,
     mut changes: tokio::sync::watch::Receiver<u64>,
     mut expired: tokio::sync::watch::Receiver<u64>,
     attempt: u64,

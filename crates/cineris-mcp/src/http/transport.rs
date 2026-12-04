@@ -229,9 +229,7 @@ impl HttpTransport {
             return;
         };
         headers.push(("Mcp-Name".to_owned(), headers::encode(name)));
-        let arguments = message
-            .pointer("/params/arguments")
-            .unwrap_or(&Json::Null);
+        let arguments = message.pointer("/params/arguments").unwrap_or(&Json::Null);
         if let Some(params) = lock(&self.params).get(name) {
             for param in params {
                 if let Some(value) = headers::value_at(arguments, &param.path) {
@@ -277,7 +275,11 @@ impl HttpTransport {
                 headers: self.headers(Some(message), ACCEPT_BOTH),
                 body: body.clone(),
             };
-            let response = self.link.send(request).await.map_err(|error| self.lost(error))?;
+            let response = self
+                .link
+                .send(request)
+                .await
+                .map_err(|error| self.lost(error))?;
             self.note_session(&response);
             let status = response.status;
             if (200..300).contains(&status) {
@@ -418,7 +420,10 @@ impl HttpTransport {
     /// The answer to request `id`, when `message` is it; otherwise the
     /// message counted and handed to the session.
     fn take(&self, id: u64, message: Message, bytes: usize) -> Result<Option<Answer>, Failure> {
-        if let Message::Response { id: answered, answer } = &message
+        if let Message::Response {
+            id: answered,
+            answer,
+        } = &message
             && answered.ours() == Some(id)
         {
             return Ok(Some(answer.clone()));
@@ -666,7 +671,8 @@ impl Transport for HttpTransport {
         let Ok(permit) = Arc::clone(&self.sends).try_acquire_owned() else {
             return;
         };
-        let first = message.get("method").and_then(Json::as_str) == Some("notifications/initialized");
+        let first =
+            message.get("method").and_then(Json::as_str) == Some("notifications/initialized");
         if first {
             self.initialized.send_replace(false);
         }

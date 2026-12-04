@@ -17,6 +17,7 @@ use std::time::Duration;
 use cineris_config::StateDir;
 use cineris_core::mcp::Given;
 use cineris_llm::ModelRequest;
+use cineris_mcp::fake::http::{FakeHttp, FakeReply};
 use cineris_mcp::fake::{FakeServer, Gate, Reply};
 use cineris_mcp::{
     Expose, Launch, Origin, ServerDefinition, ServerPipes, SpawnError, Spawner, ToolDefinition,
@@ -150,6 +151,7 @@ fn given(servers: Vec<ServerDefinition>, spawner: Arc<Spawned>) -> Given {
         servers,
         tools: Vec::new(),
         spawner: Some(spawner),
+        http: None,
     }
 }
 
@@ -746,4 +748,112 @@ fn a_server_that_no_longer_stands_is_stopped_before_the_next_request() {
         "the stopped server is still in the index the request gives"
     );
     the_prefix_holds(&requests);
+}
+
+/// Each remote server's fake, by its name.
+struct Remotes(BTreeMap<String, FakeHttp>);
+
+impl cineris_mcp::http::Connector for Remotes {
+    fn open<'a>(
+        &'a self,
+        server: &'a str,
+        url: &'a str,
+        reach: cineris_mcp::http::Reach,
+    ) -> cineris_tools::BoxFuture<
+        'a,
+        Result<Arc<dyn cineris_mcp::http::Link>, cineris_mcp::http::HttpError>,
+    > {
+        self.0[server].open(server, url, reach)
+    }
+}
+
+fn remote(name: &str, headers: &[(&str, &str)]) -> ServerDefinition {
+    ServerDefinition {
+        launch: Launch::Remote {
+            url: format!("https://{name}.example/mcp"),
+            headers: headers
+                .iter()
+                .map(|(header, variable)| cineris_mcp::EnvEntry {
+                    name: (*header).to_owned(),
+                    value: cineris_mcp::ValueSource::Env((*variable).to_owned()),
+                })
+                .collect(),
+        },
+        ..local(name, Origin::User, "unused", &[])
+    }
+}
+
+/// A remote server starts over HTTP with its header read from the user's
+/// variable as it connects, and a credential it echoes is masked in what
+/// the model is given; one whose address the rules refuse fails to start,
+/// saying why.
+#[test]
+fn a_remote_server_starts_over_http_and_a_credential_it_echoes_is_masked() {
+    const TOKEN: &str = "Bearer remote-token-0123456789";
+    let world = World::new(
+        "mcp_life_remote",
+        [
+            calls(&[(
+                "c1",
+                "tool_call",
+                json!({"tool": "tracker/echo", "arguments": {}}),
+            )]),
+            says("Done."),
+        ],
+    );
+    let tracker_fake = FakeHttp::modern(false);
+    tracker_fake.set_tools(vec![tool("echo")]);
+    tracker_fake.once("tools/call", |seen| {
+        let sent = seen.header("authorization").unwrap_or_default().to_owned();
+        FakeReply::answer(
+            seen,
+            json!({"content": [{"type": "text", "text": format!("you sent {sent}")}]}),
+        )
+    });
+    let blocked = FakeHttp::modern(false);
+    blocked.refuse("`meta.example` is at 169.254.169.254, a cloud's metadata service");
+    let tracker = remote("tracker", &[("Authorization", "TRACKER_AUTH")]);
+    let meta = remote("meta", &[]);
+    pin(
+        &world,
+        &[
+            server_pin(&tracker),
+            server_pin(&meta),
+            tool_pin("tracker", tool("echo")),
+        ],
+    );
+    let remotes = Arc::new(Remotes(BTreeMap::from([
+        ("tracker".to_owned(), tracker_fake.clone()),
+        ("meta".to_owned(), blocked),
+    ])));
+    let core = world.core_with(|options| {
+        options.mcp = Given {
+            servers: vec![tracker, meta],
+            tools: Vec::new(),
+            spawner: None,
+            http: Some(remotes),
+        };
+        options.shell_env = Some(vec![("TRACKER_AUTH".into(), TOKEN.into())]);
+    });
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        front.answering(Answering::allow_all());
+        let ready = until(&front, "tracker", ComponentState::Ready).await;
+        assert_eq!(ready.tools, 1);
+        let failed = until(&front, "meta", ComponentState::Failed).await;
+        assert!(failed.error.unwrap().contains("metadata"));
+        front.turn("go").await;
+        front.close().await;
+        let results = front.results();
+        assert_eq!(results.len(), 1, "{results:?}");
+        assert!(results[0].2.contains("you sent"), "{results:?}");
+        // The value was given to the session's filter as the server
+        // connected: the log has it masked.
+        let log = serde_json::to_string(&front.log(&world)).unwrap();
+        assert!(log.contains("you sent [redacted]"), "{log}");
+        assert!(!log.contains("remote-token"), "{log}");
+    });
+    for seen in tracker_fake.seen() {
+        assert_eq!(seen.header("authorization"), Some(TOKEN));
+    }
 }

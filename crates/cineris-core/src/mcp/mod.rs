@@ -18,6 +18,7 @@
 //! | `lifecycle` | A session's servers started in the background, their tools registered and listed again, restarted with a wait after a crash, stopped when they no longer stand, and shut down with the session. |
 //! | `eras` | Which era each server spoke, kept by its entry's hash. |
 //! | `names` | Which source a name goes to when an extension and a server share it. |
+//! | `remote` | A remote server's headers resolved as it connects, and the harness's HTTP given to `cineris-mcp`. |
 //!
 //! **No pin is written without a person** (no trust on first use). A
 //! server's entry is pinned as `mcp_server`, its whole entry hashed
@@ -34,6 +35,7 @@ pub(crate) mod held;
 pub(crate) mod lifecycle;
 pub(crate) mod names;
 mod process;
+pub(crate) mod remote;
 pub mod spawn;
 pub(crate) mod standing;
 pub(crate) mod stores;

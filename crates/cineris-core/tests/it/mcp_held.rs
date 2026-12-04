@@ -112,6 +112,7 @@ fn given(server: &ServerDefinition, description: &str) -> Given {
             }),
         }],
         spawner: None,
+        http: None,
     }
 }
 

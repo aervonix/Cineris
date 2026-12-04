@@ -115,12 +115,24 @@ fn a_servers_address_is_refused_by_its_kind_and_loopback_only_by_its_name() {
             ("https://link.example/mcp", McpReach::User, "link"),
             ("https://group.example/mcp", McpReach::User, "group"),
             ("https://zero.example/mcp", McpReach::User, "unspecified"),
-            ("https://rebound.example/mcp", McpReach::User, "unless the URL names this machine"),
-            ("https://lan.example/mcp", McpReach::Project, "a project's entry"),
+            (
+                "https://rebound.example/mcp",
+                McpReach::User,
+                "unless the URL names this machine",
+            ),
+            (
+                "https://lan.example/mcp",
+                McpReach::Project,
+                "a project's entry",
+            ),
             ("http://lan.example/mcp", McpReach::User, "plain `http`"),
             ("http://10.0.0.5/mcp", McpReach::User, "plain `http`"),
             ("https://mixed.example/mcp", McpReach::User, "metadata"),
-            ("https://user:pass@good.example/mcp", McpReach::User, "user name"),
+            (
+                "https://user:pass@good.example/mcp",
+                McpReach::User,
+                "user name",
+            ),
             ("ftp://good.example/mcp", McpReach::User, "scheme"),
         ];
         for (url, reach, words) in refused {
@@ -201,7 +213,9 @@ fn a_response_is_read_by_its_type_with_its_caps_and_a_redirect_is_refused() {
                 .header("content-type", "application/json; charset=utf-8")
                 .send(r#"{"a":1}"#),
         );
-        server.push(ServerReply::sse().send("data: one\n\n: keep-alive\n\ndata: two\ndata: lines\n\n"));
+        server.push(
+            ServerReply::sse().send("data: one\n\n: keep-alive\n\ndata: two\ndata: lines\n\n"),
+        );
         server.push(
             ServerReply::status(500)
                 .header("content-type", "text/plain")
@@ -246,7 +260,10 @@ fn a_response_is_read_by_its_type_with_its_caps_and_a_redirect_is_refused() {
         let McpBody::Events(mut events) = send("{}").await.unwrap().body else {
             panic!("events")
         };
-        assert!(matches!(events.next().await, Some(Err(McpHttpError::Broken(_)))));
+        assert!(matches!(
+            events.next().await,
+            Some(Err(McpHttpError::Broken(_)))
+        ));
         assert!(matches!(send("{}").await, Err(McpHttpError::Broken(_))));
 
         let received = server.requests();
