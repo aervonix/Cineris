@@ -194,6 +194,7 @@ dependencies = [
  "cineris-tui",
  "lexopt",
  "serde_json",
+ "similar",
  "tokio",
  "tracing",
  "windows-sys 0.61.2",
