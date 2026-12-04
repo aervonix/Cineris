@@ -35,7 +35,7 @@ Each fails with its rule broken (the breaks below):
 
 ## Measured
 
-A release build, an otherwise idle reference machine, medians of 40, two runs: a session's start with three project extensions of two tools and a hook each, carrying no registration (the finding and three evaluations, one after another), costs 1.37 and 1.42 ms; the same three found in the cache at a signed registration, 0.148 and 0.150 ms. `ext::found::pipeline::tests::perf_three_project_extensions_evaluated_or_taken_from_the_cache`, ignored; `cargo xtask perf -p cineris-core` runs it on a runner. The first turn waits for it.
+A release build, an otherwise idle reference machine, medians of 40, two runs: a session's start with three project extensions of two tools and a hook each, carrying no registration (the finding and three evaluations, one after another), costs 1.37 and 1.42 ms; the same three found in the cache at a signed registration, 0.148 and 0.150 ms. `ext::found::pipeline::tests::perf_three_project_extensions_evaluated_or_taken_from_the_cache`, ignored; on a runner, `try` with `-f command="perf -p cineris-core"` runs it. The first turn waits for it.
 
 ## Breaks
 
