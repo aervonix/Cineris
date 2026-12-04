@@ -21,7 +21,7 @@ const PROFILE: &str = shipped::PROFILE;
 const MEBIBYTE: f64 = 1024.0 * 1024.0;
 
 /// The size budget for a target, in bytes, from docs/performance-budgets.md
-/// ("Binary size"): 20 MB on Linux, 25 MB on Windows, since the size step
+/// ("Binary size"): 20 MiB on Linux, 25 MiB on Windows, since the size step
 /// (docs/decisions/0039-the-binary-s-budgets-are-20-mib-on-linux-and-25-on-windows.md).
 fn budget(target: &str) -> u64 {
     let megabytes: u64 = if target.contains("windows") { 25 } else { 20 };
@@ -95,7 +95,7 @@ struct MainSize {
 
 /// How much a pull request's binary may grow against `main`'s before
 /// `size --against-main` names the crates that grew most (Linux, where it
-/// can read them): 100 KB.
+/// can read them): 100 KiB.
 const GROWTH_TO_EXPLAIN: i128 = 100 * 1024;
 
 /// How many of the crates that grew it names.
@@ -174,7 +174,7 @@ fn growth_text(
             } else {
                 let named: Vec<String> = grew
                     .iter()
-                    .map(|(name, bytes)| format!("`{name}` {:+.1} KB", kibibytes(*bytes)))
+                    .map(|(name, bytes)| format!("`{name}` {:+.1} KiB", kibibytes(*bytes)))
                     .collect();
                 format!("the crates that grew most: {}", named.join(", "))
             }
@@ -187,7 +187,7 @@ fn growth_text(
             .to_owned(),
     };
     Some(format!(
-        "It grew by {:.1} KB, more than {} KB: {said}.",
+        "It grew by {:.1} KiB, more than {} KiB: {said}.",
         kibibytes(growth),
         GROWTH_TO_EXPLAIN / 1024
     ))
@@ -245,7 +245,8 @@ fn main_size(target: &str) -> Result<MainSize> {
     })
 }
 
-/// Bytes as mebibytes, for a person.
+/// Bytes as mebibytes (MiB, 1,048,576 bytes), for a person: the budgets'
+/// unit, and labelled so, never as MB.
 #[expect(
     clippy::cast_precision_loss,
     reason = "a binary's size in bytes is far below 2^52, where f64 stops being exact"
@@ -254,8 +255,8 @@ fn mebibytes(bytes: u64) -> f64 {
     bytes as f64 / MEBIBYTE
 }
 
-/// A difference in bytes as kilobytes of 1,024 bytes, as the sizes are
-/// given in mebibytes.
+/// A difference in bytes as kibibytes (KiB, 1,024 bytes), as the sizes are
+/// given in mebibytes (MiB), the budgets' unit.
 #[expect(
     clippy::cast_precision_loss,
     reason = "a difference between two binaries' sizes is far below 2^52"
@@ -289,18 +290,18 @@ fn report(
     let room = if !shipped {
         "no budget".to_owned()
     } else if bytes <= limit {
-        format!("{:.2} MB left", mebibytes(limit - bytes))
+        format!("{:.2} MiB left", mebibytes(limit - bytes))
     } else {
-        format!("**{:.2} MB over**", mebibytes(bytes - limit))
+        format!("**{:.2} MiB over**", mebibytes(bytes - limit))
     };
     let budget_cell = if shipped {
-        format!("{limit_megabytes:.0} MB")
+        format!("{limit_megabytes:.0} MiB")
     } else {
         "-".to_owned()
     };
     let mut summary = format!(
         "### Binary size and crate count\n\n\
-         | Target | Profile | Bytes | MB | Budget | Room | Crates |\n\
+         | Target | Profile | Bytes | MiB | Budget | Room | Crates |\n\
          |---|---|---:|---:|---:|---|---:|\n\
          | `{target}` | `{profile}` | {bytes} | {megabytes:.2} | {budget_cell} | {room} | {crates} |\n\n"
     );
@@ -314,7 +315,7 @@ fn report(
                 .map_or_else(String::new, |commit| format!(" at {commit}"));
             summary.push_str(&format!(
                 "Against `main`'s last recorded size, {} bytes (run {}{at}): **{difference:+} \
-                 bytes** ({:+.1} KB).\n\n",
+                 bytes** ({:+.1} KiB).\n\n",
                 main.bytes,
                 main.run,
                 kibibytes(difference)
@@ -328,8 +329,8 @@ fn report(
     }
     let over = (shipped && bytes > limit).then(|| {
         format!(
-            "the {target} binary is {bytes} bytes ({megabytes:.2} MB), over its budget of \
-             {limit_megabytes:.0} MB by {} bytes (docs/performance-budgets.md, \"Binary size\"). \
+            "the {target} binary is {bytes} bytes ({megabytes:.2} MiB), over its budget of \
+             {limit_megabytes:.0} MiB by {} bytes (docs/performance-budgets.md, \"Binary size\"). \
              Find what grew, or raise the question: the budget is not loosened quietly.",
             bytes - limit
         )
@@ -690,13 +691,13 @@ pub(crate) fn size(arguments: &[String]) -> Result<()> {
     let limit = budget(&target);
     if request.profile == PROFILE {
         println!(
-            "\n{target}, `{PROFILE}` profile\n  binary   {bytes} bytes ({:.2} MB; budget {:.0} MB)\n  crates   {crates}",
+            "\n{target}, `{PROFILE}` profile\n  binary   {bytes} bytes ({:.2} MiB; budget {:.0} MiB)\n  crates   {crates}",
             mebibytes(bytes),
             mebibytes(limit)
         );
     } else {
         println!(
-            "\n{target}, `{}` profile (not the shipped build: no budget)\n  binary   {bytes} bytes ({:.2} MB)\n  crates   {crates}",
+            "\n{target}, `{}` profile (not the shipped build: no budget)\n  binary   {bytes} bytes ({:.2} MiB)\n  crates   {crates}",
             request.profile,
             mebibytes(bytes)
         );
@@ -1268,8 +1269,8 @@ mod tests {
         let now = sizes(&[("cineris_core", 650_000)]);
         assert_eq!(growth_text(100 * 1024, Some(&now), Some(&main)), None);
         let said = growth_text(150_000, Some(&now), Some(&main)).unwrap();
-        assert!(said.contains("more than 100 KB"), "{said}");
-        assert!(said.contains("`cineris_core` +146.5 KB"), "{said}");
+        assert!(said.contains("more than 100 KiB"), "{said}");
+        assert!(said.contains("`cineris_core` +146.5 KiB"), "{said}");
         // Windows reads no symbols, and an older record of main's has none.
         let windows = growth_text(150_000, None, Some(&main)).unwrap();
         assert!(windows.contains("named by the Linux job"), "{windows}");
@@ -1340,7 +1341,7 @@ cineris-protocol v0.0.0 (/repo/crates/cineris-protocol) (*)
         assert!(
             report
                 .summary
-                .contains("| `x86_64-unknown-linux-musl` | `dist` | 12000000 | 11.44 | 20 MB | 8.56 MB left | 180 |"),
+                .contains("| `x86_64-unknown-linux-musl` | `dist` | 12000000 | 11.44 | 20 MiB | 8.56 MiB left | 180 |"),
             "{}",
             report.summary
         );
@@ -1353,11 +1354,11 @@ cineris-protocol v0.0.0 (/repo/crates/cineris-protocol) (*)
         let report = report(WINDOWS, PROFILE, limit + 351_744, 180, None);
         let over = report.over.expect("over the budget");
         assert!(
-            over.starts_with("the x86_64-pc-windows-msvc binary is 26566144 bytes (25.34 MB), over its budget of 25 MB by 351744 bytes"),
+            over.starts_with("the x86_64-pc-windows-msvc binary is 26566144 bytes (25.34 MiB), over its budget of 25 MiB by 351744 bytes"),
             "{over}"
         );
         assert!(
-            report.summary.contains("**0.34 MB over**"),
+            report.summary.contains("**0.34 MiB over**"),
             "{}",
             report.summary
         );
@@ -1377,12 +1378,12 @@ cineris-protocol v0.0.0 (/repo/crates/cineris-protocol) (*)
         let smaller = report(LINUX, PROFILE, 12_000_000, 180, Some(&main)).summary;
         assert!(
             smaller.contains(
-                "12100000 bytes (run 43811142390 at c225d64): **-100000 bytes** (-97.7 KB)"
+                "12100000 bytes (run 43811142390 at c225d64): **-100000 bytes** (-97.7 KiB)"
             ),
             "{smaller}"
         );
         let larger = report(LINUX, PROFILE, 12_102_048, 180, Some(&main)).summary;
-        assert!(larger.contains("**+2048 bytes** (+2.0 KB)"), "{larger}");
+        assert!(larger.contains("**+2048 bytes** (+2.0 KiB)"), "{larger}");
         // A record that could not be read is said, and fails nothing.
         let unread = Err("gh: not signed in".to_owned());
         let report = report(LINUX, PROFILE, 12_000_000, 180, Some(&unread));
