@@ -1213,7 +1213,10 @@ at = "2026-11-16T10:06:00Z"
         assert!(!state.older);
         let written = write_private(&state);
         assert_eq!(parse_private(&written, NAME).unwrap(), state);
-        assert_eq!(write_private(&parse_private(&written, NAME).unwrap()), written);
+        assert_eq!(
+            write_private(&parse_private(&written, NAME).unwrap()),
+            written
+        );
         // The same id twice is no ledger any build wrote.
         let twice = text.replace("id = \"k_2\"", "id = \"k_1\"");
         assert!(

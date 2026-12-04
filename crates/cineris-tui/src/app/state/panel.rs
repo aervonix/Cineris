@@ -508,7 +508,11 @@ impl App {
         // A change of what was learned is proposed first, and signed when
         // it grants (the signed approvals' second pull request).
         if let cineris_protocol::methods::Op::ProjectPropose(params) = op {
-            self.propose(session, crate::app::approvals::ProposedBy::Panel(id), params);
+            self.propose(
+                session,
+                crate::app::approvals::ProposedBy::Panel(id),
+                params,
+            );
             return;
         }
         let ticket = self.link.send(op);

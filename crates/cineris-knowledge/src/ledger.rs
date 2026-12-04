@@ -191,9 +191,9 @@ impl Accepted {
 
     /// Whether this is of the reading `ledger` and `withdrawals`.
     pub(crate) fn is_of(&self, ledger: Option<&Ledger>, withdrawals: &[Withdrawal]) -> bool {
-        self.of
-            .as_ref()
-            .is_some_and(|(of, of_withdrawals)| of.as_ref() == ledger && of_withdrawals == withdrawals)
+        self.of.as_ref().is_some_and(|(of, of_withdrawals)| {
+            of.as_ref() == ledger && of_withdrawals == withdrawals
+        })
     }
 
     /// Whether a key checked the ledger and its signature held.
