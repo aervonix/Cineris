@@ -686,15 +686,6 @@ impl Server {
             })
             .collect();
         let judged = standing::tools(&self.definition, &kept, &pins.pins());
-        let tools: Vec<McpTool> = admitted
-            .tools
-            .into_iter()
-            .zip(&judged)
-            .map(|(tool, judged)| match judged.standing {
-                ToolStanding::Held(hold) => tool.held(hold),
-                ToolStanding::Approved => tool,
-            })
-            .collect();
         if !self.still(attempt) {
             return Err("it was stopped".to_owned());
         }
@@ -715,10 +706,21 @@ impl Server {
                 self.name()
             ));
         }
-        shared
+        // Registered as the session's table took each: one a person
+        // approved since the stores were read is not held.
+        let standings = shared
             .parts
             .held
             .judged(name, self.definition.origin, &judged);
+        let tools: Vec<McpTool> = admitted
+            .tools
+            .into_iter()
+            .zip(standings)
+            .map(|(tool, standing)| match standing {
+                ToolStanding::Held(hold) => tool.held(hold),
+                ToolStanding::Approved => tool,
+            })
+            .collect();
         let count = tools.len();
         if let Err(failure) = register(&registry, &self.definition, tools) {
             shared.parts.held.unregistered(name);

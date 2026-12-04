@@ -227,6 +227,7 @@ mod tests {
                     cineris_tools::ToolRegistry::new(),
                 ))),
             }],
+            spawner: None,
         };
         let reading = standing::Pins {
             user: Some(&older),

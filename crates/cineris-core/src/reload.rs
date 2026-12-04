@@ -486,6 +486,33 @@ pub(crate) async fn look_at_servers(live: &Live) {
         .await;
 }
 
+/// When the trust store's judgement is that the session no longer trusts
+/// the project, its MCP servers are looked at at once, as its hook commands
+/// are withdrawn ([`withdraw_untrusted`]): a project's server stops, and a
+/// user's that had the workspace starts again apart. A store that cannot be
+/// read says nothing, and the look after the reload's commit judges again.
+#[allow(
+    clippy::unused_async,
+    reason = "the same call in both builds; without MCP it has nothing to wait for"
+)]
+async fn withdraw_untrusted_servers(live: &Live, standing: &TrustStanding, store_unread: bool) {
+    let trusted = matches!(
+        standing,
+        TrustStanding::Trusted | TrustStanding::RulesChanged | TrustStanding::ForTheRun
+    );
+    if store_unread || trusted {
+        return;
+    }
+    #[cfg(feature = "mcp")]
+    if let Some(mcp) = &live.mcp {
+        let loaded = lock(&live.config).in_force();
+        mcp.look(crate::mcp::definitions(&loaded).servers, false)
+            .await;
+    }
+    #[cfg(not(feature = "mcp"))]
+    let _ = live;
+}
+
 /// Without the MCP client there is nothing to look at.
 #[cfg(not(feature = "mcp"))]
 #[allow(
@@ -632,6 +659,8 @@ async fn reload_session(
     // else of the reload is applied (the review of step 28, finding 5): as
     // the store judged it, and as the load judged it again below.
     withdraw_untrusted(live, &judging.judged.standing, judging.judged.store_unread);
+    // So do its MCP servers, before the load (step 30).
+    withdraw_untrusted_servers(live, &judging.judged.standing, judging.judged.store_unread).await;
     // A test holds the reload here, to change the trust store between the
     // judgement and the load: the load uses the trust just judged.
     cineris_base::hook::await_point!(TRUST_JUDGED);
