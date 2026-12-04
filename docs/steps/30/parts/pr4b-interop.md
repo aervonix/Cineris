@@ -1,6 +1,6 @@
 # Step 30, its parts: the client against `rmcp`'s server
 
-The interoperability check the owner allowed on 2026-11-27 ([answered.md](../answered.md), the table and point 1): our own client of MCP ([pr4-client.md](pr4-client.md)) run against a server we did not write, `rmcp`'s, in both eras of the protocol, every night. It found one defect of the client, which is reported below and not fixed here.
+The interoperability check the owner allowed on 2026-11-27 ([answered.md](../answered.md), the table and point 1): our own client of MCP ([pr4-client.md](pr4-client.md)) run against a server we did not write, `rmcp`'s, in both eras of the protocol, every night. It found one defect of the client, reported below and fixed in the client's pull request.
 
 ## What was built
 
@@ -10,7 +10,7 @@ The interoperability check the owner allowed on 2026-11-27 ([answered.md](../ans
 - **The tests** (`interop/tests/it/`, one binary): each on a runtime of one thread with tokio's clock paused, so that no test waits for real time, guarded by an hour of the paused clock so that a wait for what never comes fails at once. The client's `SharedTimer` is tokio's timer, on the same paused clock.
 - **`cargo xtask interop [-- TEST ARGS]`** (`xtask/src/outside.rs`): `cargo test --locked --manifest-path interop/Cargo.toml`, what follows `--` passed to the tests; its line is in `xtask`'s usage text.
 - **The nightly job `mcp-interop`** (`.github/workflows/nightly.yml`), beside `fuzz`, on Linux: the toolchain, then `cargo xtask interop`; added to what the `report` job `needs`.
-- **The audit**: `cargo xtask advisories` checked only the workspace's lockfile, and `fuzz/`'s not at all; it now runs `cargo deny check advisories` on the workspace and then `cargo deny --manifest-path interop/Cargo.toml --config deny.toml check advisories`, both even when the first fails. `deny.toml` needed no change.
+- **The audit**: `cargo xtask advisories` reads `interop/`'s lockfile beside the workspace's and `fuzz/`'s (#139 made it a list, `nonblocking::ADVISORIES`, and its test fails for a lockfile neither checked nor named as unbuilt): `cargo deny --manifest-path interop/Cargo.toml --config deny.toml check advisories`, each run even when one before it failed. `deny.toml` needed no change.
 - **The rules**: `cargo xtask rules` reads the Rust sources of `interop/` as it reads `fuzz/`'s.
 - **Docs:** [dependencies.md](../../../dependencies.md) (a row for `rmcp` under "Tools", beside `libfuzzer-sys`, since the dependency table is checked against the workspace's manifests), [testing-and-ci.md](../../../testing-and-ci.md) ("Not blocking": the nightly's row, a section of its own; "Dependency hygiene"; the commands' table), [01-workspace.md](../../../architecture/01-workspace.md) (the packages outside the workspace), `CONTRIBUTING.md` (the command and the layout) and `AGENTS.md` (one row).
 
@@ -48,7 +48,7 @@ pub const PAGE: usize;                         // 2
 pub const LINE_CAP: usize;                     // 4 MiB
 ```
 
-In `xtask`: `outside::interop(&[String])`, `outside::INTEROP_MANIFEST` and `nonblocking::ADVISORIES` (the two advisory checks' arguments).
+In `xtask`: `outside::interop(&[String])`, `outside::INTEROP_MANIFEST` and `interop/`'s entry in `nonblocking::ADVISORIES` (the manifests whose lockfiles the advisory check reads).
 
 ## The cases, in both eras
 
