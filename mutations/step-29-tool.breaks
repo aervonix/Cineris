@@ -104,8 +104,8 @@ caught-by:
 [break] a-project-extensions-name-is-taken
 rule: A project's extension's name is refused before any check.
 file: crates/cineris-core/src/ext/propose.rs
-find: .any(|(_, taken)| taken.eq_ignore_ascii_case(name))
-replace: .any(|(_, taken)| taken == name)
+find: *source == cineris_ext::source::Source::Project && taken.eq_ignore_ascii_case(name)
+replace: *source == cineris_ext::source::Source::Project && taken == name
 caught-by:
     cineris-core::it proposing::a_name_another_holds_is_refused_and_a_users_own_is_a_change
 
@@ -148,3 +148,11 @@ find: let Some(answered) = cx.cancel.race(self.parts.policy.put_review(request))
 replace: let Some(answered) = Some(self.parts.policy.put_review(request).await)
 caught-by:
     cineris-core::it proposing::nothing_is_written_or_loaded_before_a_signed_yes
+
+[break] a-users-name-differing-in-case-is-proposed
+rule: A proposal whose name differs only in case from one of the user's own extensions is refused before any check.
+file: crates/cineris-core/src/ext/propose.rs
+find: && other.eq_ignore_ascii_case(name)
+replace: && false
+caught-by:
+    cineris-core::it proposing::a_name_differing_only_in_case_from_a_users_extension_is_refused

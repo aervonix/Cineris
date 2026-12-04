@@ -56,7 +56,7 @@ pub(crate) struct Approved {
 pub(crate) struct Loaded {
     /// Its tools, each by its full name (`name/tool`).
     pub(crate) tools: Vec<String>,
-    /// Its commands, by name.
+    /// Its commands, each as it is typed after `/` (`name:command`).
     pub(crate) commands: Vec<String>,
     /// Its hooks, by event.
     pub(crate) hooks: Vec<String>,
