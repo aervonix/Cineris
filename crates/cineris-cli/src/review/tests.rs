@@ -804,3 +804,94 @@ fn a_held_entry_kept_as_it_is_signs_at_the_first_yes() {
         shown.password_lines
     );
 }
+
+/// The person's pins moved between the review being shown and the yes
+/// (another session of theirs approved something): the yes signs nothing,
+/// says so, and has the core put the review again, with the password asked
+/// once more.
+#[test]
+fn a_yes_over_pins_that_moved_since_shown_is_put_again() {
+    let (home, key) = opened("review_moved");
+    let request = as_the_core_puts(&home, request());
+    let reviews = reviews(&home);
+    reviews.shown(&request).unwrap();
+    home.core
+        .pin_extension_for_tests(&key, "first", &"7a".repeat(32), &"7b".repeat(32))
+        .unwrap();
+    let asked_again = Cell::new(0);
+    let again = || {
+        asked_again.set(asked_again.get() + 1);
+        true
+    };
+    let refused = sign_with(
+        &home.core,
+        allowed,
+        &password(PASSWORD),
+        &request,
+        false,
+        signing(None, &|| panic!("it carries its proposal"), &again),
+    );
+    let Err(Refused::Failed(why)) = &refused else {
+        panic!("{refused:?}");
+    };
+    assert!(
+        why.starts_with("your approvals changed since the review was shown"),
+        "{why}"
+    );
+    assert!(
+        why.contains(
+            "put to you again, as they stand now, and you will be asked for your \
+                      password once more"
+        ),
+        "{why}"
+    );
+    assert_eq!(asked_again.get(), 1);
+}
+
+/// A change of a version the person approved, proposed while their
+/// approvals were locked, showed no diff: the yes signs nothing, says it is
+/// a change, and has the core put it again, with its diff, the password
+/// asked once more.
+#[test]
+fn a_change_proposed_while_locked_is_put_again_with_its_diff() {
+    let home = Home::new("review_locked_change");
+    let key = home.put_key();
+    let before = vec![file("extension.toml", MANIFEST), file("main.js", "1;\n")];
+    let base = hash_of(&before);
+    home.core
+        .pin_extension_for_tests(&key, NAME, &base, &"2f".repeat(32))
+        .unwrap();
+    let mut locked = request();
+    locked.proposal = None;
+    let reviews = reviews(&home);
+    reviews.shown(&locked).unwrap();
+    let asked_again = Cell::new(0);
+    let again = || {
+        asked_again.set(asked_again.get() + 1);
+        true
+    };
+    let refused = sign_with(
+        &home.core,
+        allowed,
+        &password(PASSWORD),
+        &locked,
+        false,
+        signing(
+            None,
+            &|| panic!("proposed for a change with no diff"),
+            &again,
+        ),
+    );
+    let Err(Refused::Failed(why)) = &refused else {
+        panic!("{refused:?}");
+    };
+    assert!(why.contains("is a change of the version"), "{why}");
+    assert!(
+        why.contains(
+            "put to you again, with its diff, and you will be asked for your password \
+                      once more"
+        ),
+        "{why}"
+    );
+    assert_eq!(asked_again.get(), 1);
+}
