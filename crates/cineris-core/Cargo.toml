@@ -23,6 +23,11 @@ scripts = ["cineris-ext/scripts"]
 # Links the OS sandbox's backends (Landlock and seccomp on Linux). Without it
 # every session reports the sandbox off, and `autonomous` is refused.
 sandbox = ["cineris-sandbox/backends"]
+# For tests only: a core given no program to start (`CoreOptions::launcher`)
+# runs an extension's checks in this process, in place of a child of their
+# own (step 29), so that a test of `ext add` starts no process. Only a
+# dev-dependency may turn it on, which `cargo xtask rules` checks.
+test-hooks = []
 
 [dependencies]
 cineris-protocol.workspace = true
@@ -44,9 +49,10 @@ serde_json.workspace = true
 toml = { workspace = true, features = ["display"] }
 tracing.workspace = true
 # The runtime the core's tasks run on: `rt` for tasks and the blocking pool,
-# `sync` for the wake-ups of a client's queue. The timer is not asked of
-# it here: every wait is on `cineris_base::Timer`.
-tokio = { workspace = true, features = ["rt", "sync"] }
+# `sync` for the wake-ups of a client's queue. The core's waits are on
+# `cineris_base::Timer`; `time` only for the runtime of an extension's
+# checks' child (`cineris __ext-check`), whose timer is tokio's.
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
 [dev-dependencies]
 # An engine's parts with sane defaults, for the unit tests of the policy.

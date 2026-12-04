@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use cineris_base::FakeClock;
 use cineris_ext::checks::{
-    self, Answer, CallRecord, Evaluation, Expect, Function, Input, Limits, NO_ANSWER, Report, Test,
+    self, Answer, CallRecord, Evaluation, Expect, Function, Input, NO_ANSWER, Report, Test,
     TestOutcome, TestTarget,
 };
 use cineris_ext::folder::Snapshot;
@@ -38,17 +38,53 @@ fn manifest_text(capabilities: &str) -> String {
 
 /// A proposal of `probe` whose `main.js` is `script`.
 fn input(capabilities: &str, script: &str, tests: Vec<Test>) -> Input {
-    Input {
-        name: "probe".to_owned(),
-        files: BTreeMap::from([
+    Input::proposal(
+        "probe",
+        BTreeMap::from([
             ("extension.toml".to_owned(), manifest_text(capabilities)),
             ("main.js".to_owned(), script.to_owned()),
             ("PROMPT.md".to_owned(), "Use `t`.\n".to_owned()),
         ]),
         tests,
-        workspace: workspace(),
-        limits: Limits::default(),
-    }
+        workspace(),
+    )
+}
+
+/// A folder's checks are its manifest, its parse and its registration,
+/// under the folder's caps: a file that is not text, and a name a proposal
+/// may not have, are a folder's to hold; tests are not.
+#[test]
+fn a_folders_checks_are_its_parse_and_its_registration() {
+    let files = |script: &str| {
+        Snapshot::from_files(BTreeMap::from([
+            ("extension.toml".to_owned(), manifest_text("").into_bytes()),
+            ("main.js".to_owned(), script.as_bytes().to_vec()),
+            ("PROMPT.md".to_owned(), b"Use `t`.\n".to_vec()),
+            ("icons/logo~1.png".to_owned(), vec![0x89, 0, 0xff]),
+        ]))
+    };
+    let snapshot = files("cineris.tool({ name: 't', description: 'a tool', run: () => 1 });");
+    let input = Input::folder("probe", snapshot.clone(), workspace());
+    let report = run(&Input::read(&input.to_bytes().unwrap()).unwrap());
+    assert!(report.passed(), "{report:#?}");
+    let manifest = Manifest::of(&snapshot).unwrap();
+    let entry = report.checked(&manifest, &snapshot).unwrap();
+    assert_eq!(entry.registration.tools[0].name, "t");
+    let broken = run(&Input::folder(
+        "probe",
+        files("cineris.tool({ name: 't',\n  run: ( => 1 });"),
+        workspace(),
+    ));
+    assert!(
+        matches!(broken.evaluation, Evaluation::Syntax { line: 2, .. }),
+        "{broken:#?}"
+    );
+    let mut with_tests = Input::folder("probe", snapshot, workspace());
+    with_tests.tests = vec![tool_test("t", json!({}), vec![], None)];
+    assert!(
+        matches!(run(&with_tests).evaluation, Evaluation::Proposal { .. }),
+        "a folder's checks have no tests"
+    );
 }
 
 fn tool_test(name: &str, args: Json, answers: Vec<Answer>, expect: Option<Expect>) -> Test {

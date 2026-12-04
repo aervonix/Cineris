@@ -36,6 +36,7 @@
 // `cineris.http.fetch`, `cineris.state`, `cineris.ask`) is not reached
 // without the script engine, which runs scripts; a hook command's start goes
 // through the same path, and is built either way.
+pub mod checks;
 #[cfg_attr(
     not(feature = "scripts"),
     allow(

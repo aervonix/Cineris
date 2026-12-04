@@ -23,9 +23,9 @@ use std::sync::Arc;
 use cineris_core::approving::{Invocation, Kind, OwnCommands, Refusal, Standing};
 
 use crate::args::{
-    AuthCommand, Choice, Command, ConfigCommand, ExtCommand, FLAGS, Format, GUARD, Nested,
-    PermissionsCommand, ProjectCommand, Run, SANDBOX, SessionsCommand, SetupCommand, StatsCommand,
-    parse,
+    AuthCommand, Choice, Command, ConfigCommand, EXT_CHECK, ExtCommand, FLAGS, Format, GUARD,
+    Nested, PermissionsCommand, ProjectCommand, Run, SANDBOX, SessionsCommand, SetupCommand,
+    StatsCommand, parse,
 };
 
 fn refused(what: impl Into<String>, kind: Kind) -> Standing {
@@ -174,7 +174,7 @@ fn closed(command: &Command, written: &[String]) -> bool {
 pub(crate) fn grammar(invocation: &Invocation<'_>) -> Standing {
     let (rest, open, exact) = (invocation.words, invocation.open, invocation.exact);
     if let Some(first) = rest.first()
-        && (first == SANDBOX || first == GUARD)
+        && (first == SANDBOX || first == GUARD || first == EXT_CHECK)
     {
         return refused(format!("cineris {first}"), Kind::Internal);
     }
