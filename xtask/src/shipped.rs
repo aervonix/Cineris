@@ -416,12 +416,18 @@ fn find_all(bytes: &[u8], needle: &[u8]) -> Vec<usize> {
 /// may run an extension's checks in its own process where it cannot start
 /// their child (`cineris_base::hook::CHECKS_IN_PROCESS`, since step 29).
 /// A test holds them to the hook's own constants, which `xtask` reaches
-/// only in its tests.
-const TEST_HOOK_MARKS: [&str; 4] = [
+/// only in its tests. And the name of the variable that makes
+/// `cineris_sandbox::harden::traced` say a debugger is attached, with
+/// `cineris-sandbox`'s `test-hooks` feature (the full review of the signed
+/// approvals): a shipped binary that holds it is one a variable could keep
+/// from asking for the approvals' password. `xtask` does not reach that
+/// crate: `cineris-sandbox`'s own test holds its constant to this name.
+const TEST_HOOK_MARKS: [&str; 5] = [
     "CINERIS_TEST_READY_DIVISOR",
     "CINERIS_TEST_MARK_FAILS",
     "CINERIS_TEST_HOLD_CORE",
     "CINERIS_TEST_CHECKS_IN_PROCESS",
+    "CINERIS_TEST_TRACED",
 ];
 
 /// The marks of [`TEST_HOOK_MARKS`] that `bytes` holds.
@@ -436,11 +442,45 @@ pub(crate) fn test_hooks_in(bytes: &[u8]) -> Vec<&'static str> {
         .collect()
 }
 
+/// What only the test kit's signed trust of a project holds, in each of
+/// its failures (`Machine::trusted` and `Machine::added` in
+/// `crates/cineris-cli/tests/system/approvals.rs`, its
+/// `TRUSTED_BY_THE_TEST_KIT`, since the signed approvals' cost part): a
+/// helper that trusts a project, and adds an extension, signed with the
+/// person's key and with no person at a terminal. It lives in the system
+/// tests' binary, which no build of the product links; a shipped binary
+/// that held it could trust a project without the person's yes. Its test
+/// holds the mark to the helper's text.
+const TEST_KIT_MARKS: [&str; 1] = ["CINERIS_TEST_KIT_SIGNED_TRUST"];
+
+/// The marks of [`TEST_KIT_MARKS`] that `bytes` holds.
+pub(crate) fn test_kit_in(bytes: &[u8]) -> Vec<&'static str> {
+    TEST_KIT_MARKS
+        .into_iter()
+        .filter(|mark| {
+            bytes
+                .windows(mark.len())
+                .any(|window| window == mark.as_bytes())
+        })
+        .collect()
+}
+
 /// Fails, saying where, when the file at `path` holds a path under a home
-/// folder or under this build's cargo home, or a test hook.
+/// folder or under this build's cargo home, a test hook, or the test kit's
+/// signed trust.
 pub(crate) fn check_file(path: &Path) -> Result<()> {
     let bytes =
         fs::read(path).map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    let kit = test_kit_in(&bytes);
+    if !kit.is_empty() {
+        return Err(format!(
+            "{} holds the test kit's signed trust (`{}`), which trusts a project with no person \
+             at a terminal: only the system tests' binary may hold it. Look for what moved it \
+             out of `crates/cineris-cli/tests/`.",
+            path.display(),
+            kit.join("`, `")
+        ));
+    }
     let hooks = test_hooks_in(&bytes);
     if !hooks.is_empty() {
         return Err(format!(
@@ -451,7 +491,7 @@ pub(crate) fn check_file(path: &Path) -> Result<()> {
             hooks.join("`, `")
         ));
     }
-    println!("  hooks    none of the test hooks");
+    println!("  hooks    none of the test hooks, nor the test kit's signed trust");
     let own = own_folders();
     let own: Vec<(&str, &Path)> = own
         .iter()
@@ -615,7 +655,14 @@ mod tests {
         assert_eq!(super::test_hooks_in(&bytes), [] as [&str; 0]);
         bytes.extend_from_slice(b"\0CINERIS_TEST_READY_DIVISOR\0");
         assert_eq!(super::test_hooks_in(&bytes), ["CINERIS_TEST_READY_DIVISOR"]);
-        // The hook's own name, which a test of the binary sets.
+        bytes.extend_from_slice(b"CINERIS_TEST_TRACED\0");
+        assert_eq!(
+            super::test_hooks_in(&bytes),
+            ["CINERIS_TEST_READY_DIVISOR", "CINERIS_TEST_TRACED"]
+        );
+        // The hook's own name, which a test of the binary sets
+        // (`CINERIS_TEST_TRACED` is held to `cineris-sandbox`'s constant by
+        // that crate's own test).
         assert_eq!(
             super::TEST_HOOK_MARKS,
             [
@@ -623,8 +670,29 @@ mod tests {
                 cineris_testkit::MARK_FAILS,
                 cineris_testkit::HOLD_CORE,
                 cineris_testkit::CHECKS_IN_PROCESS,
+                "CINERIS_TEST_TRACED",
             ]
         );
+    }
+
+    #[test]
+    fn a_binary_holding_the_test_kits_signed_trust_is_refused() {
+        let mut bytes = b"\x7fELF\0\0".to_vec();
+        assert_eq!(super::test_kit_in(&bytes), [] as [&str; 0]);
+        bytes.extend_from_slice(b"\0CINERIS_TEST_KIT_SIGNED_TRUST: the trust\0");
+        assert_eq!(
+            super::test_kit_in(&bytes),
+            ["CINERIS_TEST_KIT_SIGNED_TRUST"]
+        );
+        // The helper's own mark, as its text gives it: a rename there that
+        // left this behind would check for nothing.
+        let helper = include_str!("../../crates/cineris-cli/tests/system/approvals.rs");
+        for mark in super::TEST_KIT_MARKS {
+            assert!(
+                helper.contains(&format!("TRUSTED_BY_THE_TEST_KIT: &str = \"{mark}\"")),
+                "{mark}"
+            );
+        }
     }
 
     #[test]

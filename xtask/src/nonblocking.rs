@@ -1895,16 +1895,108 @@ fn every_test_passed(succeeded: bool, printed: &str, names: &[&str]) -> Result<(
         .copied()
         .filter(|name| !passed.contains(name))
         .collect();
+    did_not_run(&missing, names.len(), "GIT_TESTS_ON_WINDOWS")
+}
+
+/// Fails naming the tests of `list` that did not run, when any did not.
+fn did_not_run(missing: &[&str], named: usize, list: &str) -> Result<()> {
     if missing.is_empty() {
         return Ok(());
     }
     Err(format!(
-        "{} of the {} tests named did not run: {}.\n    A test renamed or moved must be renamed in \
-         GIT_TESTS_ON_WINDOWS (xtask/src/nonblocking.rs) too.",
+        "{} of the {named} tests named did not run: {}.\n    A test renamed or moved must be \
+         renamed in {list} (xtask/src/nonblocking.rs) too.",
         missing.len(),
-        names.len(),
         missing.join(", ")
     ))
+}
+
+/// The binary of `cineris-cli`'s system tests, as nextest names it.
+const CLI_SYSTEM: &str = "cineris-cli::system";
+
+/// The system tests of the approvals' password prompts that the blocking job
+/// runs on Linux alone and the Windows nightly runs by name, by their paths
+/// in `cineris-cli`'s `system` binary (`docs/testing-and-ci.md`, "A system
+/// test that starts more than about 20 processes"). Each starts the binary
+/// through ConPTY, or PowerShell and the binary inside a session's command,
+/// a fifth to a third of a second on a hosted Windows runner, and its logic
+/// is tested in-process on every system. Each is ignored on Windows with a
+/// reason whose last words say that the nightly runs it there; a test holds
+/// this list to them.
+pub(crate) const PROMPT_TESTS_ON_WINDOWS: &[&str] = &[
+    "approvals::sys_approvals_setup_chooses_a_password_twice_unechoed",
+    "approvals::sys_ext_add_is_signed_with_the_password_at_a_terminal",
+    "approvals::sys_approvals_reset_and_status",
+    "approvals::sys_the_application_asks_for_the_password_when_a_session_has_approvals_to_use",
+    "approvals::sys_no_password_is_asked_at_a_subcommand_or_a_run_while_a_debugger_is_attached",
+    "approvals::sys_a_sessions_command_may_read_the_status_and_not_reset_the_password",
+];
+
+/// `cargo xtask prompt-tests-on-windows`: runs [`PROMPT_TESTS_ON_WINDOWS`],
+/// ignored on Windows, by their exact names, in nextest as the blocking job
+/// runs the system tests (a process each, in the `ci` profiles), and fails
+/// unless the run's report says that each one ran and passed: a name that
+/// matches no test would otherwise pass having run nothing. Ignored tests
+/// run with the others, so that it runs the same tests on a system where
+/// they are not ignored.
+pub(crate) fn prompt_tests_on_windows() -> Result<()> {
+    crate::checks::require_nextest()?;
+    let root = workspace::root();
+    let report = workspace::nextest_report(&root, "ci");
+    // The last run's report is not this run's.
+    workspace::forget_report(&report)?;
+    let run = prompt_tests_run();
+    println!("$ cargo {}", run.join(" "));
+    let status = Command::new(workspace::cargo())
+        .args(&run)
+        .current_dir(&root)
+        .stdin(Stdio::null())
+        .status()
+        .map_err(|error| format!("could not run cargo nextest: {error}"))?;
+    let xml = fs::read_to_string(&report).unwrap_or_default();
+    every_test_in_report_passed(status.success(), &xml, PROMPT_TESTS_ON_WINDOWS)?;
+    println!(
+        "\nEach of the {} tests named ran and passed.",
+        PROMPT_TESTS_ON_WINDOWS.len()
+    );
+    Ok(())
+}
+
+/// The nextest run of [`PROMPT_TESTS_ON_WINDOWS`]: the blocking job's, of
+/// `cineris-cli`'s system binary alone, ignored tests included, with a
+/// filter of each exact name.
+fn prompt_tests_run() -> Vec<String> {
+    let mut run = crate::checks::ci_run(&[BINARY_PACKAGE.to_owned()]);
+    run.extend(["--test", "system", "--run-ignored", "all"].map(str::to_owned));
+    for name in PROMPT_TESTS_ON_WINDOWS {
+        run.extend(["-E".to_owned(), format!("test(={name})")]);
+    }
+    run
+}
+
+/// Whether the run passed and its JUnit report `xml` has a case of
+/// `cineris-cli`'s system binary for each of `names` that ran and passed:
+/// not failed, and not skipped.
+fn every_test_in_report_passed(succeeded: bool, xml: &str, names: &[&str]) -> Result<()> {
+    if !succeeded {
+        return Err("the tests failed (above)".to_owned());
+    }
+    let skipped: BTreeSet<String> = crate::junit::skipped(xml)
+        .into_iter()
+        .filter(|case| case.binary == CLI_SYSTEM)
+        .map(|case| case.name)
+        .collect();
+    let passed: BTreeSet<String> = crate::junit::parse(xml)
+        .into_iter()
+        .filter(|case| case.binary == CLI_SYSTEM && !case.failed && !skipped.contains(&case.name))
+        .map(|case| case.name)
+        .collect();
+    let missing: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|name| !passed.contains(*name))
+        .collect();
+    did_not_run(&missing, names.len(), "PROMPT_TESTS_ON_WINDOWS")
 }
 
 #[cfg(test)]
@@ -1913,19 +2005,33 @@ mod git_tests_on_windows_tests {
     use std::fs;
     use std::path::Path;
 
-    use super::{GIT_TESTS_ON_WINDOWS, every_test_passed};
+    use super::{
+        GIT_TESTS_ON_WINDOWS, PROMPT_TESTS_ON_WINDOWS, every_test_in_report_passed,
+        every_test_passed, prompt_tests_run,
+    };
     use crate::workspace;
 
     /// The end of the reason such a test gives for being ignored on Windows.
     const MARK: &str = "the nightly runs it on Windows\"";
 
+    /// Where a file's tests are in its module.
+    #[derive(Clone, Copy)]
+    enum Tests {
+        /// In a module `tests` inline in it, as in a crate's sources: a file
+        /// named `tests.rs` is that module.
+        Inline,
+        /// In the file's own module, as in an integration test binary:
+        /// `main.rs` and `mod.rs` are their directory's.
+        InFile,
+    }
+
     /// Each test under `dir` whose ignore gives [`MARK`], by its path in the
-    /// test binary: its file's modules, `tests` for a module inline in it.
-    fn marked(src: &Path, dir: &Path, into: &mut BTreeSet<String>) {
+    /// test binary whose root is `src`.
+    fn marked(src: &Path, dir: &Path, tests: Tests, into: &mut BTreeSet<String>) {
         for entry in fs::read_dir(dir).unwrap().flatten() {
             let path = entry.path();
             if path.is_dir() {
-                marked(src, &path, into);
+                marked(src, &path, tests, into);
                 continue;
             }
             if path.extension().is_none_or(|ext| ext != "rs") {
@@ -1940,9 +2046,21 @@ mod git_tests_on_windows_tests {
                 .components()
                 .map(|part| part.as_os_str().to_string_lossy().into_owned())
                 .collect();
-            if module.last().is_some_and(|last| last != "tests") {
-                assert!(text.contains("mod tests {"), "{}", path.display());
-                module.push("tests".to_owned());
+            match tests {
+                Tests::Inline => {
+                    if module.last().is_some_and(|last| last != "tests") {
+                        assert!(text.contains("mod tests {"), "{}", path.display());
+                        module.push("tests".to_owned());
+                    }
+                }
+                Tests::InFile => {
+                    if module
+                        .last()
+                        .is_some_and(|last| last == "main" || last == "mod")
+                    {
+                        module.pop();
+                    }
+                }
             }
             for (at, _) in text.match_indices(MARK) {
                 let name = text[at..]
@@ -1950,9 +2068,29 @@ mod git_tests_on_windows_tests {
                     .nth(1)
                     .and_then(|after| after.split('(').next())
                     .unwrap_or_else(|| panic!("no test after the mark in {}", path.display()));
-                into.insert(format!("{}::{name}", module.join("::")));
+                let mut test = module.clone();
+                test.push(name.to_owned());
+                into.insert(test.join("::"));
             }
         }
+    }
+
+    /// That `list` names, once each, the tests marked under the directory
+    /// `dir` of the workspace, path for path, and that the nightly runs
+    /// `command`.
+    fn named_for_the_nightly(list: &[&str], dir: &[&str], tests: Tests, command: &str) {
+        let root = workspace::root();
+        let src = dir.iter().fold(root.clone(), |path, part| path.join(part));
+        let mut kept_off = BTreeSet::new();
+        marked(&src, &src, tests, &mut kept_off);
+        let named: BTreeSet<String> = list.iter().map(|name| (*name).to_owned()).collect();
+        assert_eq!(named.len(), list.len(), "a name twice");
+        assert_eq!(named, kept_off);
+        let nightly = fs::read_to_string(root.join(".github/workflows/nightly.yml")).unwrap();
+        assert!(
+            nightly.contains(&format!("-- {command}")),
+            "the nightly runs {command}"
+        );
     }
 
     /// A test marked but not named is run on Windows by nobody, and a name
@@ -1960,21 +2098,42 @@ mod git_tests_on_windows_tests {
     /// for path, and the nightly runs the command.
     #[test]
     fn every_test_kept_off_windows_is_named_for_the_nightly() {
-        let root = workspace::root();
-        let src = root.join("xtask").join("src");
-        let mut kept_off = BTreeSet::new();
-        marked(&src, &src, &mut kept_off);
-        let named: BTreeSet<String> = GIT_TESTS_ON_WINDOWS
-            .iter()
-            .map(|name| (*name).to_owned())
-            .collect();
-        assert_eq!(named.len(), GIT_TESTS_ON_WINDOWS.len(), "a name twice");
-        assert_eq!(named, kept_off);
-        let nightly = fs::read_to_string(root.join(".github/workflows/nightly.yml")).unwrap();
-        assert!(
-            nightly.contains("-- git-tests-on-windows"),
-            "the nightly runs it"
+        named_for_the_nightly(
+            GIT_TESTS_ON_WINDOWS,
+            &["xtask", "src"],
+            Tests::Inline,
+            "git-tests-on-windows",
         );
+    }
+
+    /// The same of the password prompts' system tests, whose module is their
+    /// file in `cineris-cli`'s `system` binary; and the command runs each by
+    /// its exact name, ignored or not, in that binary alone, as the blocking
+    /// job runs it.
+    #[test]
+    fn every_prompt_test_kept_off_windows_is_named_for_the_nightly() {
+        named_for_the_nightly(
+            PROMPT_TESTS_ON_WINDOWS,
+            &["crates", "cineris-cli", "tests", "system"],
+            Tests::InFile,
+            "prompt-tests-on-windows",
+        );
+        let run = prompt_tests_run();
+        for pair in [
+            ["--test", "system"],
+            ["--run-ignored", "all"],
+            ["--profile", "ci"],
+            ["--cargo-profile", "ci"],
+        ] {
+            assert!(run.windows(2).any(|words| words == pair), "{pair:?}");
+        }
+        for name in PROMPT_TESTS_ON_WINDOWS {
+            let filter = format!("test(={name})");
+            assert!(
+                run.windows(2).any(|words| words == ["-E", filter.as_str()]),
+                "{filter}"
+            );
+        }
     }
 
     #[test]
@@ -1996,5 +2155,55 @@ mod git_tests_on_windows_tests {
         assert!(every_test_passed(true, failed, &["a::tests::sys_one"]).is_err());
         assert!(every_test_passed(true, failed, &["b::sys_two"]).is_err());
         assert!(every_test_passed(false, printed, &["a::tests::sys_one"]).is_err());
+    }
+
+    /// A report of the system binary as nextest writes it: a test passed,
+    /// one failed, one skipped, and one of the names in another binary.
+    const REPORT: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="4" failures="1" errors="0" time="1.2">
+    <testsuite name="cineris-cli::system" tests="3" disabled="0" errors="0" failures="1">
+        <testcase name="approvals::sys_one" classname="cineris-cli::system" time="0.3">
+        </testcase>
+        <testcase name="approvals::sys_two" classname="cineris-cli::system" time="0.2">
+            <failure type="test failure with exit code 101">no</failure>
+        </testcase>
+        <testcase name="approvals::sys_three" classname="cineris-cli::system" time="0">
+            <skipped/>
+        </testcase>
+    </testsuite>
+    <testsuite name="cineris-cli::it" tests="1" disabled="0" errors="0" failures="0">
+        <testcase name="approvals::sys_four" classname="cineris-cli::it" time="0.1"/>
+    </testsuite>
+</testsuites>
+"#;
+
+    #[test]
+    fn the_report_must_show_each_name_ran_and_passed_in_the_system_binary() {
+        assert_eq!(
+            every_test_in_report_passed(true, REPORT, &["approvals::sys_one"]),
+            Ok(())
+        );
+        for not_passed in [
+            "approvals::sys_two",   // failed
+            "approvals::sys_three", // skipped
+            "approvals::sys_four",  // passed, in another binary
+        ] {
+            let error = every_test_in_report_passed(true, REPORT, &[not_passed]).unwrap_err();
+            assert!(error.contains(not_passed), "{error}");
+        }
+        let error = every_test_in_report_passed(
+            true,
+            REPORT,
+            &["approvals::sys_one", "approvals::sys_renamed"],
+        )
+        .unwrap_err();
+        assert!(
+            error.starts_with("1 of the 2 tests named did not run: approvals::sys_renamed.\n"),
+            "{error}"
+        );
+        assert!(error.contains("PROMPT_TESTS_ON_WINDOWS"), "{error}");
+        // A run that failed, and one that wrote no report.
+        assert!(every_test_in_report_passed(false, REPORT, &["approvals::sys_one"]).is_err());
+        assert!(every_test_in_report_passed(true, "", &["approvals::sys_one"]).is_err());
     }
 }
