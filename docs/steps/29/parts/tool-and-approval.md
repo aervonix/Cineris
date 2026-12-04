@@ -88,6 +88,18 @@ The second of step 29's four pull requests ([../answered.md](../answered.md), "T
   - **A registration at a cache miss waited for its hash alone,** not for an older version's thread being stopped (design section 5). It waits by where the extension was found and its name, as a start to load it does (`cineris_ext::engine::register_found`).
   - **Left as it is: two approvals of one name close together can leave the folder at the first and the pin at the second,** since the folder is written after the store's lock is let go. The extension is then held, its gates failing, until it is approved again: it fails closed, as the design accepts. `destination` outside the home folder is written as the system writes paths; its documentation now says so.
 
+## Breaks
+
+Each list was run whole on a hosted Linux runner at the commit that settled the full review, `cargo xtask mutate <list>` through the `try` workflow:
+
+| List | Breaks | Did what the list expects |
+|---|---|---|
+| `mutations/step-29-tool.breaks` (the tool, its refusals, the review question) | 26 | 26 |
+| `mutations/step-29-approval.breaks` (the approval's order, the copies, the settle, the key read at each look, the signed registration) | 29 | 29 |
+| `mutations/step-29-reload.breaks` (the engine's wait by extension) | 6 | 6 |
+
+Four of step 28's breaks whose code the second part moved (`pinned-missing-entry-left-out`, `pinned-registered-from-the-folder-now`, `a-never-registered-extension-holds-every-gate`, `an-unregistered-extension-is-not-known`) were moved with it, and each is still caught.
+
 ## Measured
 
 - **`propose_extension`'s definition is 2,079 bytes, as the model is sent it, against about 400 tokens estimated.** That is about 693 tokens by the harness's own estimate of 3 bytes a token. Most of it is the description, which teaches the manifest and the tests the checks hold a proposal to.
