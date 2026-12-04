@@ -2806,7 +2806,7 @@
           "description": "For a change of an extension the person approved: the version their\npins approve now, counted with the session's key. Absent when the\nuser's pins approve nothing of this name."
         },
         "destination": {
-          "description": "The folder a yes writes the files to, as the person is shown paths:\nunder `~` where it is in the home directory, with `/` between names.",
+          "description": "The folder a yes writes the files to, as the person is shown paths:\nunder `~` with `/` between names where it is in the home directory,\nand elsewhere as the system writes it (`\\` on Windows).",
           "type": "string"
         },
         "files": {

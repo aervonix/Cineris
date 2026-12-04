@@ -46,3 +46,12 @@ find: Some(self.approved.source)
 replace: None
 caught-by:
     cineris-core::it extensions::a_new_versions_start_waits_for_the_old_versions_thread_being_stopped
+
+[break] a-registration-at-a-cache-miss-names-no-extension
+rule: A session that registers an approved extension its cache misses waits, as a start to load it does, for a thread of that extension being stopped under any hash.
+file: crates/cineris-ext/src/engine/mod.rs
+in: register_found
+find: Some(found)
+replace: None
+caught-by:
+    cineris-ext::it left_running::a_new_versions_registration_waits_for_the_old_versions_thread

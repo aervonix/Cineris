@@ -600,6 +600,40 @@ fn with_no_client_that_can_sign_it_is_refused_before_any_check() {
     });
 }
 
+/// While the person's approvals are locked in the core, the tool is refused
+/// at once, with words saying why, before any check and with nothing
+/// written: the pins cannot be proposed without the person's open key
+/// (call 12).
+#[test]
+fn while_the_approvals_are_locked_it_is_refused_before_any_check() {
+    let world = World::new("propose_locked", proposing("c1", unfit()));
+    let recorder = Recorder::answering([]);
+    let core = world.closed_core_with(|options| options.reviews = true);
+    world.set_up_key(&core);
+    core.approve_with(Arc::clone(&recorder));
+    world.run(async {
+        let front = open(&world, &core).await;
+        let before = on_disk(&world);
+        front.prompt("Write me a probe.").await;
+        front.turns(1).await;
+        let (outcome, text) = last_result(&front);
+        assert_eq!(outcome, "denied", "{text}");
+        assert!(
+            text.contains("The person's approvals are not open in this session"),
+            "{text}"
+        );
+        assert!(text.contains("with their password"), "{text}");
+        assert!(!text.contains("checks"), "a check ran first: {text}");
+        assert!(
+            !text.contains("short~1.js"),
+            "the snapshot was made first: {text}"
+        );
+        assert!(reviews_in(&front.seen.borrow()).is_empty());
+        assert_eq!(on_disk(&world), before);
+    });
+    assert!(recorder.given().is_empty());
+}
+
 /// At `read-only` the tool is refused at once: an approval writes files.
 #[test]
 fn at_read_only_it_is_refused_before_any_check() {

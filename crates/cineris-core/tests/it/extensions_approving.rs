@@ -840,3 +840,142 @@ fn a_rewritten_registration_is_not_taken_over_the_one_signed() {
         front.close().await;
     });
 }
+
+/// A project's trust stays as the session opened with it (call 10): a
+/// project trusted for the run, whose entry the person signed, in a session
+/// opened with the approvals locked, has none of its pinned extensions
+/// loaded when the approvals open in the middle of the session. Its trust
+/// given again belongs to the next session.
+#[test]
+fn a_projects_trust_stays_as_the_session_opened_when_the_approvals_open_later() {
+    use crate::extensions_found::{
+        cache, definition, found_probe, projects, searches_times, trust,
+    };
+    let world = World::new("approving_trust_stays", searches_times(2));
+    crate::extensions_found::write_extension(&projects(&world), "", "one of the project");
+    trust(&world, &[definition(&projects(&world))]);
+    cache(&world, &projects(&world));
+    let core = world.closed_core_with(|options| options.trust_project = true);
+    world.set_up_key(&core);
+    world.run(async {
+        let front = start(&world, &core).await;
+        front.turn("look for the probe").await;
+        assert!(!found_probe(&front), "the entry does not count, locked");
+        core.open_approvals(crate::person().key())
+            .expect("the approvals open");
+        front.turn("look for it again").await;
+        assert!(
+            !found_probe(&front),
+            "the project's trust is read as the session opened"
+        );
+        front.close().await;
+    });
+}
+
+/// Another session's prune between the copy and the commit, when no pin
+/// named the hash yet, takes the copy and the registration: once the pin
+/// names it, the approval writes the copy again, and its settle registers
+/// the extension from its code and keeps that, as signed.
+#[test]
+fn a_copy_and_registration_pruned_before_the_commit_are_written_again() {
+    let world = World::new("approving_pruned", [says("Done.")]);
+    let core = world.core();
+    let snapshot = version("echo", false);
+    let state = state(&world);
+    let copy = state.approved_copies_dir().join(snapshot.hash().to_hex());
+    let cache = state.registration_cache_file();
+    let at_commit = Hold::new(BEFORE_THE_PIN_IS_COMMITTED);
+    let outcome = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            at_commit.reach();
+            // As a prune that finds no pin naming the hash does.
+            std::fs::remove_file(&copy).unwrap();
+            std::fs::remove_file(&cache).unwrap();
+            at_commit.release();
+        });
+        world.run(async {
+            let front = start(&world, &core).await;
+            let outcome = core
+                .approve_for_tests(&front.session, proposed(&world, &snapshot))
+                .await;
+            front.close().await;
+            outcome
+        })
+    });
+    assert_eq!(tools_loaded(&outcome), ["probe/echo"]);
+    assert!(copy.is_file(), "the copy is written again");
+    assert!(
+        cache_file(&world)
+            .load()
+            .cache
+            .get(&snapshot.hash())
+            .is_some(),
+        "the registration is written again"
+    );
+}
+
+/// With no cache entry to take, an extension is registered again from its
+/// approved code, and loaded only if that registers what the person signed:
+/// a script that registers otherwise now than when it was checked (or a
+/// report the checks' child forged) is not loaded, and its gates hold.
+#[test]
+fn a_live_registration_other_than_the_signed_one_is_not_loaded() {
+    let world = World::new(
+        "approving_live_other",
+        [
+            calls(&[("s1", "tool_search", json!({"query": "probe/"}))]),
+            says("Done."),
+        ],
+    );
+    let core = world.core();
+    let snapshot = version("echo", false);
+    // What the person was shown and signed: not what the script registers.
+    let mut shown = entry(&snapshot);
+    shown.registration.tools[0].description = "Shown words".to_owned();
+    world.run(async {
+        let front = start(&world, &core).await;
+        let change = PinChange::Pin(Approved {
+            definition: definition(&snapshot),
+            registration: Some(shown.hash()),
+        });
+        let proposal = pins(&world)
+            .propose(&[change], &crate::person().verifier())
+            .unwrap()
+            .expect("a change to propose");
+        let signature = crate::person().sign(proposal.statement());
+        let outcome = core
+            .approve_for_tests(
+                &front.session,
+                Proposed {
+                    name: NAME.to_owned(),
+                    snapshot: snapshot.clone(),
+                    entry: shown.clone(),
+                    proposal,
+                    signature,
+                },
+            )
+            .await;
+        // Taken from the cache entry signed, as approved.
+        assert_eq!(tools_loaded(&outcome), ["probe/echo"]);
+        front.close().await;
+    });
+    // The entry is gone: set aside, pruned, or removed.
+    std::fs::remove_file(state(&world).registration_cache_file()).unwrap();
+    world.run(async {
+        let front = start(&world, &core).await;
+        front.turn("look for the probe").await;
+        let results = front.results();
+        let (_, _, text) = results.last().expect("a search was made").clone();
+        assert!(!text.contains("probe/echo"), "{text}");
+        assert!(!text.contains("Gives its arguments back"), "{text}");
+        front.close().await;
+    });
+    // Nor is what it registered kept as if it were the one approved.
+    assert!(
+        cache_file(&world)
+            .load()
+            .cache
+            .get(&snapshot.hash())
+            .is_none()
+    );
+}

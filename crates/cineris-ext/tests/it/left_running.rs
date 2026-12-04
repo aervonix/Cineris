@@ -686,6 +686,30 @@ fn a_new_version_waits_for_the_old_versions_thread_and_starts_once_that_one_ends
     assert_eq!(started.timed_out(), 0, "the held thread went on by itself");
 }
 
+/// A session that registers a new version of the extension, its cache
+/// missing it, waits for the old version's thread being stopped as a start
+/// to load it does: it does not evaluate beside it.
+#[test]
+fn a_new_versions_registration_waits_for_the_old_versions_thread() {
+    let timer = timer();
+    let new = tool(1);
+    let (_runtime, started) = an_old_version_being_stopped(&tool(0), &timer);
+    let mut registering = Box::pin(cineris_ext::engine::register_found(
+        Arc::clone(&new),
+        Found::User,
+        &timer,
+    ));
+    assert!(poll_once(registering.as_mut()).is_pending());
+    assert!(
+        !evaluating(&timer, EVALUATION_TIME),
+        "the new version was registered beside the old version's thread being stopped"
+    );
+    started.release();
+    let registered = block_on(registering);
+    assert!(registered.is_ok(), "{registered:?}");
+    assert_eq!(started.timed_out(), 0, "the held thread went on by itself");
+}
+
 /// Another extension is not held by a thread of `probe` being stopped,
 /// short of the cap: one of another name, and the project's `probe`, which
 /// is another extension than the user's.

@@ -3404,7 +3404,7 @@ caught-by:
 rule: A missing entry fails closed: an approved extension the cache does not hold is registered when the session opens, not left out.
 file: crates/cineris-core/src/ext/found/pipeline.rs
 in: decide
-find: decided.missing.push((listed, snapshot, registration.is_some()));
+find: decided.missing.push((listed, snapshot, registration));
 replace: drop((listed, snapshot, registration));
 caught-by:
     extensions_found::an_approved_extension_the_cache_misses_is_registered_and_the_first_turn_waits_for_it
@@ -4103,8 +4103,8 @@ caught-by:
 rule: Registration evaluates the snapshot whose hash is the pinned one: a folder changed while its registration waits changes nothing that is evaluated or kept.
 file: crates/cineris-core/src/ext/found/pipeline.rs
 in: Held::settle
-find: cineris_ext::engine::register(Arc::clone(&snapshot), self.parts.timer.as_ref())
-replace: cineris_ext::engine::register(Arc::new(cineris_ext::folder::Snapshot::read(&listed.folder).unwrap_or_else(|_| (*snapshot).clone())), self.parts.timer.as_ref())
+find: cineris_ext::engine::register_found(Arc::clone(&snapshot), listed.source, self.parts.timer.as_ref())
+replace: cineris_ext::engine::register_found(Arc::new(cineris_ext::folder::Snapshot::read(&listed.folder).unwrap_or_else(|_| (*snapshot).clone())), listed.source, self.parts.timer.as_ref())
 caught-by:
     extensions_review::registration_evaluates_the_snapshot_whose_hash_is_pinned
 
