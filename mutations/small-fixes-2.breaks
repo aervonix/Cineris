@@ -243,7 +243,7 @@ caught-by:
 rule: The loop hands the application when a key's first byte came, by which a dialog judges whether it was ready for it.
 file: crates/cineris-tui/src/app.rs
 in: take
-find: app.terminal_pressed(event, terminal.came(), terminal.now())
+find: app.terminal_pressed(event, came.at, terminal.now())
 replace: app.terminal_pressed(event, terminal.now(), terminal.now())
 caught-by:
     app::tests::an_escape_the_terminal_held_does_not_answer_a_dialog_it_was_pressed_before

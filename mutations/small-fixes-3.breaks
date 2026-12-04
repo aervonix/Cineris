@@ -1,0 +1,96 @@
+# Small fixes III: what a person types at the first frame is kept while the
+# approvals are decided. Written with the code.
+
+# ------------------------------------------------ type-ahead at the start
+
+[break] keys-typed-at-the-first-frame-are-thrown-away
+rule: With approvals set up and none to use, only what was typed before the first frame is thrown away; what the person types at that frame, while the program decides, is kept.
+file: crates/cineris-tui/src/app.rs
+find: let deciding = app.decides_typed_ahead();
+replace: let deciding = app.decides_typed_ahead() && false;
+caught-by:
+    cineris-tui app::tests::a_key_typed_at_the_first_frame_is_kept_while_the_approvals_are_decided
+
+[break] input-not-whole-by-the-fence-is-kept
+rule: Input whose first byte came before the first frame was written (a paste still open, an ESC held) is thrown away with the rest when the type-ahead is.
+file: crates/cineris-tui/src/app/state/approvals.rs
+in: typed_ahead_drops
+find: if came <= ahead.fence {
+replace: if came <= ahead.fence && false {
+caught-by:
+    cineris-tui app::tests::a_paste_split_across_the_first_frame_is_thrown_away
+
+[break] typing-run-on-across-the-first-frame-is-kept
+rule: A run of typing that began before the first frame is thrown away up to a quiet gap: a password typed ahead is never half kept.
+file: crates/cineris-tui/src/app/state/approvals.rs
+in: typed_ahead_from
+find: here.ahead = Some(Ahead { fence, last });
+replace: here.ahead = Some(Ahead { fence, last: last.filter(|_| false) });
+caught-by:
+    cineris-tui app::tests::typing_run_on_across_the_first_frame_is_thrown_away_until_a_quiet_gap
+
+[break] the-quiet-gap-counts-from-the-first-frame
+rule: The quiet gap that ends a run of typing counts from the last key typed ahead, not from the first frame: a person who stopped typing before the program showed has the next key taken.
+file: crates/cineris-tui/src/app/state/approvals.rs
+in: typed_ahead_from
+find: let last = typed.map(|typed| {
+replace: let last = typed.map(|_| fence).map(|typed| {
+caught-by:
+    cineris-tui app::tests::typing_that_stopped_a_quiet_before_the_first_frame_does_not_run_on
+
+[break] time-not-reading-counts-as-quiet
+rule: Time the loop was not reading is never quiet: when typing ran up to the first frame, the quiet starts no sooner than when the decision returned, so typing read only after a slow call is still thrown away.
+file: crates/cineris-tui/src/app/state/approvals.rs
+in: typed_ahead_from
+find: typed.max(decided)
+replace: typed
+caught-by:
+    cineris-tui app::tests::typing_run_on_through_a_slow_decision_is_thrown_away
+
+[break] a-way-out-is-held-back-by-typing-that-runs-on
+rule: After the first frame, Ctrl+C and Ctrl+D are never thrown away by the run of typing that started before it: a way out is never held back.
+file: crates/cineris-tui/src/app/state/approvals.rs
+in: typed_ahead_drops
+find: if matches!(event, Event::Key(key) if is_way_out(*key)) {
+replace: if matches!(event, Event::Key(key) if is_way_out(*key) && false) {
+caught-by:
+    cineris-tui app::tests::ctrl_d_within_the_quiet_after_typing_ahead_ends_the_program
+    cineris-tui app::tests::ctrl_c_within_the_quiet_after_typing_ahead_is_taken
+
+[break] typing-after-the-quiet-gap-is-thrown-away
+rule: After the quiet gap, and when nothing was typed ahead, nothing more is thrown away.
+file: crates/cineris-tui/src/app/state/approvals.rs
+in: typed_ahead_drops
+find: here.ahead = None;
+replace: ahead.last = Some(at); return true;
+caught-by:
+    cineris-tui app::tests::typing_run_on_across_the_first_frame_is_thrown_away_until_a_quiet_gap
+    cineris-tui app::tests::a_key_typed_at_the_first_frame_is_kept_while_the_approvals_are_decided
+
+[break] everything-before-the-first-frame-is-thrown-away
+rule: Only the typing that came before the first frame is thrown away: a terminal's reply or a resize in it is still taken.
+file: crates/cineris-tui/src/app.rs
+in: drop_typed
+find: if matches!(event, Event::Key(_) | Event::Repeat(_) | Event::Paste(_)) {
+replace: if true {
+caught-by:
+    cineris-tui app::tests::a_reply_before_the_first_frame_is_applied_when_the_typing_is_thrown_away
+
+[break] what-came-before-the-first-frame-is-never-taken
+rule: What had arrived before the first frame and is not thrown away is taken, before anything read after it.
+file: crates/cineris-tui/src/app.rs
+in: run_with
+find: let mut kept = false;
+replace: early.0.clear(); let mut kept = false;
+caught-by:
+    cineris-tui app::tests::with_no_key_set_up_keys_before_the_first_frame_reach_the_input_box
+    cineris-tui app::tests::with_approvals_to_use_a_paste_before_the_first_frame_is_dropped_and_wiped
+
+[break] what-is-left-before-the-first-frame-is-not-written-over
+rule: What is left of the batch read before the first frame, whatever way the loop ends, is forgotten, a paste written over.
+file: crates/cineris-tui/src/app.rs
+in: drop
+find: for (event, _) in self.0.drain(..) {
+replace: for (event, _) in self.0.drain(..).filter(|_| false) {
+caught-by:
+    cineris-tui app::tests::what_is_left_of_the_batch_when_the_program_ends_is_written_over

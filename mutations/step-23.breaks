@@ -540,7 +540,7 @@ caught-by:
 rule: Keys that come in one read were typed together: none of them answers a dialog, though a stall made the read before them long ago.
 file: crates/cineris-tui/src/app.rs
 in: take
-find: if matches!(event, Event::Key(_)) && terminal.queued() {
+find: if matches!(event, Event::Key(_)) && came.queued {
 replace: if false {
 caught-by:
     app::tests::keys_read_together_never_answer_a_dialog
