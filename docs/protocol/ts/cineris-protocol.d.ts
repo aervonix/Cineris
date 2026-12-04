@@ -1811,6 +1811,8 @@ export type SandboxStatus = "enforcing" | "off" | (string & {});
 
 /** What a server offers. */
 export interface ServerCapabilities {
+  /** Whether the person's approvals are open in the server when it answers `initialize` (since the signed approvals step): a password typed at the server's own terminal opened them. With them closed no yes the person signs can be kept there, and a front end that signs on its own side (`cineris attach`) says so rather than ask for the password. It informs and is not enforced: the server checks each signature itself. Absent is `false`. */
+  approvals_open?: boolean;
   /** The experimental features it turned on for this connection: the ones the client asked for that it has. */
   experimental?: Array<string>;
   /** It was built with extensions. */
@@ -2391,7 +2393,7 @@ export interface ToolTime {
 
 /** `trust/request`: may this project's executable resources be used? */
 export interface TrustRequest {
-  /** What a yes would write, which the person signs (since the signed approvals step): the project's whole entry as it would then be. A front end that answers yes rebuilds the bytes signed from it, asks the person for their password, and answers with the signature; checking that it holds what the front end shows is the second pull request's work, with `attach`. The core puts no trust question without one; a yes to a question that had none would trust nothing, not even for the session. */
+  /** What a yes would write, which the person signs (since the signed approvals step): the project's whole entry as it would then be. A front end that answers yes rebuilds the bytes signed from it, asks the person for their password, and answers with the signature. A front end that reads the stores itself (`cineris attach`) builds the proposal again on its own side and signs only when the two are the same bytes, showing its own summary. The core puts no trust question without one; a yes to a question that had none would trust nothing, not even for the session. */
   proposal?: ApprovalProposal | null;
   /** What it asks to be trusted with. */
   resources: Array<TrustResource>;
@@ -2411,6 +2413,8 @@ export interface TrustResource {
   changed?: boolean;
   /** What it would do, in full: the command, the rules. */
   detail: string;
+  /** The hash a yes pins it by, lowercase hexadecimal, where it is pinned by one (since the signed approvals step): an extension's folder, a hook's command, an MCP server's entry, or the project's rules, the same hash on each rule listed; for an approval listed as removed, the hash it was approved at. Absent for what is not pinned by a hash (git, a setting held back). It informs: what a yes signs is the request's `proposal`, and a front end that signs on its own side builds that itself. */
+  hash?: string | null;
   /** What kind of thing. */
   kind: TrustResourceKind;
   /** Its name. */

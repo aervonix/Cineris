@@ -216,6 +216,22 @@ fn the_golden_values_round_trip_exactly() {
                 later["pins"][0]["expires_at"] = "2027-01-01T00:00:00Z".into();
                 assert!(serde_json::from_value::<crate::methods::ApprovalProposal>(later).is_err());
             }
+            Some("InitializeResult") => {
+                // Since the signed approvals' second pull request: whether
+                // the server's approvals are open, written only when they
+                // are.
+                let result = round_trip::<crate::methods::InitializeResult>(value);
+                assert!(result.capabilities.approvals_open);
+            }
+            Some("TrustRequest") => {
+                // Since the signed approvals' second pull request: the
+                // hash a yes pins each resource by, absent where there is
+                // none.
+                let request = round_trip::<crate::methods::TrustRequest>(value);
+                assert!(request.resources[0].hash.is_some());
+                assert!(request.resources[2].hash.is_none());
+                assert!(request.proposal.is_some());
+            }
             other => panic!("the values file names a type this test does not read: {other:?}"),
         }
     }

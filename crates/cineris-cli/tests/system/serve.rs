@@ -259,11 +259,13 @@ fn transcripts(
         let mut out = Vec::new();
         for (number, scenario) in conformance::scenarios().into_iter().enumerate() {
             // A yes to a trust question, and a held tool's allow, is signed
-            // with the person's key, and `serve` has no way yet to open
-            // their approvals (the signed approvals step's second pull
-            // request gives it one): a scenario that signs is left out on
-            // both sides, and runs in `cineris-rpc`'s conformance tests,
-            // whose cores have their approvals open. The held MCP tool's
+            // with the person's key, and `serve --stdio` never opens their
+            // approvals: its standard input and output are the protocol,
+            // so it asks for no password. A scenario that signs is left out
+            // on both sides here, and runs over `serve --socket` started on
+            // a terminal with the password typed
+            // (`sys_serve_socket_asks_at_its_terminal_and_the_signing_scenarios_pass_over_it`),
+            // and in `cineris-rpc`'s conformance tests. The held MCP tool's
             // scenario, the one with a server, is among them.
             if scenario.signs() {
                 continue;
@@ -732,4 +734,333 @@ pub(crate) fn a_server_whose_mark_failed_refuses_a_raise_past_supervised() {
     assert_eq!(served.end(), Some(0), "the server's exit");
     let said = std::fs::read_to_string(machine.home.join("stderr.txt")).unwrap();
     assert!(said.contains("could not make a job"), "{said}");
+}
+
+// ------------------------------------------- the person's approvals
+
+/// A socket's place of the test's own: on Unix a short path in a folder of
+/// its own (a socket's path has at most 107 bytes), removed when dropped;
+/// on Windows a pipe's name.
+struct OwnPlace {
+    socket: String,
+    folder: Option<std::path::PathBuf>,
+}
+
+impl OwnPlace {
+    fn new(name: &str) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let folder =
+                std::path::PathBuf::from(format!("/tmp/cin-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+            Self {
+                socket: folder.join("rpc.sock").to_string_lossy().into_owned(),
+                folder: Some(folder),
+            }
+        }
+        #[cfg(windows)]
+        {
+            Self {
+                socket: format!("cineris-test-{name}-{}", std::process::id()),
+                folder: None,
+            }
+        }
+    }
+}
+
+impl Drop for OwnPlace {
+    fn drop(&mut self) {
+        if let Some(folder) = &self.folder {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+}
+
+/// A client of the server at `socket`, speaking lines: the connection's
+/// halves are tasks of a runtime on a thread of their own, read and written
+/// from the test's thread.
+fn socket_lines(socket: &str) -> Lines {
+    let place = cineris_rpc::Place::named(socket);
+    let (handed, transport) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async move {
+            let transport = cineris_rpc::socket::connect(&place).await;
+            let _ = handed.send(transport);
+            std::future::pending::<()>().await;
+        });
+    });
+    let cineris_rpc::Transport { mut input, output } =
+        transport.recv().unwrap().expect("the socket is reached");
+    let mut buffer: Vec<u8> = Vec::new();
+    Lines::new(
+        move |bytes| {
+            let _ = output.blocking_send(bytes);
+        },
+        move || {
+            loop {
+                if let Some(at) = buffer.iter().position(|byte| *byte == b'\n') {
+                    return Some(buffer.drain(..=at).collect());
+                }
+                match input.blocking_recv() {
+                    Some(Ok(chunk)) => buffer.extend(chunk),
+                    _ => return None,
+                }
+            }
+        },
+    )
+}
+
+/// Whether the server said at `initialize` that its approvals are open.
+fn approvals_open(initialized: &Result<OpResult, ErrorData>) -> bool {
+    match initialized {
+        Ok(OpResult::Initialize(result)) => result.capabilities.approvals_open,
+        other => panic!("initialize: {other:?}"),
+    }
+}
+
+/// The machine's person, with approvals to use: their key file, and the
+/// machine's workspace trusted with it, so that a server has a signed
+/// approval to open.
+fn with_approvals(machine: &Machine) {
+    machine.person();
+    machine.trusted(false);
+}
+
+/// `serve --socket` started on a terminal of its own, once it serves: the
+/// password typed at its prompt, which opens its approvals.
+fn serving_on_a_terminal(machine: &Machine, place: &OwnPlace) -> cineris_testkit::pty::Session {
+    let mut server = machine.tui(&["serve", "--socket", &place.socket]);
+    super::approvals::type_password(&mut server, super::approvals::PASSWORD);
+    server.wait_for(super::tui::LIMIT, "the server's ready line", |t| {
+        super::tui::shows_ever(t, "serving at")
+    });
+    server
+}
+
+/// `serve --socket` at a terminal asks for the approvals' password before
+/// it serves, and every scenario whose yes the person signs passes over its
+/// socket, signed with their key: the trust question's yes is kept (the
+/// session is `trusted`, the planted entry's pin held), and the held MCP
+/// tool's allow runs the call (the signed approvals' second pull request,
+/// call 8). No test hook opens the approvals: the password typed does.
+#[test]
+fn sys_serve_socket_asks_at_its_terminal_and_the_signing_scenarios_pass_over_it() {
+    let machine = Machine::with_config("serve-signs", "index.map = false\n");
+    with_approvals(&machine);
+    let key = super::approvals::person_key();
+    let root = machine.home.parent().unwrap().to_str().unwrap().to_owned();
+    let model = machine.server.base_url();
+    let work = machine.home.parent().unwrap().join("work");
+    let config = machine.dirs().user_config.unwrap();
+    // The scenario's MCP server's entry, pinned by the person before the
+    // server starts, as `cineris mcp approve` would; its tools are not.
+    for scenario in conformance::scenarios().iter().filter(|s| s.signs()) {
+        if let Some(server) = &scenario.mcp {
+            let _put_back = server.written(&config);
+            machine
+                .core_here()
+                .mcp_pin_entry(&machine.workspace, server.name, &key)
+                .expect("the server's entry is pinned");
+        }
+    }
+    let place = OwnPlace::new("signs");
+    let server = serving_on_a_terminal(&machine, &place);
+    let mut lines = socket_lines(&place.socket);
+    assert!(
+        approvals_open(&lines.initialize(conformance::initialize())),
+        "the server's approvals are not open"
+    );
+    let known = [(root.as_str(), "<root>"), (model.as_str(), "<server>")];
+    let mut ran = Vec::new();
+    for (number, scenario) in conformance::scenarios().into_iter().enumerate() {
+        if !scenario.signs() {
+            continue;
+        }
+        let workspace = work.join(format!("s{number:02}"));
+        std::fs::create_dir_all(&workspace).unwrap();
+        for (path, text) in &scenario.files {
+            let path = workspace.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        if scenario.name == conformance::PLANTED {
+            plant(&machine, &workspace);
+        }
+        for reply in scenario.model.clone() {
+            machine.server.push(reply);
+        }
+        let put_back = scenario.mcp.as_ref().map(|server| server.written(&config));
+        let transcript = conformance::run(
+            &scenario,
+            &mut lines,
+            workspace.to_str().unwrap(),
+            &known,
+            Some(&super::approvals::sign),
+        );
+        drop(put_back);
+        ran.push((scenario.name, transcript));
+    }
+    assert_eq!(ran.len(), 4, "the scenarios that sign");
+    for (name, transcript) in &ran {
+        if *name == conformance::HELD_TOOL {
+            conformance::the_held_tool_scenario_says_what_it_does(transcript);
+            continue;
+        }
+        let opened = transcript
+            .0
+            .iter()
+            .find(|entry| entry["method"] == "session/new")
+            .unwrap_or_else(|| panic!("{name}: no session: {:#?}", transcript.0));
+        assert_eq!(
+            opened["result"]["session"]["trust"], "trusted",
+            "{name}: the signed yes was not kept: {opened:#}"
+        );
+    }
+    // Ended with its terminal: a `Ctrl+C` there would reach the shell's
+    // role too, which says how it ended.
+    drop(lines);
+    drop(server);
+}
+
+/// Writes the entry another program wrote for the project at `workspace`
+/// into the machine's trust store ([`conformance::PLANTED`]).
+fn plant(machine: &Machine, workspace: &std::path::Path) {
+    let key = cineris_base::PathResolver::new(workspace, cineris_base::PathOptions::new())
+        .unwrap()
+        .root()
+        .project_key();
+    let state = cineris_config::StateDir::from_dirs(&machine.dirs()).unwrap();
+    let file = state.trust_file();
+    let mut text = std::fs::read_to_string(&file).unwrap_or_else(|_| "version = 3\n".to_owned());
+    text.push_str(&conformance::planted_entry(
+        key.as_str(),
+        workspace.to_str().unwrap(),
+    ));
+    std::fs::write(&file, text).unwrap();
+}
+
+/// `Ctrl+C` at `serve --socket`'s password ends it, 130, before it serves.
+#[test]
+fn sys_ctrl_c_at_the_servers_password_ends_it() {
+    let machine = Machine::new("serve-ctrl-c");
+    with_approvals(&machine);
+    let place = OwnPlace::new("ctrl-c");
+    let mut server = machine.tui(&["serve", "--socket", &place.socket]);
+    server.wait_for(
+        super::tui::LIMIT,
+        "the password's field",
+        super::approvals::field_ready,
+    );
+    let ended = {
+        server.send(b"\x03");
+        super::approvals::ended(&mut server)
+    };
+    assert_eq!(ended.code, Some(130), "{}", ended.screen);
+    assert!(
+        ended.says("interrupted at the approvals' password"),
+        "{}",
+        ended.screen
+    );
+    assert!(!ended.says("serving at"), "{}", ended.screen);
+}
+
+/// With no terminal, `serve --socket` says once that it runs without the
+/// person's approvals, and a yes signed with their key is refused there:
+/// the question stays open, and the session opens untrusted at the next
+/// answer.
+#[test]
+fn sys_serve_with_no_terminal_runs_without_approvals_and_refuses_a_signed_yes() {
+    use cineris_protocol::methods::{ServerRequest, SessionNewParams, TrustResponse};
+    let machine = Machine::with_config("serve-no-terminal", "index.map = false\n");
+    with_approvals(&machine);
+    let place = OwnPlace::new("no-terminal");
+    let mut command = machine.command(&["serve", "--socket", &place.socket]);
+    command.stdin(Stdio::null()).stdout(Stdio::null());
+    let mut child = command.spawn().expect("the server starts");
+    let mut errors = BufReader::new(child.stderr.take().unwrap());
+    let mut said = String::new();
+    while !said.contains("serving at") {
+        let mut line = String::new();
+        assert!(errors.read_line(&mut line).unwrap() > 0, "{said}");
+        said.push_str(&line);
+    }
+    assert_eq!(
+        said.matches("runs without your approvals").count(),
+        1,
+        "{said}"
+    );
+    assert!(said.contains("no terminal to ask"), "{said}");
+
+    let mut lines = socket_lines(&place.socket);
+    assert!(!approvals_open(
+        &lines.initialize(conformance::initialize())
+    ));
+    let workspace = machine.home.parent().unwrap().join("work").join("asked");
+    std::fs::create_dir_all(workspace.join(".cineris")).unwrap();
+    std::fs::write(
+        workspace.join(".cineris/config.toml"),
+        "[[permissions.rules]]\neffect = \"exec\"\nmatch = \"cargo *\"\naction = \"allow\"\n",
+    )
+    .unwrap();
+    let mut params: SessionNewParams =
+        serde_json::from_value(serde_json::json!({"workspace": workspace.to_str().unwrap()}))
+            .unwrap();
+    params.ephemeral = true;
+    let opening = lines.start(Op::SessionNew(params));
+    let (id, request) = loop {
+        match lines.next() {
+            Some(Inbound::Request(id, ServerRequest::Trust(request))) => break (id, request),
+            Some(_) => {}
+            None => panic!("the server ended"),
+        }
+    };
+    let proposal = request.proposal.expect("the question proposes its trust");
+    lines.respond(
+        id.clone(),
+        ServerResponse::Trust(TrustResponse {
+            trusted: true,
+            signature: Some(super::approvals::sign(&proposal)),
+            ..TrustResponse::default()
+        }),
+    );
+    // Refused, the question is still open: not now settles it.
+    lines.respond(id, ServerResponse::Trust(TrustResponse::default()));
+    let opened = lines.finish(opening).expect("the session opens");
+    let OpResult::SessionNew(opened) = opened else {
+        panic!("{opened:?}");
+    };
+    assert_ne!(
+        serde_json::to_value(&opened.session.trust).unwrap(),
+        "trusted",
+        "a signed yes was kept by a server with no approvals"
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// `serve --stdio` asks no password, its standard input and output being
+/// the protocol: it says once that it runs without the person's approvals,
+/// and says at `initialize` that they are not open.
+#[test]
+fn sys_serve_stdio_runs_without_approvals_and_says_so() {
+    let machine = Machine::with_config("serve-stdio-says", "index.map = false\n");
+    with_approvals(&machine);
+    let mut served = serve(&machine);
+    assert!(!approvals_open(
+        &served.lines.initialize(conformance::initialize())
+    ));
+    assert_eq!(served.end(), Some(0));
+    let said = std::fs::read_to_string(machine.home.join("stderr.txt")).unwrap();
+    assert_eq!(
+        said.matches("runs without your approvals").count(),
+        1,
+        "{said}"
+    );
+    assert!(said.contains("`serve --stdio`"), "{said}");
 }

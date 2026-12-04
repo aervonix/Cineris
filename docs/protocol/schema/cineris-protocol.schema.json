@@ -6531,6 +6531,10 @@
     "ServerCapabilities": {
       "description": "What a server offers.",
       "properties": {
+        "approvals_open": {
+          "description": "Whether the person's approvals are open in the server when it\nanswers `initialize` (since the signed approvals step): a password\ntyped at the server's own terminal opened them. With them closed no\nyes the person signs can be kept there, and a front end that signs\non its own side (`cineris attach`) says so rather than ask for the\npassword. It informs and is not enforced: the server checks each\nsignature itself. Absent is `false`.",
+          "type": "boolean"
+        },
         "experimental": {
           "description": "The experimental features it turned on for this connection: the ones\nthe client asked for that it has.",
           "items": {
@@ -8373,7 +8377,7 @@
               "type": "null"
             }
           ],
-          "description": "What a yes would write, which the person signs (since the signed\napprovals step): the project's whole entry as it would then be. A\nfront end that answers yes rebuilds the bytes signed from it, asks\nthe person for their password, and answers with the signature;\nchecking that it holds what the front end shows is the second pull\nrequest's work, with `attach`. The core puts no trust question\nwithout one; a yes to a question that had none would trust nothing,\nnot even for the session."
+          "description": "What a yes would write, which the person signs (since the signed\napprovals step): the project's whole entry as it would then be. A\nfront end that answers yes rebuilds the bytes signed from it, asks\nthe person for their password, and answers with the signature. A\nfront end that reads the stores itself (`cineris attach`) builds the\nproposal again on its own side and signs only when the two are the\nsame bytes, showing its own summary. The core puts no trust question\nwithout one; a yes to a question that had none would trust nothing,\nnot even for the session."
         },
         "resources": {
           "description": "What it asks to be trusted with.",
@@ -8420,6 +8424,13 @@
         "detail": {
           "description": "What it would do, in full: the command, the rules.",
           "type": "string"
+        },
+        "hash": {
+          "description": "The hash a yes pins it by, lowercase hexadecimal, where it is pinned\nby one (since the signed approvals step): an extension's folder, a\nhook's command, an MCP server's entry, or the project's rules, the\nsame hash on each rule listed; for an approval listed as removed,\nthe hash it was approved at. Absent for what is not pinned by a\nhash (git, a setting held back). It informs: what a yes signs is the request's `proposal`,\nand a front end that signs on its own side builds that itself.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "kind": {
           "$ref": "#/$defs/TrustResourceKind",
