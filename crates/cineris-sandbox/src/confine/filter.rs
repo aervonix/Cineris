@@ -267,7 +267,11 @@ fn main(
         .map(|request| u32::try_from(*request).map(u64::from))
         .collect::<Result<_, _>>()
         .map_err(|error| error.to_string())?;
-    requests.extend(FILE_ATTRIBUTE_IOCTLS.iter().map(|request| u64::from(*request)));
+    requests.extend(
+        FILE_ATTRIBUTE_IOCTLS
+            .iter()
+            .map(|request| u64::from(*request)),
+    );
     refused.insert(
         libc::SYS_ioctl,
         requests
@@ -280,7 +284,12 @@ fn main(
     // (the sandbox fixes, finding 5).
     refused.insert(
         libc::SYS_fcntl,
-        vec![when(vec![condition(1, Dword, Eq, number(libc::F_SETLEASE)?)?])?],
+        vec![when(vec![condition(
+            1,
+            Dword,
+            Eq,
+            number(libc::F_SETLEASE)?,
+        )?])?],
     );
 
     // The scheduling of a process outside the command's own: `who` must be
@@ -507,14 +516,8 @@ mod tests {
         let (mut at, mut accumulator) = (0_usize, 0_u32);
         loop {
             let statement = &program[at];
-            let jump = |taken: bool| {
-                at + 1
-                    + usize::from(if taken {
-                        statement.jt
-                    } else {
-                        statement.jf
-                    })
-            };
+            let jump =
+                |taken: bool| at + 1 + usize::from(if taken { statement.jt } else { statement.jf });
             at = match statement.code {
                 BPF_LD_W_ABS => {
                     accumulator = if statement.k == DATA_ARCH { arch } else { nr };

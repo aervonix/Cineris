@@ -308,4 +308,3 @@ fn open_no_symlinks(path: &Path) -> std::io::Result<std::os::fd::OwnedFd> {
     // SAFETY: `fd` was just returned by `openat2` and nothing else owns it.
     Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })
 }
-

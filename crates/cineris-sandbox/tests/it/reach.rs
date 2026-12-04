@@ -206,7 +206,12 @@ pub(crate) fn reach(name: &str, rest: &[String]) -> ! {
                 };
                 libc::prlimit64(pid(), libc::RLIMIT_NOFILE, std::ptr::null(), &raw mut limit);
                 let result = if name == "prlimit-set" {
-                    libc::prlimit64(pid(), libc::RLIMIT_NOFILE, &raw const limit, std::ptr::null_mut())
+                    libc::prlimit64(
+                        pid(),
+                        libc::RLIMIT_NOFILE,
+                        &raw const limit,
+                        std::ptr::null_mut(),
+                    )
                 } else {
                     libc::prlimit64(pid(), libc::RLIMIT_NOFILE, std::ptr::null(), &raw mut limit)
                 };
