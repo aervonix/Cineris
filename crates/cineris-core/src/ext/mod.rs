@@ -36,6 +36,13 @@
 // `cineris.http.fetch`, `cineris.state`, `cineris.ask`) is not reached
 // without the script engine, which runs scripts; a hook command's start goes
 // through the same path, and is built either way.
+#[cfg(feature = "scripts")]
+#[expect(
+    dead_code,
+    reason = "the interface of step 29's second pull request: `propose_extension` and the \
+              session's approval are built against it"
+)]
+pub(crate) mod approving;
 pub mod checks;
 #[cfg_attr(
     not(feature = "scripts"),
