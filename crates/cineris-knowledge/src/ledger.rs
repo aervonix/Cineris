@@ -137,6 +137,9 @@ pub struct Accepted {
     of: Option<(Option<Ledger>, Vec<Withdrawal>)>,
     /// Whether a key checked it and the signature held.
     signed: bool,
+    /// Whether the key checked it, and it was dropped as put back from
+    /// before a later signed write ([`Accepted::at_floor`]).
+    put_back: bool,
     revision: u64,
     private: BTreeSet<(EntryId, ContentHash)>,
     shared: BTreeSet<ContentHash>,
@@ -149,6 +152,7 @@ impl Accepted {
         Self {
             of: None,
             signed: false,
+            put_back: false,
             revision: 0,
             private: BTreeSet::new(),
             shared: BTreeSet::new(),
@@ -174,6 +178,7 @@ impl Accepted {
         Self {
             of: Some((Some(ledger.clone()), withdrawals.to_vec())),
             signed: true,
+            put_back: false,
             revision: ledger.revision,
             private,
             shared,
@@ -200,6 +205,34 @@ impl Accepted {
     #[must_use]
     pub fn is_signed(&self) -> bool {
         self.signed
+    }
+
+    /// This, unless the ledger that checked is below `floor`, the highest
+    /// revision of the project's ledger found signed in this process: then
+    /// nothing, of the same reading, and [`is_put_back`](Self::is_put_back).
+    ///
+    /// **The one rule of the read and of every signed write** (the review
+    /// of the second pull request's first part): a ledger put back from
+    /// before a later signed write grants nothing, is carried into no
+    /// ledger a change signs, and a fold at the password builds nothing on
+    /// it, so that the password never signs again what was taken away.
+    #[must_use]
+    pub fn at_floor(self, floor: u64) -> Self {
+        if self.signed && self.revision < floor {
+            return Self {
+                of: self.of,
+                put_back: true,
+                ..Self::nothing()
+            };
+        }
+        self
+    }
+
+    /// Whether the ledger checked and was dropped as one put back from
+    /// before a later signed write in this process ([`Self::at_floor`]).
+    #[must_use]
+    pub fn is_put_back(&self) -> bool {
+        self.put_back
     }
 
     /// The revision of the ledger that checked: 0 for none.

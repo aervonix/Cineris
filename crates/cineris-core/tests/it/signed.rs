@@ -2812,3 +2812,189 @@ fn a_locked_application_opens_and_signs_a_grant_with_one_password() {
         front.close().await;
     });
 }
+
+// ------------------------------------------- a store put back, at a write
+
+/// A ledger put back from before a later signed write is not signed again
+/// by a fold at the password (the review of the second pull request's first
+/// part): the core counts it for nothing, so a withdrawal another process
+/// makes over it gives the fold no base, and what was taken away stays
+/// taken away.
+#[test]
+fn a_ledger_put_back_is_not_signed_again_by_a_fold() {
+    use cineris_protocol::project::{EntryAction, EntryChange};
+    let world = World::new("review_ledger_replay", []);
+    let core = world.core();
+    let a = learned_command(&world, "./revoked-one");
+    let b = learned_command(&world, "./kept-one");
+    let file = knowledge_file(&world);
+    world.run(async {
+        let front = crate::Front::start(&world, &core).await;
+        crate::knowledge::update(&front, change_params(&front, &a, EntryAction::Accept))
+            .await
+            .expect("signed a");
+        crate::knowledge::update(&front, change_params(&front, &b, EntryAction::Accept))
+            .await
+            .expect("signed b");
+        let old = std::fs::read_to_string(&file).unwrap();
+        crate::knowledge::update(&front, change_params(&front, &a, EntryAction::Disable))
+            .await
+            .expect("unsigned");
+        assert_eq!(
+            core.fold_knowledge(&world.workspace, crate::person_key())
+                .len(),
+            1
+        );
+        std::fs::write(&file, &old).unwrap();
+        assert!(
+            not_counting(&front)
+                .await
+                .iter()
+                .any(|line| line.contains(a.as_str()))
+        );
+        other_process(&world)
+            .update(
+                &[EntryChange {
+                    id: b.clone(),
+                    action: EntryAction::Disable,
+                    text: None,
+                }],
+                &[],
+                None,
+            )
+            .unwrap();
+        let lines = core.fold_knowledge(&world.workspace, crate::person_key());
+        // Nothing was signed over it: the file still holds the ledger put
+        // back, at its revision, with the withdrawal. No ledger past it
+        // names `a` again.
+        let loaded = other_process(&world).load(None);
+        let ledger = loaded.ledger().unwrap().clone();
+        assert!(lines.is_empty(), "{lines:?}");
+        assert!(
+            ledger.revision == 2 || !ledger.accepted.iter().any(|(named, _)| named == &a),
+            "re-signed {a}: {ledger:?}"
+        );
+        assert_eq!(loaded.withdrawals().len(), 1, "{:?}", loaded.withdrawals());
+        front.close().await;
+    });
+}
+
+/// A signed change over a ledger put back from before a later signed write
+/// carries none of it: the ledger it signs holds only what its yes accepts,
+/// and what the person reads first says why the rest is dropped.
+#[test]
+fn a_signed_change_over_a_ledger_put_back_carries_none_of_it() {
+    use cineris_protocol::project::EntryAction;
+    let world = World::new("review_ledger_replay_change", []);
+    let core = world.core();
+    let a = learned_command(&world, "./revoked-one");
+    let c = learned_command(&world, "./new-one");
+    let file = knowledge_file(&world);
+    world.run(async {
+        let front = crate::Front::start(&world, &core).await;
+        crate::knowledge::update(&front, change_params(&front, &a, EntryAction::Accept))
+            .await
+            .expect("signed a");
+        let old = std::fs::read_to_string(&file).unwrap();
+        crate::knowledge::update(&front, change_params(&front, &a, EntryAction::Disable))
+            .await
+            .expect("unsigned");
+        assert_eq!(
+            core.fold_knowledge(&world.workspace, crate::person_key())
+                .len(),
+            1
+        );
+        std::fs::write(&file, &old).unwrap();
+        let params = change_params(&front, &c, EntryAction::Accept);
+        let proposed = proposed_for(&front, &params).await;
+        assert!(
+            proposed
+                .summary
+                .iter()
+                .any(|line| line.contains("put back")),
+            "{:?}",
+            proposed.summary
+        );
+        crate::knowledge::update(&front, params)
+            .await
+            .expect("signed c");
+        let ledger = other_process(&world).load(None).ledger().unwrap().clone();
+        let named: Vec<_> = ledger.accepted.iter().map(|(id, _)| id.clone()).collect();
+        assert_eq!(named, std::slice::from_ref(&c), "{ledger:?}");
+        front.close().await;
+    });
+}
+
+/// Stored approvals put back from before a later signed write, while no
+/// session of the project is open, are not signed again by a fold at the
+/// password elsewhere: every store the core makes of the project shares the
+/// floor the earlier fold raised, the one made afresh for the fold
+/// included.
+#[test]
+fn stored_approvals_put_back_are_not_signed_again_by_a_fold() {
+    let write = |id: &str, path: &str| -> Response {
+        calls(&[(id, "write", json!({"path": path, "content": "on: push\n"}))])
+    };
+    let world = World::new(
+        "review_stored_replay",
+        [
+            write("c1", ".github/workflows/ci.yml"),
+            says("One."),
+            write("c2", ".github/workflows/release.yml"),
+            says("Two."),
+        ],
+    );
+    let core = world.core();
+    world.run(async {
+        let front = crate::Front::start(&world, &core).await;
+        for prompt in ["set up CI", "set up releases"] {
+            front.prompt(prompt).await;
+            let (call, request) = front.approval().await;
+            front.always_allow_signed(&call, &request).unwrap();
+            front.turns(1).await;
+        }
+        front.close().await;
+    });
+    let project = core.project(&world.workspace).unwrap();
+    let counting = |core: &Core| -> Vec<_> {
+        core.stored_approvals(&project)
+            .unwrap()
+            .counting()
+            .iter()
+            .map(|approval| approval.id.clone())
+            .collect()
+    };
+    let ids = counting(&core);
+    assert_eq!(ids.len(), 2, "{ids:?}");
+    let file = stored_file(&world);
+    let old = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(core.revoke_approvals(&project, &ids[..1]).unwrap(), 1);
+    assert_eq!(
+        core.fold_at_password(crate::person_key(), &project, None)
+            .len(),
+        1
+    );
+
+    // Put back with no session open, and a withdrawal of the other made by
+    // another process over it.
+    std::fs::write(&file, &old).unwrap();
+    let elsewhere = || {
+        cineris_policy::ApprovalStore::new(
+            &file,
+            key_of(&world),
+            std::sync::Arc::new(world.clock.clone()),
+        )
+    };
+    assert_eq!(elsewhere().withdraw(&ids[1..]).unwrap(), 1);
+    let lines = core.fold_at_password(crate::person_key(), &project, None);
+    // Nothing was signed over it: the file is the one put back, with the
+    // withdrawal. (Another process, which never saw the later set, counts
+    // it: the residual `docs/security.md` states.)
+    assert!(lines.is_empty(), "{lines:?}");
+    let set = elsewhere()
+        .read(Some(&crate::person_key().verifier()))
+        .unwrap();
+    assert_eq!(set.revision(), 2, "re-signed: {set:?}");
+    assert_eq!(set.withdrawn_pending(), 1, "{set:?}");
+    assert!(counting(&core).is_empty());
+}

@@ -1296,7 +1296,7 @@ impl Project {
         floor: u64,
     ) -> Result<Prepared, UpdateError> {
         let (prepared, _, _) = self.store.change(|state, now| {
-            let verified = judge(state, key, check);
+            let verified = judge(state, key, check).at_floor(floor);
             let base = (state.ledger.clone(), state.withdrawals.clone());
             let base_next = (!add.is_empty()).then(|| state.next_number());
             let mut after = state.clone();
@@ -1321,7 +1321,7 @@ impl Project {
                 outcome,
                 (changes, add),
                 floor,
-            );
+            )?;
             Ok::<_, ChangeError>((prepared, false))
         })?;
         Ok(prepared)
@@ -1347,7 +1347,9 @@ impl Project {
             if state.withdrawals.is_empty() {
                 return Ok::<_, ChangeError>((None, false));
             }
-            let verified = judge(state, key, check);
+            // A ledger put back from before a later signed write is no
+            // base: folding it would sign again what was taken away.
+            let verified = judge(state, key, check).at_floor(floor);
             if !verified.is_signed() {
                 return Ok((None, false));
             }
@@ -1373,7 +1375,7 @@ impl Project {
                     outcome,
                     (&[], &[]),
                     floor,
-                )),
+                )?),
                 false,
             ))
         })?;
@@ -1490,7 +1492,7 @@ fn prepare_ledger(
     outcome: Outcome,
     (changes, add): (&[wire::EntryChange], &[wire::NewEntry]),
     floor: u64,
-) -> Prepared {
+) -> Result<Prepared, ChangeError> {
     // What the key found, less every withdrawal, those the change makes
     // among them: the fold comes first, so that a withdrawal planted by
     // another program cannot cancel the person's yes.
@@ -1524,7 +1526,15 @@ fn prepare_ledger(
         .map_or(0, |ledger| ledger.revision)
         .max(verified.revision())
         .max(floor)
-        .saturating_add(1);
+        .checked_add(1)
+        .filter(|revision| *revision <= crate::file::MAX_NUMBER)
+        .ok_or_else(|| {
+            ChangeError::Full(format!(
+                "this project's ledger of what you accepted is at the last revision a store may \
+                 hold ({}), so that the next could not be read back: nothing was signed",
+                crate::file::MAX_NUMBER
+            ))
+        })?;
     let (summary, preview) = summary_of(
         (&base.0, verified),
         (before, after),
@@ -1532,7 +1542,7 @@ fn prepare_ledger(
         &outcome,
         (&private, &decisions),
     );
-    Prepared {
+    Ok(Prepared {
         key: key.clone(),
         changes: changes.to_vec(),
         add: add.to_vec(),
@@ -1546,7 +1556,7 @@ fn prepare_ledger(
         summary,
         preview,
         shown: outcome.shown,
-    }
+    })
 }
 
 /// How a line of a proposal's summary that takes an acceptance away for
@@ -1590,7 +1600,14 @@ fn summary_of(
             .find(|entry| entry.id == *id)
     };
     let shared_of = |hash: &ContentHash| shared.iter().find(|entry| entry.content_hash() == *hash);
-    if file.as_ref().is_some_and(Ledger::is_signed) && !verified.is_signed() {
+    if verified.is_put_back() {
+        lines.push(
+            "what this project's store says was accepted is an older copy than one already \
+             signed in this process (put back from before a later signed write), and counts for \
+             nothing: it is dropped, and only what this yes accepts is signed"
+                .to_owned(),
+        );
+    } else if file.as_ref().is_some_and(Ledger::is_signed) && !verified.is_signed() {
         lines.push(
             "what this project's store says was accepted is not signed by your key, and counts \
              for nothing: it is dropped, and only what this yes accepts is signed"

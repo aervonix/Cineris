@@ -129,6 +129,10 @@ const OLDEST: u32 = 1;
 /// The largest file read. A file of approvals is a few kilobytes.
 const MAX_BYTES: u64 = 1024 * 1024;
 
+/// The largest revision, and number of an id, a file may be written with:
+/// the largest integer TOML holds, so that what is written is read back.
+const MAX_NUMBER: u64 = i64::MAX.unsigned_abs();
+
 /// Why stored approvals could not be read or written.
 #[derive(Debug, thiserror::Error)]
 pub enum ApprovalError {
@@ -174,6 +178,17 @@ pub enum ApprovalError {
     /// The file could not be written.
     #[error(transparent)]
     Write(#[from] AtomicWriteError),
+    /// A counter of the file, its revision or the number of its ids, is at
+    /// the largest a file may hold: nothing was written.
+    #[error(
+        "the stored approvals in `{path}` cannot be written again: {what}. Nothing was written"
+    )]
+    Full {
+        /// The file.
+        path: String,
+        /// Which counter.
+        what: String,
+    },
 }
 
 /// One approval of the file.
@@ -539,6 +554,19 @@ impl ApprovalStore {
         }
     }
 
+    /// The store, with `floor`, the highest revision of the project's set
+    /// found signed in the process, shared with every store made of the
+    /// project: a set put back from before a later signed write is refused
+    /// by them all, and none signs on top of it, though the store that read
+    /// the later one is gone (the review of the second pull request's first
+    /// part: a fold at the password from a store made afresh had a floor of
+    /// 0, and signed again what was taken away).
+    #[must_use]
+    pub fn sharing_floor(mut self, floor: Arc<AtomicU64>) -> Self {
+        self.floor = floor;
+        self
+    }
+
     /// The store, reading the session's key from `live` at each look of an
     /// engine ([`crate::Engine`]).
     #[must_use]
@@ -696,7 +724,10 @@ impl ApprovalStore {
                         given.push(entry.stored());
                         continue;
                     }
-                    last_id += 1;
+                    last_id = last_id
+                        .checked_add(1)
+                        .filter(|number| *number <= MAX_NUMBER)
+                        .ok_or_else(|| self.full("no number is left for a new approval's id"))?;
                     let entry = Entry {
                         id: ApprovalId::new(format!("ap_{last_id}")),
                         created_at: now.clone(),
@@ -716,7 +747,14 @@ impl ApprovalStore {
                 }
             }
         }
-        let revision = base.revision + 1;
+        // Past every set found signed in the process, so that what is
+        // signed over a set put back counts once written.
+        let revision = base
+            .revision
+            .max(self.floor.load(Ordering::Acquire))
+            .checked_add(1)
+            .filter(|revision| *revision <= MAX_NUMBER)
+            .ok_or_else(|| self.full("its revision is the last a file may hold"))?;
         Ok(Some(StoredProposal {
             key: self.key.clone(),
             statement: statement(&self.key, revision, &next),
@@ -875,6 +913,13 @@ impl ApprovalStore {
             self.write(&file)?;
         }
         Ok(answer)
+    }
+
+    fn full(&self, what: &str) -> ApprovalError {
+        ApprovalError::Full {
+            path: self.file.display().to_string(),
+            what: what.to_owned(),
+        }
     }
 
     fn not_understood(&self, problem: String) -> ApprovalError {
@@ -1139,6 +1184,54 @@ mod tests {
         refused(store.strip_signature().map(drop));
         refused(store.fold(person.key()).map(drop));
         assert_eq!(store.held().unwrap(), (0, true));
+    }
+
+    /// The review of the second pull request's first part: a counter at
+    /// the largest a file may hold, an id's number or the revision, refuses
+    /// the next signed write with a reason, and writes nothing, where it
+    /// would have wrapped round (an id given twice) or written a file that
+    /// could not be read back.
+    #[test]
+    fn a_counter_at_its_end_refuses_the_next_write_cleanly() {
+        use crate::store_lock::tests::Scratch;
+
+        let scratch = Scratch::new();
+        let person = crate::test_support::Person::new();
+        let plant = |name: &str, id: String, revision: u64| {
+            let store = store_at(&scratch.0.join("approvals").join(name));
+            store
+                .update(|file| {
+                    file.revision = revision;
+                    file.approvals.push(Entry {
+                        id: ApprovalId::new(id),
+                        created_at: Timestamp::new("2026-11-13T10:00:00Z"),
+                        rule: allow("make *"),
+                    });
+                    Ok(((), true))
+                })
+                .unwrap();
+            store
+        };
+        let refused = |store: &ApprovalStore, what: &str| {
+            let before = std::fs::read(store.path()).unwrap();
+            let result = store.propose(
+                ApprovalChange::Allow(vec![allow("ls *")]),
+                &person.verifier(),
+            );
+            match result {
+                Err(ApprovalError::Full { what: said, .. }) => {
+                    assert!(said.contains(what), "{said}")
+                }
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(std::fs::read(store.path()).unwrap(), before);
+        };
+        refused(&plant("ids.toml", format!("ap_{}", u64::MAX), 0), "id");
+        refused(&plant("toml-ids.toml", format!("ap_{MAX_NUMBER}"), 0), "id");
+        refused(
+            &plant("revision.toml", "ap_1".to_owned(), MAX_NUMBER),
+            "revision",
+        );
     }
 
     /// The full review of the signed approvals, L8: a link put at the

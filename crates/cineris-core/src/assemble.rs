@@ -1760,6 +1760,7 @@ fn engine_parts(
         .map(|file| {
             let person = Arc::clone(&inner.person);
             ApprovalStore::new(file, project_key.clone(), Arc::clone(&inner.options.clock))
+                .sharing_floor(inner.person.stored_floor(&project_key))
                 .reading_key_from(Arc::new(move || person.verifier()))
         });
     // What a fold at the person's password took away while no session of
