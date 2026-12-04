@@ -1173,7 +1173,11 @@ fn reading_each(paths: &[PathBuf]) -> String {
 /// in `/proc`, not `/dev/tty`, `/dev/ptmx` or the console. Each is refused
 /// by Landlock (`EACCES`), not by the device: `/dev/tty` would say "no such
 /// device" to a process with no terminal of its own (the sandbox fixes,
-/// finding 1).
+/// finding 1). Of the paths, the terminal's own, `/dev/tty` and
+/// `/dev/ptmx` are what tell the change from `/` granted whole; the others
+/// are refused besides by Landlock's scope (`/proc/<pid>/fd`) or by their
+/// modes (`/dev/pts/ptmx`, the console), and are here so that no future
+/// grant reaches them.
 #[test]
 fn sys_no_terminal_can_be_opened_from_inside_the_sandbox() {
     use std::os::fd::AsRawFd;
@@ -1228,6 +1232,51 @@ fn sys_no_terminal_can_be_opened_from_inside_the_sandbox() {
     // which also shows that nothing above took it.
     let direct = Command::new("/bin/sh")
         .args(["-c", &reading_each(&[follower_path])])
+        .stdin(Stdio::null())
+        .output()
+        .expect("the shell runs");
+    assert!(
+        String::from_utf8_lossy(&direct.stdout).contains("typed"),
+        "{direct:?}"
+    );
+}
+
+/// A bind of `/dev` elsewhere, made before the command starts (a chroot's
+/// `/dev`), is left out: nothing inside it is granted, at any depth, so a
+/// terminal is not reached through it either (`reach::closed`). The bind
+/// is made in a mount namespace of the test's own, where the system allows
+/// one to a user (not on a runner whose AppArmor holds unprivileged user
+/// namespaces back); the control reads what was typed through it there.
+#[test]
+fn sys_a_bind_of_dev_elsewhere_is_left_out() {
+    let Some(landlock) = enforcing() else { return };
+    let namespaces = Command::new("unshare")
+        .args(["-Urm", "true"])
+        .stdin(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if !namespaces {
+        println!("no mount namespace of a user's own here: nothing to bind /dev in");
+        return;
+    }
+    let place = Place::new("bind_of_dev");
+    let bind = place.outside().join("chroot-dev");
+    std::fs::create_dir(&bind).expect("a folder to bind /dev on");
+    let (_leader, follower_path, _follower) = typed_terminal(b"typed-secret\n");
+    let through = bind.join(follower_path.strip_prefix("/dev").expect("a terminal in /dev"));
+    let script = reading_each(std::slice::from_ref(&through));
+    let bound = "mount --rbind /dev \"$0\" && exec \"$@\"";
+    let bind_text = bind.to_str().expect("text");
+    let before = ["unshare", "-Urm", "sh", "-c", bound, bind_text];
+
+    let launcher = launcher(place.policy(Network::Off, landlock));
+    let stdin = launcher.policy().encode();
+    let ran = run_with(&launcher, &stdin, &before, &place.ws(), "/bin/sh", &["-c", &script]);
+    assert!(!ran.output.contains("typed"), "{ran:?}");
+    assert!(ran.output.contains("Permission denied"), "{ran:?}");
+
+    let direct = Command::new("unshare")
+        .args(["-Urm", "sh", "-c", bound, bind_text, "/bin/sh", "-c", &script])
         .stdin(Stdio::null())
         .output()
         .expect("the shell runs");

@@ -1,6 +1,6 @@
 # 0032: What the Linux sandbox needs of the kernel, and what it lets a command reach
 
-- **Status:** Accepted by the owner on 2026-11-13: the partial Landlock and the network with it off, as proposed in step 26. Amended the same day in that step, after its two independent reviews: with the network on a command makes only the internet's sockets and netlink's route one (no Unix socket), netlink is open for its route protocol only, every process stays in the command's session (a process group of its own is allowed, and dies with the tree), and a write root that holds the harness's own files or its program, or lies inside its directories, is not confined. **Amended again on 2026-11-14 after a third review** (the "After the third review" section below): the harness's own git runs inside the sandbox while commands are confined; the launcher opens each root with no symbolic link followed; the owner and extended-attribute system calls are refused while a change of mode or time is a stated limit; the tree's kill sweeps the session and, with a continuity check, never reports a clean end over a change it did not make.
+- **Status:** Accepted by the owner on 2026-11-13: the partial Landlock and the network with it off, as proposed in step 26. Amended the same day in that step, after its two independent reviews: with the network on a command makes only the internet's sockets and netlink's route one (no Unix socket), netlink is open for its route protocol only, every process stays in the command's session (a process group of its own is allowed, and dies with the tree), and a write root that holds the harness's own files or its program, or lies inside its directories, is not confined. **Amended again on 2026-11-14 after a third review** (the "After the third review" section below): the harness's own git runs inside the sandbox while commands are confined; the launcher opens each root with no symbolic link followed; the owner and extended-attribute system calls are refused while a change of mode or time is a stated limit; the tree's kill sweeps the session and, with a continuity check, never reports a clean end over a change it did not make. **Amended on 2026-12-04 by the sandbox fixes** (the last section below): no terminal is reachable from the sandbox; the filter refuses the newer attribute calls, every call above the highest it was reviewed against, System V IPC unless `sandbox.sysv_ipc` allows it, a change to another process's scheduling or limits, a lease, and the ioctl requests that change a file's attributes.
 - **Date:** 2026-11-13
 
 ## Context
@@ -87,6 +87,9 @@ With `sandbox.network = "full"` a command may make the internet's sockets (TCP a
 - **Python's `multiprocessing` with the `forkserver` start method,** the default on Linux from Python 3.14, talks to its server through a Unix socket, and fails in the sandbox with the network on or off; the `fork` start method works (by the second review's reading, not run here).
 - **On Landlock 3 to 5** a command can signal the user's other processes. The status says so.
 - **A 32-bit program** is killed in the sandbox.
+- **System V IPC** (a PostgreSQL server a test suite starts) fails unless the user or a trusted project sets `sandbox.sysv_ipc = true` (since the sandbox fixes).
+- **No terminal can be opened,** `/dev/tty` included: a program that asks for a password on the terminal (`ssh`, `sudo`, `gpg`'s pinentry in curses) fails, as it already did without a controlling terminal. Its way out is a run outside the sandbox with approval.
+- **A file lock** (`flock`, a POSIX record lock) can be taken on any file the command may read, and can make a program outside wait for it.
 - **A command cannot change a file's owner or its extended attributes,** inside the workspace or out, because the sandbox refuses those system calls whole (seccomp cannot check their path). A tool that preserves them in a copy (`cp -a`, `rsync -aX`, `tar --xattrs`) still copies the content, the mode and the times, but drops the owner and the attributes it may not set, and exits non-zero where it was asked to preserve one it could not — `cp -a` of a file that carries an extended attribute (a POSIX ACL among them, which a default ACL on a directory gives every file under it) reports `preserving permissions … Operation not permitted` and returns non-zero, the copy itself made all the same. A build that copies ACL-bearing files under `set -e` would stop there; the way out is a run outside the sandbox with approval.
 - **A command can change a file's mode and times anywhere the user owns, outside the write roots too,** though not its content there: the sandbox cannot refuse those calls without breaking builds that set modes and times. It is tampering, not a content write or exfiltration ([outstanding/modes-and-times-outside-the-write-roots.md](../outstanding/modes-and-times-outside-the-write-roots.md)).
 - **A repository that uses git-lfs** loses change detection and undo for a command while an LFS file is modified: the harness's confined git cannot run the `clean` filter, which must write ([outstanding/confined-git-and-lfs-filters.md](../outstanding/confined-git-and-lfs-filters.md)). It is reported, not silent.
@@ -111,3 +114,61 @@ A third independent review, on 2026-11-14, found six defects. The owner chose to
 **The tree's kill, and never a clean end over a change from outside.** The kill of a process tree now sweeps the command's session — stopping every member it finds and killing the stopped ones — until a long run of empty passes or a bound ([the-last-writes-of-a-killed-command.md](../outstanding/the-last-writes-of-a-killed-command.md)). That clears an ordinary command's leftovers and, more often than not, a process that forks in a loop. It cannot promise to against a fork storm, which would need to freeze the whole tree at once (a control group, `cgroup.kill`, left for step 32), and under load a pass can call the session clear while a child is being born. The sweep stops at once when the user has already raised a "kill now", rather than running out the full bound (about 29 s at 1,600 processes, measured); it then reports an escape, and the continuity check covers it. Taking the sweep off the core thread, so a fresh interrupt lands while it is already running, is left to step 32 with the control-group kill. So detection does not rest on the kill winning: when the kill reaches its bound with the session alive it reports an escape and the turn stops with a warning; and, whether or not an escape is reported, the look before every confined command is compared with the look after the last one, and at the session's close against the last look — a protected path that changed in between, and that none of the harness's own tools changed, stops the turn, is recorded for undo, and is reported in neutral words (a process a command left running, or a change made by hand). A change the harness's own tools made is told apart by the paths they recorded since the last after-look, which spans rounds.
 
 **The look's blind spots.** A main repository's `.git/commondir`, which points git's configuration and hooks elsewhere, is watched now and followed without following a link; a `.cargo` made as a link to a directory with a `config.toml` is recorded, with its configuration by name through the link; and a protected file too large to keep is compared by a hash, so a same-length change with its times put back is found on a file system whose change time the harness cannot trust. A file too large to hash marks the look incomplete.
+
+## After the sandbox fixes (2026-12-04)
+
+A survey of what a confined command could still reach, made by the maintainers on 2026-12-03 on Linux 6.18 (Landlock 7), found six holes. All six are closed here, in `cineris_sandbox::confine` (its `reach` and `filter` modules), and each is tested by a system test that also shows the same call working outside the sandbox.
+
+**No terminal is reachable.** Before this, `Reach::All` granted read on `/`. Landlock grants a tree whole, so that let a confined command open `/dev/pts/N`, a terminal the person types on, and read what they type. The survey read, from inside the sandbox, what was typed on a terminal outside it. A root that holds a terminal is no longer granted whole:
+
+- **The root is split.** It is divided into its children, each granted on its own, down to the tree that holds the terminal, which is left out. A split directory itself keeps only the listing of its entries (Landlock's `ReadDir`, which opens no file), so `ls /` still works.
+- **Inside `/dev`,** a root that covers it is granted only the devices a build needs: `null`, `zero`, `full`, `random`, `urandom` and `shm`. `/dev/fd` and `/dev/stdin` are links into `/proc/self/fd`, and Landlock follows them to the descriptors a command already holds.
+- **A root named inside `/dev`** (a GPU's `/dev/dri` among `sandbox.write`) is granted as named, unless it is a terminal. A terminal is known by its name (`pts`, `ptmx`, `console`, `tty*`, `vcs*`, `hvc*`) and by its device's major number.
+- **Mounts elsewhere.** Every `devpts` mount, and every other mount of `/dev`'s own file system (a `/dev` bound into a chroot), is left out at any depth.
+- **The mount table must be read.** It comes from `/proc/self/mountinfo`, and a launcher that cannot read it refuses to run the command.
+- **Write roots too.** The same plan applies to them, so a write root of `/` or `/dev` reaches no terminal either.
+- **Reopening through `/proc`.** A terminal reached through `/proc/<pid>/fd` is refused twice over. Landlock judges an open by the path the file really has, and it keeps a confined command from looking into a process outside its sandbox at all.
+- **A command's own stdio.** A command's standard streams are pipes or null in a session of its own, so no command holds the person's terminal and it has no controlling terminal: `/dev/tty` gave `ENXIO` before and gives `EACCES` now.
+- **Opening `/dev/ptmx`** needs write access, which was never granted. So a program that makes a terminal failed in the sandbox before this change, and still does.
+
+**What the plan does not reach, stated** (the early review of this change):
+
+- **A mount made after a command started.** The plan is made from the mount table at each start, so a command already running when the user or root binds `/dev` under a tree it was granted (`mount --rbind /dev /mnt/chroot/dev`, as a chroot's set-up does) can reach the terminals through the bind until it ends. A command started after the bind is planned around it. What runs long is an MCP server or an extension's program. Landlock cannot take back a grant.
+- **A terminal's device node outside `/dev` and outside any mount of `devpts` or of `/dev`'s file system.** A node made with `mknod` on an ordinary file system (`debootstrap` makes `dev/tty`, `dev/console` and `dev/ptmx` in each chroot) is known by where it is, which the plan cannot see. A user cannot make one; of those `debootstrap` makes, `tty` gives a command with no terminal nothing, the console is root's alone, and `ptmx` gives a new terminal, not the person's.
+- **A command's own terminal.** A command handed a terminal on a descriptor could not reopen it through `/dev/stdin` or `/proc/self/fd`, which are judged by the terminal's path. No command is handed one: the harness gives every command pipes or nothing.
+
+**A newer kernel's calls fail closed.** Linux 6.13's `setxattrat` and `removexattrat` and 6.17's `file_setattr` set what the refused older calls set, and the deny-list let them through. They are refused now, in their x32 forms too. A filter of its own refuses every call numbered above the highest the list was reviewed against, unless the filter names it. That number is **471** (`rseq_slice_yield`), the last call in Linux 7.0's table. Every call from 424 to 471 was looked at:
+
+- the three above, which change what is outside the sandbox, are refused;
+- the rest need a capability a command does not have, act only on the caller, or reach another process only as tracing would, which Landlock keeps inside the sandbox.
+
+On x86-64, an x32 call is judged by its number without the x32 bit, and x32's own calls (512 to 547) are allowed, as their x86-64 forms are. When a kernel adds calls, they are reviewed, refused where they must be, and the number raised (`confine::filter::CEILING`).
+
+**System V IPC is refused unless the configuration allows it.** Landlock does not scope shared memory, semaphores or message queues, so a command could attach and read any segment of the user's, those of programs outside the harness included; the survey made and reached them. The calls now fail with `EPERM`. **`sandbox.sysv_ipc = true` allows them:**
+
+- **Why the setting exists.** A test suite that starts a PostgreSQL server needs them, and so do a few other programs.
+- **A project's `true` waits for trust.** It widens access, so it is held until the project is trusted. A `false` is a preference.
+- **Who follows it.** Only the session's own commands and hooks follow the setting. The harness's git, extensions' programs and MCP servers stay refused.
+- **The lease's `SandboxPolicy` carries it as `sysv_ipc`.** It is written only when true, so every lease that refuses it is written as before. A reader that does not know the field refuses only a lease that allows it, which fails closed ([11-rpc-protocol.md](../architecture/11-rpc-protocol.md), "What is a breaking change").
+- **What the model is told.** A refused call's message names the setting ([06-permissions-and-sandbox.md](../architecture/06-permissions-and-sandbox.md)).
+
+**Another process's scheduling and limits cannot be changed.** These calls now change only the command's own process:
+
+- **Covered:** `setpriority`, `sched_setaffinity`, `sched_setparam`, `sched_setscheduler`, `sched_setattr`, `ioprio_set`, and `prlimit64` with a new limit. A same-user `prlimit` could kill a process outside through its CPU limit.
+- **Allowed:** `0`, or the command's own process id, which is the launcher's, since the launcher becomes the command.
+- **Refused:** a whole user's (`PRIO_USER`), and a process group other than the caller's own (`0`).
+- **Still allowed:** reading another's limits.
+- **Cost:** a child that names its own id is refused, where `0` works; `nice` and the C library's own use `0`.
+
+**A lease, and the attribute ioctls, are refused.** `fcntl(F_SETLEASE)` would let a command learn when a process outside opens a file, and hold that open back. The `ioctl` requests that change a file's attributes through a descriptor opened only to read it are refused by number, in their 32-bit forms too:
+
+- `FS_IOC_SETFLAGS`: immutable, append-only;
+- `FS_IOC_FSSETXATTR`: the extended flags and project;
+- `FS_IOC_SETVERSION`;
+- `FS_IOC_ENABLE_VERITY`: this leaves a file unwritable for good.
+
+Landlock's `ioctl` right covers devices only. On the survey's file system the flags were set from outside; fs-verity was not supported there.
+
+**Locks are a stated limit.** `flock` and POSIX record locks on a file the command may read are not refused. Seccomp cannot see a path, and cargo, git and npm lock files inside the workspace. A lock is advisory: it stops nothing that does not ask for it. At worst it makes a program outside wait.
+
+**What it costs.** A command's start reads the mount table and lists the directories on the way to each tree it leaves out (`/` alone, where `/dev` is the only one). Both were measured, with the build tools above confined, in [steps/sandbox-fixes/answered.md](../steps/sandbox-fixes/answered.md).

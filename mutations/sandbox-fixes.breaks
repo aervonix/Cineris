@@ -1,0 +1,237 @@
+# The sandbox fixes: what a confined command may no longer reach on Linux
+# (decision 0032, "After the sandbox fixes"), and the setting
+# `sandbox.sysv_ipc`.
+#
+# Each rule is broken here: no terminal reachable, the build devices there,
+# the ceiling, the newer attribute calls, System V IPC and its setting,
+# another process's scheduling and limits, a lease, the attribute ioctls,
+# and what the model is told.
+
+[break] a-root-that-holds-dev-granted-whole
+rule: A root that holds `/dev` is split around it, so no terminal under it is granted.
+file: crates/cineris-sandbox/src/confine/reach.rs
+in: split
+find: if !holds(dev) && !closed.iter().any(|tree| holds(tree)) {
+replace: if !closed.iter().any(|tree| holds(tree)) {
+# The backends are built only with cineris-core beside it.
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox confine::reach::tests::the_root_is_split_around_dev_and_its_links_are_left_to_where_they_lead
+    cineris-sandbox::it confined::sys_no_terminal_can_be_opened_from_inside_the_sandbox
+
+[break] a-terminal-named-inside-dev-granted
+rule: A root named inside `/dev` is granted unless it is a terminal.
+file: crates/cineris-sandbox/src/confine/reach.rs
+in: split
+find: if !is_terminal(path, terminal) {
+replace: if !is_terminal(path, terminal) || path.starts_with(dev) {
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox confine::reach::tests::a_root_inside_dev_is_granted_unless_it_is_a_terminal
+    cineris-sandbox::it confined::sys_no_terminal_can_be_opened_from_inside_the_sandbox
+
+[break] a-closed-mount-granted
+rule: Nothing inside a mount of a terminal's file system elsewhere is granted.
+file: crates/cineris-sandbox/src/confine/reach.rs
+in: split
+find: if closed.iter().any(|tree| path.starts_with(tree)) {
+replace: if closed.iter().any(|tree| path == tree.as_path()) {
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox confine::reach::tests::a_terminals_file_system_mounted_elsewhere_is_left_out_at_any_depth
+    cineris-sandbox::it confined::sys_a_bind_of_dev_elsewhere_is_left_out
+
+[break] a-bind-of-dev-not-closed
+rule: Every mount of `/dev`'s own file system elsewhere is a closed tree.
+file: crates/cineris-sandbox/src/confine/reach.rs
+in: closed
+find: || (Some(mount.device.as_str()) == dev && mount.point != Path::new(DEV))
+replace: || (Some(mount.device.as_str()) == dev && mount.point == Path::new(DEV))
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox confine::reach::tests::the_closed_trees_are_each_devpts_and_each_other_mount_of_devs_file_system
+    cineris-sandbox::it confined::sys_a_bind_of_dev_elsewhere_is_left_out
+
+[break] the-mount-table-not-read
+rule: The launcher plans around the mounts the table names, read at each start.
+file: crates/cineris-sandbox/src/confine.rs
+in: landlock
+find: let closed = reach::closed(&reach::mounts(&table)?);
+replace: let closed: Vec<std::path::PathBuf> = { let _ = reach::mounts(&table)?; Vec::new() };
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it confined::sys_a_bind_of_dev_elsewhere_is_left_out
+
+[break] a-build-device-left-out
+rule: The devices a build needs are granted inside `/dev`.
+file: crates/cineris-sandbox/src/confine/reach.rs
+in: BUILD_DEVICES
+find: "urandom"
+replace: "urandom-not"
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it confined::sys_the_devices_a_build_needs_are_there
+
+[break] the-ceiling-not-loaded
+rule: Every call above the highest number the filter was reviewed against is refused.
+file: crates/cineris-sandbox/src/confine/filter.rs
+in: apply
+find: programs.push(ceiling(arch, eperm));
+replace: let _ = ceiling;
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it confined::sys_the_newer_attribute_calls_and_every_call_above_the_ceiling_are_refused
+
+[break] the-ceiling-judges-x32-with-its-bit
+rule: An x32 call is judged against the ceiling by its number without the x32 bit, so x32's ordinary calls work.
+file: crates/cineris-sandbox/src/confine/filter.rs
+in: ceiling
+find: statement(BPF_AND_K, !bit)
+replace: statement(BPF_AND_K, u32::MAX | bit)
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox confine::filter::tests::above_the_ceiling_is_refused_and_at_it_allowed_on_x86_64
+
+[break] the-newer-attribute-call-allowed
+rule: Linux 6.13's `setxattrat` is refused, as the older extended-attribute setters are.
+file: crates/cineris-sandbox/src/confine/filter.rs
+in: main
+find: SYS_SETXATTRAT
+replace: libc::SYS_vhangup
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox confine::filter::tests::the_newer_calls_that_change_a_file_outside_are_below_the_ceiling_and_refused
+    cineris-sandbox::it confined::sys_the_newer_attribute_calls_and_every_call_above_the_ceiling_are_refused
+
+[break] system-v-ipc-allowed-by-default
+rule: System V IPC is refused unless the policy allows it.
+file: crates/cineris-sandbox/src/confine/filter.rs
+in: main
+find: if policy.sysv_ipc == SysvIpc::Refused {
+replace: if policy.sysv_ipc == SysvIpc::Allowed {
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox confine::filter::tests::system_v_ipc_is_refused_unless_the_policy_allows_it
+    cineris-sandbox::it confined::sys_system_v_ipc_is_refused_unless_the_policy_allows_it
+
+[break] another-processs-priority-changed
+rule: A command changes the priority and I/O priority of no process but its own.
+file: crates/cineris-sandbox/src/confine/filter.rs
+in: main
+find: when(process_rule)?
+replace: when(vec![condition(0, Dword, Eq, 9999)?])?
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it confined::sys_another_processs_scheduling_and_limits_cannot_be_changed
+
+[break] a-whole-users-priority-changed
+rule: A command never changes a whole user's priority.
+file: crates/cineris-sandbox/src/confine/filter.rs
+in: main
+find: when(vec![condition(0, Dword, Eq, user)?])?
+replace: when(vec![condition(0, Dword, Eq, user + 9999)?])?
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it confined::sys_another_processs_scheduling_and_limits_cannot_be_changed
+
+[break] another-processs-scheduling-changed
+rule: A command changes the CPUs and scheduling of no process but its own.
+file: crates/cineris-sandbox/src/confine/filter.rs
+in: main
+find: refused.insert(call, vec![when(not_self(0)?)?]);
+replace: let _ = call;
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it confined::sys_another_processs_scheduling_and_limits_cannot_be_changed
+
+[break] another-processs-limits-changed
+rule: A command sets the limits of no process but its own.
+file: crates/cineris-sandbox/src/confine/filter.rs
+in: main
+find: refused.insert(libc::SYS_prlimit64, vec![when(prlimit)?]);
+replace: let _ = prlimit;
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it confined::sys_another_processs_scheduling_and_limits_cannot_be_changed
+
+[break] a-lease-allowed
+rule: A command takes no lease on a file.
+file: crates/cineris-sandbox/src/confine/filter.rs
+in: main
+find: number(libc::F_SETLEASE)?
+replace: number(libc::F_SETLEASE)? + 9999
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it confined::sys_a_lease_and_the_file_attribute_requests_are_refused
+
+[break] the-attribute-ioctls-allowed
+rule: The `ioctl` requests that set a file's attribute flags or turn on fs-verity are refused.
+file: crates/cineris-sandbox/src/confine/filter.rs
+in: main
+find: requests.extend(FILE_ATTRIBUTE_IOCTLS.iter().map(|request| u64::from(*request)));
+replace: let _ = FILE_ATTRIBUTE_IOCTLS;
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it confined::sys_a_lease_and_the_file_attribute_requests_are_refused
+
+[break] a-system-v-refusal-not-explained
+rule: A refused System V call is explained with the setting that allows it.
+file: crates/cineris-sandbox/src/explain.rs
+in: line
+find: if policy.sysv_ipc == SysvIpc::Refused
+replace: if policy.sysv_ipc == SysvIpc::Allowed
+caught-by:
+    cineris-sandbox explain::tests::a_refused_system_v_call_names_the_setting_that_allows_it
+
+[break] the-setting-not-in-the-grant
+rule: `sandbox.sysv_ipc` is carried into the session's lease.
+file: crates/cineris-core/src/assemble.rs
+in: sandbox_grant
+find: policy.sysv_ipc = settings.sandbox.sysv_ipc;
+replace: let _ = settings.sandbox.sysv_ipc;
+caught-by:
+    cineris-core::it sandbox::the_configurations_sysv_ipc_is_in_the_sessions_lease
+
+[break] the-grant-not-followed-by-the-launcher
+rule: The session's launcher follows the grant's `sysv_ipc`.
+file: crates/cineris-core/src/sandbox.rs
+in: policy_of
+find: sysv_ipc: if grant.sysv_ipc {
+replace: sysv_ipc: if !grant.sysv_ipc {
+caught-by:
+    cineris-core sandbox::tests::only_the_sessions_commands_follow_the_grants_sysv_ipc
+
+[break] a-reload-of-the-setting-ignored
+rule: A reload that changes `sandbox.sysv_ipc` grants a new lease.
+file: crates/cineris-core/src/reload.rs
+find: "sandbox.sysv_ipc"
+replace: "sandbox.sysv_ipc_not"
+caught-by:
+    cineris-core::it sandbox::the_configurations_sysv_ipc_is_in_the_sessions_lease
+
+[break] narrowing-keeps-either-sides-ipc
+rule: A narrowed lease allows System V IPC only where both leases do.
+file: crates/cineris-policy/src/lease.rs
+in: narrow_in
+find: sysv_ipc: ours.sandbox.sysv_ipc && theirs.sandbox.sysv_ipc
+replace: sysv_ipc: ours.sandbox.sysv_ipc || theirs.sandbox.sysv_ipc
+caught-by:
+    cineris-policy lease::tests::sysv_ipc_is_allowed_only_when_both_allow_it
+
+[break] within-ignores-ipc
+rule: A lease that allows System V IPC is not within one that does not.
+file: crates/cineris-policy/src/lease.rs
+in: is_within_in
+find: let sysv_ipc_holds = !ours.sandbox.sysv_ipc || theirs.sandbox.sysv_ipc;
+replace: let sysv_ipc_holds = ours.sandbox.sysv_ipc || !theirs.sandbox.sysv_ipc || true;
+caught-by:
+    cineris-policy lease::tests::sysv_ipc_is_allowed_only_when_both_allow_it
+
+[break] a-projects-true-is-a-preference
+rule: A project's `sandbox.sysv_ipc = true` widens access and waits for trust; `false` is a preference.
+file: crates/cineris-config/src/schema/mod.rs
+in: class
+find: Some(false) => TrustClass::Preference
+replace: Some(_) => TrustClass::Preference
+caught-by:
+    cineris-config::it trust::a_projects_sysv_ipc_waits_for_trust

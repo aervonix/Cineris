@@ -126,7 +126,7 @@ fn landlock(policy: &Policy) -> Result<(), String> {
 
     // Read before anything is granted: a terminal's file system mounted
     // anywhere is left out, and a table not read could hide one.
-    let table = std::fs::read_to_string("/proc/self/mountinfo")
+    let table = std::fs::read("/proc/self/mountinfo")
         .map_err(|error| format!("the mount table could not be read: {error}"))?;
     let closed = reach::closed(&reach::mounts(&table)?);
     let all = [std::path::PathBuf::from("/")];
@@ -244,14 +244,23 @@ fn listing(path: &Path) -> reach::Listing {
         .collect()
 }
 
-/// Whether `path` is a character device whose number is a terminal's.
+/// Whether `path` is a character device that is a terminal: by its major
+/// number, or by the class the kernel files it under (`/sys/dev/char/
+/// MAJOR:MINOR/subsystem` leads to `tty`), which also knows a terminal
+/// driver given a number of its own (Bluetooth's `rfcomm`, a USB gadget's
+/// serial port).
 fn is_terminal_device(path: &Path) -> bool {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     std::fs::symlink_metadata(path).is_ok_and(|metadata| {
         let device = metadata.rdev();
-        // The major number, as glibc's `gnu_dev_major` takes it apart.
+        // The major and minor numbers, as glibc's `gnu_dev_major` and
+        // `gnu_dev_minor` take them apart.
         let major = ((device >> 8) & 0xfff) | ((device >> 32) & !0xfff);
-        metadata.file_type().is_char_device() && reach::terminal_major(major)
+        let minor = (device & 0xff) | ((device >> 12) & !0xff);
+        let class = std::fs::read_link(format!("/sys/dev/char/{major}:{minor}/subsystem"));
+        metadata.file_type().is_char_device()
+            && (reach::terminal_major(major)
+                || class.is_ok_and(|class| class.file_name().is_some_and(|name| name == "tty")))
     })
 }
 

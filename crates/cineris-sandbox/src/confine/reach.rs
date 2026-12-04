@@ -23,6 +23,10 @@
 //!   each `devpts` mount, and each mount of the file system `/dev` is
 //!   (a `/dev` bound into a chroot). Nothing inside one is granted.
 //!
+//! Not reached, and stated in the decision: a mount made after the plan
+//! (a bind of `/dev` while a long-lived command runs), and a terminal's
+//! node made with `mknod` outside `/dev` and outside every closed mount.
+//!
 //! A terminal reached through `/proc/<pid>/fd` is refused twice over:
 //! Landlock judges an open by the path the file really has (`/dev/pts/N`),
 //! and keeps a confined command from looking into a process outside its
@@ -53,26 +57,31 @@ pub(super) struct Mount {
     pub(super) kind: String,
 }
 
-/// The mounts of `/proc/self/mountinfo`'s text. A line that is not
-/// understood is an error: a mount not read could be a terminal's.
-pub(super) fn mounts(text: &str) -> Result<Vec<Mount>, String> {
-    text.lines()
-        .filter(|line| !line.trim().is_empty())
+/// The mounts of `/proc/self/mountinfo`, as its bytes: a mount point is a
+/// name of the file system's, which need not be UTF-8 (a FUSE mount on a
+/// folder named in Latin-1), and the kernel escapes only a space, a tab, a
+/// line break and a backslash in it. A line that is not understood is an
+/// error: a mount not read could be a terminal's.
+pub(super) fn mounts(table: &[u8]) -> Result<Vec<Mount>, String> {
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    table
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.trim_ascii().is_empty())
         .map(|line| {
-            let fields: Vec<&str> = line.split(' ').collect();
+            let fields: Vec<&[u8]> = line.split(|byte| *byte == b' ').collect();
             // id, parent, major:minor, root, mount point, options, optional
             // fields up to `-`, then the type.
-            let dash = fields.iter().position(|field| *field == "-");
+            let dash = fields.iter().position(|field| *field == b"-");
             match (fields.get(2), fields.get(4), dash) {
                 (Some(device), Some(point), Some(dash)) if dash >= 6 => Ok(Mount {
                     point: PathBuf::from(unescape(point)),
-                    device: (*device).to_owned(),
-                    kind: fields
-                        .get(dash + 1)
-                        .map(|kind| (*kind).to_owned())
-                        .unwrap_or_default(),
+                    device: text(device),
+                    kind: fields.get(dash + 1).map(|kind| text(kind)).unwrap_or_default(),
                 }),
-                _ => Err(format!("a line of the mount table is not understood: {line}")),
+                _ => Err(format!(
+                    "a line of the mount table is not understood: {}",
+                    text(line)
+                )),
             }
         })
         .collect()
@@ -80,8 +89,7 @@ pub(super) fn mounts(text: &str) -> Result<Vec<Mount>, String> {
 
 /// A mount point as `mountinfo` writes it: a space, a tab, a line break
 /// and a backslash as three octal digits after a backslash.
-fn unescape(field: &str) -> OsString {
-    let bytes = field.as_bytes();
+fn unescape(bytes: &[u8]) -> OsString {
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;
     while at < bytes.len() {
@@ -435,7 +443,7 @@ mod tests {
 29 24 0:44 / /srv/other/pts rw shared:9 - devpts devpts rw,newinstance
 30 24 0:45 / /tmp rw shared:10 - tmpfs tmpfs rw
 ";
-        let mounts = mounts(table).unwrap();
+        let mounts = mounts(table.as_bytes()).unwrap();
         assert_eq!(mounts[4].point, p("/srv/jail one/dev"));
         assert_eq!(
             closed(&mounts),
@@ -449,13 +457,31 @@ mod tests {
 24 1 259:2 / / rw,relatime shared:1 - ext4 /dev/sda1 rw
 26 24 0:28 / /dev/pts rw - devpts devpts rw
 ";
-        assert_eq!(closed(&mounts(table).unwrap()), vec![p("/dev/pts")]);
+        assert_eq!(closed(&mounts(table.as_bytes()).unwrap()), vec![p("/dev/pts")]);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_mount_point_not_in_utf8_is_read_as_its_bytes() {
+        use std::os::unix::ffi::OsStrExt;
+        let table = b"24 1 259:2 / / rw shared:1 - ext4 /dev/sda1 rw\n\
+31 24 0:50 / /media/caf\xe9\\040key rw shared:11 - fuse.sshfs host: rw\n\
+32 24 0:51 / /mnt/x\xff/dev rw shared:12 - devpts devpts rw\n";
+        let mounts = mounts(table).unwrap();
+        assert_eq!(mounts[1].point.as_os_str().as_bytes(), b"/media/caf\xe9 key");
+        assert_eq!(
+            closed(&mounts)
+                .iter()
+                .map(|path| path.as_os_str().as_bytes().to_vec())
+                .collect::<Vec<_>>(),
+            vec![b"/mnt/x\xff/dev".to_vec()]
+        );
     }
 
     #[test]
     fn a_mount_table_line_not_understood_is_an_error() {
-        assert!(mounts("24 1 259:2 / /\n").is_err());
-        assert!(mounts("").unwrap().is_empty());
+        assert!(mounts(b"24 1 259:2 / /\n").is_err());
+        assert!(mounts(b"").unwrap().is_empty());
     }
 
     #[test]
