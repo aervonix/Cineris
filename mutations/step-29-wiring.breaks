@@ -39,8 +39,8 @@ caught-by:
 [break] ext-add-evaluates-in-its-own-process
 rule: `cineris ext add` evaluates the folder in the checks' child, never in its own process.
 file: crates/cineris-core/src/ext/checks.rs
-find: let how = match inner.sandbox.program() {
-replace: let how = match inner.sandbox.program().filter(|_| false) {
+find: inner.sandbox.program().map(std::path::Path::to_path_buf)
+replace: inner.sandbox.program().map(std::path::Path::to_path_buf).filter(|_| false)
 caught-by:
     cineris-cli::system ext_check::sys_ext_add_evaluates_a_folder_in_the_checks_child
 os: linux
@@ -52,3 +52,20 @@ find: && (first == SANDBOX || first == GUARD || first == EXT_CHECK)
 replace: && (first == SANDBOX || first == GUARD)
 caught-by:
     cineris-cli::bin/cineris nested::tests::each_command_is_refused_by_the_engine_exactly_when_its_standing_says
+
+[break] checks-run-in-process-without-the-test-hooks
+rule: Where the harness's own program is not known, a build without the test hooks refuses the checks and never runs them in its own process.
+file: crates/cineris-core/src/ext/checks.rs
+find: None if in_process => How::InProcess(std::sync::Arc::clone(clock)),
+replace: None => How::InProcess(std::sync::Arc::clone(clock)),
+caught-by:
+    cineris-core ext::checks::tests::checks_with_nowhere_to_run_are_refused_never_run_in_process
+
+[break] the-child-starts-with-no-guard-on-linux
+rule: On Linux the checks' child is started only under the guard of process trees.
+file: crates/cineris-core/src/ext/checks.rs
+find: Some(_) if cfg!(target_os = "linux") && guard.is_none() => How::Nowhere(
+replace: Some(_) if false => How::Nowhere(
+caught-by:
+    cineris-core ext::checks::tests::checks_with_nowhere_to_run_are_refused_never_run_in_process
+os: linux

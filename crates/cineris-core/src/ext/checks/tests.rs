@@ -236,6 +236,48 @@ fn a_report_is_read_to_its_cap_and_no_further() {
     assert_eq!((whole.as_slice(), over), (&b"{}"[..], false));
 }
 
+/// Where the harness's own program is not known, a build without the test
+/// hooks refuses the checks, saying why, and never runs them in its own
+/// process; on Linux a program with no guard of process trees is refused
+/// too. Nothing is started either way.
+#[test]
+fn checks_with_nowhere_to_run_are_refused_never_run_in_process() {
+    let timer = timer();
+    let clock: cineris_base::SharedClock = Arc::new(timer.clock().clone());
+    let input = proposal(ONE_TOOL, vec![]);
+    let refused = checked(
+        &Checks::chosen_from(None, None, false, timer.clone(), &clock),
+        &input,
+    )
+    .unwrap_err();
+    let Refused::NotRun(why) = &refused else {
+        panic!("run in process: {refused:?}");
+    };
+    assert!(why.contains("program is not known"), "{why}");
+    // The seam, where the build may run them here, does.
+    assert!(
+        checked(
+            &Checks::chosen_from(None, None, true, timer.clone(), &clock),
+            &input
+        )
+        .is_ok()
+    );
+    if cfg!(target_os = "linux") {
+        let unguarded = Checks::chosen_from(
+            Some(std::path::PathBuf::from("/nowhere/cineris")),
+            None,
+            true,
+            timer.clone(),
+            &clock,
+        );
+        let refused = checked(&unguarded, &input).unwrap_err();
+        let Refused::NotRun(why) = &refused else {
+            panic!("{refused:?}");
+        };
+        assert!(why.contains("guard of process trees"), "{why}");
+    }
+}
+
 /// A child that never answers is ended at the deadline, on the core's
 /// timer: nothing waits past it.
 #[test]

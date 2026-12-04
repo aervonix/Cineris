@@ -267,38 +267,34 @@ mod parent {
         /// or `ext add`'s), under the core's tree guard; on the core's
         /// timer.
         pub(crate) fn new(inner: &Inner, launcher: Option<Launcher>) -> Self {
-            let guard = inner.options.guard.clone();
-            let how = match inner.sandbox.program() {
-                // Without the sandbox's backends the child cannot shed on
-                // Linux, and would refuse: it is not started.
-                Some(_) if cfg!(all(target_os = "linux", not(feature = "sandbox"))) => {
-                    How::Nowhere(
-                        "this build has no sandbox backends, so their process could not shed \
-                         what it must",
-                    )
-                }
-                // On Linux the guard is what kills the child if the harness
-                // dies before its thread does.
-                Some(_) if cfg!(target_os = "linux") && guard.is_none() => How::Nowhere(
-                    "the guard of process trees is not known, so their process could not be \
-                     started under it",
-                ),
-                Some(program) => How::Child {
-                    program: program.to_path_buf(),
-                    launcher,
-                    guard,
-                },
-                #[cfg(any(test, feature = "test-hooks"))]
-                None => How::InProcess(std::sync::Arc::clone(&inner.options.clock)),
-                #[cfg(not(any(test, feature = "test-hooks")))]
-                None => How::Nowhere(
-                    "the harness's own program is not known, so no process could be started \
-                     to run them in",
-                ),
-            };
             Self {
-                how,
+                how: chosen(
+                    inner.sandbox.program().map(std::path::Path::to_path_buf),
+                    launcher,
+                    inner.options.guard.clone(),
+                    &inner.options.clock,
+                    // Only a build with the test hooks, which no shipped
+                    // build has, may run them in this process.
+                    cfg!(any(test, feature = "test-hooks")),
+                ),
                 timer: std::sync::Arc::clone(&inner.options.timer),
+            }
+        }
+
+        /// Checks chosen as [`new`](Self::new) chooses them, from these
+        /// parts, `in_process` saying whether the build may run them in
+        /// this process.
+        #[cfg(test)]
+        pub(crate) fn chosen_from(
+            program: Option<PathBuf>,
+            guard: Option<(PathBuf, Vec<OsString>)>,
+            in_process: bool,
+            timer: SharedTimer,
+            clock: &cineris_base::SharedClock,
+        ) -> Self {
+            Self {
+                how: chosen(program, None, guard, clock, in_process),
+                timer,
             }
         }
 
@@ -399,6 +395,48 @@ mod parent {
             Self {
                 how: How::InProcess(clock),
                 timer,
+            }
+        }
+    }
+
+    /// How the checks run with `program` (the harness's own, as the binary
+    /// gave it), `launcher` and `guard`: in a bare child, or nowhere, with
+    /// why. With no program they run in this process only where
+    /// `in_process` says the build may (the test hooks); everywhere else
+    /// they are refused, never run here.
+    fn chosen(
+        program: Option<PathBuf>,
+        launcher: Option<Launcher>,
+        guard: Option<(PathBuf, Vec<OsString>)>,
+        clock: &cineris_base::SharedClock,
+        in_process: bool,
+    ) -> How {
+        match program {
+            // Without the sandbox's backends the child cannot shed on
+            // Linux, and would refuse: it is not started.
+            Some(_) if cfg!(all(target_os = "linux", not(feature = "sandbox"))) => How::Nowhere(
+                "this build has no sandbox backends, so their process could not shed what it \
+                 must",
+            ),
+            // On Linux the guard is what kills the child if the harness
+            // dies before its thread does.
+            Some(_) if cfg!(target_os = "linux") && guard.is_none() => How::Nowhere(
+                "the guard of process trees is not known, so their process could not be \
+                 started under it",
+            ),
+            Some(program) => How::Child {
+                program,
+                launcher,
+                guard,
+            },
+            #[cfg(any(test, feature = "test-hooks"))]
+            None if in_process => How::InProcess(std::sync::Arc::clone(clock)),
+            None => {
+                let _ = (clock, in_process);
+                How::Nowhere(
+                    "the harness's own program is not known, so no process could be started to \
+                     run them in, and they are never run in the harness's own",
+                )
             }
         }
     }

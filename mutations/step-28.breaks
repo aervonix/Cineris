@@ -10247,7 +10247,7 @@ caught-by:
 rule: The CLI's grammar refuses its internal subcommands.
 file: crates/cineris-cli/src/nested.rs
 in: grammar
-find: && (first == SANDBOX || first == GUARD)
+find: && (first == SANDBOX || first == GUARD || first == EXT_CHECK)
 replace: && false
 caught-by:
     cineris-cli::bin/cineris nested::tests::each_command_is_refused_by_the_engine_exactly_when_its_standing_says
