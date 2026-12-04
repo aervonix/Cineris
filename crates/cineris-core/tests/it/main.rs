@@ -40,6 +40,7 @@ mod events;
 mod ext_exec;
 #[cfg(feature = "scripts")]
 mod ext_state;
+mod extension_folders;
 #[cfg(feature = "scripts")]
 mod extensions;
 #[cfg(feature = "scripts")]

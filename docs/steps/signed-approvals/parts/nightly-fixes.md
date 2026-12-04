@@ -1,0 +1,11 @@
+# Signed approvals, part: the nightly's three failures
+
+While the second pull request was being built, its branch was found not to build `cineris-core`'s tests without the script engine, and the helpers below were moved there. The nightly was then run once on the branch (run 47326979283, at `f1e8c2f`). Its `no-engine` job passed, with the move already in. Two jobs failed: `mcp-interop` and `dependencies`. The `no-engine` and `mcp-interop` breaks both came from step 30's lifecycle (#151, merged on 2026-12-04 at 06:04 UTC). That was after that night's run (04:29 UTC), so neither had shown on `main`; the next night would have shown both. The `dependencies` failure has been on `main`'s nightly since 2026-12-03. All three are fixed here, in a pull request of their own, ahead of the second. The maintainers settled that. Nothing here changes what the product does.
+
+| Job | What failed | Since | Fixed |
+|---|---|---|---|
+| `no-engine` | `cineris-core`'s integration binary did not build without the `scripts` feature. The MCP servers' tests (`mcp_lifecycle`, from #151, and `mcp_manage`, from step 30's commands, #154) took a test extension's folder and the project's key from `extensions_found`, a module only the build with the script engine has. | #151 | The four helpers (`NAME`, `write_extension` and `write_described`, `users`, `project_key`) moved to `extension_folders`, which both builds have; `extensions_found` takes them from there, and nothing else changed. |
+| `mcp-interop` | The interop package (`interop/`, outside the workspace, with its own lockfile) did not build. #151's full review made a restart (`cineris_mcp::Respawn`) give a future, and the package's fake server still gave a closure that started the server at once. | #151 | The fake server gives `cineris_mcp::respawn_with`, as `cineris-mcp`'s own fake does. |
+| `dependencies` | `cargo deny check advisories` refused `pin-project-lite` 0.2.17, which has been yanked, in all three lockfiles (the workspace's, `fuzz/`'s and `interop/`'s). | 2026-12-03 | `cargo update -p pin-project-lite` in each, to 0.2.19. Nothing else in the lockfiles moved. |
+
+The open item [a-build-without-the-script-engine-its-sessions-are-not-tested](../../../outstanding/a-build-without-the-script-engine-its-sessions-are-not-tested.md) now names only what is still untested in that build.

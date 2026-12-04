@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use cineris_base::{ContentHash, PathOptions, PathResolver, SharedClock};
+use cineris_base::{ContentHash, SharedClock};
 use cineris_config::StateDir;
 use cineris_core::{ClientInfo, Core, Outgoing};
 use cineris_ext::cache::{Entry, RegistrationCache};
@@ -28,8 +28,9 @@ use serde_json::json;
 
 use crate::{Answering, Front, World, calls, poll_once, says, settle};
 
-/// The name of every extension here.
-pub(crate) const NAME: &str = "probe";
+pub(crate) use crate::extension_folders::{
+    NAME, project_key, users, write_described, write_extension,
+};
 
 /// A turn whose model looks for the extension's tools, then ends.
 pub(crate) fn searches() -> [Response; 2] {
@@ -42,39 +43,6 @@ pub(crate) fn searches() -> [Response; 2] {
 /// `count` turns that each look for the extension's tools.
 pub(crate) fn searches_times(count: usize) -> Vec<Response> {
     (0..count).flat_map(|_| searches()).collect()
-}
-
-/// Writes the extension `probe` in `folder`, with these capabilities and a
-/// tool `echo` described as `said`, which gives its arguments back.
-pub(crate) fn write_extension(folder: &Path, capabilities: &str, said: &str) {
-    write_described(folder, "A test extension", capabilities, said);
-}
-
-/// [`write_extension`], with the manifest's description as TOML text.
-pub(crate) fn write_described(folder: &Path, description: &str, capabilities: &str, said: &str) {
-    std::fs::create_dir_all(folder).unwrap();
-    std::fs::write(
-        folder.join("extension.toml"),
-        format!(
-            "api = 1\nname = \"{NAME}\"\nversion = \"1\"\ndescription = \"{description}\"\nmain = \
-             \"main.js\"\n[capabilities]\n{capabilities}\n"
-        ),
-    )
-    .unwrap();
-    std::fs::write(
-        folder.join("main.js"),
-        format!(
-            "cineris.tool({{ name: 'echo', description: '{said}', input: {{ type: 'object' }}, \
-             run: (args) => ({{ got: args }}) }});"
-        ),
-    )
-    .unwrap();
-}
-
-/// The user's `probe`: in the folder of extensions of the world's
-/// configuration directory.
-pub(crate) fn users(world: &World) -> PathBuf {
-    world.dirs().config.unwrap().join("extensions").join(NAME)
 }
 
 /// The user's `probe` as the user is shown it: under `~`, with `/`.
@@ -139,14 +107,6 @@ pub(crate) fn cache(world: &World, folder: &Path) -> ContentHash {
         .put(&snapshot.hash(), Entry::new(&manifest, registration, None))
         .unwrap();
     snapshot.hash()
-}
-
-/// The project's key, as a session in the world's workspace has it.
-pub(crate) fn project_key(world: &World) -> ProjectKey {
-    PathResolver::new(&world.workspace, PathOptions::new())
-        .unwrap()
-        .root()
-        .project_key()
 }
 
 pub(crate) fn trust_store(world: &World) -> TrustStore {
