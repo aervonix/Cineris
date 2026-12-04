@@ -68,7 +68,7 @@ reload::look_at_servers(&Live)
 
 The integration tests use the client's fake servers of both eras behind a spawner that hands out in-memory pipes (each name's queue of fakes, so that a restart can meet another), the core's rig and its manual timer: no process, no real wait. Their time on the reference machine, a debug build, after the rebase onto part 3's last round: 30, 31, 40 and 42 ms, about 0.14 s in all.
 
-The breaks are in [mutations/step-30-pr5-lifecycle.breaks](../../../../mutations/step-30-pr5-lifecycle.breaks), one a rule.
+The breaks are in [mutations/step-30-pr5-lifecycle.breaks](../../../../mutations/step-30-pr5-lifecycle.breaks), one a rule. All 40 did what the list expects on hosted runners of both systems after the second round (`try` 47264393185, `mutate step-30-pr5-lifecycle --jobs 2`, at 933d749, the same code as this part's head). `cineris-core`'s `mcp_lifecycle` tests passed every one of 300 runs under `stress` on both systems (47264399413, with the next part's remote tests among them), and so did `cineris-mcp`'s tests (47264403005).
 
 ## Left open, and decided here
 
@@ -137,4 +137,15 @@ A first look, on the reference machine while other builds ran on it (not an othe
 | with `--no-session` | 5.12 (5.34) ms | 5.06 (5.34) ms |
 | with an MCP server configured (new row; judged, not approved, never started) | | 6.08 (6.66) ms |
 
-Nothing before the first request waits for a server: a configured server costs no measurable time, and an approved one starts in the background once the session is open (the first integration test holds a server at its handshake while a turn runs and ends). The application's first frame does not open a session's servers either; it was not measured again here. The maintainers' runners measure both trees.
+Nothing before the first request waits for a server: a configured server costs no measurable time, and an approved one starts in the background once the session is open (the first integration test holds a server at its handshake while a turn runs and ends). The application's first frame does not open a session's servers either; it was not measured again here. On hosted runners, at this part's head (`try` with `command=startup`, `dist` build; medians, 95th percentile in brackets, against the budgets of [performance-budgets.md](../../../performance-budgets.md)):
+
+| Row | Linux (budget) | Windows (budget) |
+|---|---:|---:|
+| `cineris --version` | 0.78 (0.87) ms (15) | 5.39 (6.10) ms (50) |
+| headless `cineris -p`, to its request | 8.06 (9.00) ms (40) | 17.96 (19.24) ms (100) |
+| with `--no-session` | 6.08 (6.28) ms | 13.49 (14.21) ms |
+| with an MCP server configured | 8.28 (8.77) ms | 16.89 (17.85) ms |
+
+The row with a server configured is within the run's own spread of the plain headless row on both systems (+0.2 ms on Linux, −1.1 ms on Windows). `main`'s own run of the same command came on slower runners (its `--version` 1.33 ms on Linux and 8.16 ms on Windows), so the two runs are not compared row by row.
+
+The real binary's first frame (`perf_start_to_first_frame_under_both_names`, `release`, 30 runs a side, three rounds each of `main` and this part on one Linux runner, `perf -p cineris-cli` with `against=main`): every round's median between 2.58 and 3.00 ms under both names, the two sides' ranges overlapping, against a budget of 20 ms. Windows' first frame is not measured this way (ConPTY, [binary-size.md](../../../measurements/binary-size.md)).
