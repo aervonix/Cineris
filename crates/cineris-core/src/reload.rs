@@ -458,7 +458,41 @@ pub(crate) async fn at_turn_start(core: &Core, live: &Arc<Live>) {
     if let Err(failure) = reload_session(core, live, &asked).await.map(|_| ()) {
         tracing::warn!(error = %failure.message, "the configuration could not be looked at");
     }
+    // The session's MCP servers are looked at whether or not a file
+    // changed: an approval taken away by `cineris mcp remove` is in
+    // `pins.toml`, which no reload watches.
+    look_at_servers(live).await;
 }
+
+/// The look at a session's MCP servers (step 30): each running one that no
+/// longer stands, with the configuration and trust in force and the stores
+/// as they are now, is stopped and its tools taken out of the registry
+/// before the next request; a project's trust taken away is a reason for
+/// each of its servers (`docs/steps/30/answered.md`, point 3.1).
+#[cfg(feature = "mcp")]
+pub(crate) async fn look_at_servers(live: &Live) {
+    let Some(mcp) = &live.mcp else {
+        return;
+    };
+    let (loaded, standing) = {
+        let config = lock(&live.config);
+        (Arc::clone(&config.in_force), config.standing.clone())
+    };
+    let trusted = matches!(
+        standing,
+        TrustStanding::Trusted | TrustStanding::RulesChanged | TrustStanding::ForTheRun
+    );
+    mcp.look(crate::mcp::definitions(&loaded).servers, trusted)
+        .await;
+}
+
+/// Without the MCP client there is nothing to look at.
+#[cfg(not(feature = "mcp"))]
+#[allow(
+    clippy::unused_async,
+    reason = "the same call in both builds; without MCP it has nothing to wait for"
+)]
+pub(crate) async fn look_at_servers(_live: &Live) {}
 
 // ------------------------------------------------------------- the core's
 
@@ -623,6 +657,9 @@ async fn reload_session(
             Err(Moved) => looked = again,
         }
     };
+    // Trust lowered, or a project's server entry changed, stops what no
+    // longer stands before the next request (step 30).
+    look_at_servers(live).await;
     let waits: BTreeSet<String> = changed.pending.iter().cloned().collect();
     // Only what is new is told: what still waits was said when it began
     // to.

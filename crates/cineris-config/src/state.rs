@@ -9,6 +9,8 @@
 //! | `projects/<project key>/knowledge.toml` | What the harness has learned about a project. | `cineris-knowledge` |
 //! | `projects/<project key>/index/` | The repository-map cache. | `cineris-index` |
 //! | `projects/<project key>/extensions/` | Each extension's `project` values of `cineris.state`, a file an extension, `<source>-<name>.json`, with its lock beside it (since step 28). | `cineris-core` |
+//! | `mcp/eras.json` | Which era of MCP each server spoke, by the hash of its entry: a cache, never an approval (since step 30). | `cineris-core` |
+//! | `mcp/servers/` | Each running local MCP server's own folder: its temporary folder and the empty folder it runs in (since step 30). | `cineris-core` |
 //! | `stats/` | Local statistics. | `cineris-stats` |
 //! | `approvals/<project key>.toml` | "Always allow in this project" rules. | `cineris-policy` |
 //! | `catalog-overlay.toml` | Results of `cineris models refresh`. | `cineris-llm` |
@@ -97,6 +99,14 @@ impl StateDir {
     #[must_use]
     pub fn registration_cache_file(&self) -> PathBuf {
         self.root.join("extensions").join("registered.json")
+    }
+
+    /// `mcp/`: what the harness keeps of MCP servers (since step 30): the
+    /// cache of their eras, `eras.json`, and their own folders,
+    /// `servers/`, outside every workspace and write root.
+    #[must_use]
+    pub fn mcp_dir(&self) -> PathBuf {
+        self.root.join("mcp")
     }
 
     /// `projects/<key>/`: what is kept about one project. `None` when the

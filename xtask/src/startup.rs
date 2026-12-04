@@ -287,6 +287,14 @@ fn measure(
         format!("{BREAKDOWN} with `--no-session`"),
         headless(binary, &["--no-session"])?,
     ));
+    // An MCP server configured (step 30): its entry judged as the session
+    // opens, and, not approved, never started. A server that is approved
+    // starts in the background once the session is open: nothing before
+    // the request waits for one.
+    rows.push((
+        format!("{BREAKDOWN} with an MCP server configured"),
+        headless(binary, &["-c", "mcp.servers.probe.command=probe-mcp"])?,
+    ));
     // In a real tree, the share of the repository index's first pass,
     // which runs beside the run when the map is on.
     if tree.is_some() {

@@ -323,6 +323,9 @@ pub(crate) struct Assembled {
     pub(crate) extensions: crate::ext::found::Pending,
     /// The session's hook commands (step 28).
     pub(crate) command_hooks: Arc<crate::ext::SessionHooks>,
+    /// The session's MCP servers, none started yet (step 30).
+    #[cfg(feature = "mcp")]
+    pub(crate) mcp: Option<Arc<crate::mcp::lifecycle::Servers>>,
 }
 
 /// The root of the workspace at `path`, as a session opened there would
@@ -3305,6 +3308,44 @@ pub(crate) fn assemble(
             held,
         })
     };
+    // The session's MCP servers (step 30): which start, decided now from
+    // the configuration, the approvals and the extensions' names, and
+    // started in the background once the session is open. Tools handed in
+    // (`CoreOptions::mcp`, a test's) are registered above, and nothing is
+    // started then.
+    #[cfg(feature = "mcp")]
+    let mcp = if options.mcp.tools.is_empty() {
+        mcp_servers(McpSession {
+            inner,
+            loaded: &loaded,
+            state: state_dir.as_ref(),
+            project: &project,
+            trusted: matches!(
+                standing,
+                TrustStanding::ForTheRun | TrustStanding::Trusted | TrustStanding::RulesChanged
+            ),
+            for_the_run: for_the_run
+                .as_ref()
+                .map(|run| run.servers.clone())
+                .unwrap_or_default(),
+            resolver: &resolver,
+            config_dir: load.dirs.config.as_deref(),
+            looked_in_project: projects_looked_in,
+            spawner: SpawnerParts {
+                workspace: root.to_fs_path(),
+                confine: sandbox.mcp_confinement(),
+                write_roots: confine_roots.clone(),
+                withheld: env_remove.clone(),
+                filter: Arc::clone(&filter),
+            },
+            registry: &registry,
+            held: &held_tools,
+            hooks: &hooks,
+            told: &mut told,
+        })
+    } else {
+        None
+    };
     // Sections 6 and 7 of the system prompt: what the session's skills and
     // extensions give it, settled by the same finding, which the first
     // turn waits for, and answered from memory when the loop asks; and the
@@ -3704,7 +3745,156 @@ pub(crate) fn assemble(
         repository,
         extensions,
         command_hooks,
+        #[cfg(feature = "mcp")]
+        mcp,
     })
+}
+
+/// What a session's MCP servers are put together from.
+#[cfg(feature = "mcp")]
+struct McpSession<'a> {
+    inner: &'a Arc<Inner>,
+    loaded: &'a Loaded,
+    state: Option<&'a StateDir>,
+    project: &'a cineris_protocol::ids::ProjectKey,
+    trusted: bool,
+    for_the_run: Vec<cineris_policy::Definition>,
+    resolver: &'a Arc<PathResolver>,
+    config_dir: Option<&'a Path>,
+    looked_in_project: bool,
+    spawner: SpawnerParts,
+    registry: &'a Arc<ToolRegistry>,
+    held: &'a Arc<crate::mcp::held::HeldTools>,
+    hooks: &'a Arc<Hooks>,
+    told: &'a mut Vec<String>,
+}
+
+/// The session's parts the harness's spawner is made from.
+#[cfg(feature = "mcp")]
+struct SpawnerParts {
+    workspace: PathBuf,
+    confine: Option<crate::mcp::Confinement>,
+    write_roots: Vec<PathBuf>,
+    withheld: Vec<String>,
+    filter: crate::provider::SharedFilter,
+}
+
+/// The session's MCP servers: which start, judged now, and what they are
+/// started with. `None` when the configuration defines none. Blocks: it
+/// reads the approvals and lists the extensions' folders.
+#[cfg(feature = "mcp")]
+fn mcp_servers(session: McpSession<'_>) -> Option<Arc<crate::mcp::lifecycle::Servers>> {
+    use crate::mcp::lifecycle;
+    let options = &session.inner.options;
+    let found = crate::mcp::definitions(session.loaded);
+    let mut servers = found.servers;
+    servers.extend(options.mcp.servers.iter().cloned());
+    if servers.is_empty() && found.refused.is_empty() {
+        return None;
+    }
+    let pins = lifecycle::PinsSource {
+        state: session.state.cloned(),
+        clock: Arc::clone(&options.clock),
+        project: session.project.clone(),
+        trusted: std::sync::atomic::AtomicBool::new(session.trusted),
+        for_the_run: session.for_the_run,
+    };
+    let now = pins.read();
+    // The names the session's extensions take, the project's only while it
+    // is trusted, those turned off left out.
+    let mut names = crate::mcp::names::ExtensionNames::default();
+    if !servers.is_empty() {
+        let mut roots = Vec::new();
+        if let Some(config) = session.config_dir {
+            roots.push(cineris_ext::discover::Root::user(config));
+        }
+        if session.looked_in_project {
+            roots.push(cineris_ext::discover::Root::project(
+                &session.resolver.root().to_fs_path(),
+            ));
+        }
+        let discovered = cineris_ext::discover::names(&roots, session.resolver);
+        let off = |name: &str| {
+            session
+                .loaded
+                .settings
+                .extensions
+                .get(name)
+                .is_some_and(|extension| !extension.enabled)
+        };
+        let given = options
+            .extensions
+            .iter()
+            .map(|extension| (extension.source, extension.manifest.name.clone()));
+        for (source, name) in discovered.names.into_iter().chain(given) {
+            if off(&name) {
+                continue;
+            }
+            match source {
+                cineris_ext::source::Source::User => names.user.insert(name),
+                _ => names.project.insert(name),
+            };
+        }
+    }
+    let mut planned = lifecycle::plan(servers, &found.refused, &names, &now.pins());
+    session.told.append(&mut planned.told);
+    let own = session.state.map(|state| {
+        Arc::new(crate::mcp::ServerSpawner::new(crate::mcp::SpawnerOptions {
+            workspace: session.spawner.workspace,
+            trusted: session.trusted,
+            folders: state.mcp_dir().join("servers"),
+            confine: session.spawner.confine,
+            write_roots: session.spawner.write_roots,
+            inherited: options.shell_env.clone(),
+            withheld: session.spawner.withheld,
+            filter: session.spawner.filter,
+            guard: options
+                .guard
+                .as_ref()
+                .map(|(program, arguments)| Guard::new(program.clone(), arguments.iter().cloned())),
+            timer: Arc::clone(&options.timer),
+        }))
+    });
+    let spawner: Option<Arc<dyn cineris_mcp::Spawner>> = options
+        .mcp
+        .spawner
+        .clone()
+        .or_else(|| own.clone().map(|own| own as Arc<dyn cineris_mcp::Spawner>));
+    let Some(spawner) = spawner else {
+        if !planned.start.is_empty() {
+            session.told.push(
+                "No MCP server is started: there is no state directory to keep their folders in."
+                    .to_owned(),
+            );
+        }
+        return None;
+    };
+    let tell = {
+        let hooks = Arc::clone(session.hooks);
+        Arc::new(move |message: String| hooks.tell(message)) as Arc<dyn Fn(String) + Send + Sync>
+    };
+    Some(Arc::new(lifecycle::Servers::new(
+        lifecycle::Parts {
+            spawner,
+            own_spawner: if options.mcp.spawner.is_none() {
+                own
+            } else {
+                None
+            },
+            registry: Arc::downgrade(session.registry),
+            held: Arc::clone(session.held),
+            eras: crate::mcp::eras::Eras::read(
+                session.state.map(|state| state.mcp_dir().join("eras.json")),
+            ),
+            pins,
+            timer: Arc::clone(&options.timer),
+            tell,
+            cancel: options.cancel.child(),
+            client: cineris_mcp::ClientOptions::default(),
+            given: options.mcp.servers.clone(),
+        },
+        planned,
+    )))
 }
 
 #[cfg(all(test, unix))]

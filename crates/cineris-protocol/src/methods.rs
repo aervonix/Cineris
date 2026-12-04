@@ -1216,6 +1216,17 @@ pub struct HeldGate {
     pub why: String,
 }
 
+/// `mcp/status`
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct McpStatusParams {
+    /// The session whose servers are asked about, which the client has
+    /// open (since step 30). Absent: the user's own servers, as their
+    /// entries and approvals stand, none of them started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<SessionId>,
+}
+
 /// The result of `mcp/status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -1862,7 +1873,7 @@ methods! {
     /// Removes stored approvals.
     PermissionsRevoke(PermissionsRevokeParams) -> Empty => "permissions/revoke",
     /// The state of the MCP servers.
-    McpStatus(Empty) -> McpStatusResult => "mcp/status",
+    McpStatus(McpStatusParams) -> McpStatusResult => "mcp/status",
     /// The state of the extensions.
     ExtensionsStatus(ExtensionsStatusParams) -> ExtensionsStatusResult => "extensions/status",
     /// The custom commands a session may send, and those found and not

@@ -224,6 +224,9 @@ pub(crate) struct Listen {
 pub(crate) struct Router {
     era: Mutex<Option<Era>>,
     changes: watch::Sender<u64>,
+    /// How many of `changes`' bumps were a listing's lifetime ending,
+    /// bumped just before `changes` is.
+    expired: watch::Sender<u64>,
     listen: watch::Sender<Listen>,
     /// Requests from a modern server, which may send none.
     faults: AtomicU64,
@@ -235,6 +238,7 @@ impl Router {
         Self {
             era: Mutex::new(None),
             changes: watch::channel(0).0,
+            expired: watch::channel(0).0,
             listen: watch::channel(Listen::default()).0,
             faults: AtomicU64::new(0),
         }
@@ -259,6 +263,21 @@ impl Router {
     fn bump(&self) {
         self.changes
             .send_modify(|count| *count = count.wrapping_add(1));
+    }
+
+    /// The counter of the bumps of [`Router::changes`] that were a
+    /// listing's lifetime ending, bumped before `changes` is: a receiver
+    /// that sees `changes` move by more than this tells a server's notice
+    /// from a lifetime's end.
+    pub(crate) fn expired(&self) -> watch::Receiver<u64> {
+        self.expired.subscribe()
+    }
+
+    /// A listing's lifetime ended: `changes` bumped, and counted as that.
+    fn lapse(&self) {
+        self.expired
+            .send_modify(|count| *count = count.wrapping_add(1));
+        self.bump();
     }
 
     /// How many requests a modern server sent, which it may not.
@@ -591,7 +610,7 @@ impl Session {
             let sleep = self.timer.sleep(lifetime);
             tokio::spawn(async move {
                 sleep.await;
-                router.bump();
+                router.lapse();
             })
             .abort_handle()
         });

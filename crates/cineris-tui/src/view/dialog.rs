@@ -268,6 +268,9 @@ pub fn approval(
                 detail.extend(indented(line, theme.style(Token::Code), 4, width));
             }
         }
+        ApprovalDetail::ToolDefinition(held) => {
+            detail.extend(tool_definition(held, theme, width, prose));
+        }
         _ => detail.extend(indented(
             "This build cannot show what the call would do.",
             muted,
@@ -282,9 +285,14 @@ pub fn approval(
         clipped = true;
         let hidden = detail.len() - (room - 1);
         detail.truncate(room - 1);
+        let so = if matches!(request.detail, ApprovalDetail::ToolDefinition(_)) {
+            "so it is not approved from here until its definition is seen whole"
+        } else {
+            "so only this call can be allowed"
+        };
         detail.extend(indented(
             &format!(
-                "{} {hidden} more lines are not shown, so only this call can be allowed",
+                "{} {hidden} more lines are not shown, {so}",
                 look.glyphs.ellipsis
             ),
             muted,
@@ -409,6 +417,48 @@ pub struct TrustView {
     pub unsaid: bool,
 }
 
+/// A held MCP tool's definition, whole (step 30): whether it is new or
+/// changed since it was approved, the hash a yes pins it by, the definition
+/// as the server sent it, every line wrapped and none cut, and the call's
+/// arguments. A yes is offered only once every row of it was seen, here or
+/// in the viewer.
+fn tool_definition(
+    held: &cineris_protocol::methods::ToolDefinitionDetail,
+    theme: &crate::theme::Theme,
+    width: usize,
+    prose: usize,
+) -> Vec<Line> {
+    let muted = theme.style(Token::Muted);
+    let code = theme.style(Token::Code);
+    let mut lines = Vec::new();
+    let what = match held.held {
+        cineris_protocol::methods::ToolHold::Changed => {
+            "Changed since you approved it. Its definition now, as the server sent it:"
+        }
+        cineris_protocol::methods::ToolHold::New => {
+            "New: never approved. Its definition, as the server sent it:"
+        }
+        _ => "Not approved as it is. Its definition, as the server sent it:",
+    };
+    lines.extend(indented(what, theme.style(Token::Warning), 4, prose));
+    let definition = serde_json::to_string_pretty(&held.definition).unwrap_or_default();
+    for line in sanitize(&definition).split('\n') {
+        lines.extend(indented(line, code, 6, width));
+    }
+    lines.extend(indented(
+        &format!("A yes approves it by its hash {}", sanitize(&held.hash)),
+        muted,
+        4,
+        width,
+    ));
+    lines.extend(indented("and runs this call once, with:", muted, 4, prose));
+    let arguments = serde_json::to_string_pretty(&held.arguments).unwrap_or_default();
+    for line in sanitize(&arguments).split('\n') {
+        lines.extend(indented(line, code, 6, width));
+    }
+    lines
+}
+
 /// The third answer to a trust question: never, for a project not
 /// trusted; for one trusted already, keep trusting it without what is new
 /// in it, which never would have taken away (the follow-ups of step 23).
@@ -444,19 +494,26 @@ fn trust_answers_said(request: &TrustRequest, offered: bool) -> String {
     } else {
         ""
     };
+    // What a keep leaves off for this run alone, asked about again at the
+    // next start: a project's extensions, its hook commands and its MCP
+    // servers alike (the core keeps each of them so since step 30).
+    let for_the_run = |kind: &TrustResourceKind| {
+        matches!(
+            kind,
+            TrustResourceKind::Extension | TrustResourceKind::Hook | TrustResourceKind::McpServer
+        )
+    };
     let extensions = request
         .resources
         .iter()
-        .any(|resource| resource.kind == TrustResourceKind::Extension);
+        .any(|resource| for_the_run(&resource.kind));
     let others = request
         .resources
         .iter()
-        .any(|resource| resource.kind != TrustResourceKind::Extension);
-    // A keep of an extension is kept for this run alone: the next start
-    // asks again.
+        .any(|resource| !for_the_run(&resource.kind));
     let rest = if request.trusted && extensions && others {
         "not now asks again at the next start; keep trusting it leaves them off, asks again of \
-         its extensions at the next start, and of the rest when they change."
+         its extensions, hooks and servers at the next start, and of the rest when they change."
     } else if request.trusted && extensions {
         "not now asks again at the next start; keep trusting it leaves them off until the next \
          start, which asks again."

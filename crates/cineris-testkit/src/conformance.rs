@@ -532,7 +532,11 @@ pub fn scenarios() -> Vec<Scenario> {
                         limit: None,
                     })
                 }),
-                call(|_| Op::McpStatus(Empty {})),
+                call(|ctx| {
+                    Op::McpStatus(cineris_protocol::methods::McpStatusParams {
+                        session_id: Some(ctx.session()),
+                    })
+                }),
                 call(|_| {
                     Op::ExtensionsStatus(
                         cineris_protocol::methods::ExtensionsStatusParams::default(),

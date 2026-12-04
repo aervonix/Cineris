@@ -57,7 +57,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use cineris_base::{SecretFilter, SharedTimer};
@@ -169,6 +169,9 @@ pub struct ServerSpawner {
     options: SpawnerOptions,
     /// The number of the next server folder.
     next: AtomicU64,
+    /// Whether a server may still be started in the workspace: the
+    /// options' trust, until [`ServerSpawner::untrust`].
+    trusted: AtomicBool,
 }
 
 /// A started server's own folders.
@@ -186,9 +189,23 @@ impl ServerSpawner {
     #[must_use]
     pub fn new(options: SpawnerOptions) -> Self {
         Self {
+            trusted: AtomicBool::new(options.trusted),
             options,
             next: AtomicU64::new(0),
         }
+    }
+
+    /// The project is no longer trusted: no server it starts from now on
+    /// runs in the workspace (`docs/steps/30/answered.md`, point 3.1). Trust
+    /// given again is the next session's.
+    pub fn untrust(&self) {
+        self.trusted.store(false, Ordering::SeqCst);
+    }
+
+    /// Whether a server it starts now may run in the workspace.
+    #[must_use]
+    pub fn trusted(&self) -> bool {
+        self.trusted.load(Ordering::SeqCst)
     }
 
     /// Where no program is taken from, and which `PATH` leaves out: the
@@ -308,7 +325,7 @@ impl ServerSpawner {
             || real
                 .as_deref()
                 .is_some_and(|real| cineris_base::location_within(real, &workspace_real));
-        if inside && !self.options.trusted {
+        if inside && !self.trusted() {
             return Ok(work.to_path_buf());
         }
         match real {

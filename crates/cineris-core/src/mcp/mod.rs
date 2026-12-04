@@ -14,7 +14,10 @@
 //! | `held` | The session's held tools, and the pin a person's yes writes. |
 //! | `trust` | A project's servers in the trust question, in words. |
 //! | `stores` | Every read and write of the user's pins and the project's trust that MCP makes: the one place the signed approvals change. |
-//! | `given` | [`Given`]: servers and tools a test hands in, judged as the lifecycle will judge a running server's. |
+//! | `given` | [`Given`]: servers and tools a test hands in, judged as a running server's are, and the spawner a test starts servers with. |
+//! | `lifecycle` | A session's servers started in the background, their tools registered and listed again, restarted with a wait after a crash, stopped when they no longer stand, and shut down with the session. |
+//! | `eras` | Which era each server spoke, kept by its entry's hash. |
+//! | `names` | Which source a name goes to when an extension and a server share it. |
 //!
 //! **No pin is written without a person** (no trust on first use). A
 //! server's entry is pinned as `mcp_server`, its whole entry hashed
@@ -23,13 +26,13 @@
 //! `pins.toml`, a project's with its trust in `trust.toml`: no store of
 //! MCP's own.
 //!
-//! Nothing here starts a server in a session yet: the lifecycle that does
-//! is a later part of step 30.
-
 pub mod definitions;
 pub mod env;
+pub(crate) mod eras;
 mod given;
 pub(crate) mod held;
+pub(crate) mod lifecycle;
+pub(crate) mod names;
 mod process;
 pub mod spawn;
 pub(crate) mod standing;

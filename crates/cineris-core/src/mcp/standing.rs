@@ -183,10 +183,6 @@ pub(crate) fn tools(
 }
 
 /// A server running in a session, as it was approved when it started.
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "the lifecycle's, in a later part of step 30")
-)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Running {
     /// Its name.
@@ -203,10 +199,6 @@ pub(crate) struct Running {
 impl Running {
     /// `server`, started as it is now; `in_workspace`, whether it was
     /// started in the workspace.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "the lifecycle's, in a later part of step 30")
-    )]
     pub(crate) fn of(server: &ServerDefinition, in_workspace: bool) -> Self {
         Self {
             name: server.name.clone(),
@@ -218,10 +210,6 @@ impl Running {
 }
 
 /// Why a running server no longer stands, and is stopped.
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "the lifecycle's, in a later part of step 30")
-)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Leaving {
     /// It is a project's, and the session no longer trusts the project.
@@ -244,10 +232,6 @@ pub(crate) enum Leaving {
 impl Leaving {
     /// What the model and the person are told when the server named `name`
     /// is stopped for it.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "the lifecycle's, in a later part of step 30")
-    )]
     pub(crate) fn told(self, name: &str) -> String {
         let name = in_code(name);
         let why = match self {
@@ -260,7 +244,7 @@ impl Leaving {
             Self::Unapproved => "it is no longer approved",
             Self::LeavesTheWorkspace => {
                 "it ran in the workspace, which it had only while this project was trusted; it \
-                 is started again in a folder of its own at its next use"
+                 is started again at once in a folder of its own"
             }
         };
         format!("The MCP server `{name}` was stopped, and its tools are gone: {why}.")
@@ -275,10 +259,6 @@ impl Leaving {
 /// the project's trust, but one started in the workspace, which it had only
 /// because the project was trusted, leaves with that trust, to be started
 /// again in a folder of its own.
-#[cfg_attr(
-    not(test),
-    allow(dead_code, reason = "the lifecycle's, in a later part of step 30")
-)]
 pub(crate) fn no_longer_standing(
     running: &[Running],
     now: &[ServerDefinition],

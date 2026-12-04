@@ -1,0 +1,229 @@
+# Step 30's fifth part: the lifecycle of a session's MCP servers
+# (docs/steps/30/answered.md, points 3.1, 3.7 and 5;
+# docs/steps/30/parts/pr5-lifecycle.md). Each rule broken one at a time.
+
+# ------------------------------------------------------------- the start
+
+[break] servers-never-started
+rule: A session's approved servers are started once it is open, in the background.
+file: crates/cineris-core/src/core.rs
+find: mcp.start();
+replace:
+caught-by:
+    cineris-core::it mcp_lifecycle::servers_start_in_the_background_keep_their_era_and_end_with_the_session
+
+[break] a-server-not-approved-is-started
+rule: Only a server approved as it is now is started; one not approved is said so and its status is `needs_approval`.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: plan
+find: let standing = standing::server_standing(&server, pins);
+replace: let standing = ServerStanding::Approved;
+caught-by:
+    cineris-core::it mcp_lifecycle::servers_start_in_the_background_keep_their_era_and_end_with_the_session
+
+[break] the-era-is-not-reused
+rule: The era a server spoke is given to its next start, which then skips the probe.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Server::connect
+find: let client = match shared.parts.eras.of(&self.key) {
+replace: let client = match None::<cineris_mcp::Era> {
+caught-by:
+    cineris-core::it mcp_lifecycle::servers_start_in_the_background_keep_their_era_and_end_with_the_session
+
+[break] the-era-is-not-kept
+rule: The era a server spoke is kept in the state directory, by the hash of its entry.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Server::connect
+find: kept.parts.eras.write(&kept.parts.pins.clock);
+replace: let _ = &kept;
+caught-by:
+    cineris-core::it mcp_lifecycle::servers_start_in_the_background_keep_their_era_and_end_with_the_session
+
+[break] a-held-tool-is-registered-as-approved
+rule: A tool not pinned as it is is registered held, shown by its name alone and asked about before it runs.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Server::list
+find: ToolStanding::Held(hold) => tool.held(hold),
+replace: ToolStanding::Held(_) => tool,
+caught-by:
+    cineris-core::it mcp_lifecycle::servers_start_in_the_background_keep_their_era_and_end_with_the_session
+
+[break] servers-outlive-the-session
+rule: Every server is shut down with its session: its input closed, its grace, then the staged kill.
+file: crates/cineris-core/src/core.rs
+find: mcp.shutdown().await;
+replace:
+caught-by:
+    cineris-core::it mcp_lifecycle::servers_start_in_the_background_keep_their_era_and_end_with_the_session
+
+[break] status-says-nothing
+rule: `mcp/status` gives each of a session's servers with its state and its count of tools.
+file: crates/cineris-core/src/core.rs
+find: Some(mcp) => mcp.status(),
+replace: Some(_) => Vec::new(),
+caught-by:
+    cineris-core::it mcp_lifecycle::servers_start_in_the_background_keep_their_era_and_end_with_the_session
+
+# ------------------------------------------------------ crash and restart
+
+[break] the-wait-does-not-double
+rule: A server that fails again waits twice as long before it is started again, up to a minute.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: backoff
+find: let doubled = 1u64 << failures.saturating_sub(1).min(6);
+replace: let doubled = 1u64 + u64::from(failures) * 0;
+caught-by:
+    cineris-core mcp::lifecycle::tests::the_wait_doubles_to_a_minute
+    cineris-core::it mcp_lifecycle::a_crash_is_started_again_at_the_next_call_after_its_wait
+
+[break] a-crash-is-started-again-at-once
+rule: A call before a failed server's wait is over is told it waits, and does not start it.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Server::failed
+find: retry: false,
+replace: retry: true,
+caught-by:
+    cineris-core::it mcp_lifecycle::a_crash_is_started_again_at_the_next_call_after_its_wait
+
+[break] a-crash-is-never-started-again
+rule: Once its wait is over, the next call starts a crashed server again.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Server::failed
+find: *retry = true;
+replace: *retry = false;
+caught-by:
+    cineris-core::it mcp_lifecycle::a_crash_is_started_again_at_the_next_call_after_its_wait
+
+[break] a-call-does-not-wait-for-a-start
+rule: A call of a server's tool while the server starts waits for it, up to its start's limit.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Server::ready
+find: Phase::Starting => {}
+replace: Phase::Starting => return Err(ClientError::NotStarted("starting".to_owned())),
+caught-by:
+    cineris-core::it mcp_lifecycle::a_crash_is_started_again_at_the_next_call_after_its_wait
+
+# ---------------------------------------------------------------- changes
+
+[break] a-notice-lists-nothing
+rule: A server's notice that its tools changed lists them again, and the new tools reach the registry.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: watch
+find: if !told {
+replace: if true {
+caught-by:
+    cineris-core::it mcp_lifecycle::list_changes_reach_the_registry_coalesced_and_the_prefix_holds
+
+[break] a-lifetimes-end-polls
+rule: The end of a listing's lifetime, with no notice, lists nothing until the next turn's start.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: watch
+find: let told = now.wrapping_sub(seen) > lapsed_now.wrapping_sub(lapsed);
+replace: let told = now.wrapping_sub(seen) >= lapsed_now.wrapping_sub(lapsed);
+caught-by:
+    cineris-core::it mcp_lifecycle::list_changes_reach_the_registry_coalesced_and_the_prefix_holds
+
+[break] a-lifetimes-end-is-not-counted
+rule: The client counts the bumps that were a listing's lifetime ending, apart from a server's notices.
+file: crates/cineris-mcp/src/session.rs
+in: Router::lapse
+find: .send_modify(|count| *count = count.wrapping_add(1));
+replace: .send_modify(|count| *count = *count);
+caught-by:
+    cineris-core::it mcp_lifecycle::list_changes_reach_the_registry_coalesced_and_the_prefix_holds
+
+[break] a-stale-list-is-never-listed-again
+rule: A stale listing is listed again at the next turn's start.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Servers::look
+find: Phase::Ready(client) if server.stale.swap(false, Ordering::SeqCst) => {
+replace: Phase::Ready(client) if false && server.stale.swap(false, Ordering::SeqCst) => {
+caught-by:
+    cineris-core::it mcp_lifecycle::list_changes_reach_the_registry_coalesced_and_the_prefix_holds
+
+# ---------------------------------------------------------------- leaving
+
+[break] a-server-that-no-longer-stands-runs-on
+rule: A running server that no longer stands is stopped and its tools leave the registry before the next request.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Servers::look
+find: server.leave(shared, leaving);
+replace: let _ = (server, leaving);
+caught-by:
+    cineris-core::it mcp_lifecycle::a_server_that_no_longer_stands_is_stopped_before_the_next_request
+
+[break] a-servers-leaving-keeps-its-tools
+rule: A server that leaves takes its source out of the registry.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Server::leave
+find: unregister(&registry, &self.definition.name);
+replace: let _ = &registry;
+caught-by:
+    cineris-core::it mcp_lifecycle::a_server_that_no_longer_stands_is_stopped_before_the_next_request
+
+[break] a-server-out-of-the-workspace-is-not-started-again
+rule: A user's server that had the workspace only while the project was trusted is started again at once in a folder of its own.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Server::leave
+find: if again {
+replace: if again && false {
+caught-by:
+    cineris-core::it mcp_lifecycle::a_server_that_no_longer_stands_is_stopped_before_the_next_request
+
+[break] an-approval-taken-away-is-not-seen-at-a-turns-start
+rule: A turn's start looks at the servers whether or not a file changed: an approval taken away from `pins.toml` stops its server.
+file: crates/cineris-core/src/reload.rs
+in: at_turn_start
+find: look_at_servers(live).await;
+replace:
+caught-by:
+    cineris-core::it mcp_lifecycle::a_server_that_no_longer_stands_is_stopped_before_the_next_request
+
+# ------------------------------------------------------------------ names
+
+[break] a-users-server-takes-its-own-extensions-name
+rule: Between the user's own extension and server of one name, the extension.
+file: crates/cineris-core/src/mcp/names.rs
+in: decide
+find: let why = if extensions.user.contains(name) {
+replace: let why = if false {
+caught-by:
+    cineris-core mcp::names::tests::a_name_goes_by_whose_it_is_and_never_by_order
+
+[break] a-projects-extension-keeps-a-users-servers-name
+rule: The user's server takes its name over from a project's extension.
+file: crates/cineris-core/src/mcp/names.rs
+in: decide
+find: let takes_over = !server.origin.is_project() && extensions.project.contains(name);
+replace: let takes_over = false;
+caught-by:
+    cineris-core mcp::names::tests::a_name_goes_by_whose_it_is_and_never_by_order
+
+# -------------------------------------------------------------------- tui
+
+[break] a-held-tools-yes-before-it-is-seen
+rule: A held MCP tool's yes is offered only once its definition was seen whole.
+file: crates/cineris-tui/src/app/dialog.rs
+in: Dialog::answers
+find: if clipped && !self.seen_whole {
+replace: if clipped && self.seen_whole {
+caught-by:
+    cineris-tui app::dialog::tests::a_held_tools_yes_waits_for_its_definition_seen_whole
+
+[break] a-held-tools-definition-is-not-drawn
+rule: A held MCP tool's question draws its definition whole, its hash, whether it changed, and the call's arguments.
+file: crates/cineris-tui/src/view/dialog.rs
+in: approval
+find: detail.extend(tool_definition(held, theme, width, prose));
+replace: let _ = held;
+caught-by:
+    cineris-tui view::dialog::tests::a_held_tools_definition_is_drawn_whole_with_its_hash
+
+[break] a-keep-of-servers-is-said-to-last
+rule: The trust question says a keep leaves a project's hooks and servers off for this run, as its extensions.
+file: crates/cineris-tui/src/view/dialog.rs
+in: trust_answers_said
+find: TrustResourceKind::Extension | TrustResourceKind::Hook | TrustResourceKind::McpServer
+replace: TrustResourceKind::Extension
+caught-by:
+    cineris-tui view::dialog::tests::a_keep_of_servers_and_hooks_is_for_this_run
