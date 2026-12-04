@@ -10,6 +10,8 @@ Windows' tier 2 is the tier nearest its budget (40 s), so each of the step's pul
 | #142, the process and `[mcp]` | `try --final` 47229996098, 6 ms | 45.0 s | 43.7 s | +1.3 s | `cineris-core` +0.57 s, `cineris-config` +0.17 s, `cineris-mcp` −0.53 s (the listing cap made a client option) |
 | #143, the registry and the tool | `try --final` 47235912879, 8 ms | 56.6 s | 56.7 s | −0.1 s | `cineris-mcp` +0.15 s; main's own tier 2 is over its budget on this slow runner |
 
+**A step in `main`'s own baseline after #143:** #144 (43afde1c) runs Windows' tiers 1 and 2 one at a time, not together, which took tier 2 6.2 s lower and tier 1 6.0 s lower on one 7 ms runner (Linux unchanged). The rows above were measured before it, and those below after it: compare each row's change, not its totals across the line.
+
 ## The first pull request: the client
 
 <!-- written by cargo xtask ci-times, section "The first pull request: the client": it replaces this up to the end mark -->
