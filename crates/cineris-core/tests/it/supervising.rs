@@ -236,6 +236,7 @@ fn a_call_beyond_the_grant_is_not_taken_from_the_supervisor_and_the_user_answers
                 ServerResponse::Approval(ApprovalResponse {
                     choice: ApprovalChoice::Deny,
                     note: Some("not in this team's task".to_owned()),
+                    signature: None,
                 }),
             )
             .unwrap();

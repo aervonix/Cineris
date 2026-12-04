@@ -48,6 +48,7 @@ mod manage;
 #[cfg(feature = "mcp")]
 pub mod mcp;
 mod paging;
+mod person;
 mod policy;
 // An extension's programs and a hook command's: found, quoted and started
 // alike.
@@ -83,8 +84,9 @@ pub use crate::ext::manage::{
 pub use crate::knowledge::AFTER_THE_RULES;
 pub use crate::manage::{
     Approving, Project, ProjectExtension, ProjectFiles, ProjectHookCommand, ProjectMcpServer,
-    ProjectRemoved, ProviderCredential, TrustState, Trusted,
+    ProjectRemoved, ProviderCredential, TrustReading, TrustState, Trusted,
 };
+pub use crate::person::{ApprovalsHeld, HELD, HeldKey, KeyRefusal, ResetReport};
 pub use crate::policy::{
     AFTER_THE_LOOK, BEFORE_THE_APPROVAL_IS_OPEN, BEFORE_THE_NEW_LEVEL_IS_IN_FORCE,
     CHANGING_APPROVALS, PermissionDenial,
@@ -101,6 +103,6 @@ pub use cineris_ext::source::Source as ExtensionSource;
 pub use cineris_llm::TokioTimer;
 /// The harness's own approving commands, as the permission engine refuses
 /// them: what a front end gives its grammar to (`CoreOptions::own_commands`).
-pub use cineris_policy::approving;
+pub use cineris_policy::{approving, signed};
 /// What `cineris stats` found where the aggregates file is.
 pub use cineris_stats::Found as AggregatesFound;

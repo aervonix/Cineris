@@ -101,6 +101,11 @@ enum Back {
 /// starting state, when that has not finished.
 const BASE_WAIT: Duration = Duration::from_secs(2);
 
+/// How many times a session's trust question is put when the project's entry
+/// moves under each signed yes: then the session opens with the trust as it
+/// stands (`assemble::moved_each_time`).
+const TRUST_ASKED_AT_MOST: usize = 3;
+
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // Each change behind these locks is whole before the lock is let go.
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -619,6 +624,11 @@ pub(crate) struct Inner {
     /// The projects a person answered "not now" to: not asked about again
     /// in this core's life, and nothing stored (since step 23).
     pub(crate) not_now: Mutex<std::collections::HashSet<cineris_protocol::ProjectKey>>,
+    /// The key every session of the core checks the stores' signatures
+    /// with, once the person opened their approvals (the signed approvals
+    /// step, `crate::person`): shared with each session's MCP stores, which
+    /// read it at each proposal, commit and look.
+    pub(crate) person: Arc<crate::person::Opened>,
 }
 
 /// What a shell was looked for with: `shell.program` and `shell.args`.
@@ -733,6 +743,7 @@ impl Core {
                 stats,
                 day: Mutex::new(None),
                 not_now: Mutex::new(std::collections::HashSet::new()),
+                person: Arc::default(),
             }),
         })
     }
@@ -828,7 +839,9 @@ impl Core {
         request: &RequestId,
         response: ServerResponse,
     ) -> Result<(), OpError> {
-        self.inner.clients.answer(client, request, response)?;
+        self.inner
+            .clients
+            .answer(client, request, response, self.verifier().as_ref())?;
         Ok(())
     }
 
@@ -1108,24 +1121,65 @@ impl Core {
         {
             return Ok(None);
         }
+        // A signed yes whose entry moved while the question was open wrote
+        // nothing, and the question is put again with what the entry holds
+        // now (the signed approvals step). Each round waits for the person,
+        // and there are three at most: an entry that moves under every yes
+        // is something else's doing, and the session then opens with the
+        // trust as it stands, saying why (the review of the permission path:
+        // the rounds had no bound).
+        for _ in 0..TRUST_ASKED_AT_MOST {
+            let inner = Arc::clone(&self.inner);
+            let look = wanted.clone();
+            let (trust, question) = Self::blocking(move || assemble::look(&inner, &look)).await?;
+            let Some(question) = question else {
+                return Ok(Some(trust));
+            };
+            match self.ask_trust(client, wanted, question, trust).await? {
+                assemble::Answered::Trust(trust) => return Ok(Some(*trust)),
+                assemble::Answered::AskAgain => {}
+            }
+        }
         let inner = Arc::clone(&self.inner);
         let look = wanted.clone();
-        let (trust, question) = Self::blocking(move || assemble::look(&inner, &look)).await?;
-        let Some(question) = question else {
-            return Ok(Some(trust));
-        };
+        Self::blocking(move || assemble::moved_each_time(&inner, &look))
+            .await
+            .map(Some)
+    }
+
+    /// Puts `question` to the client, and keeps its answer: one round of
+    /// [`trust_for`](Self::trust_for).
+    async fn ask_trust(
+        &self,
+        client: ClientId,
+        wanted: &Wanted,
+        question: assemble::TrustQuestion,
+        trust: assemble::Trust,
+    ) -> Result<assemble::Answered, OpError> {
         let session = match &wanted.which {
             Which::New { id, .. } | Which::Resume { id } => id.clone(),
         };
+        // What a yes would write, which the person signs, and what it
+        // changes, for them to read.
+        let (proposal, summary) = question
+            .proposal
+            .as_ref()
+            .map(|proposal| (Some(proposal.view()), proposal.summary().to_vec()))
+            .unwrap_or_default();
         let request = TrustRequest {
             session_id: session.clone(),
             workspace: question.root.clone(),
             resources: question.resources.clone(),
             trusted: question.trusted,
+            proposal,
+            summary,
         };
-        let (id, answer) = self.inner.clients.ask_once(&session, &[client.0], |_| {
-            ServerRequest::Trust(request.clone())
-        });
+        let (id, answer) = self.inner.clients.ask_trust(
+            &session,
+            &[client.0],
+            |_| ServerRequest::Trust(request.clone()),
+            question.key.clone(),
+        );
         // A shutdown that began since the look (its withdrawal came before
         // this question was put) takes the question back at once: it sets
         // its mark before it withdraws, so one or the other sees this
@@ -1136,6 +1190,9 @@ impl Core {
         let answered = self.inner.options.cancel.race(answer).await;
         let answered = answered.map(|got| got.map(|answer| answer.response));
         self.inner.clients.close(&id);
+        // The signature of a yes, read as it was checked where the answer
+        // was given.
+        let mut signature = None;
         let answer = match answered {
             // Only a yes and nothing else is a yes: an answer that says
             // both is refused where it is given, and would be read here as
@@ -1144,7 +1201,13 @@ impl Core {
                 trusted: true,
                 never: false,
                 keep: false,
-            }))) => Some(TrustAnswer::Yes),
+                signature: signed,
+            }))) => {
+                signature = signed
+                    .as_deref()
+                    .and_then(cineris_policy::signed::Signature::from_hex);
+                Some(TrustAnswer::Yes)
+            }
             // Never is an answer to a project not trusted, and keep to one
             // trusted already; the other way round it is refused where it
             // is given, and would be read here as not now.
@@ -1152,11 +1215,13 @@ impl Core {
                 trusted: false,
                 never: true,
                 keep: false,
+                ..
             }))) if !question.trusted => Some(TrustAnswer::Never),
             Some(Ok(ServerResponse::Trust(TrustResponse {
                 trusted: false,
                 never: false,
                 keep: true,
+                ..
             }))) if question.trusted => Some(TrustAnswer::Keep),
             Some(Ok(_)) => Some(TrustAnswer::NotNow),
             // The client went away, or the core is ending.
@@ -1172,11 +1237,17 @@ impl Core {
         };
         let inner = Arc::clone(&self.inner);
         let wanted = wanted.clone();
-        let trust = Self::blocking(move || {
-            assemble::answer_trust(&inner, &wanted, &question, answer, trust)
+        Self::blocking(move || {
+            assemble::answer_trust(
+                &inner,
+                &wanted,
+                &question,
+                answer,
+                signature.as_ref(),
+                trust,
+            )
         })
-        .await?;
-        Ok(Some(trust))
+        .await
     }
 
     /// Asks a local server what context size it loaded the main role's
@@ -2222,8 +2293,11 @@ impl Core {
                         let loaded = self.inner.user();
                         let state = self.state_dir();
                         let clock = Arc::clone(&self.inner.options.clock);
+                        let person = Arc::clone(&self.inner.person);
                         Self::blocking(move || {
-                            Ok(crate::mcp::lifecycle::configured(&loaded, state, clock))
+                            Ok(crate::mcp::lifecycle::configured(
+                                &loaded, state, clock, person,
+                            ))
                         })
                         .await?
                     }

@@ -59,13 +59,14 @@ fn an_approved_extensions_gates_hold_in_a_build_without_the_engine() {
     let clock: cineris_base::SharedClock = Arc::new(world.clock.clone());
     let snapshot = Snapshot::read(&folder).unwrap();
     let manifest = Manifest::of(&snapshot).unwrap();
-    PinStore::new(state.pins_file(), Arc::clone(&clock))
-        .pin(&Definition {
+    crate::person().pin(
+        &PinStore::new(state.pins_file(), Arc::clone(&clock)),
+        &Definition {
             kind: TrustResourceKind::Extension,
             name: "probe".to_owned(),
             hash: snapshot.hash(),
-        })
-        .unwrap();
+        },
+    );
     RegistrationCache::new(state.registration_cache_file())
         .put(
             &snapshot.hash(),

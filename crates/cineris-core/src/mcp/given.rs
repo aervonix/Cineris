@@ -82,11 +82,16 @@ impl crate::Core {
         tools: &[ToolDefinition],
     ) -> Result<(), crate::OpError> {
         let live = self.live(session)?;
+        // Read with the session's key, as its table commits with it.
+        let verifier = live.policy.held_tools().verifier();
         let user = self.state_dir().and_then(|state| {
-            super::stores::user_pins(&cineris_policy::PinStore::new(
-                state.pins_file(),
-                std::sync::Arc::clone(&self.inner.options.clock),
-            ))
+            super::stores::user_pins(
+                &cineris_policy::PinStore::new(
+                    state.pins_file(),
+                    std::sync::Arc::clone(&self.inner.options.clock),
+                ),
+                verifier.as_ref(),
+            )
         });
         let pins = standing::Pins {
             user: user.as_ref(),
@@ -233,6 +238,7 @@ mod tests {
     use cineris_base::{FakeClock, SharedClock};
     use cineris_mcp::Origin;
     use cineris_policy::PinStore;
+    use cineris_policy::test_support::Person;
 
     use super::*;
     use crate::mcp::stores::{Stores, user_pins};
@@ -249,15 +255,17 @@ mod tests {
         let server = standing::tests::server("docs", Origin::User, "docs-mcp");
         // The stores as read before the yes: the server approved, the tool
         // not yet.
-        pins.pin(&standing::server_definition(&server)).unwrap();
-        let older = user_pins(&pins).unwrap();
+        let person = Person::new();
+        person.pin(&pins, &standing::server_definition(&server));
+        let older = user_pins(&pins, Some(&person.verifier())).unwrap();
         let registry = Arc::new(cineris_tools::ToolRegistry::new());
         let held = held::HeldTools::new(
             &registry,
-            Stores {
-                user: Some(pins),
-                project: None,
-            },
+            Stores::new(
+                Some(pins),
+                None,
+                crate::person::Opened::with(person.verifier()),
+            ),
         );
         // Named as the registered tool's spec is: `tool_search`.
         let definition = standing::tests::tool("tool_search", "Find a page");
@@ -286,8 +294,11 @@ mod tests {
             "the sanity case"
         );
         let shown = held.held("docs/tool_search").expect("held");
+        let proposal = held.propose(&shown);
+        let signature =
+            person.sign(&cineris_policy::signed::statement_of(&proposal.view().unwrap()).unwrap());
         assert_eq!(
-            held.approve(&shown, &held.propose(&shown)),
+            held.approve(&shown, &proposal, Some(&signature)),
             held::Approval::Pinned
         );
         register_given(&given, &servers, &registry, &held, &reading);

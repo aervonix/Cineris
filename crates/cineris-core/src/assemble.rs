@@ -445,7 +445,9 @@ pub(crate) struct Trust {
     /// The project's trust as the store gave it when this was worked out:
     /// `None` when the store was not read, or could not be. The trust
     /// question is shaped by this one reading (the early review of step
-    /// 28's second part: a second reading could differ from the first).
+    /// 28's second part: a second reading could differ from the first), and
+    /// the session holds the gates of what an entry that does not count
+    /// pins from it, under `--trust-project` too.
     stored: Option<cineris_policy::ProjectTrust>,
     /// What the trust question found in the project's folder of
     /// extensions, when it looked: the session's finding takes it in place
@@ -572,12 +574,27 @@ pub(crate) struct TrustQuestion {
     pub(crate) hooks: Vec<Definition>,
     /// The approved extensions and hooks of a trusted project that were
     /// listed as removed, as they were pinned: a yes takes each approval
-    /// away (the review of step 28, finding 4).
+    /// away (the review of step 28, finding 4), in the one signed change it
+    /// approves with (`TrustChange::Approve`'s `dropping`).
     pub(crate) removed: Vec<Definition>,
     /// The project's MCP servers that were listed, as they were read: a
     /// yes pins each, kind `mcp_server`, by the hash of the entry shown
     /// (step 30).
     pub(crate) servers: Vec<Definition>,
+    /// What a yes would write to the trust store, worked out when the
+    /// question was put, which the person signs (the signed approvals
+    /// step): `None` with no state directory, where nothing can be kept.
+    pub(crate) proposal: Option<cineris_policy::TrustProposal>,
+}
+
+/// What the trust question's answer came to.
+pub(crate) enum Answered {
+    /// The trust to put the session together with.
+    Trust(Box<Trust>),
+    /// The project's entry changed between the question and a signed yes,
+    /// so nothing was written: the question is put again, with what the
+    /// entry holds now.
+    AskAgain,
 }
 
 /// A person's answer to the trust question.
@@ -692,7 +709,18 @@ pub(crate) fn look(
         return Ok((trust, None));
     };
     let key = place.root.project_key();
+    let verifier = inner.person.verifier();
+    // A project whose entry does not count only because the person has not
+    // opened their approvals is not asked about as a new project: it carries
+    // a signature, and their password is what is missing (the signed
+    // approvals step). One unsigned (after a reset, or written by an older
+    // version), or not theirs, is asked about again, with or without their
+    // approvals open: the front end sets them up or opens them at the yes
+    // (the full review of the signed approvals, M1: after a reset or an
+    // upgrade the application never asked again).
+    let unopened = stored.checked() == cineris_policy::Checked::NoKey;
     if stored.is_refused()
+        || unopened
         || inner
             .not_now
             .lock()
@@ -775,7 +803,13 @@ pub(crate) fn look(
                     .load()
                     .cache
             });
-            crate::ext::found::removed(&found, users, &stored, cache.as_ref())
+            crate::ext::found::removed(
+                &found,
+                users,
+                &stored,
+                cache.as_ref(),
+                crate::ext::hooks::Reading::Judged,
+            )
         }
         _ => crate::ext::found::Asked::default(),
     };
@@ -896,7 +930,7 @@ pub(crate) fn look(
     if resources.is_empty() {
         return Ok((trust, None));
     }
-    let question = TrustQuestion {
+    let mut question = TrustQuestion {
         root: shown_root(&place.root, inner.options.env.home().as_deref()),
         key,
         resources,
@@ -912,7 +946,35 @@ pub(crate) fn look(
             .chain(hooks.removed)
             .collect(),
         servers: servers.pins,
+        proposal: None,
     };
+    // What a yes writes, worked out now against the entry as it is, for the
+    // person to sign: a first question's trust with or without their
+    // approvals open, what is new in a trusted project with them (it is
+    // trusted only with them). A store that cannot work it out (it cannot
+    // be read now, or the project's trust was taken away since the reading
+    // the question is shaped by) puts no question, and the session is put
+    // together with the trust as it stands now, never the reading before.
+    // So does a proposal worked out against another entry than the one the
+    // question is shaped by (the review of the permission path: an older
+    // signed entry put back between the two readings would be signed again,
+    // at a new revision, by a yes to what is new).
+    if let Some(state) = place.state.as_ref() {
+        let store = TrustStore::new(state.trust_file(), Arc::clone(&inner.options.clock));
+        match store.propose(&question.key, question.change(), verifier.as_ref()) {
+            Ok(proposal)
+                if proposal
+                    .as_ref()
+                    .is_none_or(|proposal| proposal.is_against(&stored)) =>
+            {
+                question.proposal = proposal;
+            }
+            Ok(_) | Err(_) => {
+                let now = self::trust(inner, place.state.as_ref(), &place.root, &place.load)?;
+                return Ok((now, None));
+            }
+        }
+    }
     Ok((trust, Some(question)))
 }
 
@@ -925,6 +987,47 @@ struct AskedServers {
     pins: Vec<Definition>,
 }
 
+impl TrustQuestion {
+    /// Everything a yes approves: the rules when they were listed, and each
+    /// extension, hook and MCP server listed, as each was read when it was
+    /// listed.
+    fn approved(&self) -> Vec<cineris_policy::Approved> {
+        let mut pin = if self.rules_shown {
+            vec![self.pin.clone()]
+        } else {
+            Vec::new()
+        };
+        pin.extend(self.extensions.iter().cloned());
+        pin.extend(self.hooks.iter().cloned());
+        pin.extend(self.servers.iter().cloned());
+        pin.into_iter().map(Into::into).collect()
+    }
+
+    /// What a yes changes in the trust store: what is new approved, in a
+    /// project trusted already; otherwise the project trusted for exactly
+    /// what was shown, a never said while it was open outranking the yes.
+    fn change(&self) -> cineris_policy::TrustChange {
+        if self.trusted {
+            // What was listed as removed goes in the same signed change,
+            // each at the hash it was listed with: never written in two
+            // steps, nor unsigned (the rebase onto step 28's fixes).
+            cineris_policy::TrustChange::Approve {
+                approved: self.approved(),
+                git_shown: self.git_shown,
+                dropping: self.removed.clone(),
+            }
+        } else {
+            cineris_policy::TrustChange::Trust {
+                root: self.root.clone(),
+                approved: self.approved(),
+                git_shown: self.git_shown,
+                lift_refusal: false,
+                dropping: self.removed.clone(),
+            }
+        }
+    }
+}
+
 /// Keeps a person's answer to the trust question, and gives the trust to
 /// put the session together with: after a yes, worked out again from the
 /// store, so that a change to the files while the question was open reads
@@ -934,19 +1037,35 @@ struct AskedServers {
 /// notice (the review of step 23): a yes trusts the project for this
 /// session alone, as `--trust-project` would, while its rules are still the
 /// ones shown; a never or a keep is taken as not now.
+///
+/// A yes is kept only signed (the signed approvals step): `signature` is the
+/// person's over the question's proposal, committed with the key their
+/// approvals are open with. A yes whose entry moved since the question was
+/// put writes nothing, and is asked again ([`Answered::AskAgain`]); a yes
+/// with no signature, or one that is not the person's, trusts nothing, not
+/// even for the session (the client's answer is refused before it gets
+/// here, and the question stays open). Only a signed yes whose write failed
+/// trusts the project for the session alone.
 pub(crate) fn answer_trust(
     inner: &Inner,
     wanted: &Wanted,
     question: &TrustQuestion,
     answer: TrustAnswer,
+    signature: Option<&cineris_policy::signed::Signature>,
     mut trust: Trust,
-) -> Result<Trust, Box<ErrorData>> {
+) -> Result<Answered, Box<ErrorData>> {
     // What the question found in the project's folder goes on to the
     // session, whatever the answer made of the trust.
     let found = trust.found.take();
-    let mut answered = kept_answer(inner, wanted, question, answer, trust)?;
-    answered.found = found;
-    Ok(answered)
+    Ok(
+        match kept_answer(inner, wanted, question, answer, signature, trust)? {
+            Answered::Trust(mut answered) => {
+                answered.found = found;
+                Answered::Trust(answered)
+            }
+            Answered::AskAgain => Answered::AskAgain,
+        },
+    )
 }
 
 /// [`answer_trust`], but for what the question found.
@@ -955,13 +1074,15 @@ fn kept_answer(
     wanted: &Wanted,
     question: &TrustQuestion,
     answer: TrustAnswer,
+    signature: Option<&cineris_policy::signed::Signature>,
     trust: Trust,
-) -> Result<Trust, Box<ErrorData>> {
+) -> Result<Answered, Box<ErrorData>> {
     let place = place(inner, wanted)?;
     let Some(state) = place.state.as_ref() else {
-        return Ok(trust);
+        return Ok(Answered::Trust(Box::new(trust)));
     };
     let store = TrustStore::new(state.trust_file(), Arc::clone(&inner.options.clock));
+    let verifier = inner.person.verifier();
     let not_now = || {
         inner
             .not_now
@@ -977,13 +1098,15 @@ fn kept_answer(
     // open (the review of the follow-ups of step 23).
     let gone = |failure: &cineris_policy::TrustError| {
         matches!(failure, cineris_policy::TrustError::NotUnderstood { .. })
-            && store.project(&question.key).is_ok_and(|now| {
-                if question.trusted {
-                    !now.is_trusted()
-                } else {
-                    now.is_refused()
-                }
-            })
+            && store
+                .project(&question.key, verifier.as_ref())
+                .is_ok_and(|now| {
+                    if question.trusted {
+                        !now.is_trusted()
+                    } else {
+                        now.is_refused()
+                    }
+                })
     };
     let gone_trust = || -> Result<Trust, Box<ErrorData>> {
         let mut now = self::trust(inner, place.state.as_ref(), &place.root, &place.load)?;
@@ -995,40 +1118,48 @@ fn kept_answer(
         );
         Ok(now)
     };
+    let kept =
+        |trust: Result<Trust, Box<ErrorData>>| trust.map(|trust| Answered::Trust(Box::new(trust)));
     match answer {
         TrustAnswer::Yes => {
-            let mut pin = if question.rules_shown {
-                vec![question.pin.clone()]
-            } else {
-                Vec::new()
+            // A yes is the person's signature over what the question
+            // proposed, checked with the key their approvals are open
+            // with. Without either it trusts nothing: the client's answer is
+            // refused before it reaches here, so this is a key closed, or a
+            // question put with no proposal, in between.
+            let (Some(proposal), Some(signature), Some(verifier)) =
+                (question.proposal.as_ref(), signature, verifier.as_ref())
+            else {
+                return Ok(Answered::Trust(Box::new(unsigned_yes(trust))));
             };
-            // Each extension and hook listed, as it was read when it was
-            // listed.
-            pin.extend(question.extensions.iter().cloned());
-            pin.extend(question.hooks.iter().cloned());
-            pin.extend(question.servers.iter().cloned());
-            let kept = if question.trusted {
-                store
-                    .approve(&question.key, &pin, question.git_shown)
-                    .and_then(|kept| {
-                        // Each approval listed as removed is taken away,
-                        // as it was pinned when it was listed.
-                        if !question.removed.is_empty() {
-                            store.drop_pins(&question.key, &question.removed)?;
-                        }
-                        Ok(kept)
-                    })
-            } else {
-                store.trust_unless_refused(&question.key, &question.root, &pin, question.git_shown)
-            };
-            match kept {
-                Ok(_) => self::trust(inner, place.state.as_ref(), &place.root, &place.load),
+            // Each approval listed as removed is taken away by the same
+            // signed change, as it was pinned when it was listed.
+            match store.commit(proposal, signature, verifier) {
+                Ok(_) => kept(self::trust(
+                    inner,
+                    place.state.as_ref(),
+                    &place.root,
+                    &place.load,
+                )),
+                // The entry changed while the question was open: nothing
+                // was written, and the person is asked again about what it
+                // holds now.
+                Err(cineris_policy::TrustError::Moved { .. }) => Ok(Answered::AskAgain),
+                Err(cineris_policy::TrustError::NotSigned { .. }) => {
+                    Ok(Answered::Trust(Box::new(unsigned_yes(trust))))
+                }
                 // Nothing is written, and the session opens with the trust
                 // as it stands now (the review of step 23's fixes).
-                Err(failure) if gone(&failure) => gone_trust(),
-                Err(failure) => {
-                    trusted_unkept(inner, &place.load, question, &failure, trust.repository)
-                }
+                Err(failure) if gone(&failure) => kept(gone_trust()),
+                // A signed yes the store could not keep: the project trusted
+                // for this session alone.
+                Err(failure) => kept(trusted_unkept(
+                    inner,
+                    &place.load,
+                    question,
+                    &failure,
+                    trust.repository,
+                )),
             }
         }
         // Only of a project trusted already; of one that is not, it is not
@@ -1036,7 +1167,7 @@ fn kept_answer(
         TrustAnswer::Keep => {
             let rules = question.rules_shown.then_some(&question.pin);
             match store.keep_without(&question.key, rules, question.git_shown) {
-                Ok(_) => {
+                Ok(()) => {
                     // The extensions and hooks listed stay unapproved, and
                     // the store keeps no record of a keep of them: they are
                     // not asked about again in this core, as after not now.
@@ -1047,19 +1178,24 @@ fn kept_answer(
                     {
                         not_now();
                     }
-                    self::trust(inner, place.state.as_ref(), &place.root, &place.load)
+                    kept(self::trust(
+                        inner,
+                        place.state.as_ref(),
+                        &place.root,
+                        &place.load,
+                    ))
                 }
-                Err(failure) if gone(&failure) => gone_trust(),
+                Err(failure) if gone(&failure) => kept(gone_trust()),
                 Err(failure) => {
                     not_now();
-                    Ok(Trust {
+                    Ok(Answered::Trust(Box::new(Trust {
                         problem: Some(format!(
                             "Your answer could not be kept, so this project will be asked about \
                              again when the harness starts next; until then what is new in it \
                              is not used: {failure}"
                         )),
                         ..trust
-                    })
+                    })))
                 }
             }
         }
@@ -1068,23 +1204,62 @@ fn kept_answer(
             // the project refused, as a later start is, not with the trust
             // worked out before the answer (the review of the second pull
             // request).
-            Ok(()) => self::trust(inner, place.state.as_ref(), &place.root, &place.load),
+            Ok(()) => kept(self::trust(
+                inner,
+                place.state.as_ref(),
+                &place.root,
+                &place.load,
+            )),
             Err(failure) => {
                 not_now();
-                Ok(Trust {
+                Ok(Answered::Trust(Box::new(Trust {
                     problem: Some(format!(
                         "Your answer could not be kept, so this project will be asked about \
                          again when the harness starts next; until then it is not trusted: \
                          {failure}"
                     )),
                     ..trust
-                })
+                })))
             }
         },
         TrustAnswer::NotNow => {
             not_now();
-            Ok(trust)
+            Ok(Answered::Trust(Box::new(trust)))
         }
+    }
+}
+
+/// The trust a session opens with when the project's entry moved under each
+/// of the person's signed yeses, as many times as the question is put: as
+/// the store holds it now, saying why (the review of the permission path:
+/// the question was put again without end).
+pub(crate) fn moved_each_time(inner: &Inner, wanted: &Wanted) -> Result<Trust, Box<ErrorData>> {
+    let place = place(inner, wanted)?;
+    let mut now = trust(inner, place.state.as_ref(), &place.root, &place.load)?;
+    let said = "This project's trust changed in the store each time you answered its question, \
+                so your answer was not used, and this session opens with the project's trust as \
+                it stands. Something other than Cineris may be changing the trust store: a \
+                session opened again asks afresh.";
+    now.problem = Some(match now.problem.take() {
+        Some(problem) => format!("{said} {problem}"),
+        None => said.to_owned(),
+    });
+    Ok(now)
+}
+
+/// The trust after a yes that was not signed by the person, or not over
+/// what the question proposed: it trusts nothing, not even for the session
+/// (the signed approvals step). The client's answer is refused before it is
+/// taken, so this is a key closed in between, said.
+fn unsigned_yes(trust: Trust) -> Trust {
+    Trust {
+        problem: Some(
+            "Your yes was not signed with the key your approvals are open with, so it trusts \
+             nothing, not even for this session: the project's trust question asks again when a \
+             session opens."
+                .to_owned(),
+        ),
+        ..trust
     }
 }
 
@@ -1228,6 +1403,20 @@ fn shown_root(root: &AbsPath, home: Option<&Path>) -> String {
     }
 }
 
+/// What a session trusted for the run by `--trust-project` is told, once,
+/// of a project whose entry in the trust store does not count with its key
+/// (`checked`): what the entry approved does not run, and holds its gates.
+fn for_the_run_uncounted(checked: cineris_policy::Checked) -> String {
+    format!(
+        "This project is trusted for this run by `--trust-project`, which approves none of its \
+         hooks and extensions, and its stored trust does not count in this session ({}): each \
+         hook and extension its trust approved does not run, and holds its gates, failing, \
+         refusing every call and prompt it gates. `cineris permissions trust` trusts the project \
+         with your key.",
+        crate::person::uncounted(checked)
+    )
+}
+
 /// Works out whether the project is trusted, and loads its configuration
 /// with that answer.
 fn trust(
@@ -1257,7 +1446,23 @@ fn trust(
     };
     let made = |live: cineris_config::LiveConfig| ((*live.current()).clone(), Some(live));
     if inner.options.trust_project {
-        // The user's own command line says so, for this run.
+        // The user's own command line says so, for this run. It approves
+        // no hook and no extension of the project, and what the project's
+        // entry pins still restricts: an entry that does not count with the
+        // session's key (a headless run has none) holds the gates of what it
+        // pins, as it does in a session that does not trust the project (the
+        // review of the permission path: the maintainers' answer to call 4
+        // keeps every gate in a headless run). A store that cannot be read
+        // holds nothing: no repository gates a session by itself.
+        let stored = state.and_then(|state| {
+            TrustStore::new(state.trust_file(), Arc::clone(&inner.options.clock))
+                .project(&root.project_key(), inner.person.verifier().as_ref())
+                .ok()
+        });
+        let problem = stored
+            .as_ref()
+            .filter(|stored| stored.has_entry() && !stored.is_trusted())
+            .map(|stored| for_the_run_uncounted(stored.checked()));
         let (loaded, watched) = made(load(true)?);
         return Ok(Trust {
             rules: true,
@@ -1265,19 +1470,19 @@ fn trust(
             loaded,
             watched,
             for_the_run: None,
-            problem: None,
+            problem,
             git_note: None,
             standing: TrustStanding::ForTheRun,
             rules_declined: false,
             git_new: false,
-            stored: None,
+            stored,
             found: None,
         });
     }
     let (stored, problem) = match state {
         Some(state) => {
             let store = TrustStore::new(state.trust_file(), Arc::clone(&inner.options.clock));
-            match store.project(&root.project_key()) {
+            match store.project(&root.project_key(), inner.person.verifier().as_ref()) {
                 Ok(trust) => (trust, None),
                 // A trust store that cannot be read trusts nothing.
                 Err(error) => (
@@ -1301,14 +1506,22 @@ fn trust(
     let read = (problem.is_none() && state.is_some()).then(|| stored.clone());
     if !stored.is_trusted() {
         // A project the user said never to trust is not asked about: the
-        // session says so, with the command that changes it.
-        let problem = problem.or_else(|| {
-            stored.is_refused().then(|| {
-                "You said never to trust this project, so nothing of it that needs trust is \
-                 used, and it is not asked about. `cineris permissions trust` trusts it."
-                    .to_owned()
+        // session says so, with the command that changes it. One whose
+        // entry does not count with the session's key says why, once, and
+        // what its entry pins holds its gates (the signed approvals step).
+        let problem = problem
+            .or_else(|| {
+                stored.is_refused().then(|| {
+                    "You said never to trust this project, so nothing of it that needs trust is \
+                     used, and it is not asked about. `cineris permissions trust` trusts it."
+                        .to_owned()
+                })
             })
-        });
+            .or_else(|| {
+                stored
+                    .has_entry()
+                    .then(|| crate::person::project_uncounted(stored.checked()))
+            });
         let standing = if stored.is_refused() {
             TrustStanding::Never
         } else {
@@ -1757,6 +1970,15 @@ pub(crate) struct Judged {
     /// project are only held back until it can be read again, never
     /// withdrawn (the review of step 28's fixes).
     pub(crate) store_unread: bool,
+    /// The store holds an entry for the project that does not count with
+    /// the session's key (unsigned, signed by another key, or changed
+    /// since it was signed), and no never: how it stands. What a store
+    /// names restricts whatever its signature, so a running session's
+    /// hooks of the project are held back, every gate the entry names
+    /// failing, as at a session's open, until the person signs again;
+    /// never withdrawn, which would lift its gates (the third review of
+    /// the signed approvals, finding 2).
+    pub(crate) uncounted: Option<cineris_policy::Checked>,
 }
 
 /// The sentence of a trusted project whose changed rules the person kept
@@ -1838,6 +2060,7 @@ fn judge_pins(
             problem: None,
             standing: TrustStanding::ForTheRun,
             store_unread: false,
+            uncounted: None,
         };
     }
     if let Some(given) = for_the_run {
@@ -1852,6 +2075,7 @@ fn judge_pins(
                 problem: None,
                 standing: TrustStanding::ForTheRun,
                 store_unread: false,
+                uncounted: None,
             },
             Ok(_) => Judged {
                 rules: Some(false),
@@ -1863,6 +2087,7 @@ fn judge_pins(
                 ),
                 standing: TrustStanding::RulesChanged,
                 store_unread: false,
+                uncounted: None,
             },
             Err(_) => Judged {
                 rules: None,
@@ -1870,13 +2095,14 @@ fn judge_pins(
                 problem: None,
                 standing: TrustStanding::ForTheRun,
                 store_unread: false,
+                uncounted: None,
             },
         };
     }
     let (stored, problem, store_unread) = match state {
         Some(state) => {
             let store = TrustStore::new(state.trust_file(), Arc::clone(&inner.options.clock));
-            match store.project(&root.project_key()) {
+            match store.project(&root.project_key(), inner.person.verifier().as_ref()) {
                 Ok(trust) => (trust, None, false),
                 Err(error) => (
                     cineris_policy::ProjectTrust::untrusted(),
@@ -1902,6 +2128,7 @@ fn judge_pins(
             problem,
             standing,
             store_unread,
+            uncounted: (stored.has_entry() && !stored.is_refused()).then(|| stored.checked()),
         };
     }
     // Git reads the repository's configuration only as it was shown and
@@ -1914,6 +2141,7 @@ fn judge_pins(
             problem,
             standing: TrustStanding::Trusted,
             store_unread: false,
+            uncounted: None,
         },
         Ok(pins) => Judged {
             rules: Some(false),
@@ -1927,6 +2155,7 @@ fn judge_pins(
             }),
             standing: TrustStanding::RulesChanged,
             store_unread: false,
+            uncounted: None,
         },
         Err(_) => Judged {
             rules: None,
@@ -1934,6 +2163,7 @@ fn judge_pins(
             problem,
             standing: TrustStanding::Trusted,
             store_unread: false,
+            uncounted: None,
         },
     }
 }
@@ -2980,23 +3210,30 @@ pub(crate) fn assemble(
     }
     // The registry of dynamic tools: the held table reads its holds.
     let registry = Arc::new(ToolRegistry::new());
+    // The key the stores' signatures are checked with, for the session's
+    // first look: the one the person's approvals are open with now, read
+    // once. The held table's stores read it again at each later look,
+    // proposal and commit.
+    let verifier = inner.person.verifier();
     // The held tools of the session's MCP servers, and where a person's yes
     // pins one: the user's pins for the user's servers, the project's trust
-    // for its own (step 30).
+    // for its own (step 30), each yes signed by the person and checked with
+    // the session's key (the signed approvals step).
     #[cfg(feature = "mcp")]
     let held_tools = Arc::new(crate::mcp::held::HeldTools::new(
         &registry,
-        crate::mcp::stores::Stores {
-            user: state_dir
+        crate::mcp::stores::Stores::new(
+            state_dir
                 .as_ref()
                 .map(|state| cineris_policy::PinStore::new(state.pins_file(), Arc::clone(&clock))),
-            project: state_dir.as_ref().map(|state| {
+            state_dir.as_ref().map(|state| {
                 (
                     TrustStore::new(state.trust_file(), Arc::clone(&clock)),
                     project.clone(),
                 )
             }),
-        },
+            Arc::clone(&inner.person),
+        ),
     ));
     let policy = Arc::new(EnginePolicy::new(PolicyParts {
         engine,
@@ -3075,14 +3312,15 @@ pub(crate) fn assemble(
                     crate::mcp::stores::project_trust(
                         &TrustStore::new(state.trust_file(), Arc::clone(&clock)),
                         &project,
+                        verifier.as_ref(),
                     )
                 })
         });
         let user = state_dir.as_ref().and_then(|state| {
-            crate::mcp::stores::user_pins(&cineris_policy::PinStore::new(
-                state.pins_file(),
-                Arc::clone(&clock),
-            ))
+            crate::mcp::stores::user_pins(
+                &cineris_policy::PinStore::new(state.pins_file(), Arc::clone(&clock)),
+                verifier.as_ref(),
+            )
         });
         let pins = crate::mcp::standing::Pins {
             user: user.as_ref(),
@@ -3226,6 +3464,11 @@ pub(crate) fn assemble(
         standing,
         TrustStanding::Trusted | TrustStanding::RulesChanged | TrustStanding::ForTheRun
     );
+    // A project's entry that is there and does not count: what it pins holds
+    // its gates (the signed approvals step), whether the project is not
+    // trusted or trusted for the run by `--trust-project`, which approves
+    // none of it (the review of the permission path).
+    let uncounted = stored.as_ref().and_then(crate::ext::found::Uncounted::of);
     // What a build without the script engine judges the session's
     // extensions from, as the finding would look: the user's folder, and the
     // project's while it is trusted.
@@ -3235,6 +3478,8 @@ pub(crate) fn assemble(
         config_dir: load.dirs.config.clone(),
         state: state_dir.clone(),
         project: projects_looked_in.then(|| project.clone()),
+        verifier,
+        uncounted,
         for_the_run: for_the_run
             .as_ref()
             .map(|run| run.extensions.clone())
@@ -3249,28 +3494,16 @@ pub(crate) fn assemble(
     // The session's hook commands (step 28): the user's own, and the
     // project's that are approved as they are now, while it is trusted.
     // The store's reading the trust was worked out from decides a
-    // project's; where none was kept (`--trust-project`), it is read now.
-    // They run with the script engine or without it: they are processes.
+    // project's (`--trust-project`'s too, which reads it for what it pins):
+    // a store that could not be read then approves nothing of the project's
+    // here either. They run with the script engine or without it: they are
+    // processes.
     let command_hooks = {
         let trusted = matches!(
             standing,
             TrustStanding::ForTheRun | TrustStanding::Trusted | TrustStanding::RulesChanged
         );
         let configured = crate::ext::hooks::Configured::of(&loaded);
-        // Read again only under `--trust-project`, which reads it not at
-        // all: a store that could not be read when the trust was worked
-        // out approves nothing of the project's here either.
-        let stored = match stored {
-            Some(stored) => Some(stored),
-            None if options.trust_project && !configured.project.is_empty() => {
-                state_dir.as_ref().and_then(|state| {
-                    TrustStore::new(state.trust_file(), Arc::clone(&clock))
-                        .project(&project)
-                        .ok()
-                })
-            }
-            None => None,
-        };
         let in_session = crate::ext::hooks::in_session(
             configured,
             trusted,
@@ -3366,6 +3599,8 @@ pub(crate) fn assemble(
             .map(|run| run.extensions.clone())
             .unwrap_or_default(),
         trust_project: options.trust_project,
+        verifier,
+        uncounted,
         disabled: settings
             .extensions
             .iter()
@@ -3804,6 +4039,7 @@ fn mcp_servers(session: McpSession<'_>) -> Option<Arc<crate::mcp::lifecycle::Ser
         project: session.project.clone(),
         trusted: std::sync::atomic::AtomicBool::new(session.trusted),
         for_the_run: session.for_the_run,
+        person: Arc::clone(&session.inner.person),
     };
     let now = pins.read();
     // The names the session's extensions take, the project's only while it

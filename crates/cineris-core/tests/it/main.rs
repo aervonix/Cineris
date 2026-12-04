@@ -86,6 +86,7 @@ mod sandbox;
 mod secrets;
 mod settings;
 mod shell;
+mod signed;
 #[cfg(feature = "scripts")]
 mod skill_reads;
 mod start;
@@ -559,11 +560,53 @@ impl World {
         env
     }
 
+    /// A core whose approvals the person has opened ([`person`]), as after
+    /// they typed their password: what the stores' signatures are checked
+    /// with. The person's key file is in the state directory, with what
+    /// set-up writes in it, unless something stands at its name already:
+    /// what the core checks a key that signs against.
     pub fn core(&self) -> Core {
         self.core_with(|_| {})
     }
 
+    /// [`core`](Self::core), with its options changed first.
     pub fn core_with(&self, change: impl FnOnce(&mut CoreOptions)) -> Core {
+        let core = self.closed_core_with(change);
+        // One person, made once: its key opens the approvals, and its key
+        // file is put where the core reads it.
+        let person = person();
+        Self::put_key(&core, person);
+        core.open_approvals(person.key())
+            .expect("the approvals open");
+        core
+    }
+
+    /// Puts [`person`]'s key file where `core` reads it, with what `cineris
+    /// approvals setup` writes in it, unless something stands there
+    /// already: as plain text, since no test here is of how the file is
+    /// kept (the policy's and the binary's tests are), and the first
+    /// owner-only write of a process costs a Windows runner about 2 ms.
+    pub fn set_up_key(&self, core: &Core) {
+        Self::put_key(core, person());
+    }
+
+    fn put_key(core: &Core, person: &cineris_policy::test_support::Person) {
+        if let Some(path) = core.approval_key_file()
+            && std::fs::symlink_metadata(&path).is_err()
+        {
+            person.put_key_file(&path);
+        }
+    }
+
+    /// A core whose approvals nobody opened (the signed approvals step): a
+    /// headless run's, or a session opened with Esc at the password. Nothing
+    /// in the stores counts, and what they pin holds its gates.
+    pub fn closed_core(&self) -> Core {
+        self.closed_core_with(|_| {})
+    }
+
+    /// [`closed_core`](Self::closed_core), with its options changed first.
+    pub fn closed_core_with(&self, change: impl FnOnce(&mut CoreOptions)) -> Core {
         let _starting = cineris_testkit::profile::phase("start a core");
         let mut options = self.options();
         change(&mut options);
@@ -710,6 +753,83 @@ pub async fn not_now(
         .await
     };
     (result, read)
+}
+
+/// The person every world's core opens its approvals for, and who signs
+/// what the tests approve: one password and one salt, at a test's cost, so
+/// that every `Person::new()` is this person (the signed approvals step).
+/// Made once in a test's process: each making is a key derivation, which
+/// costs a Windows runner most of a millisecond, and a test asks for the
+/// person at every core it opens and every yes it signs.
+pub fn person() -> &'static cineris_policy::test_support::Person {
+    static PERSON: std::sync::OnceLock<cineris_policy::test_support::Person> =
+        std::sync::OnceLock::new();
+    PERSON.get_or_init(cineris_policy::test_support::Person::new)
+}
+
+/// The key [`person`]'s password makes, as a front end makes it at a yes:
+/// derived from the key file, as a front end derives it, once in a test's
+/// process.
+pub fn person_key() -> &'static cineris_core::signed::PersonKey {
+    static KEY: std::sync::OnceLock<cineris_core::signed::PersonKey> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| {
+        cineris_core::signed::PersonKey::derive(
+            cineris_policy::test_support::PASSWORD.as_bytes(),
+            person().key_file(),
+        )
+        .expect("the person's key is made")
+    })
+}
+
+/// Another program's key: what the model's code signs with, which no
+/// session the person opened accepts. Made once in a test's process.
+pub fn model_key() -> &'static cineris_policy::test_support::Person {
+    static MODEL: std::sync::OnceLock<cineris_policy::test_support::Person> =
+        std::sync::OnceLock::new();
+    MODEL.get_or_init(|| {
+        cineris_policy::test_support::Person::with_password("the model's own password")
+    })
+}
+
+/// `response` to the trust question `request`, signed as a front end signs
+/// a yes: by `signer`, over the statement it rebuilds from what the
+/// question proposes. Anything but a yes, or a question with no proposal,
+/// is sent as it is.
+pub fn signed_by(
+    signer: &cineris_policy::test_support::Person,
+    request: &cineris_protocol::methods::TrustRequest,
+    response: TrustResponse,
+) -> TrustResponse {
+    match &request.proposal {
+        Some(proposal) if response.trusted && !response.never && !response.keep => {
+            let statement = cineris_core::signed::statement_of(proposal)
+                .expect("the question's proposal is one a front end can sign");
+            TrustResponse {
+                signature: Some(signer.sign(&statement).to_string()),
+                ..response
+            }
+        }
+        _ => response,
+    }
+}
+
+/// [`signed_by`] the [`person`].
+pub fn signed(
+    request: &cineris_protocol::methods::TrustRequest,
+    response: TrustResponse,
+) -> TrustResponse {
+    signed_by(person(), request, response)
+}
+
+/// A yes to the trust question `request`, signed by the [`person`].
+pub fn yes_to(request: &cineris_protocol::methods::TrustRequest) -> TrustResponse {
+    signed(
+        request,
+        TrustResponse {
+            trusted: true,
+            ..TrustResponse::default()
+        },
+    )
 }
 
 /// The standard bounds of the look at protected paths, with a time no
@@ -1135,7 +1255,46 @@ impl Front {
         self.core.respond(
             self.client.id,
             id,
-            ServerResponse::Approval(ApprovalResponse { choice, note: None }),
+            ServerResponse::Approval(ApprovalResponse {
+                choice,
+                note: None,
+                signature: None,
+            }),
+        )
+    }
+
+    /// An allow of the held tool's question `request`, signed as a front
+    /// end signs it: by the [`person`], over what it proposes (the signed
+    /// approvals step).
+    pub fn allow_signed(&self, id: &RequestId, request: &ApprovalRequest) -> Result<(), OpError> {
+        self.allow_signed_by(person(), id, request)
+    }
+
+    /// [`allow_signed`](Self::allow_signed), by `signer`.
+    pub fn allow_signed_by(
+        &self,
+        signer: &cineris_policy::test_support::Person,
+        id: &RequestId,
+        request: &ApprovalRequest,
+    ) -> Result<(), OpError> {
+        let cineris_protocol::methods::ApprovalDetail::ToolDefinition(detail) = &request.detail
+        else {
+            panic!("not a held tool's question: {:?}", request.detail);
+        };
+        let proposal = detail
+            .proposal
+            .as_ref()
+            .expect("the held tool's question proposes what a yes writes");
+        let statement = cineris_core::signed::statement_of(proposal)
+            .expect("the question's proposal is one a front end can sign");
+        self.core.respond(
+            self.client.id,
+            id,
+            ServerResponse::Approval(ApprovalResponse {
+                choice: ApprovalChoice::AllowOnce,
+                note: None,
+                signature: Some(signer.sign(&statement).to_string()),
+            }),
         )
     }
 

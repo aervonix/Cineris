@@ -145,11 +145,11 @@ fn state(world: &World) -> StateDir {
     StateDir::from_dirs(&world.dirs()).unwrap()
 }
 
+/// Pins `definitions` in the user's pins, signed by the person whose
+/// approvals the world's core opens (the signed approvals step).
 fn pin(world: &World, definitions: &[Definition]) {
     let store = PinStore::new(state(world).pins_file(), Arc::new(world.clock.clone()));
-    for definition in definitions {
-        store.pin(definition).unwrap();
-    }
+    crate::person().pin_all(&store, definitions);
 }
 
 fn given(servers: Vec<ServerDefinition>, spawner: Arc<Spawned>) -> Given {
@@ -467,9 +467,11 @@ fn a_crash_is_started_again_at_the_next_call_after_its_wait() {
             },
             async {
                 settle(|| world.provider.requests().len() == 9).await;
-                PinStore::new(state(&world).pins_file(), Arc::new(world.clock.clone()))
-                    .unpin(&TrustResourceKind::McpServer, "docs")
-                    .unwrap();
+                crate::person().unpin(
+                    &PinStore::new(state(&world).pins_file(), Arc::new(world.clock.clone())),
+                    &TrustResourceKind::McpServer,
+                    "docs",
+                );
                 held.open();
             },
         )
@@ -652,9 +654,7 @@ fn a_server_that_no_longer_stands_is_stopped_before_the_next_request() {
     let projects = local("proj", Origin::ProjectConfig, "proj-mcp", &["--v1"]);
     let key = crate::extensions_found::project_key(&world);
     let trust = TrustStore::new(state(&world).trust_file(), Arc::new(world.clock.clone()));
-    trust
-        .trust(&key, "~/work/app", &[server_pin(&projects)], false)
-        .unwrap();
+    crate::person().trust(&trust, &key, "~/work/app", &[server_pin(&projects)], false);
     let docs = local("docs", Origin::User, "docs-mcp", &[]);
     pin(&world, &[server_pin(&docs)]);
     let proj = FakeServer::legacy("2025-06-18").tools(vec![tool("p")]);
@@ -735,9 +735,11 @@ fn a_server_that_no_longer_stands_is_stopped_before_the_next_request() {
         );
         // Its approval taken away (`cineris mcp remove`): the next turn's
         // start stops it, though no file the configuration reads changed.
-        PinStore::new(state(&world).pins_file(), Arc::new(world.clock.clone()))
-            .unpin(&TrustResourceKind::McpServer, "docs")
-            .unwrap();
+        crate::person().unpin(
+            &PinStore::new(state(&world).pins_file(), Arc::new(world.clock.clone())),
+            &TrustResourceKind::McpServer,
+            "docs",
+        );
         front.turn("four").await;
         let gone = until(&front, "docs", ComponentState::Disabled).await;
         assert!(gone.error.unwrap().contains("no longer approved"));
@@ -948,9 +950,11 @@ fn a_remote_server_that_leaves_while_it_connects_sends_no_listing() {
     world.run(async {
         let front = Front::start(&world, &core).await;
         settle(|| asked.load(Ordering::SeqCst)).await;
-        PinStore::new(state(&world).pins_file(), Arc::new(world.clock.clone()))
-            .unpin(&TrustResourceKind::McpServer, "tracker")
-            .unwrap();
+        assert!(crate::person().unpin(
+            &PinStore::new(state(&world).pins_file(), Arc::new(world.clock.clone())),
+            &TrustResourceKind::McpServer,
+            "tracker",
+        ));
         front.turn("one").await;
         gate.open();
         for _ in 0..2_000 {

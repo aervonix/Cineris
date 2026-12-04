@@ -81,10 +81,12 @@ fn servers_are_started_and_pinned_only_by_the_hashes_shown() {
     );
     core.trust_project_with(
         &project,
+        &core.trust_reading(&project).unwrap(),
         &cineris_core::Approving {
             servers,
             ..Default::default()
         },
+        crate::person_key(),
     )
     .unwrap();
     assert!(find("docs").unwrap().approved);
@@ -103,7 +105,8 @@ fn servers_are_started_and_pinned_only_by_the_hashes_shown() {
         "{}",
         probed.tools[0].shown
     );
-    core.approve_mcp(&project, &probed).unwrap();
+    core.approve_mcp(&project, &probed, crate::person_key())
+        .unwrap();
     let again = world.run(core.mcp_probe(&project, "docs", &entry)).unwrap();
     assert!(again.approved, "{again:?}");
     assert_eq!(again.hash, probed.hash, "the same tools, the same hash");
@@ -149,7 +152,9 @@ fn servers_are_started_and_pinned_only_by_the_hashes_shown() {
         .run(core.mcp_probe(&project, "mine", &listed.hash.unwrap()))
         .unwrap();
     assert!(probed.stderr.contains("mine: ready"), "{}", probed.stderr);
-    let written = core.approve_mcp(&project, &probed).unwrap();
+    let written = core
+        .approve_mcp(&project, &probed, crate::person_key())
+        .unwrap();
     assert_eq!(written.len(), 2, "the server and its tool: {written:?}");
     assert!(find("mine").unwrap().approved);
 
@@ -191,13 +196,15 @@ fn servers_are_started_and_pinned_only_by_the_hashes_shown() {
     let probed = world
         .run(core.mcp_probe(&project, "other", &find("other").unwrap().hash.unwrap()))
         .unwrap();
-    core.approve_mcp(&project, &probed).unwrap();
+    core.approve_mcp(&project, &probed, crate::person_key())
+        .unwrap();
 
     // Removed: its pins and its entry go on one yes; the other's pins
     // stay.
     let removal = core.mcp_removal(&project, "mine").unwrap();
     assert_eq!(removal.summary.len(), 3, "{:?}", removal.summary);
-    core.remove_mcp(&project, &removal).unwrap();
+    core.remove_mcp(&project, &removal, Some(crate::person_key()))
+        .unwrap();
     assert!(find("mine").is_none());
     let kept = world
         .run(core.mcp_probe(&project, "other", &find("other").unwrap().hash.unwrap()))
@@ -214,7 +221,8 @@ fn servers_are_started_and_pinned_only_by_the_hashes_shown() {
         "{:?}",
         removal.summary
     );
-    core.remove_mcp(&project, &removal).unwrap();
+    core.remove_mcp(&project, &removal, Some(crate::person_key()))
+        .unwrap();
     assert_eq!(find("docs").unwrap().standing, "not approved");
 }
 
@@ -316,8 +324,13 @@ fn what_newly_stands_starts_at_the_next_look() {
     )
     .unwrap();
     // Trusted, with nothing of its servers pinned.
-    core.trust_project_with(&project, &cineris_core::Approving::default())
-        .unwrap();
+    core.trust_project_with(
+        &project,
+        &core.trust_reading(&project).unwrap(),
+        &cineris_core::Approving::default(),
+        crate::person_key(),
+    )
+    .unwrap();
     let hash_of = |name: &str| {
         core.mcp_servers(&project)
             .unwrap()
@@ -336,14 +349,16 @@ fn what_newly_stands_starts_at_the_next_look() {
             .mcp_probe(&project, "mine", &hash_of("mine"))
             .await
             .unwrap();
-        core.approve_mcp(&project, &probed).unwrap();
+        core.approve_mcp(&project, &probed, crate::person_key())
+            .unwrap();
         // One newly standing whose name the user's extension has is kept
         // out at the look, as at the open.
         let probed = core
             .mcp_probe(&project, "probe", &hash_of("probe"))
             .await
             .unwrap();
-        core.approve_mcp(&project, &probed).unwrap();
+        core.approve_mcp(&project, &probed, crate::person_key())
+            .unwrap();
         front.turn("one").await;
         let ready = until(&front, "mine", ComponentState::Ready).await;
         assert_eq!(ready.tools, 1, "{ready:?}");
@@ -359,7 +374,8 @@ fn what_newly_stands_starts_at_the_next_look() {
             .mcp_probe(&project, "docs", &hash_of("docs"))
             .await
             .unwrap();
-        core.approve_mcp(&project, &probed).unwrap();
+        core.approve_mcp(&project, &probed, crate::person_key())
+            .unwrap();
         front.turn("two").await;
         let ready = until(&front, "docs", ComponentState::Ready).await;
         assert_eq!(ready.tools, 1, "{ready:?}");

@@ -1793,9 +1793,21 @@ impl EnginePolicy {
             );
         }
         cineris_base::hook::await_point!(BEFORE_THE_APPROVAL_IS_OPEN);
-        // What the yes writes, proposed now: the question carries it, and
-        // the yes commits this proposal and nothing else.
-        let proposal = self.held.propose(&held);
+        // What the yes writes, proposed now, on the blocking pool (it reads
+        // a store): the question carries it, for the person to sign, and the
+        // yes commits this proposal and nothing else.
+        let table = Arc::clone(&self.held);
+        let asked_about = held.clone();
+        let Ok(proposal) = tokio::task::spawn_blocking(move || table.propose(&asked_about)).await
+        else {
+            return Verdict::Refused {
+                reason: format!(
+                    "The tool `{}` was not run: what approving it would write could not be \
+                     worked out. It is asked about again at its next call.",
+                    cineris_base::in_code(&name)
+                ),
+            };
+        };
         let hooked = call.hooks;
         let request = ApprovalRequest {
             session_id: call.session.clone(),
@@ -1813,6 +1825,8 @@ impl EnginePolicy {
                 },
                 arguments: held_arguments(call),
                 pins: proposal.writes(),
+                proposal: proposal.view(),
+                summary: proposal.signed_summary(),
             })),
             choices: vec![ApprovalChoice::AllowOnce, ApprovalChoice::Deny],
             reasons: asked_as
@@ -1896,12 +1910,34 @@ impl EnginePolicy {
             };
         }
         // Pinned by the hash shown, on the blocking pool: never by what the
-        // server lists at this moment.
+        // server lists at this moment, and only with the person's signature
+        // over what the question proposed (the signed approvals step).
+        let signature = response
+            .signature
+            .as_deref()
+            .and_then(cineris_policy::signed::Signature::from_hex);
         let table = Arc::clone(&self.held);
         let shown = held.clone();
-        let approval = tokio::task::spawn_blocking(move || table.approve(&shown, &proposal)).await;
+        let approval = tokio::task::spawn_blocking(move || {
+            table.approve(&shown, &proposal, signature.as_ref())
+        })
+        .await;
         match approval {
             Ok(crate::mcp::held::Approval::Pinned | crate::mcp::held::Approval::Already) => {}
+            // An allow that is not signed is no approval: nothing is pinned,
+            // the call is not run, and the tool stays held, here and in the
+            // registry, as when the pin could not be kept.
+            Ok(crate::mcp::held::Approval::Unsigned) => {
+                return Verdict::Refused {
+                    reason: format!(
+                        "The tool `{}` was not approved: an approval of a tool's definition is \
+                         kept only signed with the person's approvals password, and this one \
+                         was not, so nothing was kept and the call was not run. The tool stays \
+                         held, and is asked about again at its next call.",
+                        cineris_base::in_code(&name)
+                    ),
+                };
+            }
             // Not pinned, the tool is still held, in the registry too, whose
             // hold `tool_call`'s run refuses: a hold lifted with no pin
             // behind it would let a later call run unasked once the

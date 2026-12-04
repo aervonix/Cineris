@@ -725,7 +725,7 @@ fn a_projects_hooks_reach_a_session_only_through_trust() {
     std::fs::remove_dir_all(&lock).unwrap();
     assert!(
         !trust_store(&world)
-            .project(&project_key(&world))
+            .project(&project_key(&world), Some(&crate::person().verifier()))
             .unwrap()
             .is_trusted()
     );
@@ -809,13 +809,16 @@ fn a_projects_hooks_reach_a_session_only_through_trust() {
         "{}",
         listed.detail
     );
+    let reading = core.trust_reading(&key).unwrap();
     let trusted = core
         .trust_project_with(
             &key,
+            &reading,
             &cineris_core::Approving {
                 hooks,
                 ..cineris_core::Approving::default()
             },
+            crate::person_key(),
         )
         .unwrap();
     assert_eq!(trusted.hooks, ["lint"]);

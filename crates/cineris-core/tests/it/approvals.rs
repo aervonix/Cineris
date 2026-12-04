@@ -180,6 +180,7 @@ fn a_denial_with_a_note_reaches_the_model_and_the_run_goes_on() {
             ServerResponse::Approval(ApprovalResponse {
                 choice: ApprovalChoice::Deny,
                 note: Some("not in this repository".to_owned()),
+                signature: None,
             }),
         )
         .unwrap();

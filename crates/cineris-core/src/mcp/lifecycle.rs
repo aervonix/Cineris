@@ -95,6 +95,11 @@ pub(crate) struct PinsSource {
     /// What a yes to the trust question the store could not keep approved,
     /// for the session alone.
     pub(crate) for_the_run: Vec<Definition>,
+    /// The core's opened approvals: the person's key, read once at the
+    /// start of each read and never kept, that the stores are checked with
+    /// (the signed approvals step). With none open, nothing of the user's
+    /// pins or of the project's MCP is approved.
+    pub(crate) person: Arc<crate::person::Opened>,
 }
 
 /// The approvals as they were read once.
@@ -118,17 +123,24 @@ impl PinsNow {
 }
 
 impl PinsSource {
-    /// The stores as they are now. Blocks.
+    /// The stores as they are now, checked with the person's key as their
+    /// approvals are open now: approvals opened since the last read count
+    /// in this one. Blocks.
     pub(crate) fn read(&self) -> PinsNow {
         let trusted = self.trusted.load(Ordering::SeqCst);
+        let verifier = self.person.verifier();
         PinsNow {
             user: self.state.as_ref().and_then(|state| {
-                super::stores::user_pins(&PinStore::new(state.pins_file(), Arc::clone(&self.clock)))
+                super::stores::user_pins(
+                    &PinStore::new(state.pins_file(), Arc::clone(&self.clock)),
+                    verifier.as_ref(),
+                )
             }),
             project: self.state.as_ref().filter(|_| trusted).and_then(|state| {
                 super::stores::project_trust(
                     &TrustStore::new(state.trust_file(), Arc::clone(&self.clock)),
                     &self.project,
+                    verifier.as_ref(),
                 )
             }),
             trusted,
@@ -446,12 +458,14 @@ pub(crate) fn plan(
 }
 
 /// The user's own servers as their entries and approvals stand, with no
-/// session and no project (`mcp/status` with no session): none is started,
-/// and one that would be is `ready`, with no tools counted. Blocks.
+/// session and no project (`mcp/status` with no session), the approvals
+/// checked with the core's opened ones, `person`: none is started, and one
+/// that would be is `ready`, with no tools counted. Blocks.
 pub(crate) fn configured(
     loaded: &cineris_config::Loaded,
     state: Option<StateDir>,
     clock: SharedClock,
+    person: Arc<crate::person::Opened>,
 ) -> Vec<ComponentStatus> {
     let found = super::definitions(loaded);
     let users: Vec<ServerDefinition> = found
@@ -470,6 +484,7 @@ pub(crate) fn configured(
         project: ProjectKey::new(String::new()),
         trusted: AtomicBool::new(false),
         for_the_run: Vec::new(),
+        person,
     }
     .read();
     let planned = plan(

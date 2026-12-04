@@ -22,13 +22,21 @@
 //! - where neither is known (it changed, cannot be read, or is gone), both
 //!   gates, on every call and every prompt.
 //!
-//! While the pin store cannot be read, each of the user's extensions found
-//! holds the gating hooks of the cache's entries of its name, and a gate on
-//! each gating event its manifest lists; a project's, while the trust store
-//! cannot be read, holds nothing: no repository gates a session by itself,
-//! as with the engine. One approved for this session by a yes the store
-//! could not keep stands approved all the same, as the session's finding
-//! judges it with the engine, which loads it: it holds its gates.
+//! While the pin store cannot be read, or its pins do not count with the
+//! session's key (no key, unsigned, or not the person's: the signed
+//! approvals step), each of the user's extensions found holds the gating
+//! hooks of the cache's entries of its name, and a gate on each gating event
+//! its manifest lists; while they do not count, one they pin that is gone or
+//! left out holds its gates by its pin, signed or not, as it does while they
+//! count. A project's, while the trust store cannot be read, holds nothing:
+//! no repository gates a session by itself, as with the engine. A project
+//! whose entry is there and does not count, whether it is not trusted or
+//! trusted for the run by `--trust-project` (which approves none of its
+//! extensions), holds the gates of each extension its entry pins, from the
+//! cache's entry at the hash pinned, or both where it has none. One approved
+//! for this session by a yes the store could not keep stands approved all
+//! the same, as the session's finding judges it with the engine, which loads
+//! it: it holds its gates.
 //!
 //! What is held is settled as the session opens and kept for it, as its hook
 //! commands are: a change takes effect at the next session. The user is
@@ -54,6 +62,7 @@ use cineris_ext::registration::HookDef;
 use cineris_ext::source::Source;
 use cineris_protocol::methods::TrustResourceKind;
 
+use super::found::UserNames;
 use super::hook_points::loop_event;
 use super::hooks::named;
 use super::manage::{ExtensionListed, ExtensionStanding, Judging, judged, toml_key};
@@ -113,6 +122,11 @@ pub(crate) struct SessionView {
     pub(crate) config_dir: Option<std::path::PathBuf>,
     pub(crate) state: Option<cineris_config::StateDir>,
     pub(crate) project: Option<cineris_protocol::ProjectKey>,
+    /// The key the stores' signatures are checked with, when the person
+    /// opened their approvals before the session opened.
+    pub(crate) verifier: Option<cineris_policy::signed::Verifier>,
+    /// The project's entry, when it is there and does not count.
+    pub(crate) uncounted: Option<super::found::Uncounted>,
     pub(crate) for_the_run: Vec<cineris_policy::Definition>,
     pub(crate) disabled: Vec<String>,
 }
@@ -141,14 +155,74 @@ pub(crate) fn in_session(
             config: view.config_dir.as_deref(),
             state: view.state.as_ref(),
             project: view.project.as_ref(),
+            verifier: view.verifier.as_ref(),
             for_the_run: &view.for_the_run,
             disabled: &view.disabled,
             clock,
             home,
         },
-        holding,
+        |judging| {
+            let mut holding = holding(judging);
+            if let Some(uncounted) = &view.uncounted {
+                // A name the user's own extension owns, pinned with a
+                // signature that counts, holds nothing, as with the engine
+                // (`UserNames::owns`; the second review of the signed
+                // approvals, finding 9).
+                let users = UserNames::of(judging.user);
+                holding
+                    .held
+                    .extend(uncounted_gates(uncounted, judging.cache, |name| {
+                        super::manage::owns(judging, &users, name)
+                    }));
+            }
+            holding
+        },
     )
     .0
+}
+
+/// The gates of the extensions a project's entry pins where the entry does
+/// not count (the signed approvals step): what each registered at the hash
+/// pinned, as `cache` keeps it, or both gates where it keeps nothing; none
+/// for a name the user `owns`. The session is told of the entry once, as it
+/// opens.
+pub(crate) fn uncounted_gates(
+    uncounted: &super::found::Uncounted,
+    cache: Option<&cineris_ext::cache::Cache>,
+    owns: impl Fn(&str) -> bool,
+) -> Vec<Held> {
+    let mut held = Vec::new();
+    for (name, hash) in &uncounted.extensions {
+        if owns(name) {
+            continue;
+        }
+        let code = in_code(name);
+        let why = format!(
+            "the extension `{code}` is not loaded: {}, so its gate refuses it: {}",
+            uncounted.why(),
+            way_out(Source::Project, name)
+        );
+        let cached = cache
+            .and_then(|cache| cache.get(hash))
+            .filter(|entry| entry.name == *name);
+        let gates = match cached {
+            Some(entry) => registered(name, &entry.registration.hooks),
+            None => on_every_call(name, &[Event::PromptSubmit, Event::ToolBefore]),
+        };
+        for (hook, event, filter) in gates {
+            let Some(event) = loop_event(event) else {
+                continue;
+            };
+            held.push(Held {
+                extension: name.clone(),
+                hook,
+                event,
+                filter,
+                why: why.clone(),
+            });
+        }
+    }
+    held
 }
 
 /// What a session without the script engine holds of the extensions
@@ -226,7 +300,36 @@ fn gates(
             .map(|manifest| manifest.capabilities.hooks.clone())
             .unwrap_or_default()
     };
+    // What the cache keeps at `hash` of the extension's name, or both gates
+    // where it keeps nothing: what was approved is known nowhere else.
+    let at_hash = |hash: ContentHash| match judging
+        .cache
+        .and_then(|cache| cache.get(&hash))
+        .filter(|entry| entry.name == one.name)
+    {
+        Some(entry) => registered(&one.name, &entry.registration.hooks),
+        None => on_every_call(&one.name, &[Event::PromptSubmit, Event::ToolBefore]),
+    };
     match &one.standing {
+        // A project's whose name a folder of the user's takes, while the
+        // user's own extension of it is not pinned with a signature that
+        // counts: its gates hold, as an approved one's not loaded do (the
+        // full review of the signed approvals).
+        ExtensionStanding::NotUsed(_)
+            if one.source == Source::Project
+                && !super::manage::owns(judging, &UserNames::of(judging.user), &one.name) =>
+        {
+            pin_of(judging, Source::Project, &one.name).map(at_hash)
+        }
+        // Held unsigned beside the user's pins that count: at the hash held.
+        // A project's are held with its entry's (`uncounted_gates`).
+        ExtensionStanding::Held if one.source == Source::User => judging
+            .pins
+            .as_ref()
+            .ok()?
+            .unsigned_of(&TrustResourceKind::Extension, &one.name)
+            .map(|pin| at_hash(pin.hash)),
+        ExtensionStanding::Held => None,
         ExtensionStanding::TurnedOff
         | ExtensionStanding::NotApproved
         | ExtensionStanding::NotUsed(_)
@@ -312,12 +415,18 @@ fn found_manifest<'a>(
 /// trusted project's for the run or in its entry of the trust store.
 fn pin_of(judging: &Judging<'_>, source: Source, name: &str) -> Option<ContentHash> {
     match source {
-        Source::User => judging
-            .pins
-            .as_ref()
-            .ok()?
-            .get(&TrustResourceKind::Extension, name)
-            .map(|pin| pin.hash),
+        Source::User => match &judging.pins {
+            Ok(pins) => pins
+                .get(&TrustResourceKind::Extension, name)
+                .map(|pin| pin.hash),
+            // While the pins do not count, what they hold restricts (the
+            // review of the permission path).
+            Err(_) => judging
+                .pins_held
+                .iter()
+                .find(|pin| pin.kind == TrustResourceKind::Extension && pin.name == name)
+                .map(|pin| pin.hash),
+        },
         Source::Project if judging.project_trusted => judging
             .for_the_run
             .iter()

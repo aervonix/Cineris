@@ -277,6 +277,51 @@ impl std::fmt::Debug for Step {
     }
 }
 
+/// What signs a yes to a trust question that proposes what it writes, as
+/// the person's front end signs it (since the signed approvals step): the
+/// signature, in hexadecimal, of the statement rebuilt from the proposal.
+/// The carrier's test gives it, with a key whose approvals its core has
+/// open: this crate cannot see the policy crate, which makes both.
+pub type Signer<'a> = &'a dyn Fn(&cineris_protocol::methods::ApprovalProposal) -> String;
+
+/// The scenarios whose trust question is answered yes, which a yes must
+/// sign: a carrier whose core cannot have its approvals opened (the real
+/// binary's `serve --stdio`, until the signed approvals' second pull
+/// request lets a server open them) runs every scenario but these.
+const SIGNING: [&str; 3] = [
+    "trusting the project when asked",
+    PLANTED,
+    "a project's commands and extensions",
+];
+
+/// The scenario whose project starts with a trust entry another program
+/// wrote ([`planted_entry`]): unsigned, so it counts for nothing, and
+/// pinning an extension the project does not have. The trust question's
+/// proposal carries that pin forward as held, and the front end signs the
+/// statement with the held list in it, so that what a front end signs over
+/// the wire is what the store then checks, held list included (the signed
+/// approvals' second review, asked by the maintainers). The carrier's test
+/// writes the entry before the scenario starts: only it knows the project's
+/// key and where the state directory is.
+pub const PLANTED: &str = "trusting a project whose entry another program wrote";
+
+/// The extension [`planted_entry`] pins, which the next yes holds.
+pub const PLANTED_EXTENSION: &str = "elsewhere";
+
+/// The entry another program wrote for the project whose key is `key`, at
+/// `root`: a `[[project]]` of `trust.toml` (version 3) with no signature,
+/// pinning [`PLANTED_EXTENSION`]. Appended to a store that has `version =
+/// 3` at its top, or written after that line into one that does not exist.
+#[must_use]
+pub fn planted_entry(key: &str, root: &str) -> String {
+    format!(
+        "\n[[project]]\nkey = \"{key}\"\nroot = '{root}'\ntrusted_at = \
+         \"2026-11-16T09:00:00Z\"\nrevision = 1\n\n[[project.pinned]]\nkind = \
+         \"extension\"\nname = \"{PLANTED_EXTENSION}\"\nhash = \"{}\"\n",
+        "5".repeat(64)
+    )
+}
+
 /// A scenario.
 #[derive(Debug)]
 pub struct Scenario {
@@ -367,6 +412,15 @@ impl Drop for PutBack {
     )]
     fn drop(&mut self) {
         let _ = std::fs::write(&self.file, &self.before);
+    }
+}
+
+impl Scenario {
+    /// Whether a step answers a trust question yes, which a [`Signer`]
+    /// signs.
+    #[must_use]
+    pub fn signs(&self) -> bool {
+        SIGNING.contains(&self.name)
     }
 }
 
@@ -493,6 +547,7 @@ pub fn scenarios() -> Vec<Scenario> {
                     ServerResponse::Approval(ApprovalResponse {
                         choice: ApprovalChoice::AllowOnce,
                         note: None,
+                        signature: None,
                     })
                 }),
                 Step::Until("session.idle"),
@@ -519,6 +574,7 @@ pub fn scenarios() -> Vec<Scenario> {
                     ServerResponse::Approval(ApprovalResponse {
                         choice: ApprovalChoice::Deny,
                         note: Some("not today".to_owned()),
+                        signature: None,
                     })
                 }),
                 Step::Until("session.idle"),
@@ -752,10 +808,41 @@ pub fn scenarios() -> Vec<Scenario> {
                         trusted: true,
                         never: false,
                         keep: false,
+                        signature: None,
                     })
                 }),
                 Step::Finish,
                 call(|ctx| Op::PermissionsList(ctx.session_ref())),
+                close(),
+            ],
+        },
+        Scenario {
+            name: PLANTED,
+            files: vec![(
+                ".cineris/config.toml",
+                "[[permissions.rules]]\neffect = \"exec\"\nmatch = \"cargo *\"\naction = \"allow\"\n",
+            )],
+            model: vec![],
+            steps: vec![
+                Step::Start(Box::new(|ctx| {
+                    Op::SessionNew(SessionNewParams {
+                        cwd: None,
+                        workspace: ctx.workspace.clone(),
+                        settings: cineris_protocol::session::SessionSettings::default(),
+                        title: None,
+                        config: Map::new(),
+                        ephemeral: false,
+                    })
+                })),
+                answer(|_| {
+                    ServerResponse::Trust(cineris_protocol::methods::TrustResponse {
+                        trusted: true,
+                        never: false,
+                        keep: false,
+                        signature: None,
+                    })
+                }),
+                Step::Finish,
                 close(),
             ],
         },
@@ -837,6 +924,7 @@ pub fn scenarios() -> Vec<Scenario> {
                         trusted: true,
                         never: false,
                         keep: false,
+                        signature: None,
                     })
                 }),
                 Step::Finish,
@@ -893,6 +981,7 @@ pub fn scenarios() -> Vec<Scenario> {
                         trusted: false,
                         never: false,
                         keep: false,
+                        signature: None,
                     })
                 }),
                 Step::Finish,
@@ -1080,18 +1169,22 @@ pub struct Transcript(pub Vec<Value>);
 /// Runs `scenario` on `carrier`, with the scenario's workspace at
 /// `workspace` (as the server's machine names it). Each text of `known`
 /// (the scenario's folder, the scripted server's address) is written as
-/// the name given with it wherever it appears.
+/// the name given with it wherever it appears. A yes to a trust question
+/// that proposes what it writes is signed by `signer`, as the person's
+/// front end signs it.
 ///
 /// # Panics
 ///
 /// When a step cannot be taken: the connection ended, or an event's `seq`
 /// did not increase; when a read for an export does not say it masked;
-/// or when a fork asked to end before an item does not give it back.
+/// when a fork asked to end before an item does not give it back; or when
+/// a yes must be signed and there is no `signer`.
 pub fn run(
     scenario: &Scenario,
     carrier: &mut dyn Carrier,
     workspace: &str,
     known: &[(&str, &str)],
+    signer: Option<Signer<'_>>,
 ) -> Transcript {
     let mut ctx = Ctx {
         workspace: workspace.to_owned(),
@@ -1125,8 +1218,18 @@ pub fn run(
                 Some((kind, None))
             }
             Inbound::Request(id, request) => {
-                kept.push(json!({"request": request.method(),
-                    "params": request.params().unwrap_or(Value::Null)}));
+                let mut params = request.params().unwrap_or(Value::Null);
+                // A project's key is a hash of where its workspace is, which
+                // differs between carriers as the folder does: what a yes
+                // would write names it (since the signed approvals step).
+                if let Some(key) = params
+                    .get_mut("proposal")
+                    .and_then(|proposal| proposal.get_mut("key"))
+                    .filter(|key| key.is_string())
+                {
+                    *key = Value::String("<project key>".to_owned());
+                }
+                kept.push(json!({"request": request.method(), "params": params}));
                 Some((String::new(), Some((id, request))))
             }
         }
@@ -1231,7 +1334,19 @@ pub fn run(
             }
             Step::Answer(make) => loop {
                 if let Some((_, Some((id, request)))) = take(carrier, &mut ctx, &mut kept) {
-                    carrier.respond(id, make(&request));
+                    let mut response = make(&request);
+                    if let (ServerResponse::Trust(answer), ServerRequest::Trust(asked)) =
+                        (&mut response, &request)
+                        && answer.trusted
+                        && answer.signature.is_none()
+                        && let Some(proposal) = &asked.proposal
+                    {
+                        let signer = signer.unwrap_or_else(|| {
+                            panic!("{}: a yes to sign, and no signer", scenario.name)
+                        });
+                        answer.signature = Some(signer(proposal));
+                    }
+                    carrier.respond(id, response);
                     break;
                 }
             },

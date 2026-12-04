@@ -40,7 +40,8 @@ use cineris_ext::discover::{self, Discovered, Root};
 use cineris_ext::folder::Snapshot;
 use cineris_ext::manifest::Manifest;
 use cineris_ext::source::Source;
-use cineris_policy::{Definition, PinStore, ProjectTrust, UserPins};
+use cineris_policy::signed::{PersonKey, Verifier};
+use cineris_policy::{Definition, PinChange, PinError, PinStore, ProjectTrust, UserPin, UserPins};
 use cineris_protocol::ErrorKind;
 use cineris_protocol::methods::TrustResourceKind;
 
@@ -75,6 +76,12 @@ pub enum ExtensionStanding {
     Gone,
     /// Its folder was found and could not be taken, as the text says.
     LeftOut(String),
+    /// Held beside approvals that count: named by the store, approved by
+    /// nothing the person's key signed, kept only for its gates (the full review
+    /// of the signed approvals). Not loaded, found or not, and its gating
+    /// hooks hold, failing, until it is approved again or its approval is
+    /// taken away.
+    Held,
 }
 
 impl ExtensionStanding {
@@ -104,6 +111,12 @@ impl ExtensionStanding {
                            failing, until you turn it off or remove it"
                 .to_owned(),
             Self::LeftOut(why) => format!("left out: {why}"),
+            // Never said to have been approved (the second review of the
+            // signed approvals, finding 1).
+            Self::Held => format!(
+                "held, not loaded: {}. Its gating hooks hold, failing, until it is taken away",
+                crate::person::HELD_UNSIGNED
+            ),
         }
     }
 }
@@ -201,6 +214,11 @@ pub(crate) struct Judging<'a> {
     pub(crate) project: Option<&'a Discovered>,
     pub(crate) project_trusted: bool,
     pub(crate) pins: Result<&'a UserPins, String>,
+    /// Every pin of the user's, signed or not, while their pins do not count
+    /// (`pins` is an error): what restricts, so that one gone or left out
+    /// holds its gates as it does while they count (the review of the
+    /// permission path). Empty while they count, or cannot be read.
+    pub(crate) pins_held: &'a [UserPin],
     pub(crate) trust: Result<&'a ProjectTrust, String>,
     pub(crate) for_the_run: &'a [Definition],
     pub(crate) disabled: &'a [String],
@@ -276,10 +294,25 @@ pub(crate) fn judged(judging: &Judging<'_>) -> Vec<ExtensionListed> {
                 Source::User if judging.disabled.contains(&name) => ExtensionStanding::TurnedOff,
                 Source::User => match &judging.pins {
                     Err(why) => ExtensionStanding::Unjudged(why.clone()),
-                    Ok(pins) => of_policy(pins.standing(&definition)),
+                    Ok(pins) => held_or(
+                        pins.standing(&definition),
+                        pins.unsigned_of(&TrustResourceKind::Extension, &name)
+                            .is_some(),
+                    ),
                 },
+                Source::Project if users.takes(&name) && owns(judging, &users, &name) => {
+                    ExtensionStanding::NotUsed(
+                        "a folder of your own extensions has its name, and the name is yours"
+                            .to_owned(),
+                    )
+                }
+                // The name is not the user's by their key: not used, and its
+                // gates held, as an approved one not loaded holds them (the
+                // full review of the signed approvals).
                 Source::Project if users.takes(&name) => ExtensionStanding::NotUsed(
-                    "a folder of your own extensions has its name, and the name is yours"
+                    "a folder of your own extensions has its name, and your own extension of \
+                     that name is not approved with your key: its gating hooks hold, failing, \
+                     if it is approved"
                         .to_owned(),
                 ),
                 Source::Project if !judging.project_trusted => ExtensionStanding::ProjectNotTrusted,
@@ -291,7 +324,13 @@ pub(crate) fn judged(judging: &Judging<'_>) -> Vec<ExtensionListed> {
                 }
                 Source::Project => match &judging.trust {
                     Err(why) => ExtensionStanding::Unjudged(why.clone()),
-                    Ok(trust) => of_policy(trust.standing(&definition)),
+                    Ok(trust) => held_or(
+                        trust.standing(&definition),
+                        trust
+                            .unsigned(&TrustResourceKind::Extension)
+                            .iter()
+                            .any(|(held, _)| *held == name),
+                    ),
                 },
             };
             let hash = found.snapshot.hash();
@@ -345,6 +384,12 @@ pub(crate) fn judged(judging: &Judging<'_>) -> Vec<ExtensionListed> {
                 .filter(|pin| pin.kind == TrustResourceKind::Extension)
                 .map(|pin| (pin.name.clone(), pin.hash, pin.at.as_str().to_owned()))
                 .collect(),
+            (Source::User, Err(_)) => judging
+                .pins_held
+                .iter()
+                .filter(|pin| pin.kind == TrustResourceKind::Extension)
+                .map(|pin| (pin.name.clone(), pin.hash, pin.at.as_str().to_owned()))
+                .collect(),
             (Source::Project, _) if judging.project_trusted => match &judging.trust {
                 Ok(trust) => trust
                     .pinned_of(&TrustResourceKind::Extension)
@@ -355,6 +400,36 @@ pub(crate) fn judged(judging: &Judging<'_>) -> Vec<ExtensionListed> {
             },
             _ => Vec::new(),
         };
+        // Held unsigned beside the user's pins that count, and found
+        // nowhere: held, its gates held at the hash held (the full review of
+        // the signed approvals). Never shown as a pin.
+        if let (Source::User, Ok(pins)) = (source, &judging.pins) {
+            for pin in pins
+                .unsigned()
+                .iter()
+                .filter(|pin| pin.kind == TrustResourceKind::Extension)
+            {
+                if seen.contains(&pin.name) {
+                    continue;
+                }
+                out.push(ExtensionListed {
+                    source,
+                    registered: None,
+                    folder: None,
+                    hash: None,
+                    standing: if judging.disabled.contains(&pin.name) {
+                        ExtensionStanding::TurnedOff
+                    } else {
+                        ExtensionStanding::Held
+                    },
+                    pin: None,
+                    words: None,
+                    prompt: None,
+                    name: pin.name.clone(),
+                });
+                seen.push(pin.name.clone());
+            }
+        }
         for (name, hash, at) in pinned {
             if seen.contains(&name) {
                 continue;
@@ -387,6 +462,25 @@ fn of_policy(standing: cineris_policy::Standing) -> ExtensionStanding {
         cineris_policy::Standing::Changed => ExtensionStanding::Changed,
         _ => ExtensionStanding::NotApproved,
     }
+}
+
+/// `standing` as a listing says it, or held where its name is held unsigned
+/// (`held`) and nothing signed approves it as it is now: a held pin never
+/// approves (the full review of the signed approvals).
+fn held_or(standing: cineris_policy::Standing, held: bool) -> ExtensionStanding {
+    if held && standing != cineris_policy::Standing::Approved {
+        ExtensionStanding::Held
+    } else {
+        of_policy(standing)
+    }
+}
+
+/// Whether the user's own extension of `name` takes the name from a
+/// project's, letting its gates go: a folder of theirs has it, and their
+/// own extension of it is pinned with a signature that counts
+/// ([`UserNames::owns`]).
+pub(crate) fn owns(judging: &Judging<'_>, users: &UserNames, name: &str) -> bool {
+    users.owns(name, judging.pins.as_ref().ok().copied())
 }
 
 /// Why `name` cannot be the folder of an extension of the user's: it must
@@ -517,6 +611,11 @@ pub struct Added {
     /// What was at its place before, set aside and not removed: where it is,
     /// under `~`, and why (the new folder is in place all the same).
     pub left_aside: Option<String>,
+    /// What the person's signed change of their pins did, one line each:
+    /// the proposal's summary, the pins carried as held among it (approved
+    /// earlier and not signed by their key, kept for their gates). Empty
+    /// when nothing changed. For the front end to say.
+    pub summary: Vec<String>,
 }
 
 /// The gates an extension of the user's holds, which turning it off lets
@@ -575,12 +674,16 @@ pub struct Removal {
 }
 
 /// What [`Core::remove_extension`] did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Removed {
-    /// A pin was taken away.
+    /// A pin was taken away, signed or held.
     pub unpinned: bool,
     /// The folder was deleted (a link, unlinked).
     pub deleted: bool,
+    /// What the person's signed change of their pins did, one line each:
+    /// the proposal's summary, the pins carried as held among it. Empty when
+    /// nothing was signed. For the front end to say.
+    pub summary: Vec<String>,
 }
 
 /// Removes what is at `target`, never through a link: a link is unlinked
@@ -816,22 +919,15 @@ impl Core {
         let mut listing = ExtensionsListing::default();
         let home = options.env.home();
         let file_shown = |path: &Path| in_code(&shown_path(path, home.as_deref())).into_owned();
-        let pins_read = match &state {
-            Some(state) => PinStore::new(state.pins_file(), Arc::clone(&options.clock))
-                .pins()
-                .map_err(|failure| {
-                    super::found::with_paths_shown(
-                        &failure.to_string(),
-                        &[&state.pins_file()],
-                        home.as_deref(),
-                    )
-                }),
-            None => Ok(UserPins::default()),
+        let verifier = self.verifier();
+        let (pins_read, pins_held) = match &state {
+            Some(state) => pins_judged(state, &options.clock, verifier.as_ref(), home.as_deref()),
+            None => (Ok(UserPins::default()), Vec::new()),
         };
         let trust_read = match &state {
             Some(state) => {
                 cineris_policy::TrustStore::new(state.trust_file(), Arc::clone(&options.clock))
-                    .project(&project.key)
+                    .project(&project.key, verifier.as_ref())
                     .map_err(|_| {
                         format!(
                             "the trust store `{}` could not be read",
@@ -894,6 +990,7 @@ impl Core {
             project: Some(&project_found),
             project_trusted: listing.project_trusted,
             pins: pins_read.as_ref().map_err(Clone::clone),
+            pins_held: &pins_held,
             trust: trust_read.as_ref().map_err(Clone::clone),
             for_the_run: &[],
             disabled: &disabled,
@@ -1024,7 +1121,7 @@ impl Core {
                 false,
             ),
         };
-        let pins = self.pin_store()?.pins().map_err(|failure| {
+        let pins = self.pin_store()?.pins(self.verifier().as_ref()).map_err(|failure| {
             usage(format!(
                 "The extension `{code}` cannot be added: {}. Repair or remove the file, then add \
                  it again.",
@@ -1218,14 +1315,39 @@ impl Core {
     /// holds it as shown is left, anything else is put back as shown (the
     /// early review's L3).
     ///
+    /// The pin is the person's signed change of their pins (the signed
+    /// approvals step): proposed against the pins as they stand with `key`,
+    /// signed with `key`, which their password made at the yes, and
+    /// committed; and the core's approvals are opened with `key`, so that
+    /// what it pinned counts in the core from then on.
+    ///
     /// # Errors
     ///
-    /// When its evaluation fails (nothing is written or pinned then), its
-    /// folder cannot be written, or the pin cannot be kept.
+    /// When `key` may not sign (`Core::signing_key_refusal`: no key is set
+    /// up, it does not open the key file, or the approvals are open with
+    /// another; nothing is evaluated, written or pinned then), its
+    /// evaluation fails (nothing is written or pinned then), its folder
+    /// cannot be written, or the pin cannot be kept (the pins changed while
+    /// the person was asked among the reasons: add it again).
     #[cfg(feature = "scripts")]
-    pub async fn add_extension(&self, mut to_add: ToAdd) -> Result<Added, OpError> {
+    pub async fn add_extension(
+        &self,
+        mut to_add: ToAdd,
+        key: &PersonKey,
+    ) -> Result<Added, OpError> {
         let failed = |message: String| error(ErrorKind::Internal, "extension_not_added", message);
         let code = in_code(&to_add.name).into_owned();
+        // A key that may not sign is refused before anything is evaluated,
+        // written or pinned (the review of the permission path).
+        if let Some(refusal) = self.signing_key_refusal(key) {
+            return Err(error(
+                ErrorKind::Usage,
+                "key_refused",
+                format!(
+                    "The extension `{code}` was not added, and nothing was written: {refusal}."
+                ),
+            ));
+        }
         if to_add.entry.is_none() {
             self.evaluate_extension(&mut to_add).await?;
         }
@@ -1259,19 +1381,25 @@ impl Core {
                 )
             });
         }
-        self.pin_store()?
-            .pin(&Definition {
+        // What it registered is not bound to the pin yet: the registration
+        // cache's entry is used while its folder's hash is the one pinned.
+        let pin = PinChange::Pin(cineris_policy::Approved {
+            definition: Definition {
                 kind: TrustResourceKind::Extension,
                 name: to_add.name.clone(),
                 hash: to_add.hash,
-            })
-            .map_err(|failure| {
-                failed(format!(
-                    "The extension `{code}` was written to `{}` and not pinned, so it is not \
-                     loaded: {failure}",
-                    to_add.destination
-                ))
-            })?;
+            },
+            registration: None,
+        });
+        let (_, summary) = signed_pins(&self.pin_store()?, &[pin], key).map_err(|failure| {
+            failed(format!(
+                "The extension `{code}` was written to `{}` and not pinned, so it is not loaded: \
+                 {failure}",
+                to_add.destination
+            ))
+        })?;
+        self.open_approvals(key)
+            .map_err(|refusal| failed(refusal.to_string()))?;
         // Built in the core from the manifest and snapshot shown and the
         // registration the checks reported, checked again
         // (`Report::checked`): a registration other than the script's
@@ -1291,6 +1419,7 @@ impl Core {
             registered,
             not_cached,
             left_aside,
+            summary,
         })
     }
 
@@ -1299,25 +1428,51 @@ impl Core {
     /// early review's M1): its hooks on a gating event, as the registration
     /// cache keeps them at its pin. One not pinned holds none.
     ///
+    /// The pin is looked for among every pin the store holds, signed or
+    /// not, as a session holds its gates whatever the pin's signature: a
+    /// subcommand's core never has the person's approvals open, and a pin
+    /// that does not count there still gates every session (the front-end
+    /// part's finding on the review of the permission path). A store that
+    /// cannot be read says nothing of what is pinned: what the extension
+    /// holds is then not known.
+    ///
     /// # Errors
     ///
-    /// When the listing cannot be made.
-    pub fn extension_gates(&self, project: &Project, name: &str) -> Result<Gates, OpError> {
-        let listing = self.extensions(project)?;
-        let mine = listing
-            .extensions
-            .iter()
-            .find(|one| one.source == Source::User && one.name == name);
-        let Some((one, (hash, _))) = mine.and_then(|one| one.pin.as_ref().map(|pin| (one, pin)))
+    /// None today: with no state directory nothing is pinned.
+    pub fn extension_gates(&self, _project: &Project, name: &str) -> Result<Gates, OpError> {
+        let none = Gates {
+            held: Vec::new(),
+            unknown: false,
+            hash: None,
+        };
+        let Some(state) = self.state_dir() else {
+            return Ok(none);
+        };
+        let Ok(pins) =
+            PinStore::new(state.pins_file(), Arc::clone(&self.inner.options.clock)).pins(None)
         else {
             return Ok(Gates {
-                held: Vec::new(),
-                unknown: false,
-                hash: None,
+                unknown: true,
+                ..none
             });
         };
-        let held: Vec<String> = one
-            .registered
+        let Some(hash) = pins
+            .held()
+            .iter()
+            .find(|pin| pin.kind == TrustResourceKind::Extension && pin.name == name)
+            .map(|pin| pin.hash)
+        else {
+            return Ok(none);
+        };
+        // What it registered at the hash pinned, as the cache keeps it.
+        let registered = RegistrationCache::new(state.registration_cache_file())
+            .with_clock(Arc::clone(&self.inner.options.clock))
+            .load()
+            .cache
+            .get(&hash)
+            .filter(|entry| entry.name == name)
+            .map(Registered::of);
+        let held: Vec<String> = registered
             .iter()
             .flat_map(|registered| registered.hooks.iter())
             .filter(|hook| {
@@ -1330,8 +1485,8 @@ impl Core {
             .collect();
         Ok(Gates {
             held,
-            unknown: one.registered.is_none(),
-            hash: Some(*hash),
+            unknown: registered.is_none(),
+            hash: Some(hash),
         })
     }
 
@@ -1359,8 +1514,12 @@ impl Core {
         }) || self
             .pin_store()
             .ok()
-            .and_then(|store| store.pins().ok())
-            .is_some_and(|pins| pins.get(&TrustResourceKind::Extension, name).is_some());
+            .and_then(|store| store.pins(None).ok())
+            .is_some_and(|pins| {
+                pins.held()
+                    .iter()
+                    .any(|pin| pin.kind == TrustResourceKind::Extension && pin.name == name)
+            });
         if !mine {
             let theirs =
                 discover::names(&[Root::project(&resolver.root().to_fs_path())], &resolver)
@@ -1458,17 +1617,24 @@ impl Core {
             )
         })?;
         let root = config.join(discover::USER_FOLDER);
-        let pins = self.pin_store()?.pins().map_err(|failure| {
+        // Every pin, signed or not: a removal takes away what holds a gate,
+        // whoever wrote it, and is the person's signed change.
+        let pins = self.pin_store()?.pins(None).map_err(|failure| {
             usage(format!(
                 "`{code}` was not removed: {}. Repair or remove the file first.",
                 visible(&failure.to_string())
             ))
         })?;
+        let held = |name: &str| {
+            pins.held()
+                .iter()
+                .find(|pin| pin.kind == TrustResourceKind::Extension && pin.name == name)
+        };
         // The name as the folder holds it, or as it is pinned: names that
         // differ only in case are one name on Windows, where a removal of
         // `Tracker` deleted `tracker` and left its pin (the early review's
         // L6). Its pin and its folder go by that one name.
-        let held = std::fs::read_dir(&root)
+        let held_name = std::fs::read_dir(&root)
             .into_iter()
             .flatten()
             .flatten()
@@ -1479,17 +1645,15 @@ impl Core {
                 if better { Some(entry) } else { found }
             })
             .or_else(|| {
-                pins.list()
+                pins.held()
                     .iter()
                     .filter(|pin| pin.kind == TrustResourceKind::Extension)
                     .map(|pin| pin.name.clone())
                     .find(|pinned| pinned.eq_ignore_ascii_case(name))
             });
-        let name = held.as_deref().unwrap_or(name);
+        let name = held_name.as_deref().unwrap_or(name);
         let target = root.join(name);
-        let pin = pins
-            .get(&TrustResourceKind::Extension, name)
-            .map(|pin| (pin.hash, pin.at.as_str().to_owned()));
+        let pin = held(name).map(|pin| (pin.hash, pin.at.as_str().to_owned()));
         let folder = std::fs::symlink_metadata(&target)
             .ok()
             .map(|found| (self.shown(&target), found.file_type().is_symlink()));
@@ -1534,11 +1698,25 @@ impl Core {
     /// above it are resolved by name when it is deleted
     /// (`docs/outstanding/a-folder-is-deleted-by-its-path-after-its-check.md`).
     ///
+    /// Taking a pin away is the person's signed change of their pins (the
+    /// signed approvals step; a pin can hold a gate, and a gate dropped
+    /// quietly is a widening): `key`, which their password made at the yes,
+    /// signs it, and the core's approvals are opened with it. With nothing
+    /// pinned of the name, signed or not, there is nothing to sign, and
+    /// `key` may be `None`.
+    ///
     /// # Errors
     ///
-    /// When it is a project's, the pin store cannot be written (nothing is
-    /// deleted then), or the folder cannot be deleted.
-    pub fn remove_extension(&self, removal: &Removal, delete: bool) -> Result<Removed, OpError> {
+    /// When it is a project's, it is pinned and no key is given, the key
+    /// given may not sign (`Core::signing_key_refusal`; nothing is unpinned
+    /// or deleted then), the pin store cannot be written (nothing is deleted
+    /// then), or the folder cannot be deleted.
+    pub fn remove_extension(
+        &self,
+        removal: &Removal,
+        delete: bool,
+        key: Option<&PersonKey>,
+    ) -> Result<Removed, OpError> {
         let code = in_code(&removal.name).into_owned();
         if removal.project_only {
             return Err(error(
@@ -1552,15 +1730,48 @@ impl Core {
             ));
         }
         let failed = |message: String| error(ErrorKind::Internal, "extension_not_removed", message);
-        let unpinned = self
-            .pin_store()?
-            .unpin(&TrustResourceKind::Extension, &removal.name)
-            .map_err(|failure| {
-                failed(format!(
-                    "`{code}` was not removed, and nothing was deleted: its pin could not be \
-                     taken away: {failure}"
-                ))
-            })?;
+        // A key given that may not sign is refused before anything is
+        // unpinned or deleted (the review of the permission path).
+        if let Some(refusal) = key.and_then(|key| self.signing_key_refusal(key)) {
+            return Err(error(
+                ErrorKind::Usage,
+                "key_refused",
+                format!("`{code}` was not removed, and nothing was deleted: {refusal}."),
+            ));
+        }
+        let (unpinned, summary) = if removal.pin.is_some() {
+            let Some(key) = key else {
+                return Err(error(
+                    ErrorKind::Usage,
+                    "extension_refused",
+                    format!(
+                        "`{code}` was not removed, and nothing was deleted: taking its pin away \
+                         is signed with your key, and none was given."
+                    ),
+                ));
+            };
+            let unpin = PinChange::Unpin {
+                kind: TrustResourceKind::Extension,
+                name: removal.name.clone(),
+            };
+            let (pins, summary) =
+                signed_pins(&self.pin_store()?, &[unpin], key).map_err(|failure| {
+                    failed(format!(
+                        "`{code}` was not removed, and nothing was deleted: its pin could not be \
+                         taken away: {failure}"
+                    ))
+                })?;
+            self.open_approvals(key)
+                .map_err(|refusal| failed(refusal.to_string()))?;
+            // Neither signed nor held any more: its gates are let go.
+            let gone = pins
+                .held()
+                .iter()
+                .all(|pin| !(pin.kind == TrustResourceKind::Extension && pin.name == removal.name));
+            (gone, summary)
+        } else {
+            (false, Vec::new())
+        };
         let mut deleted = false;
         if delete && std::fs::symlink_metadata(&removal.target).is_ok() {
             deleted = delete_unfollowed(&removal.target).map_err(|failure| {
@@ -1570,7 +1781,11 @@ impl Core {
                 ))
             })?;
         }
-        Ok(Removed { unpinned, deleted })
+        Ok(Removed {
+            unpinned,
+            deleted,
+            summary,
+        })
     }
 }
 
@@ -1603,12 +1818,14 @@ pub(crate) fn status(
             problems: Vec::new(),
         };
     };
+    let verifier = core.verifier();
     let (listed, problems) = judge(
         &JudgedFrom {
             resolver: &resolver,
             config: config.as_deref(),
             state: state.as_ref(),
             project: project.as_ref(),
+            verifier: verifier.as_ref(),
             for_the_run: &for_the_run,
             disabled: &disabled,
             clock: &options.clock,
@@ -1681,6 +1898,9 @@ pub(crate) struct JudgedFrom<'a> {
     pub(crate) config: Option<&'a Path>,
     pub(crate) state: Option<&'a cineris_config::StateDir>,
     pub(crate) project: Option<&'a cineris_protocol::ProjectKey>,
+    /// The key the stores' signatures are checked with: the person's, when
+    /// they opened their approvals.
+    pub(crate) verifier: Option<&'a Verifier>,
     pub(crate) for_the_run: &'a [Definition],
     pub(crate) disabled: &'a [String],
     pub(crate) clock: &'a cineris_base::SharedClock,
@@ -1698,18 +1918,14 @@ pub(crate) fn judge<R>(
     let clock = from.clock;
     let home = from.home;
     let mut problems = Vec::new();
-    let pins = match from.state {
-        Some(state) => PinStore::new(state.pins_file(), Arc::clone(clock))
-            .pins()
-            .map_err(|failure| {
-                super::found::with_paths_shown(&failure.to_string(), &[&state.pins_file()], home)
-            }),
-        None => Ok(UserPins::default()),
+    let (pins, pins_held) = match from.state {
+        Some(state) => pins_judged(state, clock, from.verifier, home),
+        None => (Ok(UserPins::default()), Vec::new()),
     };
     let trust = match (from.state, from.project) {
         (Some(state), Some(key)) => {
             cineris_policy::TrustStore::new(state.trust_file(), Arc::clone(clock))
-                .project(key)
+                .project(key, from.verifier)
                 .map_err(|_| {
                     format!(
                         "the trust store `{}` could not be read",
@@ -1741,6 +1957,7 @@ pub(crate) fn judge<R>(
         project: project_found.as_ref(),
         project_trusted: from.project.is_some(),
         pins: pins.as_ref().map_err(Clone::clone),
+        pins_held: &pins_held,
         trust: trust.as_ref().map_err(Clone::clone),
         for_the_run: from.for_the_run,
         disabled: from.disabled,
@@ -1748,6 +1965,62 @@ pub(crate) fn judge<R>(
         confined: false,
     });
     (made, problems)
+}
+
+/// The user's pins as a listing and a session judge them: those that count
+/// with `verifier`, or why none does, in words that follow a colon. A store
+/// that cannot be read, and pins that do not count (no key, unsigned, or not
+/// the person's), leave each of the user's extensions unjudged: not loaded,
+/// and holding the gates its cached registration or manifest names (the
+/// signed approvals step). With pins that do not count, every pin the store
+/// holds, signed or not, is given too ([`Judging::pins_held`]): one gone or
+/// left out holds its gates by it.
+pub(crate) fn pins_judged(
+    state: &cineris_config::StateDir,
+    clock: &cineris_base::SharedClock,
+    verifier: Option<&Verifier>,
+    home: Option<&Path>,
+) -> (Result<UserPins, String>, Vec<UserPin>) {
+    let file = state.pins_file();
+    match PinStore::new(&file, Arc::clone(clock)).pins(verifier) {
+        Ok(pins) if pins.counts() => (Ok(pins), Vec::new()),
+        Ok(pins) => (
+            Err(format!(
+                "your approvals of your own extensions (`{}`) do not count in this session: {}",
+                in_code(&shown_path(&file, home)),
+                crate::person::uncounted(pins.checked())
+            )),
+            pins.held().to_vec(),
+        ),
+        Err(failure) => (
+            Err(super::found::with_paths_shown(
+                &failure.to_string(),
+                &[&file],
+                home,
+            )),
+            Vec::new(),
+        ),
+    }
+}
+
+/// Makes `changes` to the user's pins in `store` as the person's yes does:
+/// proposed against the pins as they stand with `key`, signed with it, and
+/// committed. Gives the pins after, and the proposal's summary for the
+/// front end to say (the pins it carries as held among it). With nothing to
+/// change, the pins as they are, and no summary.
+fn signed_pins(
+    store: &PinStore,
+    changes: &[PinChange],
+    key: &PersonKey,
+) -> Result<(UserPins, Vec<String>), PinError> {
+    let verifier = key.verifier();
+    match store.propose(changes, &verifier)? {
+        Some(proposal) => Ok((
+            store.commit(&proposal, &key.sign(proposal.statement()), &verifier)?,
+            proposal.summary().to_vec(),
+        )),
+        None => Ok((store.pins(Some(&verifier))?, Vec::new())),
+    }
 }
 
 /// The state an extension is in, from its standing and, in a session,
@@ -1767,9 +2040,10 @@ pub(crate) fn component_state(
             ComponentState::Starting,
             Some("approved as it is found now, and loaded at the session's next turn".to_owned()),
         ),
-        (ExtensionStanding::Changed | ExtensionStanding::NotApproved, ..) => {
-            (ComponentState::NeedsApproval, Some(standing.words()))
-        }
+        (
+            ExtensionStanding::Changed | ExtensionStanding::NotApproved | ExtensionStanding::Held,
+            ..,
+        ) => (ComponentState::NeedsApproval, Some(standing.words())),
         (
             ExtensionStanding::TurnedOff
             | ExtensionStanding::NotUsed(_)
@@ -1828,6 +2102,11 @@ fn wire_standing(standing: &ExtensionStanding) -> cineris_protocol::methods::Ext
         ExtensionStanding::ProjectNotTrusted => Wire::ProjectNotTrusted,
         ExtensionStanding::Gone => Wire::Gone,
         ExtensionStanding::LeftOut(_) => Wire::LeftOut,
+        // The protocol has no word of its own for it: it is said as what it
+        // is, not approved, never as one approved at another hash (the
+        // second review of the signed approvals, finding 1); the status's
+        // text says that its gating hooks hold.
+        ExtensionStanding::Held => Wire::NotApproved,
     }
 }
 

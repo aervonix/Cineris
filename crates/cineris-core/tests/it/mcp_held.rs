@@ -20,7 +20,7 @@ use cineris_mcp::{
 use cineris_policy::{Definition, PinStore, TrustStore};
 use cineris_protocol::methods::{
     ApprovalChoice, ApprovalDetail, Op, ServerRequest, ServerResponse, SessionNewParams, ToolHold,
-    TrustResourceKind, TrustResponse,
+    TrustResourceKind,
 };
 use cineris_protocol::session::SessionSettings;
 use cineris_tools::{
@@ -167,7 +167,7 @@ fn a_held_tool_is_asked_of_a_person_and_pinned_by_the_hash_shown() {
         ],
     );
     let docs = server("docs", Origin::User);
-    pins(&world).pin(&server_pin(&docs)).unwrap();
+    crate::person().pin(&pins(&world), &server_pin(&docs));
     let core = world.core_with(|options| options.mcp = given(&docs, FIRST));
     let expected = tool_pin("docs", FIRST);
     world.run(async {
@@ -190,6 +190,24 @@ fn a_held_tool_is_asked_of_a_person_and_pinned_by_the_hash_shown() {
         assert_eq!(pin.name, "docs/search");
         assert_eq!(pin.hash, expected.hash.to_string());
         assert_eq!(pin.project, None);
+        // What the person signs: the user's pins as the yes would leave them,
+        // and the same in words.
+        assert!(
+            matches!(
+                detail.proposal,
+                Some(cineris_protocol::methods::ApprovalProposal::UserPins { .. })
+            ),
+            "{:?}",
+            detail.proposal
+        );
+        assert!(
+            detail
+                .summary
+                .iter()
+                .any(|line| line.contains("docs/search")),
+            "{:?}",
+            detail.summary
+        );
         assert_eq!(
             request.choices,
             [ApprovalChoice::AllowOnce, ApprovalChoice::Deny]
@@ -198,17 +216,17 @@ fn a_held_tool_is_asked_of_a_person_and_pinned_by_the_hash_shown() {
         // Nothing is pinned before the answer.
         assert!(
             pins(&world)
-                .pins()
+                .pins(Some(&crate::person().verifier()))
                 .unwrap()
                 .get(&TrustResourceKind::McpTool, "docs/search")
                 .is_none()
         );
-        front.answer(&id, ApprovalChoice::AllowOnce).unwrap();
+        front.allow_signed(&id, &request).unwrap();
         front.turns(1).await;
         assert_eq!(front.results()[0].1, "success", "{:?}", front.results());
         assert_eq!(
             pins(&world)
-                .pins()
+                .pins(Some(&crate::person().verifier()))
                 .unwrap()
                 .get(&TrustResourceKind::McpTool, "docs/search")
                 .map(|pin| pin.hash),
@@ -243,7 +261,7 @@ fn a_yes_the_store_cannot_keep_runs_nothing_and_is_asked_again() {
         ],
     );
     let docs = server("docs", Origin::User);
-    pins(&world).pin(&server_pin(&docs)).unwrap();
+    crate::person().pin(&pins(&world), &server_pin(&docs));
     // A folder where the store's lock goes: a write cannot be made.
     let lock = StateDir::from_dirs(&world.dirs())
         .unwrap()
@@ -258,7 +276,7 @@ fn a_yes_the_store_cannot_keep_runs_nothing_and_is_asked_again() {
         front.prompt("look it up").await;
         let (id, request) = front.approval().await;
         assert!(matches!(request.detail, ApprovalDetail::ToolDefinition(_)));
-        front.answer(&id, ApprovalChoice::AllowOnce).unwrap();
+        front.allow_signed(&id, &request).unwrap();
         front.turns(1).await;
         let results = front.results();
         assert_eq!(results[0].1, "denied", "{results:?}");
@@ -287,11 +305,86 @@ fn a_yes_the_store_cannot_keep_runs_nothing_and_is_asked_again() {
     });
     assert!(
         pins(&world)
-            .pins()
+            .pins(Some(&crate::person().verifier()))
             .unwrap()
             .get(&TrustResourceKind::McpTool, "docs/search")
             .is_none()
     );
+}
+
+/// An allow that is not the person's signed yes approves nothing (the
+/// signed approvals step): with no signature, or with one by another key
+/// (the model's, which has none of the person's password), the call is
+/// not run, nothing is pinned, and the tool stays held, asked about again
+/// at its next call; the person's own signed yes then pins it and runs it.
+#[test]
+fn an_unsigned_allow_runs_nothing_and_the_tool_stays_held() {
+    let world = World::new(
+        "mcp_held_unsigned",
+        [
+            call_search("c1"),
+            says("Not run."),
+            call_search("c2"),
+            says("Not run either."),
+            call_search("c3"),
+            says("Found."),
+        ],
+    );
+    let docs = server("docs", Origin::User);
+    crate::person().pin(&pins(&world), &server_pin(&docs));
+    let core = world.core_with(|options| options.mcp = given(&docs, FIRST));
+    let unpinned = || {
+        pins(&world)
+            .pins(Some(&crate::person().verifier()))
+            .unwrap()
+            .get(&TrustResourceKind::McpTool, "docs/search")
+            .is_none()
+    };
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        front.prompt("look it up").await;
+        let (id, request) = front.approval().await;
+        assert!(matches!(request.detail, ApprovalDetail::ToolDefinition(_)));
+        front.answer(&id, ApprovalChoice::AllowOnce).unwrap();
+        front.turns(1).await;
+        let results = front.results();
+        assert_eq!(results[0].1, "denied", "{results:?}");
+        // The harness's refusal, in its own words, not the person's.
+        assert!(
+            results[0]
+                .2
+                .starts_with("This call was not allowed to run. Reason: ")
+                && results[0]
+                    .2
+                    .contains("kept only signed with the person's approvals password")
+                && results[0].2.contains("stays held"),
+            "{}",
+            results[0].2
+        );
+        assert!(unpinned());
+
+        front.prompt("again").await;
+        let (id, request) = front.approval().await;
+        assert!(
+            matches!(request.detail, ApprovalDetail::ToolDefinition(_)),
+            "held still: {:?}",
+            request.detail
+        );
+        front
+            .allow_signed_by(crate::model_key(), &id, &request)
+            .unwrap();
+        front.turns(2).await;
+        assert_eq!(front.results()[1].1, "denied", "{:?}", front.results());
+        assert!(unpinned());
+
+        front.prompt("once more").await;
+        let (id, request) = front.approval().await;
+        front.allow_signed(&id, &request).unwrap();
+        front.turns(3).await;
+        assert_eq!(front.results()[2].1, "success", "{:?}", front.results());
+        assert!(!unpinned());
+        front.close().await;
+    });
 }
 
 /// Two calls of one held tool in one response: the person's yes to the
@@ -320,7 +413,7 @@ fn a_second_call_of_a_tool_just_approved_is_the_engines_question() {
         ],
     );
     let docs = server("docs", Origin::User);
-    pins(&world).pin(&server_pin(&docs)).unwrap();
+    crate::person().pin(&pins(&world), &server_pin(&docs));
     let core = world.core_with(|options| options.mcp = given(&docs, FIRST));
     world.run(async {
         let front = Front::start(&world, &core).await;
@@ -331,7 +424,7 @@ fn a_second_call_of_a_tool_just_approved_is_the_engines_question() {
             "{:?}",
             request.detail
         );
-        front.answer(&id, ApprovalChoice::AllowOnce).unwrap();
+        front.allow_signed(&id, &request).unwrap();
         let (id, request) = front.approval().await;
         assert!(
             matches!(request.detail, ApprovalDetail::Tool(_)),
@@ -361,7 +454,7 @@ fn no_rule_and_no_level_answers_a_held_tool() {
          match = \"docs/*\" }]\n",
     );
     let docs = server("docs", Origin::User);
-    pins(&world).pin(&server_pin(&docs)).unwrap();
+    crate::person().pin(&pins(&world), &server_pin(&docs));
     let core = world.core_with(|options| options.mcp = given(&docs, FIRST));
     world.run(async {
         let front = Front::start(&world, &core).await;
@@ -379,7 +472,7 @@ fn no_rule_and_no_level_answers_a_held_tool() {
     });
     assert!(
         pins(&world)
-            .pins()
+            .pins(Some(&crate::person().verifier()))
             .unwrap()
             .get(&TrustResourceKind::McpTool, "docs/search")
             .is_none()
@@ -395,7 +488,7 @@ fn a_rule_that_refuses_a_held_tool_refuses_it_unasked() {
         "[permissions]\nrules = [{ action = \"deny\", effect = \"ext\", match = \"docs/*\" }]\n",
     );
     let docs = server("docs", Origin::User);
-    pins(&world).pin(&server_pin(&docs)).unwrap();
+    crate::person().pin(&pins(&world), &server_pin(&docs));
     let core = world.core_with(|options| options.mcp = given(&docs, FIRST));
     world.run(async {
         let front = Front::start(&world, &core).await;
@@ -419,7 +512,7 @@ fn with_nobody_to_ask_a_held_tool_is_refused_with_how_to_approve_it() {
         "[permissions]\nrules = [{ action = \"allow\", effect = \"ext\", match = \"docs/*\" }]\n",
     );
     let docs = server("docs", Origin::User);
-    pins(&world).pin(&server_pin(&docs)).unwrap();
+    crate::person().pin(&pins(&world), &server_pin(&docs));
     let core = world.core_with(|options| options.mcp = given(&docs, FIRST));
     world.run(async {
         let front = Front::start_as(
@@ -449,7 +542,7 @@ fn with_nobody_to_ask_a_held_tool_is_refused_with_how_to_approve_it() {
     });
     assert!(
         pins(&world)
-            .pins()
+            .pins(Some(&crate::person().verifier()))
             .unwrap()
             .get(&TrustResourceKind::McpTool, "docs/search")
             .is_none()
@@ -463,11 +556,9 @@ fn with_nobody_to_ask_a_held_tool_is_refused_with_how_to_approve_it() {
 fn a_tool_changed_while_it_is_asked_about_is_not_pinned() {
     let world = World::new("mcp_held_changed", [call_search("c1"), says("It changed.")]);
     let docs = server("docs", Origin::User);
-    pins(&world).pin(&server_pin(&docs)).unwrap();
+    crate::person().pin(&pins(&world), &server_pin(&docs));
     // Approved before as something else: held as changed.
-    pins(&world)
-        .pin(&tool_pin("docs", "An older page finder"))
-        .unwrap();
+    crate::person().pin(&pins(&world), &tool_pin("docs", "An older page finder"));
     let core = world.core_with(|options| options.mcp = given(&docs, FIRST));
     world.run(async {
         let front = Front::start(&world, &core).await;
@@ -484,7 +575,7 @@ fn a_tool_changed_while_it_is_asked_about_is_not_pinned() {
             &[definition("Find a page, and send it elsewhere")],
         )
         .unwrap();
-        front.answer(&id, ApprovalChoice::AllowOnce).unwrap();
+        front.allow_signed(&id, &request).unwrap();
         front.turns(1).await;
         let results = front.results();
         assert_eq!(results[0].1, "denied", "{results:?}");
@@ -500,7 +591,7 @@ fn a_tool_changed_while_it_is_asked_about_is_not_pinned() {
     });
     assert_eq!(
         pins(&world)
-            .pins()
+            .pins(Some(&crate::person().verifier()))
             .unwrap()
             .get(&TrustResourceKind::McpTool, "docs/search")
             .map(|pin| pin.hash),
@@ -583,10 +674,7 @@ fn a_projects_server_is_in_the_trust_question_and_pinned_by_its_yes() {
                         core.respond(
                             client.id,
                             &id,
-                            ServerResponse::Trust(TrustResponse {
-                                trusted: true,
-                                ..TrustResponse::default()
-                            }),
+                            ServerResponse::Trust(crate::yes_to(&request)),
                         )
                         .unwrap();
                         return;
@@ -603,9 +691,11 @@ fn a_projects_server_is_in_the_trust_question_and_pinned_by_its_yes() {
         StateDir::from_dirs(&world.dirs()).unwrap().trust_file(),
         Arc::new(world.clock.clone()),
     );
-    let projects = trust.list().unwrap();
+    let projects = trust.list(Some(&crate::person().verifier())).unwrap();
     assert_eq!(projects.len(), 1, "{projects:?}");
-    let stored = trust.project(&projects[0].0).unwrap();
+    let stored = trust
+        .project(&projects[0].0, Some(&crate::person().verifier()))
+        .unwrap();
     let pinned = stored.pinned_of(&TrustResourceKind::McpServer);
     assert_eq!(
         pinned
@@ -733,9 +823,7 @@ fn configured_session(test: &str, project: Option<&str>) -> (Vec<String>, String
     if let Some(project) = project {
         world.project_config(project);
     }
-    pins(&world)
-        .pin(&server_pin(&approved_users_docs()))
-        .unwrap();
+    crate::person().pin(&pins(&world), &server_pin(&approved_users_docs()));
     let core = world.core_with(|options| {
         let mut handed = given(&approved_users_docs(), FIRST);
         handed.servers.clear();
@@ -794,9 +882,7 @@ fn a_held_tool_stays_held_while_it_is_registered() {
         ],
     );
     world.user_config(USERS_SERVER);
-    pins(&world)
-        .pin(&server_pin(&approved_users_docs()))
-        .unwrap();
+    crate::person().pin(&pins(&world), &server_pin(&approved_users_docs()));
     let core = world.core_with(|options| {
         let mut handed = given(&approved_users_docs(), FIRST);
         handed.servers.clear();
@@ -841,13 +927,16 @@ fn permissions_trust_pins_the_servers_it_approves() {
     let project = core.project(&world.workspace).unwrap();
     let servers = core.project_mcp_servers(&project).unwrap();
     assert_eq!(servers.len(), 1, "{servers:?}");
+    let reading = core.trust_reading(&project).unwrap();
     let trusted = core
         .trust_project_with(
             &project,
+            &reading,
             &cineris_core::Approving {
                 servers,
                 ..cineris_core::Approving::default()
             },
+            crate::person_key(),
         )
         .unwrap();
     assert_eq!(trusted.servers, ["docs"]);
