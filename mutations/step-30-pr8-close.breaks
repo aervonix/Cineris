@@ -56,8 +56,8 @@ caught-by:
 rule: A server registered from its entry is exposed directly when the entry says so.
 file: crates/cineris-mcp/src/tool.rs
 in: register
-find: server.expose == crate::definition::Expose::Direct,
-replace: server.expose != server.expose,
+find: server.expose == crate::definition::Expose::Direct
+replace: server.expose != server.expose
 caught-by:
     cineris-core::it mcp_sources::a_direct_servers_tools_are_declared_at_an_epochs_start_and_fixed_for_it
 
@@ -76,7 +76,7 @@ caught-by:
 [break] a-name-the-epoch-did-not-declare-is-called
 rule: A round finds a tool exposed directly only by a name its epoch declared: one new during the epoch waits for the next.
 file: crates/cineris-agent/src/toolset.rs
-in: get
+in: EpochTools::get
 find: .contains(name)
 replace: .contains(name) || true
 caught-by:
@@ -85,7 +85,7 @@ caught-by:
 [break] a-removed-declared-tool-is-not-refused-as-gone
 rule: A declared tool its server no longer offers is refused as gone, naming `tool_search`.
 file: crates/cineris-tools/src/registry/direct.rs
-in: plan
+in: ExposedTool::plan
 find: if self.registry.entry(&self.full).is_none() {
 replace: if self.full.is_empty() {
 caught-by:

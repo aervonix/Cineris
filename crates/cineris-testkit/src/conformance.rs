@@ -1162,11 +1162,10 @@ pub fn run(
             Step::Ready(server) => {
                 let began = std::time::Instant::now();
                 loop {
-                    let status = carrier.call(Op::McpStatus(
-                        cineris_protocol::methods::McpStatusParams {
+                    let status =
+                        carrier.call(Op::McpStatus(cineris_protocol::methods::McpStatusParams {
                             session_id: Some(ctx.session()),
-                        },
-                    ));
+                        }));
                     let value = status.ok().and_then(|status| status.result().ok());
                     let state = value.as_ref().and_then(|value| {
                         value["servers"].as_array()?.iter().find_map(|found| {

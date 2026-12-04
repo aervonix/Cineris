@@ -35,8 +35,8 @@ mod content;
 pub mod core;
 mod day;
 pub mod events;
-pub mod ext;
 mod exposed;
+pub mod ext;
 pub use commands::A_COMMAND_IS_TAKEN;
 #[cfg(feature = "scripts")]
 pub use commands::A_SCRIPT_COMMAND_RUNS;
