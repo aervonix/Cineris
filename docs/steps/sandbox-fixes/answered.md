@@ -8,8 +8,8 @@ A fix outside the numbered steps, given by the maintainers. On 2026-12-03 the ma
 - **The lease's `sysv_ipc` is written only when true, and no capability was added.** A reader that does not know the field refuses only a lease that allows System V IPC, so the change fails closed. Every other lease is written as before, and the golden transcript is untouched. [11-rpc-protocol.md](../../architecture/11-rpc-protocol.md) records the exception. Settled by the maintainers on 2026-12-04.
 - **Who follows the setting:** the session's own commands and hooks. The harness's git, extensions' programs and MCP servers stay refused.
 - **Above the ceiling the answer is `ENOSYS`, not the brief's `EPERM`** (settled by the maintainers on 2026-12-04, after the full review). A C library or a runtime falls back to an older call only on `ENOSYS`, and the main filter judges that call. Docker's profile answered `EPERM` for `clone3` and `faccessat2`, and broke images with glibc 2.33 and 2.34. The three attribute calls keep `EPERM`.
-- **The CPUs and the policy of another process stay changeable** (settled by the maintainers on 2026-12-04). The brief refused `sched_setaffinity`, `sched_setparam`, `sched_setscheduler` and `sched_setattr` for any process but the command's own. glibc names a thread by its own id for them, so every thread but the first, and every thread of a child, was refused: OpenMP with `OMP_PROC_BIND` fails at a thread's start. They are allowed, as a stated limit. `setpriority`, `ioprio_set` and `prlimit64` stay held to the command's own.
-- **btrfs's subvolume and snapshot requests and `FS_IOC_SET_ENCRYPTION_POLICY` are refused** (settled by the maintainers on 2026-12-04; beyond the survey, found by the full review). This is reasoned from the kernel's source. Seeing it on a btrfs volume is left to step 32 ([outstanding/btrfs-subvolumes-made-from-the-sandbox.md](../../outstanding/btrfs-subvolumes-made-from-the-sandbox.md)).
+- **The CPUs of another process stay changeable** (settled by the maintainers on 2026-12-04). The brief refused `sched_setaffinity` for any process but the command's own. glibc names a thread by its own id for it, so every thread but the first, and every thread of a child, was refused: OpenMP with `OMP_PROC_BIND` fails at a thread's start. It is allowed, as a stated limit. The full review's first answer allowed `sched_setparam`, `sched_setscheduler` and `sched_setattr` with it; its round found that they set a niceness or `SCHED_IDLE` on any process, and they stay held to the command's own, with `setpriority`, `ioprio_set` and `prlimit64`.
+- **btrfs's subvolume, snapshot and defragmentation requests, and fscrypt's policy and key requests, are refused** (settled by the maintainers on 2026-12-04; beyond the survey, found by the full review and its round). This is reasoned from the kernel's source. Seeing it on a btrfs volume is left to step 32 ([outstanding/btrfs-subvolumes-made-from-the-sandbox.md](../../outstanding/btrfs-subvolumes-made-from-the-sandbox.md)).
 - **Locks are a stated limit.** `flock` and POSIX record locks are left alone: seccomp cannot see a path, and cargo, git and npm lock files in the workspace.
 
 ## The survey, before and after
@@ -23,6 +23,7 @@ The maintainers' survey is a throwaway test that runs a confined command under a
 | A POSIX ACL on that file, by `setxattrat` | **set** (the file's mode read 646) | refused |
 | The niceness of a process outside | **set** | refused |
 | The CPUs of a process outside | **set** | set (a stated limit, settled after the full review; refused in the survey's run, before it) |
+| The niceness of a process outside, by `sched_setattr` | **set** | refused |
 | A System V segment | **made** | refused |
 | A POSIX message queue | refused | refused |
 | Another process's environment or memory | refused | refused |
@@ -71,6 +72,16 @@ Nothing it tried read a terminal: roots written with `//`, `.`, `..` or a traili
 | 4 | `same_scope`'s `sysv_ipc` term was tested by nothing. | A test, and a break. |
 | 5 | The `ioctl` numbers were written by hand, and the x32 `ioctl`'s rules were not checked against the native ones. | A unit test pins each number to libc's where libc names it, and to the kernel's `_IOC` encoding where it does not. It also checks the x32 rules against the native ones. |
 | 6 | ext4's own `EXT4_IOC_SETVERSION` is a second number for `FS_IOC_SETVERSION`. A jump in the ceiling's program too long for a byte was cut to 255, not refused. `fakeroot` needs System V IPC too. | Refused; an error, with a test; named in the docs and the setting's description. |
+
+**The round on the changes since the full review**, by a third independent reviewer. It checked every `ioctl` number against Linux 7.0's headers, walked the ceiling's program by hand, and ran the new system tests:
+
+| # | Finding | What was done |
+|---|---|---|
+| 1 | With `sched_setattr` and `sched_setscheduler` allowed for any process, a command could set another's niceness or `SCHED_IDLE`, undoing the refusal of `setpriority`. | Held to the command's own again, settled by the maintainers; only `sched_setaffinity` is allowed for any process. |
+| 2 | `FS_IOC_REMOVE_ENCRYPTION_KEY` locks a user's encrypted directories; `FS_IOC_ADD_ENCRYPTION_KEY` is the file system's `add_key`; btrfs's defragmentation unshares a snapshot's extents. | Refused by number, settled by the maintainers. The requests looked at and allowed are listed in decision 0032; bcachefs's are added to the open item. |
+| 3 | One number, `EXT4_IOC32_SETVERSION`, was checked only by the count. | Pinned. |
+| 4 | The ceiling's test counted the process's filters as exactly four, which fails under a container's or a service's filter. | Counted on top of the filters outside. |
+| 5 | Where `/dev/ptmx` is a link (in a container), naming it as a root refused the command. | Named only where it is the device. |
 
 **Found by the breaks:** four of the terminal fix's system tests did not tell their break from the fix, though a unit test caught each one. The terminal test now names `/dev/tty` and `/dev/ptmx` as roots. The bind test reads `fuse` through the bind and names roots inside it. Landlock's rules belong to inodes, so a build device is reached through a bind of `/dev` (the bind's `null` is `/dev/null`): that is stated in decision 0032.
 

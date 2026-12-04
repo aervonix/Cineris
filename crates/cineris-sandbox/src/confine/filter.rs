@@ -98,16 +98,19 @@ const FILE_ATTRIBUTE_IOCTLS: [u32; 9] = [
     0x0000_6609, // EXT4_IOC_MIGRATE, a file's mapping changed to extents for good
 ];
 
-/// `ioctl` requests that make or remove a directory entry, or change a
-/// subvolume or a directory's encryption, through a descriptor opened only
-/// to read the directory, outside the hooks Landlock judges a new entry
-/// by: btrfs makes a subvolume or a snapshot with a check of the user's
-/// rights alone (`btrfs_mksubvol`), so a confined command could put one
-/// outside the write roots on btrfs. Reasoned from the kernel's source in
-/// the full review of the sandbox fixes, not yet seen on a btrfs volume
-/// (`docs/outstanding/btrfs-subvolumes-made-from-the-sandbox.md`). The 4096-byte
-/// arguments are the same in 32 and 64 bits; set-received's is not.
-const ENTRY_IOCTLS: [u32; 10] = [
+/// `ioctl` requests that make or remove a directory entry, change a
+/// subvolume, a directory's encryption or the file system's keys, or
+/// rewrite a file's extents, through a descriptor opened only to read,
+/// outside the hooks Landlock judges by: btrfs makes a subvolume or a
+/// snapshot with a check of the user's rights alone (`btrfs_mksubvol`), so
+/// a confined command could put one outside the write roots on btrfs;
+/// removing an fscrypt key the user alone added locks their encrypted
+/// directories; a defragmentation unshares a snapshot's extents, which can
+/// fill the disk. Reasoned from the kernel's source in the full review of
+/// the sandbox fixes and its round, not yet seen on a btrfs volume
+/// (`docs/outstanding/btrfs-subvolumes-made-from-the-sandbox.md`). Each
+/// argument is the same size in 32 and 64 bits but set-received's.
+const ENTRY_IOCTLS: [u32; 14] = [
     0x5000_9401, // BTRFS_IOC_SNAP_CREATE
     0x5000_940e, // BTRFS_IOC_SUBVOL_CREATE
     0x5000_940f, // BTRFS_IOC_SNAP_DESTROY
@@ -118,6 +121,10 @@ const ENTRY_IOCTLS: [u32; 10] = [
     0xc0c8_9425, // BTRFS_IOC_SET_RECEIVED_SUBVOL
     0xc0c0_9425, // BTRFS_IOC_SET_RECEIVED_SUBVOL_32
     0x800c_6613, // FS_IOC_SET_ENCRYPTION_POLICY
+    0xc050_6617, // FS_IOC_ADD_ENCRYPTION_KEY
+    0xc040_6618, // FS_IOC_REMOVE_ENCRYPTION_KEY
+    0x5000_9402, // BTRFS_IOC_DEFRAG
+    0x4030_9410, // BTRFS_IOC_DEFRAG_RANGE
 ];
 
 /// `setpriority`'s and `ioprio_set`'s ways of naming whom they change.
@@ -323,16 +330,16 @@ fn main(
         )?])?],
     );
 
-    // The priority and I/O priority of a process outside the command's own:
-    // `who` must be 0 (the caller, or its group) or the command's own id; a
-    // whole user's processes are never named (the sandbox fixes, finding
-    // 4). The CPUs and the policy (`sched_setaffinity`, `sched_setparam`,
-    // `sched_setscheduler`, `sched_setattr`) stay allowed: glibc names a
-    // thread by its own id for them (`pthread_setaffinity_np`, a thread
-    // made with an affinity), which a filter cannot tell from another
-    // process's, and a user cannot raise a priority with them; that a
-    // command can change another of the user's processes' CPUs and policy
-    // is a stated limit (the full review of the sandbox fixes).
+    // The priority, I/O priority and scheduling policy of a process outside
+    // the command's own: `who` must be 0 (the caller, or its group) or the
+    // command's own id; a whole user's processes are never named (the
+    // sandbox fixes, finding 4). `sched_setattr` and `sched_setscheduler`
+    // set a niceness or `SCHED_IDLE` as well as `setpriority` does. The CPUs
+    // (`sched_setaffinity`) stay allowed: glibc names a thread by its own id
+    // for them (`pthread_setaffinity_np`, a thread made with an affinity,
+    // as OpenMP's are), which a filter cannot tell from another process's;
+    // that a command can change another of the user's processes' CPUs is a
+    // stated limit (the full review of the sandbox fixes, and its round).
     let own = u64::from(command);
     let not_self = |arg: u8| -> Result<Vec<SeccompCondition>, String> {
         Ok(vec![
@@ -360,6 +367,13 @@ fn main(
         libc::SYS_ioprio_set,
         by_whom(IOPRIO_WHO_PROCESS, IOPRIO_WHO_PGRP, IOPRIO_WHO_USER)?,
     );
+    for call in [
+        libc::SYS_sched_setattr,
+        libc::SYS_sched_setparam,
+        libc::SYS_sched_setscheduler,
+    ] {
+        refused.insert(call, vec![when(not_self(0)?)?]);
+    }
     // A limit set on another process (its CPU time to nothing kills it):
     // reading one stays allowed.
     let mut prlimit = not_self(0)?;
@@ -667,6 +681,10 @@ mod tests {
             FILE_ATTRIBUTE_IOCTLS[3],
             (1 << 30) | (128 << 16) | (0x66 << 8) | 133
         );
+        assert_eq!(
+            FILE_ATTRIBUTE_IOCTLS[7],
+            (1 << 30) | (4 << 16) | (0x66 << 8) | 4
+        );
         assert_eq!(FILE_ATTRIBUTE_IOCTLS[8], (0x66 << 8) | 9);
         assert_eq!(
             FILE_ATTRIBUTE_IOCTLS[6],
@@ -695,6 +713,8 @@ mod tests {
         // `struct btrfs_ioctl_vol_args` and `_v2`: 4096 bytes each.
         // `struct btrfs_ioctl_received_subvol_args`: 200 bytes, 192 in 32
         // bits. `struct fscrypt_policy_v1`: 12 bytes, under `_IOR`.
+        // `struct fscrypt_add_key_arg`: 80; `fscrypt_remove_key_arg`: 64.
+        // `struct btrfs_ioctl_defrag_range_args`: 48.
         let expected = [
             ioc(WRITE, BTRFS, 1, 4096),
             ioc(WRITE, BTRFS, 14, 4096),
@@ -706,6 +726,10 @@ mod tests {
             ioc(READ | WRITE, BTRFS, 37, 200),
             ioc(READ | WRITE, BTRFS, 37, 192),
             ioc(READ, 0x66, 19, 12),
+            ioc(READ | WRITE, 0x66, 23, 80),
+            ioc(READ | WRITE, 0x66, 24, 64),
+            ioc(WRITE, BTRFS, 2, 4096),
+            ioc(WRITE, BTRFS, 16, 48),
         ];
         assert_eq!(ENTRY_IOCTLS, expected);
         let refused = main(&policy(SysvIpc::Refused), 1, TargetArch::x86_64).unwrap();
