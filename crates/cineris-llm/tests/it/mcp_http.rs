@@ -171,8 +171,10 @@ fn lookups_are_one_at_a_time_a_server_and_eight_in_the_process() {
         let names = Names::new(&[], false);
         let http = Arc::new(http(&names, 8));
         let mut opens = Vec::new();
+        // `s0` twice, first: its second lookup comes while the process has
+        // places left, so only the server's own cap holds it back.
         for index in 0..12 {
-            let server = format!("s{}", index % 10);
+            let server = format!("s{}", index.max(1) - 1);
             let http = Arc::clone(&http);
             opens.push(tokio::spawn(async move {
                 let url = format!("https://{server}.example/mcp");
