@@ -250,22 +250,35 @@ impl ApprovalStore {
             path: self.file.display().to_string(),
             source,
         };
-        let size = match std::fs::metadata(&self.file) {
-            Ok(found) => found.len(),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+        // Opened as the pin store is (the OS layer's review of the signed
+        // approvals step, F2): a link at its name is not followed, a FIFO or
+        // a device there is refused without being waited on, and no more
+        // than the cap is read whatever the file system says its size is.
+        let (opened, found) = match cineris_base::open_regular(&self.file) {
+            Ok(opened) => opened,
+            Err(cineris_base::OpenError::NotFound) => {
                 return Ok(File {
                     version: VERSION,
                     approvals: Vec::new(),
                 });
             }
-            Err(error) => return Err(read_error(error)),
+            Err(cineris_base::OpenError::Io(error)) => return Err(read_error(error)),
+            Err(other) => return Err(read_error(io::Error::other(other.to_string()))),
         };
+        let size = found.len();
         if size > MAX_BYTES {
             return Err(self.not_understood(format!(
                 "it is {size} bytes, more than a file of approvals could be"
             )));
         }
-        let text = std::fs::read_to_string(&self.file).map_err(read_error)?;
+        let mut text = String::new();
+        io::Read::read_to_string(&mut io::Read::take(opened, MAX_BYTES + 1), &mut text)
+            .map_err(read_error)?;
+        if text.len() as u64 > MAX_BYTES {
+            return Err(
+                self.not_understood("it is more than a file of approvals could be".to_owned())
+            );
+        }
         let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
         let file: File = toml::from_str(text)
             .map_err(|error| self.not_understood(error.message().to_owned()))?;
@@ -293,8 +306,12 @@ impl ApprovalStore {
         let text = toml::to_string(file).map_err(|error| {
             self.not_understood(format!("it could not be written out: {error}"))
         })?;
+        // A link at the store's name is not written through, as the pin
+        // store's is not (the full review of the signed approvals, L8): the
+        // write is refused, and what the link names is left as it is.
         let options = AtomicWriteOptions {
             owner_only: true,
+            follow_links: false,
             ..AtomicWriteOptions::default()
         };
         write_atomic(&self.file, text.as_bytes(), &options, &*self.clock)?;
@@ -448,5 +465,49 @@ mod tests {
         refused(store.add(&[allow("ls *")]).map(drop));
         refused(store.remove(&[ApprovalId::new("ap_1")]).map(drop));
         assert_eq!(store.load().unwrap().len(), 1);
+    }
+
+    /// The full review of the signed approvals, L8: a link put at the
+    /// store's name after it was read, before it is written, is not written
+    /// through, as at the pin store's.
+    #[test]
+    fn a_link_put_at_the_stores_name_after_its_read_is_not_written_through() {
+        use cineris_base::FakeClock;
+
+        use crate::store_lock::tests::Scratch;
+
+        let scratch = Scratch::new();
+        let file = scratch.0.join("approvals").join("k.toml");
+        let clock: SharedClock =
+            std::sync::Arc::new(FakeClock::starting_at("2026-11-13T10:00:00Z").unwrap());
+        let store = ApprovalStore::new(&file, clock);
+        store.add(&[allow("make *")]).unwrap();
+        let named = scratch.0.join("elsewhere.toml");
+        std::fs::write(&named, "the user's own file").unwrap();
+        let mut skipped = None;
+        let written = store.update(|file_read| {
+            std::fs::remove_file(&file).unwrap();
+            match crate::store_lock::tests::link(&named, &file) {
+                Ok(()) => {}
+                Err(why) => skipped = Some(why),
+            }
+            file_read.approvals.clear();
+            ((), true)
+        });
+        if let Some(why) = skipped {
+            println!("skipped: {why}");
+            return;
+        }
+        assert!(
+            matches!(
+                written,
+                Err(ApprovalError::Write(AtomicWriteError::IsALink { .. }))
+            ),
+            "{written:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&named).unwrap(),
+            "the user's own file"
+        );
     }
 }
