@@ -605,7 +605,8 @@ settings! {
         /// may use them reaches every segment, set and queue of yours, those
         /// of programs running outside the harness included. Off: the
         /// calls fail with `EPERM`. On: for a test suite that starts a
-        /// PostgreSQL server, or anything else that needs them.
+        /// PostgreSQL server, a package build under `fakeroot`, or anything
+        /// else that needs them.
         [ByAllowing, Now]
         pub sysv_ipc: bool = false,
     }
