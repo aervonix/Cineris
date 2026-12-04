@@ -851,6 +851,13 @@ fn reset_text(key: &str, report: &cineris_core::ResetReport) -> String {
          its gates, until you approve it again.\n",
         report.pins, report.projects, report.stored
     );
+    if report.learned > 0 {
+        text.push_str(&format!(
+            "The acceptance was taken off {} projects' accepted commands (knowledge.toml): each \
+             asks again until you accept it again, and every entry is kept.\n",
+            report.learned
+        ));
+    }
     for left in &report.left {
         text.push_str(&format!("Left as it was: {}\n", crate::visible(left)));
     }
@@ -916,6 +923,13 @@ pub(crate) fn status_text(held: &ApprovalsHeld, name: &str) -> String {
         (carrying, not) => format!(
             "Projects' stored approvals (approvals/): {carrying} carrying a signature, not \
              checked; {not} carrying none, which count for nothing.\n"
+        ),
+    });
+    text.push_str(&match held.learned_carrying {
+        0 => "Projects' accepted commands (knowledge.toml): none signed.\n".to_owned(),
+        carrying => format!(
+            "Projects' accepted commands (knowledge.toml): {carrying} project(s) carrying a \
+             signature, not checked.\n"
         ),
     });
     text.push_str(

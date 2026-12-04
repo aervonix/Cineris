@@ -152,9 +152,17 @@ impl ProjectPanel {
             .map(name)
     }
 
-    /// One change to the entry `id`, in `session`.
+    /// One change to the entry `id`, in `session`: an accept, an edit or a
+    /// promote proposed first (`project/propose`), which the application
+    /// signs at the person's password when it grants (the signed approvals'
+    /// second pull request); a turn off or a delete, which only take away,
+    /// made at once.
     fn change(session: &SessionId, id: &EntryId, action: EntryAction, text: Option<String>) -> Act {
-        Act::Send(Op::ProjectUpdate(ProjectUpdateParams {
+        let grants = matches!(
+            action,
+            EntryAction::Accept | EntryAction::Edit | EntryAction::Promote
+        );
+        let params = ProjectUpdateParams {
             session_id: Some(session.clone()),
             workspace: None,
             changes: vec![EntryChange {
@@ -162,8 +170,13 @@ impl ProjectPanel {
                 action,
                 text,
             }],
-            add: Vec::new(),
-        }))
+            ..ProjectUpdateParams::default()
+        };
+        Act::Send(if grants {
+            Op::ProjectPropose(params)
+        } else {
+            Op::ProjectUpdate(params)
+        })
     }
 
     /// The list, for `session`.

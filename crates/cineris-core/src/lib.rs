@@ -82,7 +82,7 @@ pub use crate::ext::manage::{
     Added, DisableOutcome, ExtensionListed, ExtensionStanding, ExtensionsListing, Gates,
     Registered, Removal, Removed, ToAdd,
 };
-pub use crate::knowledge::AFTER_THE_RULES;
+pub use crate::knowledge::{AFTER_THE_RULES, ProjectPreview, SignedEntries};
 pub use crate::manage::{
     Approving, Project, ProjectExtension, ProjectFiles, ProjectHookCommand, ProjectMcpServer,
     ProjectRemoved, ProviderCredential, TrustReading, TrustState, Trusted,

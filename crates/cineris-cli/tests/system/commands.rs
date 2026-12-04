@@ -25,6 +25,110 @@ fn trust_line(machine: &Machine) -> String {
     list.stdout.lines().next().unwrap().to_owned()
 }
 
+impl Machine {
+    /// Adds the command `line`, for `purpose`, in `cwd`, as `cineris
+    /// project add command`'s yes at a terminal adds it, with no start of
+    /// the binary: the core's own steps of the command (previewed, then
+    /// signed with the key made from the person's password, which
+    /// [`person`](Self::person) set up). The ids of the entries added.
+    fn signed_project_add(
+        &self,
+        text: &str,
+        purpose: &str,
+        line: &str,
+        cwd: Option<&str>,
+    ) -> Vec<String> {
+        use cineris_protocol::project::{CommandPurpose, EntryKind, NewCommand, NewEntry};
+        let mut env = cineris_config::Env::empty(cineris_config::Platform::CURRENT);
+        for (name, value) in self.vars() {
+            env.set(name, value.to_str().unwrap());
+        }
+        let mut options =
+            cineris_core::CoreOptions::new(env, std::sync::Arc::new(cineris_core::TokioTimer));
+        options.dirs = Some(self.dirs());
+        let core = cineris_core::Core::start(options).unwrap_or_else(|e| panic!("{}", e.message));
+        let project = core.project(&self.workspace).unwrap();
+        let add = [NewEntry {
+            kind: EntryKind::Command,
+            text: text.to_owned(),
+            command: Some(NewCommand {
+                purpose: CommandPurpose::from_wire(purpose),
+                command: line.to_owned(),
+                cwd: cwd.map(str::to_owned),
+                read_only: false,
+            }),
+            check: None,
+        }];
+        let preview = core.preview_project_entries(&project, &[], &add).unwrap();
+        assert!(preview.grants, "a command added grants");
+        let key = core
+            .person_key(crate::approvals::PASSWORD.as_bytes())
+            .unwrap_or_else(|refusal| panic!("{refusal}"));
+        let signed = core
+            .change_project_entries_signed(&project, &[], &add, &key)
+            .unwrap_or_else(|e| panic!("{}", e.message));
+        signed
+            .result
+            .entries
+            .iter()
+            .map(|entry| entry.id.to_string())
+            .collect()
+    }
+}
+
+/// `project add` of a command is signed with the person's password at a
+/// terminal, after what it lets run without asking (its line, its folder,
+/// what it is for) is shown; it is then counted as signed by `approvals
+/// status`. Turning it off asks for no password, and narrows: it is not
+/// counted as running unasked after it (the signed approvals' second pull
+/// request).
+#[test]
+#[cfg_attr(
+    windows,
+    ignore = "drives the password prompt through ConPTY, a fifth to a third of a second on a Windows runner; its logic is tested in-process on every system: the nightly runs it on Windows"
+)]
+fn sys_project_add_is_signed_with_the_password_at_a_terminal() {
+    use crate::approvals::{PASSWORD, ended, type_password};
+    use crate::tui::{LIMIT, shows_ever};
+    let mut machine = Machine::new("sys_project_signed");
+    machine.quick_dialogs();
+    machine.person();
+    let mut session = machine.tui(&[
+        "project",
+        "add",
+        "command",
+        "Runs the tests.",
+        "--purpose",
+        "test",
+        "--command",
+        "cargo test --workspace",
+    ]);
+    session.wait_for(LIMIT, "the prompt", |t| {
+        shows_ever(t, "Type your approvals password to approve:")
+    });
+    type_password(&mut session, PASSWORD);
+    let added = ended(&mut session);
+    added.expect_code(0);
+    assert!(
+        added.says("cargo test --workspace") && added.says("Added k_1"),
+        "{}",
+        added.screen
+    );
+    assert!(added.says("What your password signed:"), "{}", added.screen);
+    let status = machine.run(&["approvals", "status"]);
+    assert!(
+        status
+            .expect_code(0)
+            .stdout
+            .contains("knowledge.toml): 1 project(s) carrying a signature"),
+        "{}",
+        shown(&status)
+    );
+    // Turning it off takes away, and asks for nothing.
+    let off = machine.run(&["project", "disable", "k_1"]);
+    assert_eq!(off.expect_code(0).stdout, "Turned off k_1\n", "{}", shown(&off));
+}
+
 /// `permissions trust`, signed with the person's password at a terminal,
 /// pins every rule; a session opened with their approvals uses the
 /// project's model, and a headless run with no terminal uses no approvals,
@@ -328,7 +432,7 @@ fn sys_project_writes_lists_accepts_and_turns_off_entries() {
     .unwrap();
 
     let line = "cargo nextest run --workspace --no-fail-fast --features a,b";
-    let added = machine.run(&[
+    let adding = [
         "project",
         "add",
         "command",
@@ -339,15 +443,31 @@ fn sys_project_writes_lists_accepts_and_turns_off_entries() {
         line,
         "--cwd",
         "crates/app",
-    ]);
-    // A command the user writes is accepted at once, and still asks until
-    // the project is trusted: that is said.
-    let out = &added.expect_code(0).stdout;
+    ];
+    // A command the user writes runs without asking once it is accepted,
+    // which is signed at their password: with no terminal nothing is
+    // written, what it would let run is shown, and the person is told to
+    // run it in their own terminal (the signed approvals' second pull
+    // request).
+    let piped = machine.run(&adding);
+    piped.expect_code(2);
     assert!(
-        out.starts_with("Added k_1\n") && out.contains("an accepted command still asks"),
+        piped.stderr.contains(line)
+            && piped.stderr.contains("in your own terminal")
+            && piped.stderr.contains("Nothing was changed"),
         "{}",
-        shown(&added)
+        shown(&piped)
     );
+    let empty = machine.run(&["project", "list", "--kind", "command", "--json"]);
+    let listed: Value = serde_json::from_str(empty.expect_code(0).stdout.trim()).unwrap();
+    assert_eq!(listed["entries"].as_array().unwrap().len(), 0, "{listed}");
+    // Signed as the command's yes at a terminal signs it
+    // (`sys_project_add_is_signed_with_the_password_at_a_terminal` holds the
+    // command itself): accepted at once, and still asking until the project
+    // is trusted, which is said.
+    machine.person();
+    let out = machine.signed_project_add("Runs the tests.", "test", line, Some("crates/app"));
+    assert_eq!(out, ["k_1"]);
     let added = machine.run(&["project", "add", "fact", "The docs are in docs/."]);
     assert_eq!(
         added.expect_code(0).stdout,

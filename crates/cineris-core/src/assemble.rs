@@ -3340,6 +3340,7 @@ pub(crate) fn assemble(
             rounds: rounds.clone(),
             shared_file: root.join(".cineris/profile.toml").ok(),
             on_read: options.knowledge_read.clone(),
+            person: Arc::clone(&inner.person),
         })
     });
     if let Some(knowledge) = &knowledge {

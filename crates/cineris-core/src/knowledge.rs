@@ -66,6 +66,19 @@
 //! turned off asks, and the others go on running unasked, though another
 //! session or process wrote the store in the middle of this one's turn.
 //!
+//! # Only what the person's key signed runs unasked
+//!
+//! An accepted command runs without asking, and is run as a check at a
+//! turn's end, only where the ledger of the private store, checked here with
+//! the person's key at the project's key this session computes, names it at
+//! what it says (the signed approvals' second pull request;
+//! `cineris_knowledge::ledger`). [`judged`] is the one place that check is
+//! made, for the learned rules, the reload before a command and both of
+//! verification's looks; a snapshot with no check grants nothing. The
+//! check is made again at each look, so that approvals opened in the
+//! middle of a session count from the next command on: the files' stamps do
+//! not change when they are opened.
+//!
 //! # Only this project's store
 //!
 //! A session's `Knowledge` is made for the session's own workspace, and
@@ -86,16 +99,18 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use cineris_base::{SecretFilter, visible};
 use cineris_knowledge::{
-    Check, Entry, Kind, Learnt, Outcome, Project, Proposed, Purpose, Run, Snapshot, StoreError,
-    UpdateError, Watch, classify, error_code, normal_line,
+    Accepted, Check, Entry, Kind, Learnt, Outcome, Prepared, Project, Proposed, Purpose, Run,
+    Snapshot, StoreError, UpdateError, Watch, classify, error_code, normal_line,
 };
+use cineris_policy::signed::{PersonKey, Signature, Verifier, statement_of};
 use cineris_policy::{ShellSyntax, exact_command_rule};
 use cineris_protocol::ErrorKind;
 use cineris_protocol::event::{Event, ProjectUpdated};
 use cineris_protocol::ids::{EntryId, ProjectKey, SessionId};
 use cineris_protocol::lease::Rule;
 use cineris_protocol::methods::{
-    ClientRole, ProjectEntriesResult, ProjectListParams, ProjectUpdateParams,
+    ApprovalProposal, ClientRole, ProjectEntriesResult, ProjectListParams, ProjectProposeResult,
+    ProjectUpdateParams, ShownEntry,
 };
 use cineris_protocol::project::{EntryAction, EntryKind};
 use cineris_tools::shell::CommandProfile;
@@ -103,6 +118,7 @@ use cineris_tools::{Proposal, ProposalError, ProposalOutcome, Proposals};
 
 use crate::clients::ClientId;
 use crate::core::{Core, OpError, error};
+use crate::person::Opened;
 use crate::policy::EnginePolicy;
 use crate::store::Hooks;
 
@@ -123,6 +139,9 @@ struct Given {
     from: Option<Arc<Snapshot>>,
     /// When the first of the entries behind the rules expires.
     until: Option<cineris_base::UtcTime>,
+    /// The person's key the ledger was checked with: the rules are made
+    /// again when the approvals open in the middle of the session.
+    verifier: Option<Verifier>,
 }
 
 /// Hands the rules of `given` to `set`, **while holding them**: a change
@@ -193,6 +212,9 @@ pub(crate) struct Parts {
     pub(crate) shared_file: Option<cineris_base::AbsPath>,
     /// A test's probe: called each time the project's files are looked at.
     pub(crate) on_read: Option<crate::repo_map::Probe>,
+    /// The person's approvals in the core: the key the ledger is checked
+    /// with, read at each look.
+    pub(crate) person: Arc<Opened>,
 }
 
 /// One session's view of its project's knowledge.
@@ -212,6 +234,7 @@ pub(crate) struct Knowledge {
     rounds: Option<Arc<crate::checkpoints::Rounds>>,
     shared_file: Option<cineris_base::AbsPath>,
     on_read: Option<crate::repo_map::Probe>,
+    person: Arc<Opened>,
     /// What this session's commands have shown so far.
     watch: Mutex<Watch>,
     /// The learned rules the engine was last given, and what they were
@@ -275,6 +298,35 @@ fn confirms(snapshot: &Snapshot, learnt: &Learnt, now: cineris_base::UtcTime) ->
     })
 }
 
+/// Whether `signature` is `verifier`'s over the statement `view` is signed
+/// as (`cineris_policy::signed::statement_of`, the one place those bytes are
+/// made).
+pub(crate) fn signed_by(verifier: &Verifier, view: &ApprovalProposal, signature: &str) -> bool {
+    let Ok(statement) = statement_of(view) else {
+        return false;
+    };
+    Signature::from_hex(signature).is_some_and(|signature| verifier.verify(&statement, &signature))
+}
+
+/// What the person's key finds `snapshot`'s ledger to accept, at the
+/// project's key `key` the session computes, less the withdrawals: the one
+/// check behind every grant of what was learned. Nothing with the approvals
+/// not open; nothing for a ledger signed at a revision below one the key
+/// found signed in this process already (one put back from before a later
+/// signed write).
+pub(crate) fn judged(person: &Opened, key: &ProjectKey, snapshot: &Snapshot) -> Accepted {
+    let Some(verifier) = person.verifier() else {
+        return Accepted::nothing();
+    };
+    let accepted = snapshot.judge(key, |view, signature| {
+        signed_by(&verifier, view, signature)
+    });
+    if accepted.is_signed() && !person.saw_ledger(key, accepted.revision()) {
+        return Accepted::nothing();
+    }
+    accepted
+}
+
 /// An entry's command as a person is shown it.
 fn shown(entry: &Entry) -> String {
     match &entry.command {
@@ -302,6 +354,7 @@ impl Knowledge {
             rounds: parts.rounds,
             shared_file: parts.shared_file,
             on_read: parts.on_read,
+            person: parts.person,
             watch: Mutex::new(Watch::new()),
             learned: Mutex::new(Given::default()),
             told: Mutex::new(BTreeSet::new()),
@@ -462,8 +515,10 @@ impl Knowledge {
         let now = self.project.now();
         let mut rules = Vec::new();
         let mut until = None;
+        let verifier = self.person.verifier();
         if current {
-            for entry in snapshot.runs_unasked(now) {
+            let accepted = judged(&self.person, &self.key, &snapshot);
+            for entry in snapshot.runs_unasked(now, &accepted) {
                 let Some(command) = &entry.command else {
                     continue;
                 };
@@ -478,6 +533,7 @@ impl Knowledge {
         *lock(&self.shared.snapshot) = Some(Arc::clone(&snapshot));
         given.from = Some(Arc::clone(&snapshot));
         given.until = until;
+        given.verifier = verifier;
         if given.rules != rules {
             match self.policy.set_learned(rules.clone()) {
                 Ok(()) => given.rules = rules,
@@ -550,16 +606,20 @@ impl Knowledge {
     /// engine was given what it read (found by the independent read of the
     /// trust path).
     pub(crate) fn before_command(&self) {
-        let (from, expired) = {
+        let (from, expired, opened) = {
             let given = lock(&self.learned);
+            // The approvals opened, or opened with another key, since the
+            // rules were made: the ledger is checked again, though the
+            // files did not change.
+            let opened = given.verifier != self.person.verifier();
             // With no learned rule in force there is nothing to take
             // back; what was accepted elsewhere since comes at the next
             // turn's start.
-            if given.rules.is_empty() {
+            if given.rules.is_empty() && !opened {
                 return;
             }
             let expired = given.until.is_some_and(|until| until <= self.project.now());
-            (given.from.clone(), expired)
+            (given.from.clone(), expired, opened)
         };
         if let Some(probe) = &self.on_read {
             probe();
@@ -567,7 +627,7 @@ impl Knowledge {
         let current = from
             .as_ref()
             .is_some_and(|from| self.project.is_current(from));
-        if current && !expired {
+        if current && !expired && !opened {
             return;
         }
         // The rules are made again before this command is decided: from
@@ -629,8 +689,10 @@ impl Knowledge {
     /// read again when either file changed since the last read. Blocks,
     /// and takes no lock (step 19's checks, which look again just before
     /// each one runs).
-    pub(crate) fn current(&self) -> (Arc<Snapshot>, cineris_base::UtcTime) {
-        (self.refresh(false), self.project.now())
+    pub(crate) fn current(&self) -> (Arc<Snapshot>, cineris_base::UtcTime, Accepted) {
+        let snapshot = self.refresh(false);
+        let accepted = judged(&self.person, &self.key, &snapshot);
+        (snapshot, self.project.now(), accepted)
     }
 
     fn observe(&self, run: &Run, harness: bool) {
@@ -728,9 +790,17 @@ impl Knowledge {
     /// when an entry has expired and is to be marked.
     fn list(&self) -> ProjectEntriesResult {
         let snapshot = self.refresh(true);
+        let accepted = judged(&self.person, &self.key, &snapshot);
+        let mut problems = snapshot.problems().to_vec();
+        problems.extend(not_counting(
+            &snapshot,
+            self.project.now(),
+            &accepted,
+            self.person.verifier().is_some(),
+        ));
         ProjectEntriesResult {
             entries: snapshot.listing(),
-            problems: snapshot.problems().to_vec(),
+            problems,
         }
     }
 }
@@ -856,6 +926,53 @@ impl CommandProfile for Knowledge {
             })
         })
     }
+}
+
+/// What a listing says of the accepted commands that do not count: each
+/// one the file says is accepted and the person's key did not sign as it
+/// is, "not signed: not counting" (call 3 of the signed approvals' second
+/// pull request). With the approvals not open nothing is checked, and that
+/// is said once.
+pub(crate) fn not_counting(
+    snapshot: &Snapshot,
+    now: cineris_base::UtcTime,
+    accepted: &Accepted,
+    open: bool,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    let not: Vec<&Entry> = snapshot.not_counting(now, accepted).collect();
+    if not.is_empty() {
+        return lines;
+    }
+    if snapshot.is_older() {
+        lines.push(
+            "This project's store was written by an older version of Cineris, which signed \
+             nothing: no command it accepted runs without asking until it is accepted again \
+             with your approvals' password, one at a time."
+                .to_owned(),
+        );
+    }
+    if !open {
+        lines.push(format!(
+            "Your approvals are not open, so no accepted command of this project runs without \
+             asking: {}.",
+            not.iter()
+                .map(|entry| format!("{} ({})", entry.id, shown(entry)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+        return lines;
+    }
+    for entry in not {
+        lines.push(format!(
+            "{} ({}) is not signed: not counting. It asks before it runs until you accept it \
+             again with your approvals' password: `cineris project accept {}`.",
+            entry.id,
+            shown(entry),
+            entry.id
+        ));
+    }
+    lines
 }
 
 // ------------------------------------------------------------ the protocol
@@ -990,6 +1107,22 @@ pub(crate) fn apply(
     changes: &[cineris_protocol::project::EntryChange],
     add: &[cineris_protocol::project::NewEntry],
 ) -> Result<cineris_knowledge::Updated, OpError> {
+    screen(project, filter, held, changes, add)?;
+    project
+        .update(changes, add, held)
+        .map_err(|failure| refused(&failure))
+}
+
+/// The look at what a user's change would put in a file, before it is
+/// made or proposed: no credential in an entry's text, its command, its
+/// check, or what a promote would put in the repository's file. Blocks.
+pub(crate) fn screen(
+    project: &Project,
+    filter: &RwLock<SecretFilter>,
+    held: Option<&Snapshot>,
+    changes: &[cineris_protocol::project::EntryChange],
+    add: &[cineris_protocol::project::NewEntry],
+) -> Result<(), OpError> {
     let finds = |text: &str| {
         filter
             .read()
@@ -1043,9 +1176,7 @@ pub(crate) fn apply(
             }
         }
     }
-    project
-        .update(changes, add, held)
-        .map_err(|failure| refused(&failure))
+    Ok(())
 }
 
 /// Every entry of a project, for the command line: with what has expired
@@ -1057,18 +1188,141 @@ pub(crate) fn listing(project: &Project) -> ProjectEntriesResult {
     {
         snapshot = lapsed.snapshot;
     }
+    let mut problems = snapshot.problems().to_vec();
+    if snapshot.is_older() {
+        problems.push(
+            "This project's store was written by an older version of Cineris, which signed \
+             nothing: no command it accepted runs without asking until it is accepted again \
+             with your approvals' password, one at a time (`cineris project accept`)."
+                .to_owned(),
+        );
+    }
     ProjectEntriesResult {
         entries: snapshot.listing(),
-        problems: snapshot.problems().to_vec(),
+        problems,
     }
 }
 
-/// `project/update`: a `user` client's alone.
-pub(crate) async fn update(
+/// Why a change that grants cannot be proposed now: the approvals are not
+/// open in this core, and a key is set up, so what the ledger accepts
+/// cannot be checked, and a ledger made without it would drop it. With no
+/// key set up there is nothing to check: the change is proposed against
+/// nothing, and the person's yes sets the key up.
+fn not_open(core: &Core) -> OpError {
+    let _ = core;
+    error(
+        ErrorKind::Usage,
+        "approvals_not_open",
+        "Your approvals are not open in this session, so what this project's profile accepts \
+         cannot be checked: open them with your password, then make the change again.",
+    )
+}
+
+/// The key a proposal of what was learned is checked against: the open
+/// one, none when no key is set up, refused when one is set up and not
+/// open.
+fn proposing_key(core: &Core) -> Result<Option<Verifier>, OpError> {
+    if let Some(verifier) = core.verifier() {
+        return Ok(Some(verifier));
+    }
+    match core.approval_key() {
+        Ok(None) => Ok(None),
+        Ok(Some(_)) => Err(not_open(core)),
+        Err(refusal) => Err(error(
+            ErrorKind::Usage,
+            "key_refused",
+            format!("The change was not made: {refusal}."),
+        )),
+    }
+}
+
+/// `change` worked out against the ledger as `verifier` finds it, at the
+/// session's key `key`, past the revisions found signed in this process.
+/// Blocks.
+fn prepared(
+    core: &Core,
+    project: &Project,
+    key: &ProjectKey,
+    verifier: Option<Verifier>,
+    (changes, add): (
+        &[cineris_protocol::project::EntryChange],
+        &[cineris_protocol::project::NewEntry],
+    ),
+) -> Result<Prepared, OpError> {
+    let floor = core.inner.person.ledger_floor(key);
+    project
+        .prepare(
+            changes,
+            add,
+            key,
+            |view, signature| {
+                verifier.is_some_and(|verifier| signed_by(&verifier, view, signature))
+            },
+            floor,
+        )
+        .map_err(|failure| refused(&failure))
+}
+
+/// Each entry a change grants, with the hash it had when it was worked
+/// out: what a front end shows, and sends back with the signature.
+fn shown_entries(prepared: &Prepared) -> Vec<ShownEntry> {
+    prepared
+        .shown()
+        .iter()
+        .map(|(id, hash)| ShownEntry {
+            id: id.clone(),
+            hash: hash.to_hex(),
+        })
+        .collect()
+}
+
+/// Whether every entry `prepared` grants is at the hash the person was
+/// shown (`shown`): a change of an entry between the listing and the yes
+/// must not be signed for the person (finding H1 of the second pull
+/// request).
+fn as_shown(prepared: &Prepared, shown: &[ShownEntry]) -> Result<(), OpError> {
+    for (id, hash) in prepared.shown() {
+        let seen = shown
+            .iter()
+            .any(|one| one.id == *id && one.hash == hash.to_hex());
+        if !seen {
+            return Err(error(
+                ErrorKind::Usage,
+                "entry_changed",
+                format!(
+                    "The entry {id} is not what you were shown: it changed since, or was not \
+                     shown. Nothing was changed; look at it again before you accept it."
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Commits `prepared` with `signature`, the person's, and notes its
+/// revision as found signed in this process. Blocks.
+fn committed(
+    core: &Core,
+    project: &Project,
+    key: &ProjectKey,
+    prepared: &Prepared,
+    signature: &str,
+    held: Option<&Snapshot>,
+) -> Result<cineris_knowledge::Updated, OpError> {
+    let updated = project
+        .commit(prepared, signature, held)
+        .map_err(|failure| refused(&failure))?;
+    core.inner.person.saw_ledger(key, prepared.revision());
+    Ok(updated)
+}
+
+/// The project of a `project/update` or `project/propose`, with the
+/// snapshot its session holds; a `user` client's alone.
+fn changing(
     core: &Core,
     client: ClientId,
-    params: ProjectUpdateParams,
-) -> Result<ProjectEntriesResult, OpError> {
+    params: &ProjectUpdateParams,
+) -> Result<(Project, ProjectKey, Option<Arc<Snapshot>>), OpError> {
     if !is_user(core, client) {
         return Err(error(
             ErrorKind::Usage,
@@ -1082,14 +1336,50 @@ pub(crate) async fn update(
         params.session_id.as_ref(),
         params.workspace.as_deref(),
     )?;
-    let (project, key, held) = match &target {
+    Ok(match &target {
         Target::Session(knowledge) => (
             knowledge.project.clone(),
             knowledge.key.clone(),
             knowledge.peek(),
         ),
         Target::Workspace(project, key) => (project.clone(), key.clone(), None),
-    };
+    })
+}
+
+/// `project/propose`: what a `project/update` of the same changes would
+/// sign, and the lines the person reads first. Changes nothing. A change
+/// that grants nothing answers with no proposal: it is made unsigned.
+pub(crate) async fn propose(
+    core: &Core,
+    client: ClientId,
+    params: ProjectUpdateParams,
+) -> Result<ProjectProposeResult, OpError> {
+    let (project, key, held) = changing(core, client, &params)?;
+    let filter = Arc::clone(&core.inner.providers.filter);
+    let verifier = proposing_key(core)?;
+    let core = core.clone();
+    Core::blocking(move || {
+        screen(&project, &filter, held.as_deref(), &params.changes, &params.add)?;
+        let prepared = prepared(&core, &project, &key, verifier, (&params.changes, &params.add))?;
+        if !prepared.grants() {
+            return Ok(ProjectProposeResult::default());
+        }
+        Ok(ProjectProposeResult {
+            proposal: Some(prepared.view()),
+            summary: prepared.summary().to_vec(),
+            shown: shown_entries(&prepared),
+        })
+    })
+    .await
+}
+
+/// `project/update`: a `user` client's alone.
+pub(crate) async fn update(
+    core: &Core,
+    client: ClientId,
+    params: ProjectUpdateParams,
+) -> Result<ProjectEntriesResult, OpError> {
+    let (project, key, held) = changing(core, client, &params)?;
     let filter = Arc::clone(&core.inner.providers.filter);
     let promoted = params
         .changes
@@ -1110,13 +1400,60 @@ pub(crate) async fn update(
              from outside. Promote it once the turn has ended.",
         ));
     }
+    // A change that grants is signed: worked out again here, against the
+    // ledger as the person's key finds it now, and committed only with a
+    // signature of exactly that and every entry at the hash shown. One
+    // that moved since it was proposed fails the signature.
+    let signing = match &params.signature {
+        Some(_) => Some(proposing_key(core)?.ok_or_else(|| not_open(core))?),
+        None => None,
+    };
+    let core_now = core.clone();
+    let signed_key = key.clone();
     let updated = Core::blocking(move || {
-        apply(
+        let Some(verifier) = signing else {
+            return apply(
+                &project,
+                &filter,
+                held.as_deref(),
+                &params.changes,
+                &params.add,
+            );
+        };
+        screen(&project, &filter, held.as_deref(), &params.changes, &params.add)?;
+        let prepared = prepared(
+            &core_now,
             &project,
-            &filter,
+            &signed_key,
+            Some(verifier),
+            (&params.changes, &params.add),
+        )?;
+        if !prepared.grants() {
+            return apply(
+                &project,
+                &filter,
+                held.as_deref(),
+                &params.changes,
+                &params.add,
+            );
+        }
+        as_shown(&prepared, &params.shown)?;
+        let signature = params.signature.as_deref().unwrap_or_default();
+        if !signed_by(&verifier, &prepared.view(), signature) {
+            return Err(error(
+                ErrorKind::Usage,
+                "not_signed",
+                "The change was not signed with your key over the project's profile as it is \
+                 now: it changed since it was proposed. Nothing was changed; ask again.",
+            ));
+        }
+        committed(
+            &core_now,
+            &project,
+            &signed_key,
+            &prepared,
+            signature,
             held.as_deref(),
-            &params.changes,
-            &params.add,
         )
     })
     .await?;
@@ -1147,6 +1484,227 @@ pub(crate) async fn update(
     Ok(result)
 }
 
+/// Signs, with `key`, the fold of the withdrawals of the project at `root`
+/// into its ledger (call A of the signed approvals' second pull request):
+/// what was withdrawn since the last signed write is taken out of the
+/// ledger, so that deleting a withdrawal no longer brings anything back. It
+/// only removes. The lines that say what it took away for good; none when
+/// nothing was withdrawn, or the ledger does not check with `key`. Every
+/// session of the project in this core takes the new ledger. Blocks.
+///
+/// # Errors
+///
+/// When the store cannot be read as it is or written, or moved while it
+/// was being folded.
+pub(crate) fn fold(core: &Core, root: &Path, key: &PersonKey) -> Result<Vec<String>, OpError> {
+    let (project, project_key) = at(core, root)?;
+    let verifier = key.verifier();
+    let floor = core.inner.person.ledger_floor(&project_key);
+    let Some(prepared) = project
+        .prepare_fold(
+            &project_key,
+            |view, signature| signed_by(&verifier, view, signature),
+            floor,
+        )
+        .map_err(|failure| refused(&failure))?
+    else {
+        return Ok(Vec::new());
+    };
+    let statement = statement_of(&prepared.view())
+        .map_err(|why| error(ErrorKind::Internal, "not_signed", why))?;
+    let signature = key.sign(&statement).to_string();
+    let updated = committed(core, &project, &project_key, &prepared, &signature, None)?;
+    let snapshot = Arc::new(updated.snapshot);
+    for live in core.sessions_of(&project_key) {
+        if let Some(knowledge) = &live.knowledge {
+            knowledge.took(&snapshot);
+        }
+    }
+    Ok(prepared.taken_away().cloned().collect())
+}
+
+/// The stores of what was learned under the state directory `state`, each
+/// `projects/<key>/knowledge.toml` there is, with its project's key.
+fn stores_in(state: &Path) -> Vec<(ProjectKey, std::path::PathBuf)> {
+    let Ok(projects) = std::fs::read_dir(state.join("projects")) else {
+        return Vec::new();
+    };
+    let mut stores: Vec<(ProjectKey, std::path::PathBuf)> = projects
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let file = entry.path().join("knowledge.toml");
+            file.is_file().then(|| (ProjectKey::new(name), file))
+        })
+        .collect();
+    stores.sort();
+    stores
+}
+
+/// How many projects' stores of what was learned under `state` carry a
+/// signed ledger, whosever the signature, and whether `project`'s does:
+/// read with no key, checking nothing (`cineris approvals status`).
+pub(crate) fn ledgers_held(
+    state: &Path,
+    project: Option<&ProjectKey>,
+    clock: &cineris_base::SharedClock,
+) -> (usize, bool) {
+    let mut carrying = 0;
+    let mut this = false;
+    for (key, file) in stores_in(state) {
+        if cineris_knowledge::Store::new(&file, Arc::clone(clock)).carries_signature() {
+            carrying += 1;
+            this |= project == Some(&key);
+        }
+    }
+    (carrying, this)
+}
+
+/// Takes the acceptance off every project's ledger of what was learned under
+/// `state`, at a reset: each keeps its revision and names nothing, and every
+/// entry stays (call 3 of the signed approvals' second pull request). How
+/// many carried any, and a sentence for each store left as it was.
+pub(crate) fn strip_ledgers(
+    state: &Path,
+    clock: &cineris_base::SharedClock,
+) -> (usize, Vec<(String, std::path::PathBuf)>) {
+    let mut stripped = 0;
+    let mut left = Vec::new();
+    for (_, file) in stores_in(state) {
+        let root = file.parent().map(Path::to_path_buf).unwrap_or_default();
+        match Project::new(&file, root, Arc::clone(clock)).strip_ledger() {
+            Ok(true) => stripped += 1,
+            Ok(false) => {}
+            Err(failure) => left.push((
+                format!(
+                    "A project's store of what was learned, `{}`, was left as it was, and what \
+                     it accepted counts for nothing under your new password: {}",
+                    file.display(),
+                    visible(&failure.to_string())
+                ),
+                file,
+            )),
+        }
+    }
+    (stripped, left)
+}
+
+// ------------------------------------------------------- the command line
+
+/// What a change of a project's entries would grant, for the command line
+/// to show before it asks for the password ([`Core::preview_project_entries`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectPreview {
+    /// Whether the change grants (a command accepted, added, edited or
+    /// promoted), and so is signed with the person's password.
+    pub grants: bool,
+    /// What it grants, a line each: each command's line, its folder and
+    /// its purpose. In words that hold whatever the ledger turns out to
+    /// accept, which is checked only once the password has made the key.
+    pub lines: Vec<String>,
+}
+
+/// What a signed change of a project's entries did
+/// ([`Core::change_project_entries_signed`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedEntries {
+    /// The entries that are new or changed, and the files that could not
+    /// be read.
+    pub result: ProjectEntriesResult,
+    /// What was signed, a line each: what it accepts, each command that
+    /// runs without asking after it, and what it took away for good.
+    pub summary: Vec<String>,
+}
+
+impl Core {
+    /// What changing `project`'s entries with `changes` and `add` would
+    /// grant, read with no key: whether the change is signed, and what it
+    /// grants, for the command line to show above the password. Changes
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// Of kind `usage` with `project/update`'s codes, when the change would
+    /// be refused.
+    pub fn preview_project_entries(
+        &self,
+        project: &crate::manage::Project,
+        changes: &[cineris_protocol::project::EntryChange],
+        add: &[cineris_protocol::project::NewEntry],
+    ) -> Result<ProjectPreview, OpError> {
+        let (knowledge, key) = at(self, &project.root)?;
+        screen(&knowledge, &self.inner.providers.filter, None, changes, add)?;
+        let prepared = prepared(self, &knowledge, &key, None, (changes, add))?;
+        Ok(ProjectPreview {
+            grants: prepared.grants(),
+            lines: prepared.preview().to_vec(),
+        })
+    }
+
+    /// Changes `project`'s entries, signed with `key`, the person's, made
+    /// at their password: the change is worked out against the ledger as
+    /// the key finds it, the ledger after it signed, and the approvals of
+    /// this core opened with the key (`cineris project accept`, `add`,
+    /// `edit` and `promote`). A change that grants nothing is made
+    /// unsigned.
+    ///
+    /// # Errors
+    ///
+    /// Of kind `usage`: the key may not sign here
+    /// ([`Core::signing_key_refusal`]), the change is refused, or the store
+    /// moved while the person was asked (`store_moved`: ask again).
+    pub fn change_project_entries_signed(
+        &self,
+        project: &crate::manage::Project,
+        changes: &[cineris_protocol::project::EntryChange],
+        add: &[cineris_protocol::project::NewEntry],
+        key: &PersonKey,
+    ) -> Result<SignedEntries, OpError> {
+        let refused_key = |refusal: &dyn std::fmt::Display| {
+            error(
+                ErrorKind::Usage,
+                "key_refused",
+                format!("Nothing was changed: {refusal}."),
+            )
+        };
+        if let Some(refusal) = self.signing_key_refusal(key) {
+            return Err(refused_key(&refusal));
+        }
+        self.open_approvals(key)
+            .map_err(|refusal| refused_key(&refusal))?;
+        let (knowledge, project_key) = at(self, &project.root)?;
+        screen(&knowledge, &self.inner.providers.filter, None, changes, add)?;
+        let prepared = prepared(
+            self,
+            &knowledge,
+            &project_key,
+            Some(key.verifier()),
+            (changes, add),
+        )?;
+        let (updated, summary) = if prepared.grants() {
+            let statement = statement_of(&prepared.view())
+                .map_err(|why| error(ErrorKind::Internal, "not_signed", why))?;
+            let signature = key.sign(&statement).to_string();
+            let updated = committed(self, &knowledge, &project_key, &prepared, &signature, None)?;
+            (updated, prepared.summary().to_vec())
+        } else {
+            (
+                knowledge
+                    .update(changes, add, None)
+                    .map_err(|failure| refused(&failure))?,
+                Vec::new(),
+            )
+        };
+        Ok(SignedEntries {
+            result: ProjectEntriesResult {
+                entries: updated.changed.iter().map(Entry::to_wire).collect(),
+                problems: updated.snapshot.problems().to_vec(),
+            },
+            summary,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "a test fails by panicking")]
@@ -1168,6 +1726,7 @@ mod tests {
             rules: vec![rule("cargo test")],
             from: None,
             until: None,
+            verifier: None,
         });
         let handed = regive(&given, |rules| {
             assert_eq!(rules, [rule("cargo test")]);

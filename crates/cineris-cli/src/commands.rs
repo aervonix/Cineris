@@ -483,9 +483,79 @@ pub(crate) fn project(command: ProjectCommand, name: &'static str) -> Done {
             ProjectCommand::Edit { .. } => crate::not_under_a_session(name, "project edit")?,
             ProjectCommand::Add { .. } => crate::not_under_a_session(name, "project add")?,
         }
-        let core = context.core(&Common::default())?;
+        // A change that may grant (an accept, an edit, a promote, an add)
+        // is signed with the person's password (the signed approvals'
+        // second pull request): at a terminal, the terminal is taken before
+        // the core starts, so that a password typed early is not echoed.
+        let may_grant = match &command {
+            ProjectCommand::Change { action, .. } => action == "accept" || action == "promote",
+            ProjectCommand::Edit { .. } | ProjectCommand::Add { .. } => true,
+            ProjectCommand::List { .. } | ProjectCommand::Path => false,
+        };
+        let (core, mut taken) = if may_grant {
+            let loaded = cineris_config::load(&LoadOptions::new(context.env.clone())).map_err(
+                |failure| {
+                    context.say(&failure.render(&context.env));
+                    exit::USAGE
+                },
+            )?;
+            let taken = crate::approvals::Taken::take(crate::interactive::overrides(
+                &loaded.settings.terminal,
+            ));
+            match context.start_core(&Common::default(), Some(loaded)) {
+                Ok(core) => (core, taken),
+                Err(error) => {
+                    drop(taken);
+                    return Err(context.fail(&error));
+                }
+            }
+        } else {
+            (context.core(&Common::default())?, None)
+        };
         let project = context.project(&core)?;
         let fail = |error: OpError| context.fail(&error);
+        // The change `changes` and `add`, `command` its command line: made
+        // as it is when it grants nothing; otherwise what it grants is
+        // shown, each command that will run without asking with its line,
+        // its folder and its purpose, the password is asked for at the
+        // terminal, and the change is signed with the key it makes. With
+        // no terminal nothing is changed, and the person is told to run it
+        // in their own.
+        let mut grant = |changes: &[EntryChange],
+                         add: &[NewEntry],
+                         command: &str|
+         -> Result<ProjectEntriesResult, Done> {
+            let preview = core
+                .preview_project_entries(&project, changes, add)
+                .map_err(fail)?;
+            if !preview.grants {
+                return core
+                    .change_project_entries(&project, changes, add)
+                    .map_err(fail);
+            }
+            let mut shown = String::from("This change lets commands run without asking:\n");
+            for line in &preview.lines {
+                shown.push_str(&format!("  {}\n", line.replace('\n', " ")));
+            }
+            crate::print_err(&crate::visible(&shown));
+            let key = crate::by_hash::signed(
+                name,
+                &core,
+                taken.as_mut(),
+                &crate::by_hash::ToSign {
+                    given: None,
+                    shown: None,
+                    lines: &preview.lines,
+                    not_done: "Nothing was changed",
+                    command,
+                },
+            )?;
+            let signed = core
+                .change_project_entries_signed(&project, changes, add, &key)
+                .map_err(fail)?;
+            out!("{}", crate::approvals::signed_text(&signed.summary));
+            Ok(signed.result)
+        };
         let usage = |message: String| {
             context.say(&message);
             exit::USAGE
@@ -596,9 +666,12 @@ pub(crate) fn project(command: ProjectCommand, name: &'static str) -> Done {
                         text: None,
                     })
                     .collect();
-                let done = core
-                    .change_project_entries(&project, &changes, &[])
-                    .map_err(fail)?;
+                let done = if may_grant {
+                    grant(&changes, &[], &format!("project {action}"))?
+                } else {
+                    core.change_project_entries(&project, &changes, &[])
+                        .map_err(fail)?
+                };
                 let mut out = match action.as_str() {
                     "accept" => changed(&done, "Accepted"),
                     "disable" => changed(&done, "Turned off"),
@@ -619,17 +692,15 @@ pub(crate) fn project(command: ProjectCommand, name: &'static str) -> Done {
                     problems(&listed);
                     usage(message)
                 })?;
-                let done = core
-                    .change_project_entries(
-                        &project,
-                        &[EntryChange {
-                            id,
-                            action: EntryAction::Edit,
-                            text: Some(text),
-                        }],
-                        &[],
-                    )
-                    .map_err(fail)?;
+                let done = grant(
+                    &[EntryChange {
+                        id,
+                        action: EntryAction::Edit,
+                        text: Some(text),
+                    }],
+                    &[],
+                    "project edit",
+                )?;
                 out!("{}", changed(&done, "Changed"));
                 Ok(exit::COMPLETED)
             }
@@ -648,18 +719,16 @@ pub(crate) fn project(command: ProjectCommand, name: &'static str) -> Done {
                     cwd,
                     read_only,
                 });
-                let done = core
-                    .change_project_entries(
-                        &project,
-                        &[],
-                        &[NewEntry {
-                            kind: EntryKind::from_wire(&kind),
-                            text,
-                            command,
-                            check: None,
-                        }],
-                    )
-                    .map_err(fail)?;
+                let done = grant(
+                    &[],
+                    &[NewEntry {
+                        kind: EntryKind::from_wire(&kind),
+                        text,
+                        command,
+                        check: None,
+                    }],
+                    "project add",
+                )?;
                 out!("{}", changed(&done, "Added"));
                 Ok(exit::COMPLETED)
             }

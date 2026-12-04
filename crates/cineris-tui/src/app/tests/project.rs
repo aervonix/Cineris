@@ -98,8 +98,10 @@ fn answered(
     changed: &[ProjectEntry],
     at: Instant,
 ) -> Vec<EntryChange> {
+    let mut sent = proposed_nothing(app, link, at);
+    sent.extend(link.take_sent());
     let mut changes = Vec::new();
-    for (ticket, op) in link.take_sent() {
+    for (ticket, op) in sent {
         if let Op::ProjectUpdate(params) = op {
             assert_eq!(params.session_id, Some(SessionId::from(SESSION)));
             assert!(params.add.is_empty());
@@ -117,7 +119,31 @@ fn answered(
     changes
 }
 
-/// The changes sent so far, taken and refused with `code` and `message`.
+/// Every change proposed so far answered as the core answers one that
+/// grants nothing (a fact's, or a change the tests' entries need no
+/// signature for): the application then sends it as it is.
+/// What else was sent is given back.
+fn proposed_nothing(app: &mut App, link: &Scripted, at: Instant) -> Vec<(Ticket, Op)> {
+    let mut rest = Vec::new();
+    for (ticket, op) in link.take_sent() {
+        if let Op::ProjectPropose(params) = &op {
+            assert_eq!(params.session_id, Some(SessionId::from(SESSION)));
+            link.give(Inbound::Done(
+                ticket,
+                Ok(OpResult::ProjectPropose(
+                    cineris_protocol::methods::ProjectProposeResult::default(),
+                )),
+            ));
+        } else {
+            rest.push((ticket, op));
+        }
+    }
+    drain(app, at);
+    rest
+}
+
+/// The changes sent so far, taken and refused with `code` and `message`:
+/// a change proposed is refused as it is proposed.
 fn refused(
     app: &mut App,
     link: &Scripted,
@@ -127,7 +153,7 @@ fn refused(
 ) -> Vec<EntryChange> {
     let mut changes = Vec::new();
     for (ticket, op) in link.take_sent() {
-        if let Op::ProjectUpdate(params) = op {
+        if let Op::ProjectUpdate(params) | Op::ProjectPropose(params) = op {
             changes.extend(params.changes);
             link.give(Inbound::Done(
                 ticket,
@@ -606,7 +632,7 @@ fn a_result_for_a_session_left_is_dropped() {
     let (ticket, _) = link
         .take_sent()
         .into_iter()
-        .find(|(_, op)| matches!(op, Op::ProjectUpdate(_)))
+        .find(|(_, op)| matches!(op, Op::ProjectPropose(_)))
         .expect("the accept");
     app.focus_panel(None);
     run_command(&mut app, "/new", ready);

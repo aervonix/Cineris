@@ -24,6 +24,13 @@
 //!   ([`Approvals::review`]); the password is then asked with its lines in
 //!   place of the question's summary, and a refusal is said and the yes not
 //!   signed. It never sets a key up.
+//! - **At a change of what was learned that grants:** proposed first; a
+//!   change that grants nothing is sent as it is. One that grants asks for
+//!   the password with [`Purpose::Sign`] (or [`Purpose::Choose`]) and the
+//!   core's summary, and is sent with the signature and what was shown.
+//!   `Esc` changes nothing, and says so; with no [`Approvals`] nothing that
+//!   grants is sent. A proposal refused because the approvals are not open
+//!   asks for the password with [`Purpose::Unlock`], and proposes again.
 //! - **Each call runs on a thread of its own,** which moves the password
 //!   in and drops it there, and wakes the loop with its answer.
 
@@ -33,15 +40,19 @@ use std::time::Instant;
 
 use cineris_base::Password;
 use cineris_protocol::jsonrpc::RequestId;
+use cineris_protocol::ErrorData;
 use cineris_protocol::methods::{
-    ApprovalChoice, ApprovalRequest, ApprovalResponse, ServerResponse, TrustRequest, TrustResponse,
+    ApprovalChoice, ApprovalRequest, ApprovalResponse, Op, OpResult, ProjectUpdateParams,
+    ServerResponse, TrustRequest, TrustResponse,
 };
 
 use super::App;
 use crate::app::Open;
+use super::Pending;
 use crate::app::approvals::{
-    Answer, Approvals, ApprovalsState, CANNOT_SIGN, HELD_CANNOT_SIGN, HELD_SKIPPED, Refused,
-    SETS_UP, STORED_CANNOT_SIGN, Signing, UNLOCKS, WITHOUT, held_not_signed, stored_not_signed,
+    Answer, Approvals, ApprovalsState, CANNOT_SIGN, HELD_CANNOT_SIGN, HELD_SKIPPED,
+    KNOWLEDGE_CANNOT_SIGN, KNOWLEDGE_SKIPPED, ProposedBy, Proposing, Refused, SETS_UP, Signing,
+    STORED_CANNOT_SIGN, UNLOCKS, UNLOCKS_TO_CHANGE, WITHOUT, held_not_signed, stored_not_signed,
 };
 use crate::secret::{PasswordAsk, Purpose};
 
@@ -134,6 +145,15 @@ enum Call {
         signing: Signing,
         password: Password,
         set_up: bool,
+    },
+    SignKnowledge {
+        proposing: Box<Proposing>,
+        password: Password,
+        set_up: bool,
+    },
+    UnlockFor {
+        proposing: Box<Proposing>,
+        password: Password,
     },
 }
 
@@ -444,6 +464,150 @@ impl App {
         });
     }
 
+    /// Sends the change of what was learned `params` for `by` in `session`:
+    /// proposed first, its result taken by [`proposed`](Self::proposed).
+    pub(super) fn propose(&mut self, session: cineris_protocol::SessionId, by: ProposedBy, params: ProjectUpdateParams) {
+        let ticket = self.link.send(Op::ProjectPropose(params.clone()));
+        self.pending.insert(
+            ticket,
+            Pending::Propose(Box::new(Proposing {
+                session,
+                by,
+                params,
+                proposed: cineris_protocol::methods::ProjectProposeResult::default(),
+            })),
+        );
+    }
+
+    /// What `project/propose` answered for `proposing`: a change that
+    /// grants nothing is sent as it is, one that grants is signed first.
+    pub(super) fn proposed(
+        &mut self,
+        mut proposing: Proposing,
+        result: Result<OpResult, ErrorData>,
+    ) {
+        // A panel's change, for a session left meanwhile, is dropped.
+        if matches!(proposing.by, ProposedBy::Panel(_)) && !self.is_open(&proposing.session) {
+            return;
+        }
+        match result {
+            Ok(OpResult::ProjectPropose(proposed)) => {
+                if proposed.proposal.is_none() {
+                    self.knowledge_send(proposing, None);
+                    return;
+                }
+                proposing.proposed = proposed;
+                let Some(here) = self.approvals.as_ref() else {
+                    self.knowledge_not_changed(&proposing, KNOWLEDGE_CANNOT_SIGN);
+                    return;
+                };
+                let set_up = here.approvals.state() == ApprovalsState::NotSetUp;
+                self.ask_to_sign_knowledge(Box::new(proposing), set_up, None);
+            }
+            Err(error) if error.code == "approvals_not_open" && self.approvals.is_some() => {
+                self.ask_unlock_for(Box::new(proposing), None);
+            }
+            Err(error) => self.knowledge_failed(&proposing, &error),
+            Ok(_) => self.knowledge_failed(&proposing, &super::unexpected()),
+        }
+    }
+
+    /// Sends `proposing`'s change, with `signature` and what was shown when
+    /// it was signed; its result goes where it came from.
+    fn knowledge_send(&mut self, proposing: Proposing, signature: Option<String>) {
+        let Proposing {
+            session,
+            by,
+            params,
+            proposed,
+        } = proposing;
+        let signed = signature.is_some();
+        let ticket = self.link.send(Op::ProjectUpdate(ProjectUpdateParams {
+            signature,
+            shown: if signed { proposed.shown } else { Vec::new() },
+            ..params
+        }));
+        let pending = match by {
+            ProposedBy::Panel(panel) => Pending::Panel { session, panel },
+            ProposedBy::FirstRun => Pending::FirstRun(super::first_run::Sent::Add),
+        };
+        self.pending.insert(ticket, pending);
+    }
+
+    /// `proposing`'s change was not made, for `why`, said.
+    fn knowledge_not_changed(&mut self, proposing: &Proposing, why: &str) {
+        self.say(why);
+        if proposing.by == ProposedBy::FirstRun {
+            self.first_run_end();
+        }
+    }
+
+    /// `proposing`'s change was refused with `error`, said.
+    fn knowledge_failed(&mut self, proposing: &Proposing, error: &ErrorData) {
+        match proposing.by {
+            ProposedBy::Panel(panel) => {
+                if self.panels.failed(panel, error) {
+                    self.panel_closed(panel);
+                }
+                self.error(error);
+            }
+            ProposedBy::FirstRun => self.first_run_done(super::first_run::Sent::Add, Err(error.clone())),
+        }
+    }
+
+    /// Asks for the password to sign `proposing`'s change, with the core's
+    /// summary above the field, and `warning` above that.
+    fn ask_to_sign_knowledge(
+        &mut self,
+        proposing: Box<Proposing>,
+        set_up: bool,
+        warning: Option<String>,
+    ) {
+        if let Some(why) = self.approvals_refused_here() {
+            self.knowledge_not_changed(&proposing, &format!("Nothing was changed: {why}"));
+            return;
+        }
+        let mut lines = proposing.lines();
+        let purpose = if set_up {
+            lines.push(SETS_UP.to_owned());
+            Purpose::Choose
+        } else {
+            Purpose::Sign
+        };
+        let mut ask = PasswordAsk::new(purpose, lines);
+        if let Some(warning) = warning {
+            ask = ask.warning(warning);
+        }
+        self.ask_password(ask, move |app, password| match password {
+            Some(password) => app.approvals_call(Call::SignKnowledge {
+                proposing,
+                password,
+                set_up,
+            }),
+            None => app.knowledge_not_changed(&proposing, KNOWLEDGE_SKIPPED),
+        });
+    }
+
+    /// Asks for the password to open the approvals, so that `proposing`'s
+    /// change can be proposed again.
+    fn ask_unlock_for(&mut self, proposing: Box<Proposing>, warning: Option<String>) {
+        if let Some(why) = self.approvals_refused_here() {
+            self.knowledge_not_changed(&proposing, &format!("Nothing was changed: {why}"));
+            return;
+        }
+        let mut ask = PasswordAsk::new(Purpose::Unlock, vec![UNLOCKS_TO_CHANGE.to_owned()]);
+        if let Some(warning) = warning {
+            ask = ask.warning(warning);
+        }
+        self.ask_password(ask, move |app, password| match password {
+            Some(password) => app.approvals_call(Call::UnlockFor {
+                proposing,
+                password,
+            }),
+            None => app.knowledge_not_changed(&proposing, KNOWLEDGE_SKIPPED),
+        });
+    }
+
     /// Not now, to the trust question `id`.
     fn trust_not_now(&mut self, id: RequestId) {
         self.link
@@ -636,6 +800,41 @@ impl App {
                 signing,
                 result: Err(Refused::Failed(said)),
             } => self.not_signed(id, &signing, &said),
+            Answer::SignedKnowledge {
+                proposing,
+                result: Ok(signature),
+            } => self.knowledge_send(*proposing, Some(signature)),
+            Answer::SignedKnowledge {
+                proposing,
+                result: Err(Refused::NotThePassword(said)),
+            } => self.ask_to_sign_knowledge(proposing, false, Some(said)),
+            Answer::SignedKnowledge {
+                proposing,
+                result: Err(Refused::Failed(said)),
+            } => self.knowledge_not_changed(&proposing, &format!("Nothing was changed: {said}")),
+            Answer::UnlockedFor {
+                proposing,
+                result: Ok(()),
+            } => {
+                let Proposing {
+                    session,
+                    by,
+                    params,
+                    ..
+                } = *proposing;
+                self.propose(session, by, params);
+            }
+            Answer::UnlockedFor {
+                proposing,
+                result: Err(Refused::NotThePassword(said)),
+            } => self.ask_unlock_for(proposing, Some(said)),
+            Answer::UnlockedFor {
+                proposing,
+                result: Err(Refused::Failed(said)),
+            } => self.knowledge_not_changed(
+                &proposing,
+                &format!("Nothing was changed: your approvals were not opened: {said}"),
+            ),
         }
     }
 }
@@ -660,6 +859,14 @@ fn guarded(approvals: &dyn Approvals, call: Call) -> Answer {
         Call::Sign { id, signing, .. } => Answer::Signed {
             id: id.clone(),
             signing: signing.clone(),
+            result: Err(failed()),
+        },
+        Call::SignKnowledge { proposing, .. } => Answer::SignedKnowledge {
+            proposing: proposing.clone(),
+            result: Err(failed()),
+        },
+        Call::UnlockFor { proposing, .. } => Answer::UnlockedFor {
+            proposing: proposing.clone(),
             result: Err(failed()),
         },
     };
@@ -716,6 +923,31 @@ fn run(approvals: &dyn Approvals, call: Call) -> Answer {
                 result,
             }
         }
+        Call::SignKnowledge {
+            proposing,
+            password,
+            set_up,
+        } => {
+            let result = match proposing.proposed.proposal.as_ref() {
+                None => Err(Refused::Failed(
+                    "the change proposes nothing to sign".to_owned(),
+                )),
+                Some(proposal) => (if set_up {
+                    approvals.set_up(&password)
+                } else {
+                    Ok(())
+                })
+                .and_then(|()| approvals.sign(&password, proposal)),
+            };
+            Answer::SignedKnowledge { proposing, result }
+        }
+        Call::UnlockFor {
+            proposing,
+            password,
+        } => Answer::UnlockedFor {
+            result: approvals.unlock(&password),
+            proposing,
+        },
     }
 }
 

@@ -39,7 +39,7 @@ use std::time::Duration;
 use cineris_agent::{Decision, PlannedCall, Policy, Verifier, VerifyCx, VerifyOutcome};
 use cineris_base::{CancelToken, PathResolver, SharedClock, visible, visible_keeping};
 use cineris_config::schema::{VerifyMode, VerifySettings};
-use cineris_knowledge::{Kind, Purpose, Snapshot, normal_line};
+use cineris_knowledge::{Accepted, Kind, Purpose, Snapshot, normal_line};
 use cineris_protocol::event::{
     CheckOutcome, CheckReport, CheckSource, Verification, VerificationNotice, VerificationPhase,
 };
@@ -165,12 +165,14 @@ pub(crate) struct Chosen {
 /// Chooses a round's checks: the user's own lines, then the profile's
 /// accepted test and check commands. Pure: the snapshot is what the
 /// project's files held when it was read, with the time by the profile's
-/// clock; `None` for a session with no store.
+/// clock and what the person's key found its ledger to accept
+/// (`crate::knowledge::judged`: an accepted command is run as a check only
+/// where the key signed it); `None` for a session with no store.
 pub(crate) fn choose(
     settings: &Settings,
-    profile: Option<(&Snapshot, cineris_base::UtcTime)>,
+    profile: Option<(&Snapshot, cineris_base::UtcTime, &Accepted)>,
 ) -> Chosen {
-    let snapshot = profile.map(|(snapshot, _)| snapshot);
+    let snapshot = profile.map(|(snapshot, _, _)| snapshot);
     let mut chosen = Chosen::default();
     let usual_of = |key: &Key| -> Option<Duration> {
         snapshot?.entries().iter().find_map(|entry| {
@@ -205,8 +207,8 @@ pub(crate) fn choose(
         check.usual = usual_of(&check.key());
         all.push(check);
     }
-    if let Some((snapshot, now)) = profile {
-        for entry in snapshot.runs_unasked(now) {
+    if let Some((snapshot, now, accepted)) = profile {
+        for entry in snapshot.runs_unasked(now, accepted) {
             let Some(command) = &entry.command else {
                 continue;
             };
@@ -968,7 +970,7 @@ impl CoreVerifier {
     async fn current(
         &self,
         cancel: &CancelToken,
-    ) -> Option<(Arc<Snapshot>, cineris_base::UtcTime)> {
+    ) -> Option<(Arc<Snapshot>, cineris_base::UtcTime, Accepted)> {
         let knowledge = Arc::clone(self.parts.knowledge.as_ref()?);
         run_blocking(cancel, move |_| knowledge.current())
             .await
@@ -988,7 +990,7 @@ impl CoreVerifier {
             &live.settings,
             current
                 .as_ref()
-                .map(|(snapshot, now)| (snapshot.as_ref(), *now)),
+                .map(|(snapshot, now, accepted)| (snapshot.as_ref(), *now, accepted)),
         );
         for refused in &chosen.refused {
             self.tell_once(refused.clone());
@@ -1184,8 +1186,10 @@ impl CoreVerifier {
         // may have been turned off, or have lapsed, since the round began.
         if let Some(entry) = &check.entry {
             let current = self.current(cx.cancel).await;
-            let still = current.as_ref().is_some_and(|(snapshot, now)| {
-                snapshot.runs_unasked(*now).any(|held| &held.id == entry)
+            let still = current.as_ref().is_some_and(|(snapshot, now, accepted)| {
+                snapshot
+                    .runs_unasked(*now, accepted)
+                    .any(|held| &held.id == entry)
             });
             if !still {
                 return Ran::not(

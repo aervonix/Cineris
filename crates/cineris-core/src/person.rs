@@ -52,7 +52,9 @@ use crate::core::Core;
 use crate::manage::Project;
 
 /// The key a core's sessions check signatures with, once the person has
-/// opened their approvals.
+/// opened their approvals. And, of what was learned, the highest revision of
+/// each project's ledger the key has found signed in this process
+/// (`crate::knowledge::judged`): a ledger put back from before is refused.
 #[derive(Debug, Default)]
 pub(crate) struct Opened {
     key: RwLock<Option<Verifier>>,
@@ -60,6 +62,9 @@ pub(crate) struct Opened {
     /// project's stored approvals, kept for the project's next session to
     /// say when no session of it was open to be told ([`Core::fold_at_password`]).
     folded: std::sync::Mutex<Vec<(ProjectKey, String)>>,
+    /// The highest revision of each project's ledger of what was learned
+    /// that the key found signed in this process.
+    ledgers: std::sync::Mutex<std::collections::BTreeMap<ProjectKey, u64>>,
 }
 
 impl Opened {
@@ -91,6 +96,35 @@ impl Opened {
     fn keep_folded(&self, project: &ProjectKey, lines: &[String]) {
         let mut folded = self.folded.lock().unwrap_or_else(PoisonError::into_inner);
         folded.extend(lines.iter().map(|line| (project.clone(), line.clone())));
+    }
+
+    /// Notes that the key found `project`'s ledger signed at `revision`:
+    /// `false`, and nothing noted, when a later one was found signed in this
+    /// process already, so that the ledger is one put back from before a
+    /// later signed write (a replay), which grants nothing.
+    pub(crate) fn saw_ledger(
+        &self,
+        project: &cineris_protocol::ids::ProjectKey,
+        revision: u64,
+    ) -> bool {
+        let mut marks = self.ledgers.lock().unwrap_or_else(PoisonError::into_inner);
+        let mark = marks.entry(project.clone()).or_insert(0);
+        if revision < *mark {
+            return false;
+        }
+        *mark = revision;
+        true
+    }
+
+    /// The highest revision of `project`'s ledger found signed in this
+    /// process: a new one is signed past it.
+    pub(crate) fn ledger_floor(&self, project: &cineris_protocol::ids::ProjectKey) -> u64 {
+        self.ledgers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(project)
+            .copied()
+            .unwrap_or(0)
     }
 }
 
@@ -237,6 +271,10 @@ pub struct ResetReport {
     /// How many projects' stored approvals ("always allow in this
     /// project"): each asks again (the signed approvals' second pull request).
     pub stored: usize,
+    /// How many projects' ledgers of what was learned: each command they
+    /// accepted asks again, and every entry is kept (the signed approvals'
+    /// second pull request, call 3).
+    pub learned: usize,
     /// Each store the reset left as it was, a sentence that names its file
     /// (under `~`) and why: it could not be read (another program wrote what
     /// this version does not understand, or put a folder or a link at its
@@ -274,6 +312,13 @@ pub struct ApprovalsHeld {
     pub projects_not_carrying: usize,
     /// Whether the entry of the project asked about carries a signature.
     pub project_carries: bool,
+    /// How many projects' stores of what was learned carry a signed ledger,
+    /// whether or not the signature checks (the signed approvals' second
+    /// pull request).
+    pub learned_carrying: usize,
+    /// Whether the store of what was learned of the project asked about
+    /// carries a signed ledger.
+    pub learned_carries: bool,
     /// What the entry of the project asked about pins, signed or not: each
     /// extension and hook command by its kind (`extension`, `hook`), its
     /// name and the hash it was approved at. Not what counts: what a
@@ -358,7 +403,10 @@ impl ApprovalsHeld {
     #[must_use]
     pub fn to_use(&self) -> bool {
         !matches!(self.key, HeldKey::None)
-            && (self.pins_carry_signature || self.project_carries || self.project_stored_carries)
+            && (self.pins_carry_signature
+                || self.project_carries
+                || self.project_stored_carries
+                || self.learned_carries)
     }
 }
 
@@ -434,10 +482,18 @@ impl Core {
                 .ok()
             })
             .is_some_and(|(_, signed)| signed);
+        let (learned_carrying, learned_carries) =
+            crate::knowledge::ledgers_held(
+                state.root(),
+                project.map(|project| &project.key),
+                &self.inner.options.clock,
+            );
         Ok(ApprovalsHeld {
             stored_carrying,
             stored_not_carrying,
             project_stored_carries,
+            learned_carrying,
+            learned_carries,
             key,
             pins: pins.named().len(),
             pins_held: pins
@@ -583,6 +639,25 @@ impl Core {
             }
         }
         lines
+    }
+
+    /// At the person's password, in the project at `workspace` (opening the
+    /// approvals, or any yes they sign): signs with `key` the fold of what
+    /// was learned's withdrawals into the project's ledger (call A of the
+    /// signed approvals' second pull request). It only takes away, and each
+    /// line it gives says what it took away for good, for the front end to
+    /// show. Nothing to fold, or a store that cannot be folded, gives no
+    /// line: a withdrawal still narrows unfolded, and the next signed write
+    /// folds it.
+    #[must_use]
+    pub fn fold_knowledge(&self, workspace: &Path, key: &PersonKey) -> Vec<String> {
+        match crate::knowledge::fold(self, workspace, key) {
+            Ok(lines) => lines,
+            Err(failure) => {
+                tracing::warn!(why = %failure.message, "the withdrawals of what was learned were not folded");
+                Vec::new()
+            }
+        }
     }
 
     /// Whether the person's approvals are open in this core.
@@ -821,6 +896,11 @@ impl Core {
                 )),
             }
         }
+        let (learned, left) = crate::knowledge::strip_ledgers(state.root(), &self.inner.options.clock);
+        report.learned = learned;
+        report
+            .left
+            .extend(left.into_iter().map(|(text, file)| shown(text, &file)));
         // Whatever stands at the key file's name, a file the reset cannot
         // replace included, goes aside, and the new key takes its place.
         let in_place = set_aside(&key_file).and_then(|_| {

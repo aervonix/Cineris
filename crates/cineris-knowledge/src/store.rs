@@ -176,6 +176,19 @@ impl Store {
         &self.file
     }
 
+    /// Whether the store's ledger carries a signature, whosever: one read,
+    /// which checks nothing and writes nothing (`cineris approvals
+    /// status`). `false` for a store that is not there or cannot be read as
+    /// it is.
+    #[must_use]
+    pub fn carries_signature(&self) -> bool {
+        let Ok(Some(Ok(text))) = read_bounded(&self.file) else {
+            return false;
+        };
+        crate::file::parse_private(&text, "knowledge.toml")
+            .is_ok_and(|state| state.ledger.as_ref().is_some_and(crate::Ledger::is_signed))
+    }
+
     /// The good copy: the store's name with `.good` added.
     #[must_use]
     pub fn good_copy(&self) -> PathBuf {

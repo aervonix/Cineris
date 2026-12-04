@@ -503,9 +503,9 @@ fn the_first_run_reaches_a_session_made_with_what_was_chosen() {
     run.key("space");
     run.key("enter");
     let (kept, update) = run
-        .sent(|op| matches!(op, Op::ProjectUpdate(_)))
+        .sent(|op| matches!(op, Op::ProjectPropose(_)))
         .expect("the command kept");
-    let Op::ProjectUpdate(update) = update else {
+    let Op::ProjectPropose(update) = update else {
         unreachable!()
     };
     assert_eq!(update.add.len(), 1);
@@ -523,6 +523,16 @@ fn the_first_run_reaches_a_session_made_with_what_was_chosen() {
         entry.text
     );
     assert!(run.app.in_first_run(), "until the profile has it");
+    // Proposed, as granting nothing here; then sent.
+    run.give(
+        kept,
+        OpResult::ProjectPropose(cineris_protocol::methods::ProjectProposeResult::default()),
+    );
+    let _ = run.frame();
+    assert!(run.app.in_first_run(), "until the profile has it");
+    let (kept, _) = run
+        .sent(|op| matches!(op, Op::ProjectUpdate(_)))
+        .expect("the command kept, sent");
     run.give(
         kept,
         OpResult::ProjectUpdate(cineris_protocol::methods::ProjectEntriesResult {
@@ -594,7 +604,7 @@ fn every_step_can_be_skipped() {
         "{live:#?}"
     );
     run.key("s");
-    assert!(run.sent(|op| matches!(op, Op::ProjectUpdate(_))).is_none());
+    assert!(run.sent(|op| matches!(op, Op::ProjectPropose(_))).is_none());
     let _ = run.frame();
     assert!(!run.app.in_first_run());
     assert!(run.scrollback.join("\n").contains("· Commands: none kept."));
@@ -1240,7 +1250,7 @@ fn the_commands_step_takes_no_key_while_a_turn_or_a_dialog_is_shown() {
     run.key("space");
     run.key("enter");
     assert!(
-        run.sent(|op| matches!(op, Op::ProjectUpdate(_))).is_none(),
+        run.sent(|op| matches!(op, Op::ProjectPropose(_))).is_none(),
         "no command kept"
     );
     assert!(run.app.in_first_run());
@@ -1303,7 +1313,7 @@ fn typing_just_before_a_step_comes_holds_it_a_quiet_second() {
     );
     run.key("space");
     run.key("enter");
-    assert!(run.sent(|op| matches!(op, Op::ProjectUpdate(_))).is_none());
+    assert!(run.sent(|op| matches!(op, Op::ProjectPropose(_))).is_none());
     let live = run.ready();
     assert!(!live.iter().any(|row| row.contains('☑')), "{live:#?}");
 }
@@ -1340,7 +1350,7 @@ fn the_key_that_answered_a_dialog_holds_the_step_after_it() {
     );
     run.key("space");
     run.key("enter");
-    assert!(run.sent(|op| matches!(op, Op::ProjectUpdate(_))).is_none());
+    assert!(run.sent(|op| matches!(op, Op::ProjectPropose(_))).is_none());
     let live = run.ready();
     assert!(!live.iter().any(|row| row.contains('☑')), "{live:#?}");
 }
@@ -1950,7 +1960,7 @@ fn an_edit_kept_picks_only_a_change_and_holds_the_next_enter() {
     let _ = run.frame();
     run.key("enter");
     assert!(
-        run.sent(|op| matches!(op, Op::ProjectUpdate(_) | Op::TurnStart(_)))
+        run.sent(|op| matches!(op, Op::ProjectPropose(_) | Op::TurnStart(_)))
             .is_none(),
         "a second enter keeps nothing"
     );
@@ -1962,9 +1972,9 @@ fn an_edit_kept_picks_only_a_change_and_holds_the_next_enter() {
     );
     run.key("enter");
     let (_, update) = run
-        .sent(|op| matches!(op, Op::ProjectUpdate(_)))
+        .sent(|op| matches!(op, Op::ProjectPropose(_)))
         .expect("kept");
-    let Op::ProjectUpdate(update) = update else {
+    let Op::ProjectPropose(update) = update else {
         unreachable!()
     };
     assert_eq!(

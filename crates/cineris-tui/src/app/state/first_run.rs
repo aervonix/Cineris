@@ -945,7 +945,7 @@ impl App {
     /// by commands this version has, and whether the settings were saved
     /// (the full review of the third pull request: no model was written,
     /// and the line did not say so).
-    fn first_run_end(&mut self) {
+    pub(super) fn first_run_end(&mut self) {
         let Some(run) = self.first_run.take() else {
             return;
         };
@@ -1551,13 +1551,17 @@ impl App {
                 check: None,
             })
             .collect();
-        let ticket = self.link.send(Op::ProjectUpdate(ProjectUpdateParams {
-            session_id: Some(session),
+        // Proposed first: the commands kept run without asking, so they are
+        // signed at the person's password (the signed approvals' second
+        // pull request).
+        let params = ProjectUpdateParams {
+            session_id: Some(session.clone()),
             workspace: None,
             changes: Vec::new(),
             add,
-        }));
-        self.pending.insert(ticket, Pending::FirstRun(Sent::Add));
+            ..ProjectUpdateParams::default()
+        };
+        self.propose(session, crate::app::approvals::ProposedBy::FirstRun, params);
         if let Some(run) = self.first_run.as_mut() {
             run.step = Step::Waiting;
         }

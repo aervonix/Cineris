@@ -1017,3 +1017,219 @@ fn always_allow_here_is_not_offered_where_it_cannot_be_signed() {
     assert!(!app.asking_password());
     assert!(link.take_answers().is_empty());
 }
+
+// ------------------------------------- what was learned (the second pull request)
+
+/// The change of what was learned the tests propose: accept the entry
+/// `k_1`.
+fn accept_k1() -> cineris_protocol::methods::ProjectUpdateParams {
+    cineris_protocol::methods::ProjectUpdateParams {
+        session_id: Some(SessionId::from(SESSION)),
+        changes: vec![cineris_protocol::project::EntryChange {
+            id: cineris_protocol::ids::EntryId::from("k_1"),
+            action: cineris_protocol::project::EntryAction::Accept,
+            text: None,
+        }],
+        ..cineris_protocol::methods::ProjectUpdateParams::default()
+    }
+}
+
+/// What the core proposes accepting `k_1` writes, with `summary`.
+fn knowledge_proposed(summary: &[&str]) -> cineris_protocol::methods::ProjectProposeResult {
+    cineris_protocol::methods::ProjectProposeResult {
+        proposal: Some(ApprovalProposal::Knowledge {
+            key: ProjectKey::new("app-1234"),
+            revision: 3,
+            accepted: vec![cineris_protocol::methods::ProposedEntry {
+                id: cineris_protocol::ids::EntryId::from("k_1"),
+                hash: "ab".repeat(32),
+            }],
+            decisions: Vec::new(),
+        }),
+        summary: summary.iter().map(|line| (*line).to_owned()).collect(),
+        shown: vec![cineris_protocol::methods::ShownEntry {
+            id: cineris_protocol::ids::EntryId::from("k_1"),
+            hash: "ab".repeat(32),
+        }],
+    }
+}
+
+/// The session opened, the project panel's change `accept_k1` proposed and
+/// answered with `answer`, no frame drawn since: the time it was.
+fn proposed_with(
+    app: &mut App,
+    link: &Scripted,
+    answer: Result<cineris_protocol::methods::OpResult, cineris_protocol::ErrorData>,
+    now: Instant,
+) -> Instant {
+    opened(app, link, now);
+    let _ = link.take_sent();
+    app.propose(
+        SessionId::from(SESSION),
+        crate::app::approvals::ProposedBy::Panel(7),
+        accept_k1(),
+    );
+    let (ticket, op) = link.take_sent().pop().expect("the proposal");
+    assert_eq!(op, Op::ProjectPropose(accept_k1()), "proposed first");
+    link.give(crate::app::Inbound::Done(ticket, answer));
+    drain(app, now);
+    now
+}
+
+/// The updates sent, taken.
+fn updates(link: &Scripted) -> Vec<cineris_protocol::methods::ProjectUpdateParams> {
+    link.take_sent()
+        .into_iter()
+        .filter_map(|(_, op)| match op {
+            Op::ProjectUpdate(params) => Some(params),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A change that grants is signed at the password, the core's summary of
+/// what will run unasked above the field, and sent with the signature and
+/// the entries as they were shown; the password goes nowhere else.
+#[test]
+fn a_change_of_what_was_learned_that_grants_is_signed_and_sent_with_its_signature() {
+    let now = Instant::now();
+    let fake = Fake::new(false, true);
+    let (mut app, link) = app_with_approvals(now, fake.clone());
+    let summary = "run `cargo test` in the project's folder without asking, to test";
+    let at = proposed_with(
+        &mut app,
+        &link,
+        Ok(cineris_protocol::methods::OpResult::ProjectPropose(
+            knowledge_proposed(&[summary]),
+        )),
+        now,
+    );
+    assert!(updates(&link).is_empty(), "not sent before it is signed");
+    assert!(app.asking_password());
+    let mut frames = Frames::default();
+    let (at, shown) = frames.field(&mut app, at);
+    assert!(shown.contains("to approve:"), "{shown}");
+    assert!(shown.contains("cargo test"), "{shown}");
+    type_password(&mut app, &mut frames, PASSWORD, at);
+    assert!(app.wait_for_approvals(BOUND));
+    let sent = updates(&link);
+    let proposed = knowledge_proposed(&[summary]);
+    assert_eq!(
+        sent,
+        [cineris_protocol::methods::ProjectUpdateParams {
+            signature: Some(SIGNATURE.repeat(32)),
+            shown: proposed.shown.clone(),
+            ..accept_k1()
+        }]
+    );
+    let log = fake.log.lock().unwrap();
+    assert_eq!(log.signed.len(), 1);
+    assert_eq!(Some(&log.signed[0].1), proposed.proposal.as_ref());
+    assert!(!frames.held(PASSWORD), "a frame held the password");
+    assert!(!format!("{sent:?}").contains(PASSWORD));
+}
+
+/// A change that grants nothing (a fact accepted, an entry turned off) is
+/// sent as it is: no password, no signature.
+#[test]
+fn a_change_of_what_was_learned_that_grants_nothing_is_sent_unasked() {
+    let now = Instant::now();
+    let fake = Fake::new(false, true);
+    let (mut app, link) = app_with_approvals(now, fake.clone());
+    let _ = proposed_with(
+        &mut app,
+        &link,
+        Ok(cineris_protocol::methods::OpResult::ProjectPropose(
+            cineris_protocol::methods::ProjectProposeResult::default(),
+        )),
+        now,
+    );
+    assert!(!app.asking_password());
+    assert_eq!(updates(&link), [accept_k1()]);
+    assert!(fake.log.lock().unwrap().signed.is_empty());
+}
+
+/// `Esc` at the password goes back: nothing is sent, and the person is told
+/// nothing changed. A wrong password asks again first.
+#[test]
+fn esc_at_a_change_of_what_was_learned_changes_nothing() {
+    let now = Instant::now();
+    let fake = Fake::new(false, true);
+    let (mut app, link) = app_with_approvals(now, fake.clone());
+    let at = proposed_with(
+        &mut app,
+        &link,
+        Ok(cineris_protocol::methods::OpResult::ProjectPropose(
+            knowledge_proposed(&["run `cargo test`"]),
+        )),
+        now,
+    );
+    let mut frames = Frames::default();
+    let (at, _) = frames.field(&mut app, at);
+    type_password(&mut app, &mut frames, "not the one at all", at);
+    assert!(app.wait_for_approvals(BOUND));
+    assert!(app.asking_password(), "asked again");
+    let (at, _) = frames.field(&mut app, ms(at, 1_000));
+    press(&mut app, KeyCode::Esc, at);
+    frames.draw(&mut app, at);
+    assert!(!app.asking_password());
+    assert!(updates(&link).is_empty(), "nothing sent");
+    assert!(frames.held("Nothing was changed"));
+}
+
+/// With nothing to sign with (`cineris attach`), a change that grants is
+/// not sent, and the person is told where it can be made.
+#[test]
+fn with_nothing_to_sign_with_a_change_that_grants_is_not_sent() {
+    let now = Instant::now();
+    let (mut app, link) = crate::testkit::app(now);
+    let at = proposed_with(
+        &mut app,
+        &link,
+        Ok(cineris_protocol::methods::OpResult::ProjectPropose(
+            knowledge_proposed(&["run `cargo test`"]),
+        )),
+        now,
+    );
+    assert!(!app.asking_password());
+    assert!(updates(&link).is_empty());
+    let rows: Vec<String> = app
+        .frame(at)
+        .0
+        .iter()
+        .map(|line| line.text().into_owned())
+        .collect();
+    assert!(
+        rows.iter().any(|row| row.contains("cannot ask for")),
+        "{rows:#?}"
+    );
+}
+
+/// A proposal refused because the approvals are set up and not open asks
+/// for the password to open them, and proposes the change again.
+#[test]
+fn a_change_proposed_with_the_approvals_locked_opens_them_and_proposes_again() {
+    let now = Instant::now();
+    let fake = Fake::new(false, true);
+    let (mut app, link) = app_with_approvals(now, fake.clone());
+    let at = proposed_with(
+        &mut app,
+        &link,
+        Err(cineris_protocol::ErrorData::new(
+            cineris_protocol::error::ErrorKind::Usage,
+            "approvals_not_open",
+            "Your approvals are not open in this session.",
+        )),
+        now,
+    );
+    assert!(app.asking_password());
+    let mut frames = Frames::default();
+    let (at, shown) = frames.field(&mut app, at);
+    assert!(shown.contains("proposed again"), "{shown}");
+    type_password(&mut app, &mut frames, PASSWORD, at);
+    assert!(app.wait_for_approvals(BOUND));
+    assert_eq!(fake.log.lock().unwrap().unlocked, [PASSWORD]);
+    let sent = link.take_sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0].1, Op::ProjectPropose(accept_k1()));
+}

@@ -248,6 +248,9 @@ impl App {
         self.pending.values().any(|pending| {
             matches!(pending, Pending::Panel { session, panel } | Pending::Opened { session, panel }
                 if *panel == id && self.is_open(session))
+                || matches!(pending, Pending::Propose(proposing)
+                    if proposing.by == crate::app::approvals::ProposedBy::Panel(id)
+                        && self.is_open(&proposing.session))
         })
     }
 
@@ -501,10 +504,16 @@ impl App {
         let Some(session) = self.session.as_ref().map(|state| state.session_id.clone()) else {
             return;
         };
+        self.panel_dropped = None;
+        // A change of what was learned is proposed first, and signed when
+        // it grants (the signed approvals' second pull request).
+        if let cineris_protocol::methods::Op::ProjectPropose(params) = op {
+            self.propose(session, crate::app::approvals::ProposedBy::Panel(id), params);
+            return;
+        }
         let ticket = self.link.send(op);
         self.pending
             .insert(ticket, Pending::Panel { session, panel: id });
-        self.panel_dropped = None;
     }
 
     /// A panel's key it did not take: one that types goes to the editor,
