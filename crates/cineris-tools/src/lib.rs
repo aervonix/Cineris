@@ -84,8 +84,8 @@ pub use output::{Budget, Compression, Keep, OutputLimits, Shaped, Treatment};
 pub use plan::{PlanBoard, PlanChange, PlanEditError, PlanTool};
 pub use read::ReadTool;
 pub use registry::{
-    DynamicTool, FoundTool, Hold, RegistryError, SourceKind, SourceSummary, ToolCall, ToolRegistry,
-    ToolSearch,
+    DynamicTool, Exposed, FoundTool, Hold, RegistryError, SourceKind, SourceSummary, ToolCall,
+    ToolRegistry, ToolSearch,
 };
 pub use remember::{
     MemoryProposals, Proposal, ProposalError, ProposalOutcome, Proposals, RememberTool,

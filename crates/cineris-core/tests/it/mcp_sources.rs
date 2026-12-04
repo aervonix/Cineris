@@ -7,7 +7,8 @@
 //! no script engine for them: the core lists the servers' sources as the
 //! registry holds them, in every build. The sources are registered here as
 //! a server's lifecycle registers them (`cineris_mcp::register`), through
-//! the core's look at a session's registry.
+//! the core's look at a session's registry. A server exposed directly
+//! changes the declared tools only as an epoch begins.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -404,4 +405,155 @@ fn a_change_within_a_turn_is_told_at_the_next_turns_start() {
             .iter()
             .all(|message| !text(message).contains(INDEX_CHANGED))
     );
+}
+
+/// The server `name`'s entry, exposed directly.
+fn direct(name: &str) -> ServerDefinition {
+    ServerDefinition {
+        name: name.to_owned(),
+        expose: Expose::Direct,
+        ..docs()
+    }
+}
+
+/// Registers the directly exposed server `name` with a tool of each name,
+/// held as its pair says.
+fn serve_direct(
+    registry: &ToolRegistry,
+    server: &Arc<FakeClient>,
+    name: &str,
+    tools: &[(&str, Option<cineris_mcp::Hold>)],
+) {
+    let caller = Arc::clone(server) as Arc<dyn ToolCaller>;
+    let admitted = tools
+        .iter()
+        .map(|(tool, hold)| {
+            let admitted = cineris_mcp::admit(
+                name,
+                &definition(tool, "Finds pages.", json!({"type": "object"})),
+                Arc::clone(&caller),
+            )
+            .unwrap();
+            match hold {
+                Some(hold) => admitted.held(*hold),
+                None => admitted,
+            }
+        })
+        .collect();
+    register(registry, &direct(name), admitted).expect("registered");
+}
+
+/// A server exposed directly (`docs/steps/30/answered.md`, point 5a): its
+/// approved tools are declared as `server__tool` when an epoch begins, and
+/// the list is fixed for the epoch (invariant 3): a tool held, changed or
+/// removed during it stays declared, and its call is refused held or as
+/// gone; a tool new during it is not declared until the next. A server
+/// whose name holds `__` is not declared, and the user is told; so are
+/// definitions past `mcp.direct_share` of the window.
+#[test]
+fn a_direct_servers_tools_are_declared_at_an_epochs_start_and_fixed_for_it() {
+    use cineris_mcp::Hold;
+    let world = World::new(
+        "mcp_direct",
+        [
+            says("One."),
+            crate::calls(&[
+                ("c1", "docs__find_0", json!({})),
+                ("c2", "docs__find_1", json!({})),
+                ("c3", "docs__find_2", json!({})),
+            ]),
+            says("Two."),
+            says("A summary."),
+            says("Three."),
+        ],
+    );
+    world.user_config("[mcp]\ndirect_share = 0\n");
+    let seen: Arc<Mutex<Option<Arc<ToolRegistry>>>> = Arc::new(Mutex::new(None));
+    let core = world.core_with(|options| {
+        let seen = Arc::clone(&seen);
+        options.on_registry = Some(Arc::new(move |registry: &Arc<ToolRegistry>| {
+            *seen.lock().unwrap() = Some(Arc::clone(registry));
+        }));
+    });
+    let server = FakeClient::new(Vec::new());
+    let told = world.run(async {
+        let front = Front::start(&world, &core).await;
+        let registry = seen.lock().unwrap().clone().expect("the registry");
+        serve_direct(
+            &registry,
+            &server,
+            "docs",
+            &[("find_0", None), ("find_1", None), ("find_2", Some(Hold::New))],
+        );
+        serve_direct(&registry, &server, "my__docs", &[("find", None)]);
+        front.turn("first").await;
+        // During the epoch: one tool changed, one gone, one approved.
+        serve_direct(
+            &registry,
+            &server,
+            "docs",
+            &[("find_0", Some(Hold::Changed)), ("find_2", None)],
+        );
+        front.answering(crate::Answering::allow_all());
+        front.turn("second").await;
+        let told = results(&front);
+        front
+            .op(Op::SessionCompact(SessionCompactParams {
+                session_id: front.session.clone(),
+                focus: None,
+            }))
+            .await
+            .expect("the compaction is taken");
+        front.turns(3).await;
+        front.turn("third").await;
+        let notices = front.notices();
+        front.close().await;
+        (told, notices)
+    });
+    let (results, notices) = told;
+    assert!(server.calls().is_empty(), "{:?}", server.calls());
+    assert_eq!(results.len(), 3, "{results:?}");
+    // Each refused as it is: held, gone, and not declared in this epoch.
+    for said in [
+        "`docs/find_0` is changed since the person approved it",
+        "`docs__find_1` is gone",
+        "There is no tool `docs__find_2`",
+    ] {
+        assert!(
+            results.iter().any(|(_, text)| text.contains(said)),
+            "{said}: {results:?}"
+        );
+    }
+
+    let requests = world.provider.requests();
+    assert_eq!(requests.len(), 5, "three turns and a summary");
+    let names = |at: usize| -> Vec<String> {
+        requests[at]
+            .tools
+            .iter()
+            .map(|tool| tool.name.clone())
+            .filter(|name| name.contains("__"))
+            .collect()
+    };
+    assert_eq!(names(0), ["docs__find_0", "docs__find_1"]);
+    // Fixed for the epoch, byte for byte.
+    for at in 1..3 {
+        assert_eq!(requests[at].tools, requests[0].tools, "request {at}");
+        assert_eq!(requests[at].system, requests[0].system, "request {at}");
+    }
+    // The next epoch declares them as they are then, after the same tools
+    // of the session's own.
+    assert_eq!(names(4), ["docs__find_2"]);
+    let own = requests[0].tools.len() - 2;
+    assert_eq!(requests[4].tools[..own], requests[0].tools[..own]);
+    // What cannot be declared, and the share, are told as each epoch begins.
+    let refused = notices
+        .iter()
+        .filter(|notice| notice.contains("`my__docs`") && notice.contains("`__`"))
+        .count();
+    let share = notices
+        .iter()
+        .filter(|notice| notice.contains("`mcp.direct_share`"))
+        .count();
+    assert_eq!((refused, share), (2, 2), "{notices:?}");
 }

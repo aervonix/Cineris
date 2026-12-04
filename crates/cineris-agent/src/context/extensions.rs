@@ -227,6 +227,19 @@ pub(crate) fn withdrawn_name(notice: &str) -> Option<&str> {
     Some(&rest[..end])
 }
 
+/// What the user is told when the `count` tools exposed directly that an
+/// epoch declares take `tokens`, more than `share` percent of the model's
+/// context window of `window` tokens (`mcp.direct_share`). They are
+/// declared all the same: the warning is the person's to act on.
+pub(crate) fn exposed_share_text(count: usize, tokens: u64, window: u64, share: u64) -> String {
+    format!(
+        "The {count} tools exposed directly take about {tokens} tokens of every request, more \
+         than {share}% of the model's context window of {window} (`mcp.direct_share`). Set \
+         `expose = \"search\"` for a server whose tools are seldom used, so that the model finds \
+         them through `tool_search`."
+    )
+}
+
 /// What the user is told of an extension whose text section 7's cap left
 /// out of an epoch's prompt, wholly or cut: the model is not told. It says
 /// what the cap counts: the extensions' texts as their authors wrote them,

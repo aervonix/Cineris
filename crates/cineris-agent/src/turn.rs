@@ -409,6 +409,12 @@ impl Session {
         } = parts;
         let opened = store.open().await?;
         let mut context = Context::new(context, &tools.specs());
+        // Its rounds find the tools exposed directly that the epoch in
+        // force declared, and those alone.
+        let tools: Arc<dyn ToolSet> = Arc::new(crate::toolset::EpochTools::new(
+            tools,
+            Arc::clone(&context.declared),
+        ));
         context.load(&opened);
         context.fix_variants(&models.main().variants);
 
