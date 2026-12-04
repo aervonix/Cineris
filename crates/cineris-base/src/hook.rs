@@ -321,6 +321,12 @@ pub const fn hold_core() {}
 /// name.
 pub const HOLD_CORE: &str = "CINERIS_TEST_HOLD_CORE";
 
+/// The mark of a build whose core may run an extension's checks in its own
+/// process (`cineris-core`'s `test-hooks` feature, the seam of its tests):
+/// the core says it whenever it runs them there, so that only a build that
+/// can holds it, and `cargo xtask size` fails a shipped binary that does.
+pub const CHECKS_IN_PROCESS: &str = "CINERIS_TEST_CHECKS_IN_PROCESS";
+
 /// [`hold_core`] with the `test-hooks` feature.
 #[cfg(feature = "test-hooks")]
 pub fn hold_core() {

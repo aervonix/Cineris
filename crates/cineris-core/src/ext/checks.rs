@@ -148,9 +148,11 @@ mod parent {
     use std::task::Poll;
     use std::time::Duration;
 
-    use cineris_base::{ContentHash, SharedTimer, Timer, visible};
+    use cineris_base::{ContentHash, SharedTimer, Timer};
     use cineris_ext::cache::Entry;
-    use cineris_ext::checks::{Input, MAX_BYTES, Report, TOTAL_TIME};
+    use cineris_ext::checks::{
+        Evaluation, Input, MAX_BYTES, Report, TOTAL_TIME, shown_to_the_model,
+    };
     use cineris_ext::folder::Snapshot;
     use cineris_ext::manifest::Manifest;
     use cineris_sandbox::bare::{Bare, Started};
@@ -210,33 +212,71 @@ mod parent {
     impl Refused {
         /// What went wrong, in words for the model or the person: a failed
         /// check's report, or the reason.
+        ///
+        /// Each reason is shown as the report's own texts are: what acts
+        /// unseen escaped, and cut ([`shown_to_the_model`]). A reason may
+        /// carry the child's words (its standard error). The words are
+        /// shown as they are, and never made visible again.
         #[must_use]
         pub fn words(&self) -> String {
             match self {
                 Self::Failed(report) => report.words(),
-                Self::Untrusted(why) => {
-                    format!("the checks' report could not be trusted: {why}")
-                }
-                Self::NotRun(why) => format!("the checks did not run to their end: {why}"),
+                Self::Untrusted(why) => format!(
+                    "the checks' report could not be trusted: {}",
+                    shown_to_the_model(why)
+                ),
+                Self::NotRun(why) => format!(
+                    "the checks did not run to their end: {}",
+                    shown_to_the_model(why)
+                ),
+            }
+        }
+    }
+
+    /// A bare child the checks run in.
+    #[derive(Debug, Clone)]
+    struct Child {
+        /// The harness's own program.
+        program: PathBuf,
+        /// Its arguments: the checks' subcommand, [`EXT_CHECK`].
+        arguments: Vec<OsString>,
+        /// The launcher it is started through, where the sandbox enforces.
+        launcher: Option<Launcher>,
+        /// The guard of process trees.
+        guard: Option<(PathBuf, Vec<OsString>)>,
+        /// Where its folder is made, when not in the system's temporary
+        /// directory.
+        within: Option<PathBuf>,
+        /// Told when its thread is done: its tree ended and reaped, and its
+        /// folder removed.
+        #[cfg(test)]
+        done: Option<std::sync::mpsc::Sender<bool>>,
+    }
+
+    impl Child {
+        /// The checks' child of `program`.
+        fn of(
+            program: PathBuf,
+            launcher: Option<Launcher>,
+            guard: Option<(PathBuf, Vec<OsString>)>,
+        ) -> Self {
+            Self {
+                program,
+                arguments: vec![EXT_CHECK.into()],
+                launcher,
+                guard,
+                within: None,
+                #[cfg(test)]
+                done: None,
             }
         }
     }
 
     /// How the checks are run.
     #[derive(Debug)]
-    #[allow(
-        clippy::large_enum_variant,
-        reason = "one value for each run of the checks, made once and never moved about"
-    )]
     enum How {
-        /// In a bare child: the harness's own program, the launcher it is
-        /// started through where the sandbox enforces, and the guard of
-        /// process trees.
-        Child {
-            program: PathBuf,
-            launcher: Option<Launcher>,
-            guard: Option<(PathBuf, Vec<OsString>)>,
-        },
+        /// In a bare child.
+        Child(Box<Child>),
         /// In this process: the seam of the harness's own tests, built only
         /// with the test hooks.
         #[cfg(any(test, feature = "test-hooks"))]
@@ -316,6 +356,15 @@ mod parent {
             let bytes = input.to_bytes().map_err(Refused::NotRun)?;
             let answered = self.answered(bytes).await?;
             let report = Report::read(&answered).map_err(Refused::Untrusted)?;
+            // A registration is followed by every test given, each run or
+            // counted as left out.
+            let counted = report.tests.len().saturating_add(report.tests_left_out);
+            if report.evaluation == Evaluation::Registered && counted != input.tests.len() {
+                return Err(Refused::Untrusted(format!(
+                    "the checks' report counts {counted} tests, and {} were given",
+                    input.tests.len()
+                )));
+            }
             if !report.passed() {
                 return Err(Refused::Failed(Box::new(report)));
             }
@@ -333,23 +382,20 @@ mod parent {
         /// What the checks answered to `bytes`, by [`DEADLINE`].
         async fn answered(&self, bytes: Vec<u8>) -> Result<Vec<u8>, Refused> {
             match &self.how {
-                How::Child {
-                    program,
-                    launcher,
-                    guard,
-                } => {
-                    in_child(
-                        self.timer.as_ref(),
-                        program.clone(),
-                        launcher.clone(),
-                        guard.clone(),
-                        bytes,
-                    )
-                    .await
+                How::Child(child) => {
+                    in_child(self.timer.as_ref(), Child::clone(child), bytes).await
                 }
                 #[cfg(any(test, feature = "test-hooks"))]
                 How::InProcess(clock) => {
-                    let input = Input::read(&bytes).map_err(Refused::NotRun)?;
+                    // The mark is in this arm's words, so that every build
+                    // that can run them here holds it, and no shipped one
+                    // may.
+                    let input = Input::read(&bytes).map_err(|why| {
+                        Refused::NotRun(format!(
+                            "{why} ({})",
+                            cineris_base::hook::CHECKS_IN_PROCESS
+                        ))
+                    })?;
                     let run = async {
                         cineris_ext::checks::run(&input, self.timer.as_ref(), clock.as_ref())
                             .await
@@ -389,6 +435,27 @@ mod parent {
             }
         }
 
+        /// Checks whose child is `program` with `arguments` (in place of
+        /// the checks' subcommand), its folder made in `within`, which
+        /// tells `done` when its thread is done.
+        #[cfg(test)]
+        pub(crate) fn child_running(
+            program: PathBuf,
+            arguments: Vec<OsString>,
+            within: PathBuf,
+            done: std::sync::mpsc::Sender<bool>,
+            timer: SharedTimer,
+        ) -> Self {
+            let mut child = Child::of(program, None, None);
+            child.arguments = arguments;
+            child.within = Some(within);
+            child.done = Some(done);
+            Self {
+                how: How::Child(Box::new(child)),
+                timer,
+            }
+        }
+
         /// Checks run in this process.
         #[cfg(test)]
         pub(crate) fn in_process(timer: SharedTimer, clock: cineris_base::SharedClock) -> Self {
@@ -424,11 +491,7 @@ mod parent {
                 "the guard of process trees is not known, so their process could not be \
                  started under it",
             ),
-            Some(program) => How::Child {
-                program,
-                launcher,
-                guard,
-            },
+            Some(program) => How::Child(Box::new(Child::of(program, launcher, guard))),
             #[cfg(any(test, feature = "test-hooks"))]
             None if in_process => How::InProcess(std::sync::Arc::clone(clock)),
             None => {
@@ -480,6 +543,11 @@ mod parent {
     /// when a caller stops waiting (an interrupt), so that nothing is left
     /// running. Its thread then sees the pipes close, and removes its
     /// folder after the tree is gone.
+    ///
+    /// It is what the child's thread hands the caller once the child is
+    /// started, so that a caller that stopped waiting during the start
+    /// ends it too: one the caller never took is dropped, unsent or in the
+    /// channel, and ends the tree.
     struct EndOnDrop(Option<Tree>);
 
     impl Drop for EndOnDrop {
@@ -490,35 +558,44 @@ mod parent {
         }
     }
 
-    /// Starts the child of `program` (through `launcher`, under `guard`),
-    /// gives it `bytes`, and reads its report, by [`DEADLINE`] on `timer`.
-    async fn in_child(
-        timer: &dyn Timer,
-        program: PathBuf,
-        launcher: Option<Launcher>,
-        guard: Option<(PathBuf, Vec<OsString>)>,
-        bytes: Vec<u8>,
-    ) -> Result<Vec<u8>, Refused> {
-        let confined = launcher.is_some();
-        let mut bare = Bare::new(program, [EXT_CHECK], CHILD_MEMORY);
-        if let Some(launcher) = launcher {
+    /// Starts `child` (through its launcher, under its guard), gives it
+    /// `bytes`, and reads its report, by [`DEADLINE`] on `timer`.
+    async fn in_child(timer: &dyn Timer, child: Child, bytes: Vec<u8>) -> Result<Vec<u8>, Refused> {
+        let confined = child.launcher.is_some();
+        let mut bare = Bare::new(child.program, child.arguments, CHILD_MEMORY);
+        if let Some(launcher) = child.launcher {
             bare = bare.through(launcher);
         }
-        let guard = guard.map(|(program, arguments)| Guard::new(program, arguments));
+        if let Some(within) = child.within {
+            bare = bare.within(within);
+        }
+        let guard = child
+            .guard
+            .map(|(program, arguments)| Guard::new(program, arguments));
+        #[cfg(test)]
+        let done = child.done;
         let (started_sender, started) = oneshot::channel();
         let (ran_sender, ran) = oneshot::channel();
         // The child is started on a thread that lives as long as it does:
         // on Linux its death signal follows the thread that started it.
         std::thread::Builder::new()
             .name("cineris-ext-check".to_owned())
-            .spawn(move || run_child(&bare, &bytes, guard.as_ref(), started_sender, ran_sender))
+            .spawn(move || {
+                let started = run_child(&bare, &bytes, guard.as_ref(), started_sender, ran_sender);
+                #[cfg(test)]
+                if let Some(done) = done {
+                    let _ = done.send(started);
+                }
+                #[cfg(not(test))]
+                let _ = started;
+            })
             .map_err(|error| {
                 Refused::NotRun(format!(
                     "a thread for their process could not be made: {error}"
                 ))
             })?;
-        let tree = match started.await {
-            Ok(Ok(tree)) => tree,
+        let mut end = match started.await {
+            Ok(Ok(end)) => end,
             Ok(Err(error)) => {
                 return Err(Refused::NotRun(format!(
                     "their process could not be started: {error}"
@@ -530,7 +607,6 @@ mod parent {
                 ));
             }
         };
-        let mut end = EndOnDrop(Some(tree));
         let Some(ran) = within(timer, ran).await else {
             // Dropped, it ends the tree.
             drop(end);
@@ -540,7 +616,7 @@ mod parent {
         let ran = ran.map_err(|_| {
             Refused::NotRun("their process's thread ended before it said how it ended".to_owned())
         })?;
-        let errors = visible(ran.errors.trim()).into_owned();
+        let errors = ran.errors.trim();
         let because = if errors.is_empty() {
             String::new()
         } else {
@@ -570,14 +646,15 @@ mod parent {
     /// The child's own thread: starts it, sends its tree back, gives it its
     /// input and reads its output on threads of their own, waits for it,
     /// ends its tree, and only then removes its folder (on Windows a
-    /// folder a process works in cannot be removed).
+    /// folder a process works in cannot be removed). Whether the child was
+    /// started.
     fn run_child(
         bare: &Bare,
         bytes: &[u8],
         guard: Option<&Guard>,
-        started: oneshot::Sender<std::io::Result<Tree>>,
+        started: oneshot::Sender<std::io::Result<EndOnDrop>>,
         ran: oneshot::Sender<Ran>,
-    ) {
+    ) -> bool {
         let Started {
             tree,
             input,
@@ -588,10 +665,14 @@ mod parent {
             Ok(started) => started,
             Err(error) => {
                 let _ = started.send(Err(error));
-                return;
+                return false;
             }
         };
-        let _ = started.send(Ok(tree.clone()));
+        // A caller that stopped waiting (an interrupt) takes nothing: what
+        // it would have held is dropped here and ends the tree, and the rest
+        // of this thread reaps it and removes its folder.
+        let unsent = started.send(Ok(EndOnDrop(Some(tree.clone()))));
+        drop(unsent);
         // A thread that cannot be made leaves the child waiting on its input,
         // or on a full pipe: it is killed, and says so by its exit.
         let sender = std::thread::Builder::new()
@@ -627,6 +708,7 @@ mod parent {
             over,
             errors,
         });
+        true
     }
 
     /// Reads the child's report with `read` (its standard output's), at

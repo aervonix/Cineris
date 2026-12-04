@@ -412,12 +412,16 @@ fn find_all(bytes: &[u8], needle: &[u8]) -> Vec<usize> {
 /// And the name of the variable that holds a subcommand before its core
 /// starts (`cineris_base::hook::hold_core`), for the test of a key typed
 /// while `auth login`'s core starts (the step 25 fixes).
+/// And the mark of a core built with its own `test-hooks` feature, which
+/// may run an extension's checks in its own process where it cannot start
+/// their child (`cineris_base::hook::CHECKS_IN_PROCESS`, since step 29).
 /// A test holds them to the hook's own constants, which `xtask` reaches
 /// only in its tests.
-const TEST_HOOK_MARKS: [&str; 3] = [
+const TEST_HOOK_MARKS: [&str; 4] = [
     "CINERIS_TEST_READY_DIVISOR",
     "CINERIS_TEST_MARK_FAILS",
     "CINERIS_TEST_HOLD_CORE",
+    "CINERIS_TEST_CHECKS_IN_PROCESS",
 ];
 
 /// The marks of [`TEST_HOOK_MARKS`] that `bytes` holds.
@@ -618,6 +622,7 @@ mod tests {
                 cineris_testkit::READY_DIVISOR,
                 cineris_testkit::MARK_FAILS,
                 cineris_testkit::HOLD_CORE,
+                cineris_testkit::CHECKS_IN_PROCESS,
             ]
         );
     }

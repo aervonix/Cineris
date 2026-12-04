@@ -1,12 +1,16 @@
 //! The parent's side of the checks, through the seam that runs them in
 //! this process, and through children that answer what a test gives them
-//! or never answer, with the timer paused: no process is started.
+//! or never answer, with the timer paused; and, in the `sys_` tests, with
+//! a real child that never answers: this test binary, entered as a child.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use cineris_base::FakeClock;
-use cineris_ext::checks::{Evaluation, Expect, Input, Report, Test, TestTarget};
+use cineris_ext::checks::{
+    Evaluation, Expect, Input, MAX_CALLS, MAX_TESTS, Report, Test, TestTarget, WORDS_BYTES,
+};
 use cineris_ext::folder::Snapshot;
 use cineris_ext::manifest::Manifest;
 use cineris_ext::registration::{Registration, ToolDef};
@@ -295,4 +299,199 @@ fn a_child_that_never_answers_is_ended_at_the_deadline() {
         panic!("{refused:?}");
     };
     assert!(why.contains("did not end within 35 s"), "{why}");
+}
+
+/// What a forged report says reaches the words only made visible and cut:
+/// the reader's refusal quotes none of it, and a reason the core gives is
+/// shown as the report's own texts are.
+#[test]
+fn untrusted_words_are_made_visible_and_cut() {
+    let field = format!("\u{202e}\u{fe0f}{}", "x".repeat(100 * 1024));
+    let mut object = serde_json::Map::new();
+    object.insert(field, json!(1));
+    let forged = serde_json::to_vec(&serde_json::Value::Object(object)).unwrap();
+    let why = Report::read(&forged).unwrap_err();
+    assert!(!why.contains("xxx"), "the refusal quotes the report: {why}");
+    let said = format!("\u{202e}\u{fe0f}{}", "y".repeat(100 * 1024));
+    for refused in [
+        Refused::Untrusted(why),
+        Refused::Untrusted(said.clone()),
+        Refused::NotRun(said),
+    ] {
+        let words = refused.words();
+        assert!(!words.contains('\u{202e}'), "{refused:?}");
+        assert!(!words.contains('\u{fe0f}'), "{refused:?}");
+        assert!(words.len() <= WORDS_BYTES, "{} bytes", words.len());
+    }
+}
+
+/// A report whose counts of tests or calls left out are more than a run of
+/// the checks can give is refused when read; one within them is counted
+/// without overflowing.
+#[test]
+fn a_forged_count_left_out_is_refused_when_read() {
+    let test = json!({"name": "t", "passed": true, "returned": null, "error": null,
+        "expected": null, "problem": null, "calls": []});
+    let report = |tests_left_out: serde_json::Value, calls_left_out: serde_json::Value| {
+        let mut test = test.clone();
+        test["calls_left_out"] = calls_left_out;
+        serde_json::to_vec(&json!({
+            "evaluation": {"outcome": "registered"},
+            "registration": null,
+            "tests": [test],
+            "tests_left_out": tests_left_out,
+        }))
+        .unwrap()
+    };
+    for (tests, calls) in [
+        (json!(u64::MAX), json!(0)),
+        (json!(MAX_TESTS), json!(0)),
+        (json!(0), json!(u64::MAX)),
+        (json!(0), json!(MAX_CALLS + 1)),
+    ] {
+        let why = Report::read(&report(tests.clone(), calls.clone())).unwrap_err();
+        assert!(why.contains("counts more"), "{tests} {calls}: {why}");
+    }
+    // A registration that counts other tests than were given is a lie.
+    let given = proposal(
+        ONE_TOOL,
+        vec![Test {
+            name: "t".to_owned(),
+            target: TestTarget::Tool("t".to_owned()),
+            input: json!({}),
+            answers: Vec::new(),
+            expect: None,
+        }],
+    );
+    for counted in [json!(0), json!(1)] {
+        let forged = serde_json::to_vec(&json!({
+            "evaluation": {"outcome": "registered"},
+            "registration": null,
+            "tests": [],
+            "tests_left_out": counted,
+        }))
+        .unwrap();
+        let checks = Checks::answering(forged, timer());
+        let refused = checked(&checks, &given).unwrap_err();
+        if counted == 0 {
+            let Refused::Untrusted(why) = &refused else {
+                panic!("{refused:?}");
+            };
+            assert!(why.contains("counts 0 tests, and 1 were given"), "{why}");
+        } else {
+            assert!(matches!(refused, Refused::Failed(_)), "{refused:?}");
+        }
+    }
+    let most = Report::read(&report(json!(MAX_TESTS - 1), json!(MAX_CALLS - 1))).unwrap();
+    let words = Refused::Failed(Box::new(most)).words();
+    assert!(
+        words.contains(&format!("1 of {MAX_TESTS} passed")),
+        "{words}"
+    );
+}
+
+/// The argument that makes this test binary a child that never reads its
+/// input and never answers.
+const HANG: &str = "cin-ext-check-hang";
+
+/// The test that becomes that child.
+const ENTRY: &str = "ext::checks::tests::child_entry";
+
+/// What the test runner runs as an ordinary test, which passes at once, and
+/// what the `sys_` tests below start again as a child that hangs.
+#[test]
+fn child_entry() {
+    if std::env::args().any(|argument| argument == HANG) {
+        hang();
+    }
+}
+
+fn hang() -> ! {
+    loop {
+        std::thread::park();
+    }
+}
+
+/// How long a process test lets the child's thread take to end it, reap
+/// it and remove its folder. It bounds a mistake; no test that passes
+/// waits it out.
+const LIMIT: Duration = Duration::from_secs(5);
+
+/// Checks whose child is this test binary, hanging, with its folder made
+/// in `scratch`; and what the child's thread says when it is done.
+fn hanging(
+    scratch: &cineris_testkit::scratch::Scratch,
+    timer: &Arc<FakeTimer>,
+) -> (Checks, std::sync::mpsc::Receiver<bool>) {
+    let (done, finished) = std::sync::mpsc::channel();
+    let checks = Checks::child_running(
+        std::env::current_exe().unwrap(),
+        ["--exact", ENTRY, "--nocapture", HANG]
+            .map(std::ffi::OsString::from)
+            .to_vec(),
+        scratch.path().to_path_buf(),
+        done,
+        timer.clone(),
+    );
+    (checks, finished)
+}
+
+/// The child's thread is done, it had started the child, and nothing of
+/// the child's folder is left.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test's look at its own scratch folder, which nothing else writes"
+)]
+fn ended_and_removed(finished: &std::sync::mpsc::Receiver<bool>, scratch: &std::path::Path) {
+    let started = finished
+        .recv_timeout(LIMIT)
+        .expect("the child's tree was ended and reaped, and its folder removed");
+    assert!(started, "the child was never started");
+    let left: Vec<_> = std::fs::read_dir(scratch)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// A real child that never answers is ended at the deadline on the core's
+/// timer, reaped, and its folder removed.
+#[test]
+fn sys_a_child_past_the_deadline_is_ended_and_its_folder_removed() {
+    let scratch =
+        cineris_testkit::scratch::Scratch::outside("cineris-core-unit", "ext_check_deadline");
+    let timer = timer();
+    let (checks, finished) = hanging(&scratch, &timer);
+    let input = proposal(ONE_TOOL, vec![]);
+    let (manifest, snapshot) = held(&input);
+    let (refused, ()) = block_on(join(checks.run(&input, &manifest, &snapshot), async {
+        // The deadline is waited for only once the child has started.
+        timer.sleeping_for(DEADLINE).await;
+        timer.advance(DEADLINE);
+    }));
+    let refused = refused.unwrap_err();
+    let Refused::NotRun(why) = &refused else {
+        panic!("{refused:?}");
+    };
+    assert!(why.contains("did not end within 35 s"), "{why}");
+    ended_and_removed(&finished, scratch.path());
+}
+
+/// A caller that stops waiting while the child starts (an interrupt) leaves
+/// nothing running: the child it never took is ended, reaped, and its
+/// folder removed.
+#[test]
+fn sys_a_start_nobody_waits_for_is_ended_and_its_folder_removed() {
+    let scratch =
+        cineris_testkit::scratch::Scratch::outside("cineris-core-unit", "ext_check_abandoned");
+    let timer = timer();
+    let (checks, finished) = hanging(&scratch, &timer);
+    let input = proposal(ONE_TOOL, vec![]);
+    let (manifest, snapshot) = held(&input);
+    {
+        let mut run = std::pin::pin!(checks.run(&input, &manifest, &snapshot));
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(run.as_mut().poll(&mut context).is_pending());
+    }
+    ended_and_removed(&finished, scratch.path());
 }

@@ -32,8 +32,9 @@ impl Input {
     ///
     /// # Errors
     ///
-    /// When a folder's input carries no folder, or the input is longer than
-    /// [`MAX_INPUT_BYTES`].
+    /// When a folder's input carries no folder, or a path the child would
+    /// refuse (longer than 1024 bytes, too deep, a name Windows cannot
+    /// hold), or the input is longer than [`MAX_INPUT_BYTES`].
     pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
         let mut bytes = serde_json::to_vec(self)
             .map_err(|error| format!("the checks' input could not be written: {error}"))?;
@@ -41,6 +42,18 @@ impl Input {
         match (self.kind, &self.folder) {
             (Kind::Proposal, _) => {}
             (Kind::Folder, Some(snapshot)) => {
+                // What the child would refuse is refused here, before a
+                // process is started, in words of its own.
+                for path in snapshot.files().keys() {
+                    if path.len() > MAX_PATH_BYTES {
+                        return Err(format!(
+                            "the folder has a file whose path is longer than the \
+                             {MAX_PATH_BYTES} bytes the checks take: `{}`",
+                            in_code(&super::cut(path, 128))
+                        ));
+                    }
+                    check_path(path)?;
+                }
                 folder::hash_input(snapshot.files(), |piece| bytes.extend_from_slice(piece));
             }
             (Kind::Folder, None) => {
@@ -79,8 +92,8 @@ impl Input {
             .position(|byte| *byte == b'\n')
             .ok_or("the checks' input has no line feed after its JSON")?;
         let (line, rest) = (&bytes[..end], &bytes[end + 1..]);
-        let mut input: Self = serde_json::from_slice(line)
-            .map_err(|error| format!("the checks' input is not one this build reads: {error}"))?;
+        let mut input: Self =
+            serde_json::from_slice(line).map_err(|error| super::where_it_stops("input", &error))?;
         match input.kind {
             Kind::Proposal if rest.is_empty() => {}
             Kind::Proposal => {
@@ -307,5 +320,46 @@ mod tests {
         let mut folder_less = Input::folder("probe", folder(), "/work");
         folder_less.folder = None;
         assert!(folder_less.to_bytes().is_err());
+    }
+
+    /// What the child would refuse of a folder is refused when the input
+    /// is written, before any process: a path longer than the child takes,
+    /// one at the most it takes passing; and the refusal of a field quotes
+    /// none of what it was given.
+    #[test]
+    fn a_path_the_child_would_refuse_is_refused_when_written() {
+        let with = |path: String| {
+            let mut files = BTreeMap::from([(
+                "extension.toml".to_owned(),
+                b"api = 1\nname = \"probe\"\n".to_vec(),
+            )]);
+            files.insert(path, b"x".to_vec());
+            Input::folder("probe", Snapshot::from_files(files), "/work").to_bytes()
+        };
+        let longest = format!("a/{}", "b".repeat(super::MAX_PATH_BYTES - 2));
+        assert!(with(longest).is_ok());
+        let why = with(format!("a/{}", "b".repeat(super::MAX_PATH_BYTES - 1))).unwrap_err();
+        assert!(why.contains("longer than the 1024 bytes"), "{why}");
+        assert!(with("a/../b".to_owned()).is_err());
+        let why = Input::read(b"{\"name\":\"p\",\"workspace\":\"/w\",\"\xe2\x80\xaeforged\":1}\n")
+            .unwrap_err();
+        assert!(!why.contains("forged"), "{why}");
+    }
+
+    /// A folder's main module is given the engine's own time, as when a
+    /// session loads it; a proposal's, the checks' shorter one.
+    #[test]
+    fn a_folder_is_given_the_engines_time_to_evaluate() {
+        use super::super::{EVALUATION_TIME, FOLDER_EVALUATION_TIME};
+        let folder = Input::folder("probe", folder(), "/work");
+        assert_eq!(
+            folder.limits.evaluation(folder.kind),
+            FOLDER_EVALUATION_TIME
+        );
+        let proposal = Input::proposal("probe", BTreeMap::new(), Vec::new(), "/work");
+        assert_eq!(proposal.limits.evaluation(proposal.kind), EVALUATION_TIME);
+        // A proposal's input that asks for the folder's time is held to its
+        // own.
+        assert_eq!(folder.limits.evaluation(Kind::Proposal), EVALUATION_TIME);
     }
 }

@@ -71,3 +71,128 @@ replace: Some(_) if false => How::Nowhere(
 caught-by:
     cineris-core ext::checks::tests::checks_with_nowhere_to_run_are_refused_never_run_in_process
 os: linux
+
+# The review of the first pull request: what a forged report can make the
+# core say, a child left running, and what `ext add` refused that a
+# session loads.
+
+[break] an-untrusted-reason-is-shown-raw
+rule: A reason the core gives for a report it cannot trust is made visible and cut before it reaches the words.
+file: crates/cineris-core/src/ext/checks.rs
+find: shown_to_the_model(why)
+replace: why
+occurrence: 1
+caught-by:
+    cineris-core ext::checks::tests::untrusted_words_are_made_visible_and_cut
+
+[break] a-reason-the-checks-did-not-run-is-shown-raw
+rule: A reason the checks did not run, the child's standard error in it, is made visible and cut before it reaches the words.
+file: crates/cineris-core/src/ext/checks.rs
+find: shown_to_the_model(why)
+replace: why
+occurrence: 2
+caught-by:
+    cineris-core ext::checks::tests::untrusted_words_are_made_visible_and_cut
+
+[break] the-reader-quotes-what-it-read
+rule: The refusal of a report or an input the JSON reader cannot read quotes nothing of it, only where it stopped.
+file: crates/cineris-ext/src/checks/mod.rs
+find: format!(
+replace: format!("{error} {}", 0) + &format!(
+in: where_it_stops
+packages: cineris-ext, cineris-core
+caught-by:
+    cineris-core ext::checks::tests::untrusted_words_are_made_visible_and_cut
+    cineris-ext checks::encoding::tests::a_path_the_child_would_refuse_is_refused_when_written
+
+[break] a-forged-count-of-tests-is-read
+rule: A report that counts more tests, left out or not, than a proposal carries is refused when it is read.
+file: crates/cineris-ext/src/checks/report.rs
+find: if report.tests.len().saturating_add(report.tests_left_out) > super::MAX_TESTS {
+replace: if false {
+packages: cineris-core
+caught-by:
+    cineris-core ext::checks::tests::a_forged_count_left_out_is_refused_when_read
+
+[break] a-forged-count-of-calls-is-read
+rule: A report that counts more calls of one test than a test can make is refused when it is read.
+file: crates/cineris-ext/src/checks/report.rs
+find: .any(|test| test.calls.len().saturating_add(test.calls_left_out) > MAX_CALLS)
+replace: .any(|_| false)
+packages: cineris-core
+caught-by:
+    cineris-core ext::checks::tests::a_forged_count_left_out_is_refused_when_read
+
+[break] a-start-nobody-waits-for-is-left-running
+rule: A child whose caller stopped waiting while it started (an interrupt) is ended, reaped, and its folder removed.
+file: crates/cineris-core/src/ext/checks.rs
+find: drop(unsent);
+replace: std::mem::forget(unsent);
+caught-by:
+    cineris-core ext::checks::tests::sys_a_start_nobody_waits_for_is_ended_and_its_folder_removed
+
+[break] the-end-on-drop-ends-nothing
+rule: What ends the child's tree when the caller lets it go ends it.
+file: crates/cineris-core/src/ext/checks.rs
+in: EndOnDrop::drop
+find: tree.end();
+replace: drop(tree);
+caught-by:
+    cineris-core ext::checks::tests::sys_a_child_past_the_deadline_is_ended_and_its_folder_removed
+    cineris-core ext::checks::tests::sys_a_start_nobody_waits_for_is_ended_and_its_folder_removed
+
+[break] the-deadline-lets-the-child-run
+rule: At the deadline the parent ends the child's tree, and its thread then reaps it and removes its folder.
+file: crates/cineris-core/src/ext/checks.rs
+find: drop(end);
+replace: std::mem::forget(end);
+caught-by:
+    cineris-core ext::checks::tests::sys_a_child_past_the_deadline_is_ended_and_its_folder_removed
+
+[break] a-folder-is-given-the-proposals-time
+rule: A folder's main module is given the engine's own time to evaluate, as a session's load gives it.
+file: crates/cineris-ext/src/checks/mod.rs
+find: Kind::Folder => FOLDER_EVALUATION_TIME
+replace: Kind::Folder => EVALUATION_TIME
+caught-by:
+    cineris-ext checks::encoding::tests::a_folder_is_given_the_engines_time_to_evaluate
+
+[break] an-overlong-path-reaches-the-child
+rule: A folder's path longer than the child takes is refused when the input is written, before a process is started.
+file: crates/cineris-ext/src/checks/encoding.rs
+find: if path.len() > MAX_PATH_BYTES {
+replace: if false {
+caught-by:
+    cineris-ext checks::encoding::tests::a_path_the_child_would_refuse_is_refused_when_written
+
+[break] localhost-with-the-roots-dot-is-not-local
+rule: A host name ending in the root's `.` is judged as the name it is.
+file: crates/cineris-ext/src/broad.rs
+find: let host = host.strip_suffix('.').unwrap_or(host);
+replace: let host = host.strip_suffix('\u{0}').unwrap_or(host);
+caught-by:
+    cineris-ext broad::tests::this_machine_in_another_form_is_broad
+
+[break] an-ipv4-address-in-ipv6s-form-is-not-local
+rule: An IPv4 address in IPv6's form is judged as that IPv4 address.
+file: crates/cineris-ext/src/broad.rs
+find: .map(|address| address.to_canonical())
+replace: .map(|address| address)
+caught-by:
+    cineris-ext broad::tests::this_machine_in_another_form_is_broad
+
+[break] every-file-with-a-dot-is-not-the-whole-workspace
+rule: A `read` glob of `*` and `.` alone, such as `**/*.*`, is flagged as reading the whole workspace.
+file: crates/cineris-ext/src/broad.rs
+find: .all(|character| character == '*' || character == '.')
+replace: .all(|character| character == '*')
+caught-by:
+    cineris-ext broad::tests::reading_the_whole_workspace_is_broad
+
+[break] a-registration-may-count-other-tests
+rule: A report that registered and counts other tests than were given is not trusted.
+file: crates/cineris-core/src/ext/checks.rs
+find: if report.evaluation == Evaluation::Registered && counted != input.tests.len() {
+replace: if false {
+caught-by:
+    cineris-core ext::checks::tests::a_forged_count_left_out_is_refused_when_read
