@@ -206,3 +206,12 @@ find: .and_then(|state| super::approving::copies::read(state, &hash).ok())
 replace: .and_then(|state| super::approving::copies::read(state, &hash).ok().filter(|_| false))
 caught-by:
     cineris-core::it proposing::a_change_carries_the_approved_version_from_its_copy
+
+[break] the-checks-run-before-the-locked-refusal
+rule: While the person's approvals are locked, the tool is refused at once, before any check (call 12).
+file: crates/cineris-core/src/ext/propose.rs
+find: let Some(verifier) = core.person.verifier() else {
+replace: if let Err(error) = cineris_ext::proposal::snapshot(&proposal.files) { return ToolResult::error(error.to_string()); } let Some(verifier) = core.person.verifier() else {
+caught-by:
+    cineris-core::it proposing::while_the_approvals_are_locked_it_is_refused_before_any_check
+

@@ -1,6 +1,6 @@
 # Step 29, part 2: the tool, the review question and the approval
 
-The second of step 29's four pull requests ([../answered.md](../answered.md), "The pull requests"). The model proposes an extension with `propose_extension`. The checks of the first part run on it. A client of the person's that can sign is asked, and the person's signed yes writes, pins and loads the extension in the same session. The dialog that asks the person is the third part's: until it lands, the application declares no client that can review, and only `serve`'s clients can.
+The second of step 29's four pull requests ([../answered.md](../answered.md), "The pull requests"). The model proposes an extension with `propose_extension`. The checks of the first part run on it. A client of the person's that can sign is asked, and the person's signed yes writes, pins and loads the extension in the same session. The dialog that asks the person is the third part's: until it lands, the application neither declares the tool nor a client that can review, and only `serve`'s sessions declare it.
 
 ## What was built
 
@@ -14,7 +14,7 @@ The second of step 29's four pull requests ([../answered.md](../answered.md), "T
     - each test, with its calls.
   - **Data, not sentences:** the request carries data and no words, for the front end works out what it shows from what it is given. The answer is `approved`, a `signature` and a `note`, and the schema requires a signature with a yes.
   - The golden case `srv-6`, and every kind of what is at the destination in the values file.
-- **`propose_extension`** (`ext/propose.rs`). It is declared only where a person may review: in the application's sessions and `serve`'s, never in a headless run.
+- **`propose_extension`** (`ext/propose.rs`). It is declared only where a person may review: in `serve`'s sessions (and the application's, from the third part), never in a headless run.
   - **Its effect and scheduling:** its effect is the extension's own, so a `deny` rule refuses it; it runs alone.
   - **Refused at once, before any check,** with nothing written:
     - at `read-only`;
@@ -77,7 +77,16 @@ The second of step 29's four pull requests ([../answered.md](../answered.md), "T
   - **Left as they are, with their reasons, as the maintainers agreed:**
     - **The session's script hooks are keyed by an extension's name, not its source and name.** A user's extension approved under the name of a project's extension that is held could release the project's held gates until the end of that settle. Reaching it needs the model to remove the project's folder before proposing, restore it before the yes, and the person's yes. It is an item for step 32: [script-hooks-keyed-by-an-extensions-name-alone](../../../outstanding/script-hooks-keyed-by-an-extensions-name-alone.md).
     - **An MCP server named in another case, added between the check and the yes, is kept apart in the registry.** Its tools and the extension's have different names, so nothing is shadowed.
-    - **A prune by another session between the copy and the commit is healed.** The next session writes the copy again and registers the extension from its approved code.
+
+- **The full review of the whole diff** (an independent reviewer, before the pull request) found seven things; each is fixed with a test and a break, but the last.
+  - **A registration other than the one the person signed was loaded once the cache entry was gone** (the reviewer's test showed it). The signed hash was compared only with a cache entry; with none, the extension was registered from its code and loaded unchecked, so a script that registers otherwise at run time than under the checks, or a report the checks' child forged, came in once the cache was set aside, pruned or removed. What a cache miss registers is now loaded only when its hash is the one signed, and is otherwise held as one that could not be registered, its gates failing.
+  - **A prune by another session between the copy and the commit took the new hash's copy and cache entry for good**, since no pin named them yet: an earlier draft of this record said the next session healed it, and nothing did. Once the pin names the hash, the approval writes the copy again, and its settle registers the extension from its code and keeps that, as signed.
+  - **The refusal while the approvals are locked (call 12) had no test.**
+  - **The application declared `propose_extension`, which no client of it could answer until the third part's dialog,** so each of its sessions sent the definition's 2,079 bytes for nothing. It declares the tool from the third part, with the dialog; until then only `serve`'s sessions do.
+  - **The project's trust was read with a key opened after the session opened,** where call 10 and 12-extensions say it stays as the session opened. It is read with the key as the session opened.
+  - **The model was told the folder was written when it could not be.** The result says so only when it was.
+  - **A registration at a cache miss waited for its hash alone,** not for an older version's thread being stopped (design section 5). It waits by where the extension was found and its name, as a start to load it does (`cineris_ext::engine::register_found`).
+  - **Left as it is: two approvals of one name close together can leave the folder at the first and the pin at the second,** since the folder is written after the store's lock is let go. The extension is then held, its gates failing, until it is approved again: it fails closed, as the design accepts. `destination` outside the home folder is written as the system writes paths; its documentation now says so.
 
 ## Measured
 

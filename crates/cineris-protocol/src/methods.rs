@@ -1876,7 +1876,8 @@ pub struct ExtensionReviewRequest {
     /// The hash of the files, lowercase hexadecimal: what the pin names.
     pub hash: String,
     /// The folder a yes writes the files to, as the person is shown paths:
-    /// under `~` where it is in the home directory, with `/` between names.
+    /// under `~` with `/` between names where it is in the home directory,
+    /// and elsewhere as the system writes it (`\` on Windows).
     pub destination: String,
     /// What is at `destination` now, which a yes replaces, read afresh each
     /// time the review is put.

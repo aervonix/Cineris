@@ -44,6 +44,9 @@ pub(crate) struct Approval {
 pub(crate) struct Approved {
     /// Where it was written, as the person is shown paths.
     pub(crate) destination: String,
+    /// Whether its folder was written there. When not, it is pinned and
+    /// held, and `loaded` says why.
+    pub(crate) written: bool,
     /// What the session loaded of it at once, or why it did not load it (a
     /// name an MCP server took meanwhile; its folder not as pinned).
     pub(crate) loaded: Result<Loaded, String>,

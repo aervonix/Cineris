@@ -664,10 +664,18 @@ fn rejected(name: &str, note: Option<&str>) -> String {
 /// What the model is told of an approval.
 fn approved_result(name: &str, approved: &Approved) -> ToolResult {
     let name = in_code(name);
-    let mut lines = vec![format!(
-        "The person approved `{name}`. It was written to {} and pinned.",
-        approved.destination
-    )];
+    let mut lines = vec![if approved.written {
+        format!(
+            "The person approved `{name}`. It was written to {} and pinned.",
+            approved.destination
+        )
+    } else {
+        format!(
+            "The person approved `{name}`, and it was pinned, but its folder {} could not be \
+             written.",
+            approved.destination
+        )
+    }];
     match &approved.loaded {
         Ok(loaded) => {
             if loaded.tools.is_empty() {
@@ -1006,6 +1014,7 @@ pub mod recording {
                 match then {
                     Some(Then::Approved { destination, tools }) => Ok(Approved {
                         destination,
+                        written: true,
                         loaded: Ok(Loaded {
                             tools,
                             ..Loaded::default()
@@ -1028,7 +1037,34 @@ pub mod recording {
 mod tests {
     use serde_json::json;
 
-    use super::{MAX_ARGUMENT_BYTES, read_arguments};
+    use super::super::approving::{Approved, Loaded};
+    use super::{MAX_ARGUMENT_BYTES, approved_result, read_arguments};
+
+    /// The model is told the folder was written only when it was: an
+    /// approval whose folder could not be written says it is pinned, and
+    /// why it is not loaded.
+    #[test]
+    fn the_result_says_the_folder_was_written_only_when_it_was() {
+        let approved = |written, loaded| Approved {
+            destination: "`~/.config/cineris/extensions/probe`".to_owned(),
+            written,
+            loaded,
+            left_aside: None,
+        };
+        let text = approved_result("probe", &approved(true, Ok(Loaded::default()))).text();
+        assert!(text.contains("It was written to"), "{text}");
+        let text = approved_result(
+            "probe",
+            &approved(
+                false,
+                Err("its folder is not as you approved it".to_owned()),
+            ),
+        )
+        .text();
+        assert!(!text.contains("It was written to"), "{text}");
+        assert!(text.contains("could not be written"), "{text}");
+        assert!(text.contains("not as you approved it"), "{text}");
+    }
 
     fn of_size(text: usize) -> serde_json::Value {
         json!({

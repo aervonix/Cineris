@@ -769,7 +769,7 @@ export type ExpiryKind = "never" | "at" | "end_of_task" | "end_of_session";
 export interface ExtensionReviewRequest {
   /** For a change of an extension the person approved: the version their pins approve now, counted with the session's key. Absent when the user's pins approve nothing of this name. */
   approved?: ReviewApproved | null;
-  /** The folder a yes writes the files to, as the person is shown paths: under `~` where it is in the home directory, with `/` between names. */
+  /** The folder a yes writes the files to, as the person is shown paths: under `~` with `/` between names where it is in the home directory, and elsewhere as the system writes it (`\` on Windows). */
   destination: string;
   /** The proposal's files, whole, by path. */
   files: Array<ReviewFile>;
