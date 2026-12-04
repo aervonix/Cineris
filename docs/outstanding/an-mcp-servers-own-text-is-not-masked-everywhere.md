@@ -1,7 +1,7 @@
 Some of what an MCP server writes itself reaches the model or a client without the session's secret filter.
 
 - Area: cineris-mcp
-- Owner: the maintainers
+- Owner: step 32
 
 | Item | Who | When |
 |---|---|---|
