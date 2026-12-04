@@ -220,6 +220,7 @@ dependencies = [
  "cineris-agent",
  "cineris-base",
  "cineris-config",
+ "cineris-core",
  "cineris-ext",
  "cineris-index",
  "cineris-knowledge",

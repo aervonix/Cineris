@@ -743,7 +743,7 @@ pub(crate) fn register(
         match registry.set_source(&name, SourceKind::Extension, &description, tools) {
             // Its hooks are the extension's: on their events only while it
             // is loaded as it was approved.
-            Ok(()) => hooks.add(&loaded),
+            Ok(()) => hooks.put(&loaded),
             Err(error) => left_out.push((
                 name.clone(),
                 format!("The extension `{name}` is not loaded: {error}"),

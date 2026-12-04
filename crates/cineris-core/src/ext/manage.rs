@@ -895,7 +895,7 @@ fn clear_leftovers(target: &Path) {
         reason = "without the script engine no extension's folder is written"
     )
 )]
-fn write_folder(
+pub(crate) fn write_folder(
     target: &Path,
     snapshot: &Snapshot,
 ) -> std::io::Result<Option<(PathBuf, std::io::Error)>> {
@@ -1491,6 +1491,18 @@ impl Core {
         // The fold at the person's password, said with what was signed.
         let mut summary = summary;
         summary.extend(self.fold_at_password(key, &to_add.project, None));
+        // The approved copy of what was pinned (step 29's design, section
+        // 5): the base of a later change's diff. Not kept, a later change
+        // is shown whole, so it fails nothing.
+        if let Ok(state) = self.state()
+            && let Err(why) = super::approving::copies::write(
+                &state,
+                &to_add.snapshot,
+                &*self.inner.options.clock,
+            )
+        {
+            tracing::warn!(%why, "an approved extension's copy was not kept");
+        }
         // Built in the core from the manifest and snapshot shown and the
         // registration the checks reported, checked again
         // (`Report::checked`): a registration other than the script's
