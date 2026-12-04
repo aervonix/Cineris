@@ -9,6 +9,7 @@ rule: The checks' child sheds what it can before it reads its input or runs anyt
 file: crates/cineris-core/src/ext/checks.rs
 find: if let Err(error) = cineris_sandbox::bare::shed() {
 replace: if let Err(error) = Ok::<(), cineris_sandbox::bare::ShedError>(()) {
+packages: cineris-cli
 caught-by:
     cineris-cli::system ext_check::sys_ext_check_runs_a_proposal_in_a_child_that_has_shed
 
@@ -41,6 +42,7 @@ rule: `cineris ext add` evaluates the folder in the checks' child, never in its 
 file: crates/cineris-core/src/ext/checks.rs
 find: inner.sandbox.program().map(std::path::Path::to_path_buf)
 replace: inner.sandbox.program().map(std::path::Path::to_path_buf).filter(|_| false)
+packages: cineris-cli
 caught-by:
     cineris-cli::system ext_check::sys_ext_add_evaluates_a_folder_in_the_checks_child
 os: linux
