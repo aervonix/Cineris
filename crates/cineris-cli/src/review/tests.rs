@@ -108,10 +108,16 @@ fn a_review_whose_files_do_not_hash_to_its_hash_is_refused() {
         .text
         .push_str("// changed after it was hashed\n");
     let refused = reviews.shown(&other).unwrap_err();
-    assert!(refused.contains("hash"), "{refused}");
+    assert!(
+        refused.contains("not to the hash the review names"),
+        "{refused}"
+    );
     other.proposal = None;
     let refused = reviews.shown(&other).unwrap_err();
-    assert!(refused.contains("hash"), "{refused}");
+    assert!(
+        refused.contains("not to the hash the review names"),
+        "{refused}"
+    );
 }
 
 /// A proposal that pins another hash, another registration, or the
