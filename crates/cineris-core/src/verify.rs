@@ -88,10 +88,11 @@ const LAUNCHER_STOPPED: &str = "[The sandbox launcher stopped:";
 
 /// What is said of a check the sandbox may have stopped, to the user and
 /// to the model.
-const SANDBOX_REMEDY: &str = "A check that needs the network (to fetch dependencies, say), or to \
-                              write outside the workspace, runs only outside the sandbox (once, \
-                              by hand) or with `sandbox.network = \"full\"` or `sandbox.write` in \
-                              the user's own configuration.";
+const SANDBOX_REMEDY: &str = "A check that needs the network (to fetch dependencies, say), to \
+                              write outside the workspace, or System V IPC (a PostgreSQL server \
+                              its tests start), runs only outside the sandbox (once, by hand) or \
+                              with `sandbox.network = \"full\"`, `sandbox.write` or \
+                              `sandbox.sysv_ipc = true` in the user's own configuration.";
 
 /// What begins every line of a check's output in the report to the model:
 /// no line of it can begin with anything of the report's own.
