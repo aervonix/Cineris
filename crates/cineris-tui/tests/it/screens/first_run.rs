@@ -145,6 +145,7 @@ impl Drive {
             export: None,
             setup: Some(Arc::new(setup.clone())),
             approvals: None,
+            reviews: None,
         };
         let mut caps = super::capabilities(spec);
         caps.background = Some(background);
