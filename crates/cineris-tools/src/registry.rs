@@ -7,6 +7,9 @@
 //! list therefore never changes during a context epoch, however many tools
 //! there are and whenever they come and go: the specs of the pair are fixed
 //! text, and nothing in them depends on what is registered.
+//! A source registered as exposed directly (an MCP server whose entry says
+//! `expose = "direct"`) has its approved tools declared besides, as an
+//! epoch begins and fixed for it ([`ToolRegistry::exposed`]).
 //!
 //! - **Each source has a kind** ([`SourceKind`]): an extension or an MCP
 //!   server. A name is one source's, of one kind: a source of the other

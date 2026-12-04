@@ -268,11 +268,24 @@ fn transcripts(
             for reply in scenario.model.clone() {
                 machine.server.push(reply);
             }
+            // The scenario's MCP server: in the user's configuration, its
+            // entry pinned and its tools not, for this scenario alone. A
+            // core of the test's pins it, as a person's yes would.
+            let config = machine.dirs().user_config.unwrap();
+            let before = std::fs::read_to_string(&config).unwrap();
+            if let Some(server) = &scenario.mcp {
+                std::fs::write(&config, format!("{before}{}", server.config())).unwrap();
+                InProcess::start(&machine)
+                    .core
+                    .mcp_pin_entry(&workspace, server.name)
+                    .expect("the server's entry is pinned");
+            }
             let workspace = workspace.to_str().unwrap().to_owned();
             out.push((
                 scenario.name,
                 conformance::run(&scenario, carrier, &workspace, &known),
             ));
+            std::fs::write(&config, before).unwrap();
         }
         out
     };
@@ -325,6 +338,11 @@ fn sys_serve_stdio_conforms_to_the_core_in_process() {
             "{name}: one carrier has more entries"
         );
     }
+    let (_, held) = over_stdio
+        .iter()
+        .find(|(name, _)| *name == "a held MCP tool asked about over RPC")
+        .expect("the held tool's scenario");
+    conformance::the_held_tool_scenario_says_what_it_does(held);
 }
 
 /// A signal ends the server as that signal, with no client's help: its
