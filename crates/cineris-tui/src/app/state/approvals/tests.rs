@@ -578,6 +578,8 @@ fn held_tool(proposing: bool) -> ServerRequest {
         adds: Vec::new(),
         hooks: Vec::new(),
         replaced: None,
+        proposal: None,
+        signs: Vec::new(),
     })
 }
 

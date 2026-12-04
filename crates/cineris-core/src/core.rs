@@ -2260,6 +2260,7 @@ impl Core {
                 let live = self.open_for(client, &params.session_id)?;
                 Ok(OpResult::PermissionsList(PermissionsListResult {
                     approvals: live.policy.engine().approvals(),
+                    not_counting: Vec::new(),
                 }))
             }
             Op::PermissionsRevoke(params) => {

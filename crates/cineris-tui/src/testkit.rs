@@ -686,6 +686,8 @@ pub fn approval(call: &str) -> ServerRequest {
         adds: Vec::new(),
         hooks: Vec::new(),
         replaced: None,
+        proposal: None,
+        signs: Vec::new(),
     })
 }
 

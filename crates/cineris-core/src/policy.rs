@@ -1550,6 +1550,8 @@ impl EnginePolicy {
                 replaced: hooked
                     .and_then(|hooks| hooks.replaced.clone())
                     .map(Box::new),
+                proposal: None,
+                signs: Vec::new(),
             };
             // A replacement is a person's to answer: put to the users
             // alone, a user that opens the session while it is open
@@ -1846,6 +1848,8 @@ impl EnginePolicy {
             replaced: hooked
                 .and_then(|hooks| hooks.replaced.clone())
                 .map(Box::new),
+            proposal: None,
+            signs: Vec::new(),
         };
         let (id, mut answer) = self.clients.ask_people(call.session, &asked, |_| {
             ServerRequest::Approval(request.clone())

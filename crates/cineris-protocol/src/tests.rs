@@ -204,17 +204,69 @@ fn the_golden_values_round_trip_exactly() {
                 // this build does not know refuses it, in the unit and in
                 // a pin.
                 let proposal = round_trip::<crate::methods::ApprovalProposal>(value);
-                let pins = match &proposal {
+                // The list each unit signs, by its name in the unit: the
+                // pins, or (since the second pull request) the approvals.
+                let list = match &proposal {
                     crate::methods::ApprovalProposal::Project { pins, .. }
-                    | crate::methods::ApprovalProposal::UserPins { pins, .. } => pins,
+                    | crate::methods::ApprovalProposal::UserPins { pins, .. } => {
+                        assert!(!pins.is_empty());
+                        "pins"
+                    }
+                    crate::methods::ApprovalProposal::StoredApprovals { approvals, .. } => {
+                        assert!(!approvals.is_empty());
+                        assert!(approvals.iter().all(
+                            |approval| approval.rule.action == crate::lease::RuleAction::Allow
+                        ));
+                        "approvals"
+                    }
                 };
-                assert!(!pins.is_empty());
                 let mut later = entry["value"].clone();
                 later["signed_at"] = "2027-01-01T00:00:00Z".into();
                 assert!(serde_json::from_value::<crate::methods::ApprovalProposal>(later).is_err());
                 let mut later = entry["value"].clone();
-                later["pins"][0]["expires_at"] = "2027-01-01T00:00:00Z".into();
+                later[list][0]["expires_at"] = "2027-01-01T00:00:00Z".into();
                 assert!(serde_json::from_value::<crate::methods::ApprovalProposal>(later).is_err());
+                if list == "approvals" {
+                    // The rule is an enforced one: a field it does not know
+                    // refuses the whole proposal, as an unknown effect does.
+                    let mut later = entry["value"].clone();
+                    later[list][0]["rule"]["except"] = "x".into();
+                    assert!(
+                        serde_json::from_value::<crate::methods::ApprovalProposal>(later).is_err()
+                    );
+                    let mut later = entry["value"].clone();
+                    later[list][0]["rule"]["effect"] = "teleport".into();
+                    assert!(
+                        serde_json::from_value::<crate::methods::ApprovalProposal>(later).is_err()
+                    );
+                }
+            }
+            Some("ApprovalRequest") => {
+                // Since the second pull request of the signed approvals:
+                // what "always allow in this project" would write, for the
+                // person to sign, and its lines.
+                let request = round_trip::<crate::methods::ApprovalRequest>(value);
+                assert!(matches!(
+                    request.proposal,
+                    Some(crate::methods::ApprovalProposal::StoredApprovals { .. })
+                ));
+                assert_eq!(request.signs.len(), 2);
+                // A client that does not know them reads the rest as before.
+                let mut older = entry["value"].clone();
+                if let Some(fields) = older.as_object_mut() {
+                    fields.remove("proposal");
+                    fields.remove("signs");
+                }
+                let older: crate::methods::ApprovalRequest =
+                    serde_json::from_value(older).expect("a request without them reads");
+                assert!(older.proposal.is_none() && older.signs.is_empty());
+            }
+            Some("PermissionsListResult") => {
+                // Since the second pull request: what the file holds that
+                // does not count, apart from what is in force.
+                let result = round_trip::<crate::methods::PermissionsListResult>(value);
+                assert_eq!(result.approvals.len(), 1);
+                assert_eq!(result.not_counting.len(), 1);
             }
             Some("InitializeResult") => {
                 // Since the signed approvals' second pull request: whether

@@ -1104,6 +1104,14 @@ pub struct StoredApproval {
 pub struct PermissionsListResult {
     /// The approvals in force for the session.
     pub approvals: Vec<StoredApproval>,
+    /// The approvals the project's file holds that do not count in the
+    /// session (since the signed approvals step): not signed by the
+    /// person's key at this project, written by an older version, or held
+    /// while the person's approvals are not open. Shown as such, never in
+    /// force; the person's next signed "always allow" drops them, and they
+    /// are never signed again in bulk.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_counting: Vec<StoredApproval>,
 }
 
 /// `permissions/revoke`
@@ -1459,6 +1467,21 @@ pub struct ApprovalRequest {
     /// its size.)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaced: Option<Box<ReplacedArguments>>,
+    /// What `allow_project` would write, which the person signs (since the
+    /// signed approvals step): the project's stored approvals, whole, as
+    /// they would be after the yes (`ApprovalProposal::StoredApprovals`).
+    /// Absent when the person's approvals are not open in the session, and
+    /// then `allow_project` is not among the `choices`. A front end that
+    /// answers `allow_project` rebuilds the bytes signed from it, asks the
+    /// person for their password, and answers with the signature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<ApprovalProposal>,
+    /// What `allow_project` changes in the stored approvals, one line each,
+    /// for the person to read before they sign: what it adds, and what it
+    /// takes away for good (approvals withdrawn since the last signed write,
+    /// and entries that do not count).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub signs: Vec<String>,
 }
 
 /// A rule an answer to an approval request would add: always an `allow`.
@@ -1495,6 +1518,11 @@ pub struct ApprovalResponse {
     /// allow without one, or with one that is not the person's key's over
     /// the proposal, keeps nothing: the call is not run, and the tool stays
     /// held and is asked about again at its next call.
+    ///
+    /// With `allow_project`, the person's signature over the request's own
+    /// `proposal` (the stored approvals as they would be). One without it,
+    /// or with one that does not check, keeps nothing and runs nothing: the
+    /// call is refused, and the result says so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<String>,
 }
@@ -1652,6 +1680,32 @@ pub enum ApprovalProposal {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         held: Vec<ProposedPin>,
     },
+    /// One project's stored approvals ("always allow in this project"),
+    /// all of them (since the second pull request of the signed approvals).
+    /// A session checks the signature against the project key it computes
+    /// itself, so a copy of the file in another project's place counts for
+    /// nothing there.
+    StoredApprovals {
+        /// The project's key.
+        key: ProjectKey,
+        /// The revision after the change.
+        revision: u64,
+        /// Every approval after the change, each its id and whole rule.
+        approvals: Vec<ProposedApproval>,
+    },
+}
+
+/// One approval of [`ApprovalProposal::StoredApprovals`]: its id and the
+/// whole rule it adds, as the protocol's enforced rule has it (effect,
+/// match and action). When it was given is not signed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ProposedApproval {
+    /// The approval's id: never given to another approval of the project.
+    pub id: ApprovalId,
+    /// The rule: always an `allow`.
+    pub rule: Rule,
 }
 
 /// One pin of an [`ApprovalProposal`].

@@ -32,6 +32,8 @@ fn dialog() -> Dialog {
         adds: Vec::new(),
         hooks: Vec::new(),
         replaced: None,
+        proposal: None,
+        signs: Vec::new(),
     };
     Dialog::approval(RequestId::Number(1), request, false)
 }
@@ -118,6 +120,8 @@ fn a_held_tools_yes_waits_for_its_definition_seen_whole() {
         adds: Vec::new(),
         hooks: Vec::new(),
         replaced: None,
+        proposal: None,
+        signs: Vec::new(),
     };
     let look = Look::new(Theme::new(ColorDepth::Mono, None), &Glyphs::UNICODE);
     let now = Instant::now();
