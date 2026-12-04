@@ -44,7 +44,7 @@ The breaks are in [`mutations/signed-approvals-stored.breaks`](../../../../mutat
 
 - **A withdrawal deleted brings its approval back until the fold.** The withdrawal is unsigned, so that a revoke needs no password; another program of the person's account can delete it, and the approval it took back counts again, until the person's next password folds it. This sits beside the rollback of the stores (the signed approvals' call 9).
 - **The rollback across sessions.** A file put back from before a later signed write counts for nothing in a session that read or wrote the later one (the floor); a session that never saw the later one counts it. That is the stated rollback residual of call 9.
-- **The commands that sign inside the core** (`permissions trust`, `ext add`, `mcp approve`) open the approvals with the person's key and do not fold: their files were outside this part. A call of `fold_at_password` after each, with the project it acts on, would close it.
+- **The commands that sign inside the core** (`permissions trust`, `ext add`, `mcp approve`) open the approvals with the person's key and do not fold: their files were outside this part. A call of `fold_at_password` after each, with the project it acts on, would close it. *Settled when the parts were put together:* [second-pr-assembly.md](second-pr-assembly.md).
 
 ## For the session to place
 
