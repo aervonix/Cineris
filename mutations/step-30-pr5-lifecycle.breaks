@@ -25,8 +25,8 @@ caught-by:
 rule: The era a server spoke is given to its next start, which then skips the probe.
 file: crates/cineris-core/src/mcp/lifecycle.rs
 in: Server::connect
-find: let client = match shared.parts.eras.of(&self.key) {
-replace: let client = match None::<cineris_mcp::Era> {
+find: let kept = shared.parts.eras.of(&self.key);
+replace: let kept = None::<cineris_mcp::Era>;
 caught-by:
     cineris-core::it mcp_lifecycle::servers_start_in_the_background_keep_their_era_and_end_with_the_session
 
@@ -34,8 +34,8 @@ caught-by:
 rule: The era a server spoke is kept in the state directory, by the hash of its entry.
 file: crates/cineris-core/src/mcp/lifecycle.rs
 in: Server::connect
-find: kept.parts.eras.write(&kept.parts.pins.clock);
-replace: let _ = &kept;
+find: if shared.parts.eras.note(&self.key, client.info().era) {
+replace: if false && shared.parts.eras.note(&self.key, client.info().era) {
 caught-by:
     cineris-core::it mcp_lifecycle::servers_start_in_the_background_keep_their_era_and_end_with_the_session
 
@@ -229,3 +229,93 @@ find: TrustResourceKind::Extension | TrustResourceKind::Hook | TrustResourceKind
 replace: TrustResourceKind::Extension
 caught-by:
     cineris-tui view::dialog::tests::a_keep_of_servers_and_hooks_is_for_this_run
+
+# ------------------------------------------------------- the full review
+
+[break] a-wrong-era-is-kept-for-good
+rule: A start with a kept era that fails forgets it and probes at once: a wrong era costs only a probe.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Server::connect
+find: Err(failure) if kept.is_some() => {
+replace: Err(failure) if false && kept.is_some() => {
+caught-by:
+    cineris-core::it mcp_lifecycle::servers_start_in_the_background_keep_their_era_and_end_with_the_session
+
+[break] an-eras-file-of-any-size-is-read
+rule: A file of eras past 64 KiB is not read, and is an empty cache.
+file: crates/cineris-core/src/mcp/eras.rs
+in: Eras::read
+find: if std::fs::metadata(file).ok()?.len() > LARGEST {
+replace: if std::fs::metadata(file).ok()?.len() > u64::MAX {
+caught-by:
+    cineris-core mcp::eras::tests::eras_are_kept_by_entry_and_bounded
+
+[break] a-restart-skips-the-approval
+rule: Every start after the first reads the approvals again: a server that no longer stands leaves in place of starting.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+find: let leaving = match standing::server_standing(&server.definition, &pins.pins()) {
+replace: let leaving = match ServerStanding::Approved {
+caught-by:
+    cineris-core::it mcp_lifecycle::a_crash_is_started_again_at_the_next_call_after_its_wait
+
+[break] a-servers-words-are-kept-unmasked
+rule: What a server said of itself is masked by the session's filter before `mcp/status` or a notice holds it.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Server::failed
+find: let why = shared.masked(why);
+replace: let why = why.to_owned();
+caught-by:
+    cineris-core::it mcp_lifecycle::a_crash_is_started_again_at_the_next_call_after_its_wait
+
+[break] an-answered-call-keeps-the-count
+rule: A call that is answered starts the count of failures again: the next crash waits a second.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Server::call
+find: self.failures.store(0, Ordering::SeqCst);
+replace:
+caught-by:
+    cineris-core::it mcp_lifecycle::a_crash_is_started_again_at_the_next_call_after_its_wait
+
+[break] listings-are-not-paced
+rule: A server's tools are listed at most once a second: a notice just after a listing waits out its second.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+find: pub(crate) const LISTING_PACE: Duration = Duration::from_secs(1);
+replace: pub(crate) const LISTING_PACE: Duration = Duration::from_secs(0);
+caught-by:
+    cineris-core::it mcp_lifecycle::list_changes_reach_the_registry_coalesced_and_the_prefix_holds
+
+[break] the-spawner-keeps-the-workspace
+rule: When the project's trust is taken away, a server started from then on does not run in the workspace.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Servers::look
+find: shared.parts.spawner.untrust();
+replace:
+caught-by:
+    cineris-core::it mcp_lifecycle::a_server_that_no_longer_stands_is_stopped_before_the_next_request
+
+[break] trust-lowered-at-a-reload-waits-for-its-load
+rule: A reload that finds the project no longer trusted looks at its servers at once, before its load, as its hook commands are withdrawn.
+file: crates/cineris-core/src/reload.rs
+in: withdraw_untrusted_servers
+find: if store_unread || trusted {
+replace: if true || store_unread || trusted {
+caught-by:
+    cineris-core::it mcp_lifecycle::a_server_that_no_longer_stands_is_stopped_before_the_next_request
+
+[break] the-users-server-does-not-take-its-name-over
+rule: The user's server takes its name over from the project's extension: the extension's source leaves the registry, and that is said.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Server::list
+find: registry.remove_source(name, SourceKind::Extension);
+replace: let _ = name;
+caught-by:
+    cineris-core::it mcp_lifecycle::a_server_that_no_longer_stands_is_stopped_before_the_next_request
+
+[break] a-calls-result-reaches-the-model-unmasked
+rule: What a server's call returns is masked by the session's filter before the model has it: a value it was given and echoes never reaches the model.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: masked_output
+find: Content::Text(text) => mask(text),
+replace: Content::Text(_) => {}
+caught-by:
+    cineris-core::it mcp_lifecycle::a_crash_is_started_again_at_the_next_call_after_its_wait

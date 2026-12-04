@@ -3847,7 +3847,7 @@ fn mcp_servers(session: McpSession<'_>) -> Option<Arc<crate::mcp::lifecycle::Ser
             write_roots: session.spawner.write_roots,
             inherited: options.shell_env.clone(),
             withheld: session.spawner.withheld,
-            filter: session.spawner.filter,
+            filter: Arc::clone(&session.spawner.filter),
             guard: options
                 .guard
                 .as_ref()
@@ -3859,7 +3859,7 @@ fn mcp_servers(session: McpSession<'_>) -> Option<Arc<crate::mcp::lifecycle::Ser
         .mcp
         .spawner
         .clone()
-        .or_else(|| own.clone().map(|own| own as Arc<dyn cineris_mcp::Spawner>));
+        .or_else(|| own.map(|own| own as Arc<dyn cineris_mcp::Spawner>));
     let Some(spawner) = spawner else {
         if !planned.start.is_empty() {
             session.told.push(
@@ -3876,11 +3876,7 @@ fn mcp_servers(session: McpSession<'_>) -> Option<Arc<crate::mcp::lifecycle::Ser
     Some(Arc::new(lifecycle::Servers::new(
         lifecycle::Parts {
             spawner,
-            own_spawner: if options.mcp.spawner.is_none() {
-                own
-            } else {
-                None
-            },
+            filter: session.spawner.filter,
             registry: Arc::downgrade(session.registry),
             held: Arc::clone(session.held),
             eras: crate::mcp::eras::Eras::read(

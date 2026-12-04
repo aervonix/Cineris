@@ -75,4 +75,13 @@ pub enum SpawnError {
 pub trait Spawner: Send + Sync {
     /// Starts `server`, which must be [`crate::Launch::Local`].
     fn spawn(&self, server: &ServerDefinition) -> Result<ServerPipes, SpawnError>;
+
+    /// The project is no longer trusted: no server started from now on runs
+    /// in the workspace. A spawner that starts none there does nothing.
+    fn untrust(&self) {}
+
+    /// Whether a server started now runs in the workspace.
+    fn in_workspace(&self) -> bool {
+        false
+    }
 }

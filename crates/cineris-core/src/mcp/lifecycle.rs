@@ -26,8 +26,13 @@
 //!   asked of the stores as they are then; each named is stopped and its
 //!   source taken out of the registry before the next request, which tells
 //!   the model by section 6's notice.
+//! - **A start after the first** reads the approvals again: a server that
+//!   no longer stands leaves in place of starting.
+//! - **A server's own words** (its errors, why it stopped) are masked by
+//!   the session's filter before `mcp/status` or a notice holds them.
 //! - **The end:** every client shut down together, its input closed, its
-//!   grace, then the staged kill.
+//!   grace, then the staged kill; and every process another task is ending
+//!   waited for, within the time the staged kill takes.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -39,8 +44,9 @@ use std::time::Duration;
 use cineris_base::{CancelToken, SharedClock, SharedTimer, in_code};
 use cineris_config::StateDir;
 use cineris_mcp::{
-    CallOutput, Client, ClientError, ClientOptions, Launch, McpTool, Respawn, ServerDefinition,
-    Spawner, StdioClient, ToolCaller, ToolDefinition, admit_all, register, unregister,
+    CallOutput, Client, ClientError, ClientOptions, Content, Launch, McpTool, Respawn,
+    ServerDefinition, ServerPipes, ServerProcess, SpawnError, Spawner, StdioClient, ToolCaller,
+    ToolDefinition, admit_all, register, unregister,
 };
 use cineris_policy::{Definition, PinStore, ProjectTrust, TrustStore, UserPins};
 use cineris_protocol::ids::ProjectKey;
@@ -123,11 +129,12 @@ impl PinsSource {
 
 /// What a session's servers are started and judged with.
 pub(crate) struct Parts {
-    /// What starts a server's process.
+    /// What starts a server's process, told when the project's trust is
+    /// taken away.
     pub(crate) spawner: Arc<dyn Spawner>,
-    /// The harness's own spawner, told when the project's trust is taken
-    /// away; `None` for a test's, whose servers are in no folder.
-    pub(crate) own_spawner: Option<Arc<super::ServerSpawner>>,
+    /// The session's filter: a server's own words are masked by it before
+    /// they reach `mcp/status` or a notice.
+    pub(crate) filter: crate::provider::SharedFilter,
     /// The session's registry: held weakly, since its tools hold the
     /// servers.
     pub(crate) registry: Weak<ToolRegistry>,
@@ -198,12 +205,50 @@ pub(crate) struct Server {
     left_out: Mutex<Vec<String>>,
     /// Its listing's lifetime ended with no notice: listed again lazily.
     stale: AtomicBool,
+    /// Held while a start's tools are registered, and while it leaves: a
+    /// start that is no longer its own registers nothing.
+    registering: Mutex<()>,
 }
 
 struct Shared {
     parts: Parts,
     servers: BTreeMap<String, Arc<Server>>,
     others: Vec<ComponentStatus>,
+    /// Every process the session started that may not have ended: its end
+    /// waits for each, whatever let it go.
+    processes: Mutex<Vec<Arc<dyn ServerProcess>>>,
+}
+
+/// A server's process as the session keeps it: the same process, shared.
+struct Kept(Arc<dyn ServerProcess>);
+
+impl ServerProcess for Kept {
+    fn stderr_tail(&self) -> String {
+        self.0.stderr_tail()
+    }
+
+    fn exited(&self) -> BoxFuture<'_, String> {
+        self.0.exited()
+    }
+
+    fn shutdown(&self, grace: Duration) -> BoxFuture<'_, ()> {
+        self.0.shutdown(grace)
+    }
+}
+
+/// Whether `process` has ended, asked without waiting.
+fn has_ended(process: &dyn ServerProcess) -> bool {
+    let mut exited = process.exited();
+    exited
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+        .is_ready()
+}
+
+/// The longest a session's end waits for a process another task is ending:
+/// its grace, the staged kill's two stages and the kill's own wait.
+fn ending_bound(grace: Duration) -> Duration {
+    grace + 2 * super::process::STAGE_GRACE + Duration::from_secs(5)
 }
 
 /// A session's MCP servers.
@@ -425,6 +470,7 @@ impl Servers {
                         tools: AtomicUsize::new(0),
                         left_out: Mutex::new(Vec::new()),
                         stale: AtomicBool::new(false),
+                        registering: Mutex::new(()),
                     });
                     (named.server.name, server)
                 })
@@ -433,6 +479,7 @@ impl Servers {
                 parts,
                 servers,
                 others: planned.others,
+                processes: Mutex::new(Vec::new()),
             }
         });
         Self { shared }
@@ -483,9 +530,7 @@ impl Servers {
         }
         if !trusted {
             shared.parts.pins.trusted.store(false, Ordering::SeqCst);
-            if let Some(spawner) = &shared.parts.own_spawner {
-                spawner.untrust();
-            }
+            shared.parts.spawner.untrust();
         }
         let running: Vec<Running> = shared
             .servers
@@ -529,7 +574,9 @@ impl Servers {
     }
 
     /// Ends every server, together: its input closed, its grace, then the
-    /// staged kill. Nothing of a server outlives it.
+    /// staged kill; then waits, within the time the staged kill takes, for
+    /// every process another task is ending (a start cut short, a server
+    /// that left or stopped). Nothing of a server outlives it.
     pub(crate) async fn shutdown(&self) {
         self.shared.parts.cancel.cancel();
         let clients: Vec<Arc<StdioClient>> = self
@@ -547,6 +594,24 @@ impl Servers {
             })
             .collect();
         crate::core::together(clients.iter().map(|client| client.shutdown())).await;
+        let processes: Vec<Arc<dyn ServerProcess>> = std::mem::take(
+            &mut *self
+                .shared
+                .processes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        let ended = crate::core::together(processes.iter().map(|process| async move {
+            let _ = process.exited().await;
+        }));
+        let bound = self
+            .shared
+            .parts
+            .timer
+            .sleep(ending_bound(self.shared.parts.client.shutdown_grace));
+        if let Either::Right(()) = either(ended, bound).await {
+            tracing::warn!("an MCP server's process had not ended when its session did");
+        }
     }
 }
 
@@ -567,8 +632,61 @@ impl Shared {
         }
     }
 
+    /// `text` with what the session's filter knows masked: a server's own
+    /// words, before they reach `mcp/status` or a notice.
+    fn masked(&self, text: &str) -> String {
+        self.parts
+            .filter
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .redact(text)
+            .into_owned()
+    }
+
+    /// Tells the person `message`, masked.
     fn tell(&self, message: String) {
-        (self.parts.tell)(message);
+        (self.parts.tell)(self.masked(&message));
+    }
+
+    /// Starts `definition`'s process on the blocking pool, and keeps it
+    /// until it has ended.
+    async fn spawn(
+        self: &Arc<Self>,
+        definition: &ServerDefinition,
+    ) -> Result<ServerPipes, SpawnError> {
+        let (shared, definition) = (Arc::clone(self), definition.clone());
+        let cancel = CancelToken::new();
+        let started =
+            cineris_tools::run_blocking(&cancel, move |_| shared.parts.spawner.spawn(&definition))
+                .await;
+        let pipes = match started {
+            Ok(started) => started?,
+            Err(_) => return Err(SpawnError::Failed("its start was abandoned".to_owned())),
+        };
+        let process: Arc<dyn ServerProcess> = Arc::from(pipes.process);
+        {
+            let mut processes = self
+                .processes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            processes.retain(|kept| !has_ended(kept.as_ref()));
+            processes.push(Arc::clone(&process));
+        }
+        Ok(ServerPipes {
+            input: pipes.input,
+            output: pipes.output,
+            process: Box::new(Kept(process)),
+        })
+    }
+
+    /// Writes the cache of eras, on the blocking pool.
+    async fn write_eras(self: &Arc<Self>) {
+        let kept = Arc::clone(self);
+        let cancel = CancelToken::new();
+        let _ = cineris_tools::run_blocking(&cancel, move |_| {
+            kept.parts.eras.write(&kept.parts.pins.clock);
+        })
+        .await;
     }
 }
 
@@ -602,56 +720,105 @@ impl Server {
             go
         });
         if go && let Some(me) = self.me() {
-            self.started.store(true, Ordering::SeqCst);
+            let again = self.started.swap(true, Ordering::SeqCst);
             // Whether this start may have the workspace, noted now: a look
             // before it connects judges it as it will run.
             if let Some(shared) = self.shared.upgrade() {
-                let in_workspace = shared.parts.own_spawner.as_ref().map_or_else(
-                    || shared.parts.pins.trusted.load(Ordering::SeqCst),
-                    |spawner| spawner.trusted(),
-                );
-                self.in_workspace.store(in_workspace, Ordering::SeqCst);
+                self.in_workspace
+                    .store(shared.parts.spawner.in_workspace(), Ordering::SeqCst);
             }
             let attempt = self.attempt.fetch_add(1, Ordering::SeqCst) + 1;
-            tokio::spawn(start(me, attempt));
+            tokio::spawn(start(me, attempt, again));
         }
         go
     }
 
-    /// Connects it: its process, then the protocol, by the era kept.
+    /// Connects it: its process, then the protocol, by the era kept. A
+    /// start with a kept era that fails forgets it and probes at once,
+    /// within the start's limit: a wrong era costs only a probe.
     async fn connect(&self, shared: &Arc<Shared>) -> Result<Arc<StdioClient>, String> {
-        let definition = self.definition.clone();
-        let spawner = Arc::clone(&shared.parts.spawner);
-        let first = {
-            let (spawner, definition) = (Arc::clone(&spawner), definition.clone());
-            let cancel = CancelToken::new();
-            cineris_tools::run_blocking(&cancel, move |_| spawner.spawn(&definition)).await
-        };
-        let pipes = match first {
-            Ok(Ok(pipes)) => pipes,
-            Ok(Err(failure)) => return Err(failure.to_string()),
-            Err(_) => return Err("its start was abandoned".to_owned()),
-        };
+        let definition = &self.definition;
+        let limit = definition.start_timeout;
+        let deadline = shared.parts.timer.sleep(limit);
+        let pipes = shared
+            .spawn(definition)
+            .await
+            .map_err(|failure| failure.to_string())?;
+        // Started again on the blocking pool, as the first: held weakly,
+        // since the client it is given is the session's.
         let respawn: Respawn = {
-            let definition = definition.clone();
-            Arc::new(move || spawner.spawn(&definition))
-        };
-        let timer = Arc::clone(&shared.parts.timer);
-        let options = shared.parts.client.clone();
-        let client = match shared.parts.eras.of(&self.key) {
-            Some(era) => {
-                StdioClient::connect_known(era, &definition, pipes, respawn, timer, options).await
-            }
-            None => StdioClient::connect(&definition, pipes, respawn, timer, options).await,
-        }
-        .map_err(|failure| failure.to_string())?;
-        if shared.parts.eras.note(&self.key, client.info().era) {
-            let kept = Arc::clone(shared);
-            let cancel = CancelToken::new();
-            let _ = cineris_tools::run_blocking(&cancel, move |_| {
-                kept.parts.eras.write(&kept.parts.pins.clock);
+            let (shared, definition) = (Arc::downgrade(shared), definition.clone());
+            Arc::new(move || {
+                let (shared, definition) = (shared.clone(), definition.clone());
+                Box::pin(async move {
+                    match shared.upgrade() {
+                        Some(shared) => shared.spawn(&definition).await,
+                        None => Err(SpawnError::Failed("the session ended".to_owned())),
+                    }
+                })
             })
-            .await;
+        };
+        let (timer, options) = (&shared.parts.timer, &shared.parts.client);
+        let kept = shared.parts.eras.of(&self.key);
+        let first = match kept {
+            Some(era) => {
+                StdioClient::connect_known(
+                    era,
+                    definition,
+                    pipes,
+                    Arc::clone(&respawn),
+                    Arc::clone(timer),
+                    options.clone(),
+                )
+                .await
+            }
+            None => {
+                StdioClient::connect(
+                    definition,
+                    pipes,
+                    Arc::clone(&respawn),
+                    Arc::clone(timer),
+                    options.clone(),
+                )
+                .await
+            }
+        };
+        let client = match first {
+            Ok(client) => client,
+            Err(failure) if kept.is_some() => {
+                if shared.parts.eras.forget(&self.key) {
+                    shared.write_eras().await;
+                }
+                // Out of time, the next start probes.
+                if matches!(failure, ClientError::TimedOut { .. }) {
+                    return Err(failure.to_string());
+                }
+                let pipes = shared
+                    .spawn(definition)
+                    .await
+                    .map_err(|failure| failure.to_string())?;
+                let probe = StdioClient::connect(
+                    definition,
+                    pipes,
+                    respawn,
+                    Arc::clone(timer),
+                    options.clone(),
+                );
+                match either(probe, deadline).await {
+                    Either::Left(probed) => probed.map_err(|failure| failure.to_string())?,
+                    Either::Right(()) => {
+                        return Err(ClientError::TimedOut {
+                            what: "start",
+                            limit,
+                        }
+                        .to_string());
+                    }
+                }
+            }
+            Err(failure) => return Err(failure.to_string()),
+        };
+        if shared.parts.eras.note(&self.key, client.info().era) {
+            shared.write_eras().await;
         }
         Ok(Arc::new(client))
     }
@@ -686,6 +853,12 @@ impl Server {
             })
             .collect();
         let judged = standing::tools(&self.definition, &kept, &pins.pins());
+        // From the check that the start is still its own to the end of the
+        // registration, nothing else registers or takes away its tools.
+        let _registering = self
+            .registering
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if !self.still(attempt) {
             return Err("it was stopped".to_owned());
         }
@@ -729,7 +902,11 @@ impl Server {
         }
         self.tools.store(count, Ordering::SeqCst);
         self.stale.store(false, Ordering::SeqCst);
-        let left: Vec<String> = admitted.left_out.iter().map(ToString::to_string).collect();
+        let left: Vec<String> = admitted
+            .left_out
+            .iter()
+            .map(|left| shared.masked(&left.to_string()))
+            .collect();
         let before = std::mem::replace(
             &mut *self.left_out.lock().unwrap_or_else(PoisonError::into_inner),
             left.clone(),
@@ -753,10 +930,12 @@ impl Server {
 
     /// It failed to start, or stopped, at the start numbered `attempt`:
     /// down, to be tried again after its wait, and said.
-    fn failed(&self, shared: &Arc<Shared>, why: String, stopped: bool, attempt: u64) {
+    fn failed(&self, shared: &Arc<Shared>, why: &str, stopped: bool, attempt: u64) {
         if !self.still(attempt) {
             return;
         }
+        // What a server said of itself, masked before it is kept or told.
+        let why = shared.masked(why);
         let failures = self.failures.fetch_add(1, Ordering::SeqCst) + 1;
         let wait = backoff(failures);
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -808,21 +987,27 @@ impl Server {
     fn leave(&self, shared: &Arc<Shared>, leaving: Leaving) {
         let told = leaving.told(&self.definition.name);
         let again = leaving == Leaving::LeavesTheWorkspace;
-        let before = self.phase.send_replace(if again {
-            Phase::Idle
-        } else {
-            Phase::Gone(told.clone())
-        });
-        // An older start finds it is no longer its own.
-        self.attempt.fetch_add(1, Ordering::SeqCst);
-        if let Phase::Ready(client) = before {
-            tokio::spawn(async move { client.shutdown().await });
+        {
+            let _registering = self
+                .registering
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let before = self.phase.send_replace(if again {
+                Phase::Idle
+            } else {
+                Phase::Gone(told.clone())
+            });
+            // An older start finds it is no longer its own.
+            self.attempt.fetch_add(1, Ordering::SeqCst);
+            if let Phase::Ready(client) = before {
+                tokio::spawn(async move { client.shutdown().await });
+            }
+            if let Some(registry) = shared.parts.registry.upgrade() {
+                unregister(&registry, &self.definition.name);
+            }
+            shared.parts.held.unregistered(&self.definition.name);
+            self.tools.store(0, Ordering::SeqCst);
         }
-        if let Some(registry) = shared.parts.registry.upgrade() {
-            unregister(&registry, &self.definition.name);
-        }
-        shared.parts.held.unregistered(&self.definition.name);
-        self.tools.store(0, Ordering::SeqCst);
         shared.tell(told);
         if again {
             self.begin();
@@ -894,17 +1079,118 @@ impl ToolCaller for Server {
             if answered.is_ok() {
                 self.failures.store(0, Ordering::SeqCst);
             }
+            // What the server returned is masked before the model has it:
+            // a value it was given and echoes, or one of a known shape.
+            let Some(shared) = self.shared.upgrade() else {
+                return Err(ClientError::Stopped("the session ended".to_owned()));
+            };
+            let filter = shared
+                .parts
+                .filter
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            let mask = |text: &mut String| {
+                if let std::borrow::Cow::Owned(masked) = filter.redact(text) {
+                    *text = masked;
+                }
+            };
             answered
+                .map(|output| masked_output(output, &mask))
+                .map_err(|failure| masked_error(failure, &mask))
         })
     }
 }
 
+/// `output` with every text of the server's masked by `mask`: each text
+/// block (an error result's included), a resource's text, a link, and every
+/// string of its structured result.
+fn masked_output(mut output: CallOutput, mask: &dyn Fn(&mut String)) -> CallOutput {
+    for block in &mut output.content {
+        match block {
+            Content::Text(text) => mask(text),
+            Content::Link { uri, name } => {
+                mask(uri);
+                mask(name);
+            }
+            Content::Resource { uri, text, .. } => {
+                mask(uri);
+                if let Some(text) = text {
+                    mask(text);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(structured) = &mut output.structured {
+        masked_json(structured, mask);
+    }
+    output
+}
+
+/// Every string in `value`, its keys included, masked by `mask`.
+fn masked_json(value: &mut Json, mask: &dyn Fn(&mut String)) {
+    match value {
+        Json::String(text) => mask(text),
+        Json::Array(items) => {
+            for item in items {
+                masked_json(item, mask);
+            }
+        }
+        Json::Object(fields) => {
+            let taken = std::mem::take(fields);
+            for (mut key, mut item) in taken {
+                mask(&mut key);
+                masked_json(&mut item, mask);
+                fields.insert(key, item);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `failure` with the server's own words masked by `mask`.
+fn masked_error(failure: ClientError, mask: &dyn Fn(&mut String)) -> ClientError {
+    let masked = |mut text: String| {
+        mask(&mut text);
+        text
+    };
+    match failure {
+        ClientError::NotStarted(text) => ClientError::NotStarted(masked(text)),
+        ClientError::Stopped(text) => ClientError::Stopped(masked(text)),
+        ClientError::Protocol(text) => ClientError::Protocol(masked(text)),
+        ClientError::MayHaveRun(text) => ClientError::MayHaveRun(masked(text)),
+        ClientError::Server { code, message } => ClientError::Server {
+            code,
+            message: masked(message),
+        },
+        other => other,
+    }
+}
+
 /// Starts `server`, the start numbered `attempt`: connects it, lists and
-/// registers its tools, and watches it.
-async fn start(server: Arc<Server>, attempt: u64) {
+/// registers its tools, and watches it. A start `again` (after a crash, a
+/// failure, a call's) first reads the approvals as they are now: a server
+/// that no longer stands leaves in place of starting.
+async fn start(server: Arc<Server>, attempt: u64, again: bool) {
     let Some(shared) = server.shared.upgrade() else {
         return;
     };
+    if again {
+        let pins = shared.read_pins().await;
+        let leaving = match standing::server_standing(&server.definition, &pins.pins()) {
+            ServerStanding::Approved => None,
+            ServerStanding::TurnedOff => Some(Leaving::TurnedOff),
+            ServerStanding::Changed => Some(Leaving::Changed),
+            ServerStanding::Untrusted => Some(Leaving::TrustLowered),
+            ServerStanding::NeedsApproval | ServerStanding::Unjudged => Some(Leaving::Unapproved),
+        };
+        if let Some(leaving) = leaving {
+            if server.still(attempt) {
+                server.leave(&shared, leaving);
+            }
+            return;
+        }
+    }
     let cancel = shared.parts.cancel.clone();
     let Some(connected) = cancel.race(server.connect(&shared)).await else {
         return;
@@ -912,7 +1198,7 @@ async fn start(server: Arc<Server>, attempt: u64) {
     let client = match connected {
         Ok(client) => client,
         Err(why) => {
-            server.failed(&shared, why, false, attempt);
+            server.failed(&shared, &why, false, attempt);
             return;
         }
     };
@@ -933,7 +1219,7 @@ async fn start(server: Arc<Server>, attempt: u64) {
                 })
         }
         Some(Err(why)) => {
-            server.failed(&shared, why, false, attempt);
+            server.failed(&shared, &why, false, attempt);
             false
         }
         None => false,
@@ -961,7 +1247,7 @@ async fn watch(
     let stopped = |why: ClientError| {
         let client = Arc::clone(&client);
         tokio::spawn(async move { client.shutdown().await });
-        server.failed(&shared, format!("{why}"), true, attempt);
+        server.failed(&shared, &why.to_string(), true, attempt);
     };
     loop {
         // At most one listing a second: what comes meanwhile is one.

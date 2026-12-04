@@ -39,7 +39,7 @@ mod wire;
 
 pub use cineris_tools::Hold;
 pub use client::{CallOutput, Client, ClientError, Content, Era, ServerInfo, ToolDefinition};
-pub use connect::{Respawn, StdioClient};
+pub use connect::{Respawn, StdioClient, respawn_with};
 pub use definition::{EnvEntry, Expose, Launch, Origin, ServerDefinition, ValueSource};
 pub use process::{LineError, ServerPipes, ServerProcess, SpawnError, Spawner};
 pub use session::{

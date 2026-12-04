@@ -77,7 +77,37 @@ The breaks are in [mutations/step-30-pr5-lifecycle.breaks](../../../../mutations
 - **A held tool's question over RPC** has no conformance scenario (only `mcp/status` has one): an MCP tool can be called over RPC only with a server the carrier's binary can start, and the conformance carriers include the real binary, which would need a server program of the test kit's. Recommendation: the seventh part, with `cineris mcp add`, adds a scenario with a server the test binary serves.
 - **The lazy listing** of a stale server waits for the next turn's start; a server whose listing's lifetime ends mid-turn keeps its tools as they were for the rest of that turn.
 - **The look runs twice at a turn's start that reloads** (once at the reload's end, once after): the second finds nothing, and reads the stores only while a server runs.
-- **Untested here:** the harness's own spawner under these rules (the `sys_` tests of part 1 cover it alone), and `ServerSpawner::untrust` through a real session; a remote server's notice; `capabilities.mcp`. Nothing here is written for one system; untested on Windows by this part's own runs.
+- **Untested here:** the harness's own spawner under these rules (the `sys_` tests of part 1 cover it alone; a session tells it through `Spawner::untrust`, which the tests' spawner answers as it does); a remote server's notice; `capabilities.mcp`. Nothing here is written for one system; untested on Windows by this part's own runs.
+
+## The full review
+
+The review of the whole part found one high, two medium and four low problems, and seven breaks no test caught. Each is fixed here, with a test and a break where it has a rule.
+
+- **High: a wrong era kept a legacy server down for good.** The cache was written only when a start succeeded, so a `modern` kept for a server that speaks the legacy protocol failed every start of it, in every session. Now a start with a kept era that fails forgets that era, writes the file, and probes at once within the start's limit; one that ran out of time leaves the probe to the next start. The kept era can only ever cost a probe. The reviewer's test is the first test's third session; break `a-wrong-era-is-kept-for-good`.
+- **Medium: a restart did not judge the approval again.** A call's start of a server that crashed went ahead on the approval the session last looked at. Now every start after the first reads the stores and judges the server's standing. A server that no longer stands leaves in place of starting: stopped, its tools out, the call told why. Second test (an approval taken away while its turn waits on the model); break `a-restart-skips-the-approval`.
+- **Medium: a server's own words reached `mcp/status` and notices unmasked.** A `ClientError`'s text holds what the server said, its JSON-RPC message or why it exited. The lifecycle's `Parts` now carries the session's `SharedFilter`, and:
+  - `failed` masks the reason before it keeps or tells it;
+  - every notice the lifecycle gives is masked as it is told (`tell_unlisted` and a listing's errors included);
+  - what a listing left out is masked as it is kept.
+
+  `ready`'s "not started" error is built from the masked reason. Second test (a crash whose words carry a bearer token); break `a-servers-words-are-kept-unmasked`.
+- **A call's result reached the model unmasked** (found in part 6's work). The session's filter masked a value a server echoed only in the log and exports, where `docs/steps/30/answered.md`, point 3.4, says a value resolved never reaches the model. The lifecycle's caller now masks everything the server returned before `McpTool` has it: each text block (an error result's included), a link, a resource's text, every string and key of the structured result, and the text of a call's error. The values reach the filter where they are resolved, a stdio server's `env` in the harness's spawner; an HTTP server's headers, with part 6, reach the same caller. Second test (an answer echoing what looks like a credential: the model's request holds it masked); break `a-calls-result-reaches-the-model-unmasked`. The tests' spawner resolves no `env`, so the test's value is masked by its shape; the spawner's adding of a value to the filter is part 1's.
+- **Low: a registration could race a leaving.** A server-wide lock is now held from the check that a start is still the server's own to the end of its registration, and around a leaving's unregistration. No lock is held across an await.
+- **Low: the session's end could return before some processes ended.** These are a start cut mid-connect, a leaving's or a crash's shutdown, and a cancelled listing's start. Every process the session starts is now kept, through a wrapper of its `ServerProcess`, until it has ended. `Servers::shutdown`, after shutting the ready clients down together, waits for every one, within its grace plus the staged kill's two stages and the kill's own wait.
+- **Low: `Eras::read` read a file of any size.** A file past 64 KiB is now an empty cache. Unit test; break `an-eras-file-of-any-size-is-read`.
+- **Low: the client's restart of a server ran the spawner on a runtime thread.** `cineris_mcp::Respawn` is now a closure that returns a future, and the lifecycle's runs the spawner on the blocking pool, as the first start does. `cineris_mcp::respawn_with` wraps a start that does not block, such as a fake's. This changes part 4's interface: the fake and the client's tests use `respawn_with`.
+- **`Spawner` gains `untrust` and `in_workspace`,** both with defaults that do nothing, so the lifecycle tells whichever spawner it has. `Parts::own_spawner` is gone, and the harness's spawner answers with its own trust. A test can now see where each start was asked to run. Fourth test; break `the-spawner-keeps-the-workspace`.
+- **Breaks no test caught, now caught:**
+  - the look at a reload that lowers trust, before its load: the fourth test holds the reload as it has judged trust and sees the user's server already started apart; break `trust-lowered-at-a-reload-waits-for-its-load`;
+  - the pace of listings: a notice just after a listing lists nothing until its second is over; third test, break `listings-are-not-paced`;
+  - the user's server taking its name over from the project's extension: fourth test, with the extension's source in the registry; break `the-users-server-does-not-take-its-name-over`;
+  - an answered call starting the count again: the next crash waits a second; second test, break `an-answered-call-keeps-the-count`.
+- **"Before the next request" is now judged on the request.** The fourth test reads the index the model has at each request, from the last index notice or else the prompt's section 6. The project's server is listed at the first request and gone from the next, after its entry changed.
+- **Invariant 3 is now held across servers coming and going.** The declared tools and the prompt are compared byte for byte, with each request going on from the one before:
+  - in the third test, across a server connecting mid-session and one crashing;
+  - in the fourth, across a server leaving and one started again apart.
+
+The four integration tests' time on the reference machine, a debug build, after these, within the run of the core's tests and its dependents': 37, 42, 46 and 59 ms, about 0.18 s in all (0.14 s before). They stay four, and use no process.
 
 ## Measured
 
