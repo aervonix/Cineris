@@ -60,3 +60,12 @@ The review of the part, at `b8636474`, found no high, two medium and four low pr
   - b1, above.
 
 The three breaks the part's own code moved (`an-entry-is-taken-out-with-the-tables-after-it`, and the two of `Core::mcp_probe` now in `Core::probe`) were brought to it. All 20 breaks of the list are caught, each by the tests it names.
+
+## The second round
+
+The second round found no high or medium problem, and five lows, fixed here. All 24 breaks of the list are caught.
+
+- **M1 was tested only as `McpLoads`, not where the loads are used.** The user's servers are now listed, found and started by the load with the project's own trust (`McpLoads::definitions`: a project's servers as its files have them, the user's as `run()` has them), and `add` judges its entry by it. A unit test (`an_untrusted_projects_held_back_settings_reach_no_users_server`) gives an untrusted project a `shell.env_remove` that waits for trust: `add` of a user's entry given that variable is accepted, the entry is listed as not approved, and the probe's starter keeps nothing of the project's from it. Breaks `a-probe-starts-by-the-listed-load`, `add-is-judged-by-the-listed-load` and `the-users-servers-are-read-by-the-listed-load`. The confinement `list` says (`programs_confined` of `run()`) has no break: no setting a project holds back changes it, since the sandbox's switch is the user's alone and a `sandbox.write` entry holding the harness's files is left out of either load, so such a break would survive by being the same code.
+- **The re-find by hash had no effect,** and is gone: the server is found in `run()` in the first place, which is what starts it.
+- **One name in two clients' files made a partial import.** A name is offered once, from the first file that has it; later copies say which file's is offered (`McpImportable::offered`), and the hash and the yes leave them out. Core test, `the_imports_hash_is_of_what_it_writes`; break `a-name-in-two-files-is-offered-twice`.
+- **`mcp_import` read `compat` and `present` from the trusted load,** so an untrusted project's settings could hide a file or a name of the user's. It reads them from `run()` now.

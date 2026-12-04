@@ -128,6 +128,15 @@ pub struct McpProbed {
     pub approved: bool,
     pins: Vec<Definition>,
     project: Option<Project>,
+    /// The variables its starter kept from it.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "read by the unit test of what the starter is given"
+        )
+    )]
+    withheld: Vec<String>,
 }
 
 /// What `cineris mcp remove` takes away, before the person's yes.
@@ -156,6 +165,9 @@ pub struct McpImportable {
     /// For one of Claude Code's per-project servers, the project's folder,
     /// as a person reads it: it is offered only there.
     pub folder: Option<String>,
+    /// The file a server of its name is offered from already, when an
+    /// earlier file has one: then it is not imported.
+    pub offered: Option<String>,
 }
 
 /// What `cineris mcp import` found, before the person's yes.
@@ -177,7 +189,7 @@ impl McpImport {
     pub fn added(&self) -> impl Iterator<Item = &McpImportable> {
         self.found
             .iter()
-            .filter(|one| one.server.refused.is_none() && !one.present)
+            .filter(|one| one.server.refused.is_none() && !one.present && one.offered.is_none())
     }
 }
 
@@ -278,6 +290,32 @@ impl McpLoads {
     pub(crate) fn run(&self) -> &Loaded {
         self.held.as_ref().unwrap_or(&self.listed)
     }
+
+    /// The servers: a project's as its files have them (an untrusted
+    /// project's are listed, and none of them starts), and the user's as a
+    /// session of the project would have them, by [`run`](Self::run), so
+    /// that an untrusted project's held-back settings (its
+    /// `shell.env_remove`) neither refuse nor change one (the second round
+    /// of the review of part 7).
+    fn definitions(&self) -> super::Definitions {
+        let mut all = super::definitions(&self.listed);
+        if self.held.is_some() {
+            let run = super::definitions(self.run());
+            all.servers.retain(|server| server.origin.is_project());
+            all.refused.retain(|refused| refused.origin.is_project());
+            all.servers.extend(
+                run.servers
+                    .into_iter()
+                    .filter(|one| !one.origin.is_project()),
+            );
+            all.refused.extend(
+                run.refused
+                    .into_iter()
+                    .filter(|one| !one.origin.is_project()),
+            );
+        }
+        all
+    }
 }
 
 impl Core {
@@ -331,7 +369,7 @@ impl Core {
     pub fn mcp_servers(&self, project: &Project) -> Result<Vec<McpListed>, OpError> {
         let loads = self.mcp_loaded(project)?;
         let (loaded, trusted) = (&loads.listed, loads.trusted);
-        let found = super::definitions(loaded);
+        let found = loads.definitions();
         let now = self.mcp_pins(project, trusted);
         let pins = now.pins();
         let root = self.resolver(&project.root)?.root().clone();
@@ -351,7 +389,11 @@ impl Core {
                     .iter()
                     .find(|one| one.definition.name == server.name && server.origin.is_project())
                     .map(|one| one.entry.clone())
-                    .or_else(|| loaded.value(&KeyPath::new(["mcp", "servers", &server.name])))
+                    .or_else(|| {
+                        loads
+                            .run()
+                            .value(&KeyPath::new(["mcp", "servers", &server.name]))
+                    })
                     .unwrap_or(toml::Value::Table(toml::Table::new()));
                 let shown = super::trust::detail(
                     &super::trust::Proposed {
@@ -428,7 +470,8 @@ impl Core {
     ) -> Result<McpProbed, OpError> {
         let loads = self.mcp_loaded(project)?;
         let trusted = loads.trusted;
-        let server = super::definitions(&loads.listed)
+        let server = loads
+            .definitions()
             .servers
             .into_iter()
             .find(|server| server.name == name)
@@ -471,26 +514,9 @@ impl Core {
                 ),
             ));
         }
-        // A user's server is started as the project's own trust has it: in
-        // an untrusted project, by the load that holds its settings back.
-        let server = if trusted {
-            server
-        } else {
-            super::definitions(loads.run())
-                .servers
-                .into_iter()
-                .find(|run| run.name == name && standing::server_definition(run).hash == *entry)
-                .ok_or_else(|| {
-                    failed(
-                        "server_changed",
-                        format!(
-                            "`{}` is not the same with this project's settings held back: \
-                             nothing was started",
-                            in_code(name)
-                        ),
-                    )
-                })?
-        };
+        // The server is the user's as `run()` has it, or a project's in a
+        // trusted project, where the two loads are one: it is started by
+        // `run()` alone, so nothing held back reaches it.
         if !server.enabled {
             return Err(failed(
                 "server_turned_off",
@@ -553,6 +579,7 @@ impl Core {
             approved,
             pins,
             project: server.origin.is_project().then(|| project.clone()),
+            withheld: listed.withheld,
         })
     }
 
@@ -635,7 +662,11 @@ impl Core {
                 tail_said(&stderr)
             ))
         })?;
-        Ok(Listed { tools, stderr })
+        Ok(Listed {
+            tools,
+            stderr,
+            withheld: remote.withheld.clone(),
+        })
     }
 
     /// Pins the server `probed` and every tool it showed, on the person's
@@ -676,7 +707,7 @@ impl Core {
         let stores = self.mcp_stores(project)?;
         let loads = self.mcp_loaded(project)?;
         let trusted = loads.trusted;
-        let found = super::definitions(&loads.listed);
+        let found = loads.definitions();
         let whose = found
             .servers
             .iter()
@@ -844,7 +875,10 @@ impl Core {
     /// When the user's configuration cannot be loaded, or a name given is
     /// of no server found.
     pub fn mcp_import(&self, project: &Project, names: &[String]) -> Result<McpImport, OpError> {
-        let loaded = self.mcp_loaded(project)?.listed;
+        // The configuration a session of the project runs with: an
+        // untrusted project's settings hide no file or name of the user's.
+        let loads = self.mcp_loaded(project)?;
+        let loaded = loads.run();
         let env = &self.inner.options.env;
         let present = |name: &str| {
             loaded
@@ -870,12 +904,23 @@ impl Core {
                     if read.elsewhere > 0 {
                         elsewhere.push((from.clone(), read.elsewhere));
                     }
-                    found.extend(read.servers.into_iter().map(|server| McpImportable {
-                        present: present(&server.name),
-                        folder: server.folder.as_ref().map(|_| project.shown.clone()),
-                        server,
-                        from: from.clone(),
-                    }));
+                    for server in read.servers {
+                        // A name met in an earlier file is that file's: one
+                        // entry a name, so the yes is never half done.
+                        let offered = found
+                            .iter()
+                            .find(|one: &&McpImportable| {
+                                one.server.name == server.name && one.offered.is_none()
+                            })
+                            .map(|one| one.from.clone());
+                        found.push(McpImportable {
+                            present: present(&server.name),
+                            folder: server.folder.as_ref().map(|_| project.shown.clone()),
+                            server,
+                            from: from.clone(),
+                            offered,
+                        });
+                    }
                 }
                 Err(failure) => unread.push(format!("`{from}`: {failure}")),
             }
@@ -939,6 +984,9 @@ impl Core {
 struct Listed {
     tools: Vec<cineris_mcp::ToolDefinition>,
     stderr: String,
+    /// The variables the starter keeps from the server: what it was given
+    /// to start it with, for the unit test.
+    withheld: Vec<String>,
 }
 
 /// What a server said on its standard error, after a failure, for the

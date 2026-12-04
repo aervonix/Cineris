@@ -198,3 +198,41 @@ find: if let Some(why) = problem {
 replace: if let Some(why) = problem.filter(|_| false) {
 caught-by:
     cineris-core::it mcp_manage::servers_are_started_and_pinned_only_by_the_hashes_shown
+
+# ------------------------------------------------------------ the second round
+
+[break] a-probe-starts-by-the-listed-load
+rule: A server is started by the configuration a session of the project runs with, never the listed load.
+file: crates/cineris-core/src/mcp/manage.rs
+in: Core::probe
+find: .mcp_list_tools(loads.run(), project, &server, trusted)
+replace: .mcp_list_tools(&loads.listed, project, &server, trusted)
+caught-by:
+    cineris-core mcp::manage::tests::an_untrusted_projects_held_back_settings_reach_no_users_server
+
+[break] add-is-judged-by-the-listed-load
+rule: `add` judges the entry by the configuration a session of the project runs with.
+file: crates/cineris-core/src/mcp/manage.rs
+in: Core::add_mcp
+find: let settings = &loads.run().settings;
+replace: let settings = &loads.listed.settings;
+caught-by:
+    cineris-core mcp::manage::tests::an_untrusted_projects_held_back_settings_reach_no_users_server
+
+[break] the-users-servers-are-read-by-the-listed-load
+rule: The user's servers are listed and found as a session of the project would have them.
+file: crates/cineris-core/src/mcp/manage.rs
+in: McpLoads::definitions
+find: if self.held.is_some() {
+replace: if false {
+caught-by:
+    cineris-core mcp::manage::tests::an_untrusted_projects_held_back_settings_reach_no_users_server
+
+[break] a-name-in-two-files-is-offered-twice
+rule: The import offers a name once, from the first file that has it.
+file: crates/cineris-core/src/mcp/manage.rs
+in: Core::mcp_import
+find: one.server.name == server.name && one.offered.is_none()
+replace: false
+caught-by:
+    cineris-core::it mcp_manage::the_imports_hash_is_of_what_it_writes
