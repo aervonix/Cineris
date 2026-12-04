@@ -13,6 +13,9 @@
 //!   root holds.
 //! - **The network,** when it is off: the messages programs print when
 //!   they cannot make a socket or look up a name.
+//! - **System V IPC,** when it is refused: a refusal on a line that names a
+//!   System V call or what it makes (a PostgreSQL server's "could not
+//!   create shared memory segment"), with the setting that allows it.
 //!
 //! It names only what it can name. A refusal of a path inside the
 //! workspace is the file system's own (a file's mode), not the sandbox's,
@@ -21,7 +24,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::launch::{FAILED, MARK};
-use crate::policy::{Network, Policy};
+use crate::policy::{Network, Policy, SysvIpc};
 
 /// What a line says when the operating system refused something.
 const REFUSALS: &[&str] = &[
@@ -56,6 +59,24 @@ const NETWORK: &[&str] = &[
     "connection refused",
     "no route to host",
     "unable to access 'http",
+];
+
+/// What a line about System V IPC names: its calls, and what they make.
+const SYSV_IPC: &[&str] = &[
+    "shmget",
+    "shmat",
+    "shmctl",
+    "semget",
+    "semop",
+    "semctl",
+    "msgget",
+    "msgsnd",
+    "msgrcv",
+    "shared memory segment",
+    "semaphore",
+    "message queue",
+    "sysv",
+    "system v",
 ];
 
 /// The way out the model is told of.
@@ -99,6 +120,19 @@ fn line(policy: &Policy, code: Option<i32>, output: &str) -> Option<String> {
                 roots(policy)
             ));
         }
+    }
+    if policy.sysv_ipc == SysvIpc::Refused
+        && lines().any(|line| {
+            let lower = line.to_lowercase();
+            REFUSALS.iter().any(|refusal| lower.contains(refusal))
+                && SYSV_IPC.iter().any(|sign| lower.contains(sign))
+        })
+    {
+        return Some(format!(
+            "[The sandbox refuses System V shared memory, semaphores and message queues \
+             (`sandbox.sysv_ipc = false`): a user may allow them with `sandbox.sysv_ipc = true`. \
+             {LEAVE}]"
+        ));
     }
     if policy.network == Network::Off
         && lines().any(|line| {
@@ -276,6 +310,29 @@ mod tests {
             assert!(line.contains("network"), "{line}");
             assert_eq!(explain(&policy(Network::Full), Some(6), output), None);
         }
+    }
+
+    #[test]
+    fn a_refused_system_v_call_names_the_setting_that_allows_it() {
+        for output in [
+            "FATAL:  could not create shared memory segment: Operation not permitted\n\
+             DETAIL:  Failed system call was shmget(key=5432001, size=56, 03600).",
+            "PermissionError: [Errno 1] Operation not permitted: semget",
+            "msgget: Operation not permitted",
+        ] {
+            let line = explain(&policy(Network::Full), Some(1), output).expect(output);
+            assert!(line.contains("`sandbox.sysv_ipc = true`"), "{line}");
+            let allowed = Policy {
+                sysv_ipc: SysvIpc::Allowed,
+                ..policy(Network::Full)
+            };
+            assert_eq!(explain(&allowed, Some(1), output), None);
+        }
+        // A semaphore that is only named is not a refusal.
+        assert_eq!(
+            explain(&policy(Network::Full), Some(1), "waiting on the semaphore"),
+            None
+        );
     }
 
     #[test]

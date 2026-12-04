@@ -21,6 +21,8 @@ mod bare;
 mod confined;
 #[cfg(target_os = "linux")]
 mod helpers;
+#[cfg(target_os = "linux")]
+mod reach;
 mod perf;
 #[cfg(windows)]
 mod session;
@@ -88,6 +90,10 @@ const CONSOLE: &str = "cin-console";
 /// makes a call of the x32 table (`bare::x32_child`).
 const X32: &str = "cin-x32";
 
+/// The argument that makes this binary make one system call that reaches
+/// beyond what it owns, and print what came of it (`reach::reach`).
+const REACH: &str = "cin-reach";
+
 /// What the test runner runs as an ordinary test, which passes at once, and
 /// what a test runs again as a child, as the guard, or as a harness.
 #[test]
@@ -100,7 +106,7 @@ fn child_entry() {
     // The first of these words is this process's role: what follows it may
     // hold another, which is the role of the process it starts.
     let role = arguments.iter().position(|argument| {
-        [LAUNCH, NET, DENY, CALL, SHED, BARE, CONSOLE, X32].contains(&argument.as_str())
+        [LAUNCH, NET, DENY, CALL, REACH, SHED, BARE, CONSOLE, X32].contains(&argument.as_str())
     });
     match role.map(|at| (at, arguments[at].as_str())) {
         Some((at, LAUNCH)) => {
@@ -116,6 +122,8 @@ fn child_entry() {
         Some((at, NET)) => helpers::net(&arguments[at + 1], &arguments[at + 2]),
         #[cfg(target_os = "linux")]
         Some((at, CALL)) => helpers::call(&arguments[at + 1]),
+        #[cfg(target_os = "linux")]
+        Some((at, REACH)) => reach::reach(&arguments[at + 1], &arguments[at + 2..]),
         #[cfg(all(target_os = "linux", feature = "backends"))]
         Some((at, DENY)) => helpers::deny(&arguments[at + 1], &arguments[at + 3..]),
         Some((_, SHED)) => bare::shed_child(),
