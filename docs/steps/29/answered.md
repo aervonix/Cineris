@@ -87,7 +87,7 @@ Steps 4 and 5 run in the child process below. The core checks everything the chi
 - a registration refused, and why;
 - each test that failed: its name, what was expected, what came back, and the host calls it made.
 
-**The tests.** A proposal may carry up to 32 test cases. Each names a tool, a command or a hook of the extension, with its arguments (or, for a hook, its event), what the stubbed host answers to each host call in turn, and either the result expected (equal as JSON) or the text an expected error contains. A test with no expectation just runs, and its host calls are shown.
+**The tests.** A proposal may carry up to 32 test cases. Each names a tool, a command or a hook of the extension, with its arguments (or, for a hook, its event), what the stubbed host answers to each host call in turn, and either the result expected (equal as JSON) or the text an expected error contains. A test with no expectation passes when its call returns without an error, and its host calls are shown. An answer the test gave and no call used is noted beside its result, and does not fail it. An answer is taken only by a call of the function it names: a call of another function is rejected and leaves the answer for the next.
 
 **How the model's code runs: a process of its own, with no host.**
 
@@ -123,7 +123,7 @@ Steps 4 and 5 run in the child process below. The core checks everything the chi
 
 **The core trusts nothing in the report.** The report is JSON read strictly within 256 KiB, written by a process the model's code ran in, so it is a claim:
 
-- **What it registered is checked again in the core,** by the code a live registration meets (`cineris_ext::registration`) and the registration cache's own checks: names, sizes, schemas, selectors, the hooks' events against the manifest.
+- **What it registered is checked again in the core,** by the code a live registration meets (`cineris_ext::registration`) and the registration cache's own checks: names, sizes, schemas, selectors, the hooks' events against the manifest. A report holds at most 192 KiB of registration: a script that registers more (the live limit is about 1.5 MiB) is refused at the check, with that reason, since the report could not carry it whole.
 - **The test results are shown as the child's report,** labelled so; they decide only whether the person is asked.
 - **A lie fails closed.** If the child reported a registration other than the script's, the session that loads the approved extension evaluates it and finds what it registered live unequal to the cached entry, which refuses the load (step 28's `LoadError::Mismatch`), and holds its gates. A test forges a report and shows it.
 - **Every text from the report is made visible before it reaches the model or the screen:** every character that acts unseen, variation selectors included, written as its escape; cut at 2 KiB an item and 16 KiB for the whole tool result. What reaches the screen is drawn through the TUI's own `sanitize` besides.
