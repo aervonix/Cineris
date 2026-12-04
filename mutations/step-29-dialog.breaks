@@ -95,15 +95,15 @@ file: crates/cineris-tui/src/app/state/review.rs
 find: self.review_yes(Some(said));
 replace: self.review_not_signed(&id, &said);
 caught-by:
-    cineris-tui app::state::review::tests::a_wrong_password_asks_again_and_a_failure_rejects
+    cineris-tui app::state::review::tests::a_wrong_password_asks_again_and_a_failure_is_not_a_no
 
 [break] a-failed-signing-is-left-unanswered
-rule: A failure to sign is said, and answers a rejection with no note.
+rule: A failure to sign is said, and answered as a failure, not as the person's no.
 file: crates/cineris-tui/src/app/state/review.rs
 find: } => self.review_not_signed(&id, &said)
 replace: } => drop((id, said))
 caught-by:
-    cineris-tui app::state::review::tests::a_wrong_password_asks_again_and_a_failure_rejects
+    cineris-tui app::state::review::tests::a_wrong_password_asks_again_and_a_failure_is_not_a_no
 
 [break] esc-at-the-password-rejects
 rule: `Esc` at the password goes back to the review, not to a rejection.
@@ -124,13 +124,13 @@ caught-by:
     cineris-tui app::state::review::tests::a_rejection_carries_the_note_and_esc_rejects_with_none
 
 [break] with-no-reviews-a-review-is-left-unanswered
-rule: With no reviews given, a review is answered at once with a rejection and no note.
+rule: With no reviews given, a review is answered at once as a failure, not as the person's no.
 file: crates/cineris-tui/src/app/state/review.rs
 in: review_asked
-find: self.link.respond(id, rejected());
+find: self.link.respond(id, failure(NO_REVIEWS));
 replace: drop(id);
 caught-by:
-    cineris-tui app::state::review::tests::no_reviews_or_a_refused_show_rejects_with_no_note
+    cineris-tui app::state::review::tests::no_reviews_or_a_refused_show_answers_a_failure
 
 [break] a-review-withdrawn-while-worded-is-shown
 rule: A review the core withdraws while it is being worded is never shown.
@@ -273,3 +273,25 @@ find: let note = (!note.trim().is_empty()).then_some(note);
 replace: let note = Some(note);
 caught-by:
     cineris-tui app::state::review::tests::a_blank_note_rejects_with_none
+
+[break] a-failure-is-answered-as-the-persons-no
+rule: An answer the person did not choose (a refused show, a failed sign, approvals refused here, no thread, a panic) says it failed, and why, so that the core does not take it as their no.
+file: crates/cineris-tui/src/app/state/review.rs
+in: failure
+find: failed: Some(why.to_owned())
+replace: failed: Some(why.to_owned()).filter(|_| false)
+caught-by:
+    cineris-tui app::state::review::tests::no_reviews_or_a_refused_show_answers_a_failure
+    cineris-tui app::state::review::tests::a_wrong_password_asks_again_and_a_failure_is_not_a_no
+    cineris-tui app::state::review::tests::a_call_with_no_thread_rejects_and_says_why
+    cineris-tui app::state::review::tests::a_call_that_panics_rejects
+    cineris-tui app::state::review::tests::approvals_refused_here_reject_the_yes_and_say_why
+
+[break] a-late-failure-is-said-after-the-persons-no
+rule: A failure to sign that comes after the person rejected the review is not said: their no stands.
+file: crates/cineris-tui/src/app/state/review.rs
+in: review_not_signed
+find: if self.dialogs.iter().any(|dialog| dialog.is_for(id)) {
+replace: if true {
+caught-by:
+    cineris-tui app::state::review::tests::while_signing_only_the_plain_rejection_is_offered
