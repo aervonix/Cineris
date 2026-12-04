@@ -652,7 +652,7 @@ fn a_server_that_no_longer_stands_is_stopped_before_the_next_request() {
     };
     world.project_config(&entry("--v1"));
     let projects = local("proj", Origin::ProjectConfig, "proj-mcp", &["--v1"]);
-    let key = crate::extensions_found::project_key(&world);
+    let key = crate::extension_folders::project_key(&world);
     let trust = TrustStore::new(state(&world).trust_file(), Arc::new(world.clock.clone()));
     crate::person().trust(&trust, &key, "~/work/app", &[server_pin(&projects)], false);
     let docs = local("docs", Origin::User, "docs-mcp", &[]);

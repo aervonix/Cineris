@@ -292,8 +292,8 @@ fn what_newly_stands_starts_at_the_next_look() {
     let mine = FakeServer::legacy("2025-06-18").tools(vec![tool("look")]);
     let spawned = Spawned::with(&[("docs", &[&docs]), ("mine", &[&mine]), ("probe", &[&mine])]);
     // A user's extension whose name a server of the user's has.
-    crate::extensions_found::write_extension(
-        &crate::extensions_found::users(&world),
+    crate::extension_folders::write_extension(
+        &crate::extension_folders::users(&world),
         "",
         "one of mine",
     );
