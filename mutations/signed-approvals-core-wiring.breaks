@@ -13,9 +13,7 @@ in: user_pins
 find: Ok(pins) if pins.counts() => Ok(pins),
 replace: Ok(pins) if true => Ok(pins),
 caught-by:
-    cineris-core::it signed::a_pin_taken_out_by_hand_lifts_no_gate
-    cineris-core::it signed::a_users_pinned_extension_counts_only_signed_by_the_open_key
-    cineris-core::it signed::a_pinned_users_extension_gone_holds_its_gates_without_the_key
+    cineris-core::it signed::the_users_pins_count_only_signed_by_the_open_key
 
 [break] an-uncounted-entry-holds-no-extension-gate
 rule: A project's entry in the trust store that is there and does not count holds the gates of the extensions it pins, the project not trusted.
@@ -24,7 +22,7 @@ in: Uncounted::of
 find: (stored.has_entry() && (!counts || !extensions.is_empty())).then(
 replace: (stored.has_entry() && (counts && !extensions.is_empty())).then(
 caught-by:
-    cineris-core::it signed::a_project_trusted_with_another_key_or_copied_from_another_is_not_trusted
+    cineris-core::it signed::a_projects_pins_hold_their_gates_wherever_its_trust_does_not_count
 
 [break] an-uncounted-entry-holds-no-hook-gate
 rule: A project's entry in the trust store that is there and does not count holds each project hook command it pins on its event, failing, the project not trusted.
@@ -34,7 +32,7 @@ find: let pins = stored.unsigned(&TrustResourceKind::Hook);
 replace: let pins: Vec<(String, cineris_base::ContentHash)> = stored.unsigned(&TrustResourceKind::Hook).into_iter().filter(|_| stored.is_trusted()).collect();
 caught-by:
     cineris-core ext::hooks::tests::a_hook_an_entry_that_does_not_count_pins_holds_its_event
-    cineris-core::it signed::a_projects_pinned_hook_holds_its_gate_wherever_its_trust_does_not_count
+    cineris-core::it signed::a_projects_pins_hold_their_gates_wherever_its_trust_does_not_count
 
 [break] an-unopened-entry-is-asked-about
 rule: A project whose entry does not count only because the person has not opened their approvals is not asked about as a new project.
@@ -43,7 +41,7 @@ in: look
 find: let unopened = stored.checked() == cineris_policy::Checked::NoKey;
 replace: let unopened = false;
 caught-by:
-    cineris-core::it signed::a_projects_pinned_hook_holds_its_gate_wherever_its_trust_does_not_count
+    cineris-core::it signed::a_projects_pins_hold_their_gates_wherever_its_trust_does_not_count
 
 # ----------------------------------------------------- a yes is a signature
 
@@ -54,7 +52,7 @@ in: trust_answer_problem
 find: return unsigned_yes(proposal, answer.signature.as_deref(), verifier);
 replace: return None;
 caught-by:
-    cineris-core::it signed::a_yes_trusts_only_signed_by_the_person
+    cineris-core::it signed::the_trust_question_takes_only_the_persons_signed_yes_to_its_own_reading
 
 [break] another-keys-yes-is-taken
 rule: A yes signed by another key than the one the person's approvals are open with is refused, and trusts nothing.
@@ -63,7 +61,7 @@ in: unsigned_yes
 find: (!verifier.verify(&statement, &signature)).then_some(
 replace: (false).then_some(
 caught-by:
-    cineris-core::it signed::a_yes_trusts_only_signed_by_the_person
+    cineris-core::it signed::the_trust_question_takes_only_the_persons_signed_yes_to_its_own_reading
 
 [break] a-moved-yes-is-not-asked-again
 rule: A signed yes whose project entry changed while the question was open writes nothing, and the question is put again with what the entry holds now.

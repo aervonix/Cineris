@@ -19,7 +19,7 @@ packages: cineris-policy,cineris-core
 caught-by:
     cineris-policy trust::pins::tests::a_pin_not_signed_by_the_person_is_never_signed_with_their_next_pin
     cineris-policy trust::pins::tests::a_held_pin_is_approved_again_or_let_go_only_by_the_persons_yes
-    cineris-core::it signed::an_unrelated_yes_keeps_the_gate_of_a_pin_it_did_not_show
+    cineris-core::it signed::a_held_entry_approves_nothing_and_keeps_its_gate
 
 [break] a-pin-approved-again-stays-held
 rule: A pin approved again leaves the held list for the signed set.
@@ -48,7 +48,7 @@ replace: summary.extend(held.iter().take(0).map(|pin| held_line(&pin.kind, &pin.
 packages: cineris-policy,cineris-core
 caught-by:
     cineris-policy trust::pins::tests::a_pin_not_signed_by_the_person_is_never_signed_with_their_next_pin
-    cineris-core::it signed::an_unrelated_yes_keeps_the_gate_of_a_pin_it_did_not_show
+    cineris-core::it signed::a_held_entry_approves_nothing_and_keeps_its_gate
 
 [break] held-pins-hold-no-gate
 rule: Beside pins that count, the held list's pins hold their gates, found or gone.
@@ -59,7 +59,7 @@ replace: &[]
 packages: cineris-policy,cineris-core
 caught-by:
     cineris-policy trust::pins::tests::a_held_pin_is_approved_again_or_let_go_only_by_the_persons_yes
-    cineris-core::it signed::an_unrelated_yes_keeps_the_gate_of_a_pin_it_did_not_show
+    cineris-core::it signed::a_held_entry_approves_nothing_and_keeps_its_gate
     cineris-core ext::without_engine::tests::a_held_pin_and_a_name_the_users_key_does_not_own_hold_their_gates
 
 [break] a-held-pin-approves
@@ -76,7 +76,7 @@ packages: cineris-policy,cineris-core
 caught-by:
     cineris-policy trust::pins::tests::a_held_entry_written_by_another_program_only_holds_a_gate
     cineris-policy trust::pins::tests::a_held_pin_is_approved_again_or_let_go_only_by_the_persons_yes
-    cineris-core::it signed::an_unrelated_yes_keeps_the_gate_of_a_pin_it_did_not_show
+    cineris-core::it signed::a_held_entry_approves_nothing_and_keeps_its_gate
 
 [break] a-name-signed-and-held-is-read
 rule: A pin store with a name both signed and held, or held twice, is refused whole.
@@ -98,7 +98,7 @@ replace: (Some(_), None) => Vec::new()
 packages: cineris-policy,cineris-core
 caught-by:
     cineris-policy trust::tests::an_entry_that_does_not_count_is_carried_as_held_by_the_next_trust
-    cineris-core::it signed::a_trust_that_leaves_an_extension_out_keeps_the_gate_an_unsigned_entry_pinned
+    cineris-core::it signed::a_held_entry_approves_nothing_and_keeps_its_gate
 
 [break] an-approval-leaves-the-held-pin
 rule: A definition approved again in a trusted project leaves its held list for the signed pins.
@@ -128,7 +128,7 @@ replace: summary.extend(next.held.iter().take(0).map(|pin| held_line(&pin.kind, 
 packages: cineris-policy,cineris-core
 caught-by:
     cineris-policy trust::tests::an_entry_that_does_not_count_is_carried_as_held_by_the_next_trust
-    cineris-core::it signed::a_trust_that_leaves_an_extension_out_keeps_the_gate_an_unsigned_entry_pinned
+    cineris-core::it signed::a_held_entry_approves_nothing_and_keeps_its_gate
 
 [break] held-project-pins-hold-no-gate
 rule: Beside a signed entry, the entry's held list holds its gates.
@@ -142,7 +142,7 @@ packages: cineris-policy,cineris-core
 # carried.
 caught-by:
     cineris-policy trust::tests::an_entry_that_does_not_count_is_carried_as_held_by_the_next_trust
-    cineris-core::it signed::a_trust_that_leaves_an_extension_out_keeps_the_gate_an_unsigned_entry_pinned
+    cineris-core::it signed::a_held_entry_approves_nothing_and_keeps_its_gate
 
 [break] a-held-project-pin-approves
 rule: Nothing reads a project's held pin as a grant: it is no pin to a definition's standing.
@@ -154,7 +154,7 @@ packages: cineris-policy,cineris-core
 # As above: the held pin the person's own trust carried, not a planted one.
 caught-by:
     cineris-policy trust::tests::an_entry_that_does_not_count_is_carried_as_held_by_the_next_trust
-    cineris-core::it signed::a_trust_that_leaves_an_extension_out_keeps_the_gate_an_unsigned_entry_pinned
+    cineris-core::it signed::a_held_entry_approves_nothing_and_keeps_its_gate
 
 [break] a-held-project-pin-is-shown-as-approved-before
 rule: What a listing says was approved before is the entry's own pins, never its held list.
@@ -163,7 +163,7 @@ in: Core::approvals_held
 find: for (name, hash) in entry.named(&kind) {
 replace: for (name, hash) in entry.held(&kind) {
 caught-by:
-    cineris-core::it signed::a_held_entry_alone_approves_loads_and_adds_prompt_text_for_nothing
+    cineris-core::it signed::a_held_entry_approves_nothing_and_keeps_its_gate
 
 # ---------------------------------------- asked again after a reset or an upgrade
 
@@ -174,7 +174,7 @@ in: look
 find: let unopened = stored.checked() == cineris_policy::Checked::NoKey;
 replace: let unopened = verifier.is_none() && stored.has_entry() && !stored.is_trusted();
 caught-by:
-    cineris-core::it signed::a_project_whose_signature_a_reset_took_off_is_asked_about_again
+    cineris-core::it signed::the_trust_question_takes_only_the_persons_signed_yes_to_its_own_reading
 
 [break] an-unreadable-key-file-asks-for-no-password
 rule: With something that carries a signature, a key file that cannot be read still has the person asked for their password, so that the refusal names the key file and the reset.
@@ -183,7 +183,7 @@ in: ApprovalsHeld::to_use
 find: !matches!(self.key, HeldKey::None)
 replace: matches!(self.key, HeldKey::Made { .. })
 caught-by:
-    cineris-core::it signed::what_carries_a_signature_is_counted_and_nothing_is_opened
+    cineris-core::it signed::a_key_signs_only_as_the_person_and_what_is_read_without_one_opens_nothing
 
 # ---------------------------------------- the reset
 
@@ -194,7 +194,7 @@ in: Core::reset_approvals_within
 find: set_aside(&lock).map_err(|failure| not_set(shown(failure, &lock)))?;
 replace: let _ = &lock;
 caught-by:
-    cineris-core::it signed::a_held_lock_is_waited_for_no_longer_than_the_wait
+    cineris-core::it signed::a_reset_is_blocked_by_nothing_another_program_leaves
 
 [break] reset-leaves-the-state-directory-unwritable
 rule: A reset makes its own state directory owner-writable before it writes the new key.
@@ -215,7 +215,7 @@ replace: .or_else(|_| Ok(String::from_utf8_lossy(password).chars().count()))
 packages: cineris-policy,cineris-core
 caught-by:
     cineris-policy signed::key::tests::a_password_shorter_than_twelve_characters_is_refused
-    cineris-core::it signed::a_reset_writes_the_standard_cost
+    cineris-core::it signed::a_reset_is_blocked_by_nothing_another_program_leaves
 
 # ---------------------------------------- a name the user's folder takes
 
@@ -226,7 +226,7 @@ in: decide
 find: Source::Project => users.owns(
 replace: Source::Project => users.takes(&name) || users.owns(
 caught-by:
-    cineris-core::it signed::a_folder_of_the_users_that_takes_a_projects_name_releases_no_gate
+    cineris-core::it signed::the_users_pins_count_only_signed_by_the_open_key
 
 [break] the-cut-takes-every-name-from-a-project
 rule: A folder of extensions that cannot be listed whole takes no name from a project's extension: its gates hold.

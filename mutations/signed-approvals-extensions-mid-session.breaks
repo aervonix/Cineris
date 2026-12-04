@@ -15,7 +15,7 @@ in: decide
 find: let uncounted = match Uncounted::of(&trust_read) {
 replace: let uncounted = match None::<Uncounted> {
 caught-by:
-    cineris-core::it hook_trust::a_projects_extension_holds_its_gates_when_its_trust_stops_counting
+    cineris-core::it hook_trust::a_projects_trust_that_stops_counting_mid_session_holds_its_gates
 
 [break] an-uncounted-entrys-extension-is-forgotten
 rule: An extension an entry that does not count names has not left the session: it is not forgotten, and its gate is held as the session saw it register, not both gates on every prompt and call (the part on a project's extensions when its trust stops counting).
@@ -24,7 +24,7 @@ in: decide
 find: .flat_map(|uncounted| &uncounted.extensions).map(|(name, _)| (Source::Project, name.clone()))
 replace: .flat_map(|uncounted| &uncounted.extensions).filter(|_| false).map(|(name, _)| (Source::Project, name.clone()))
 caught-by:
-    cineris-core::it hook_trust::a_projects_extension_holds_its_gates_when_its_trust_stops_counting
+    cineris-core::it hook_trust::a_projects_trust_that_stops_counting_mid_session_holds_its_gates
 
 [break] an-entry-that-stopped-counting-is-not-said
 rule: The session is told once why a project's extension is not loaded when its entry stopped counting after the session opened, which the session was not told as it opened (the part on a project's extensions when its trust stops counting).
@@ -33,4 +33,4 @@ in: decide
 find: held || !uncounted_told
 replace: held
 caught-by:
-    cineris-core::it hook_trust::a_projects_extension_holds_its_gates_when_its_trust_stops_counting
+    cineris-core::it hook_trust::a_projects_trust_that_stops_counting_mid_session_holds_its_gates

@@ -338,92 +338,6 @@ fn never_is_kept_across_starts_until_the_project_is_trusted() {
     assert_eq!(model(&state.expect("the session opens")), OTHER_MODEL);
 }
 
-/// `cineris permissions trust` pins the project's rules as they were read
-/// to be shown before the password (`Core::trust_reading`): when the
-/// project's files hold other rules or settings by the yes, the trust is
-/// refused and nothing is written; a reading taken again, as shown, is
-/// pinned (the full review of the signed approvals).
-#[test]
-fn a_trust_is_refused_when_the_rules_changed_after_they_were_shown() {
-    let world = world("trusting_reading_moved");
-    let core = world.core();
-    let project = core.project(&world.workspace).unwrap();
-    let shown = core.trust_reading(&project).unwrap();
-    let patterns = |reading: &cineris_core::TrustReading| -> Vec<String> {
-        reading
-            .rules
-            .iter()
-            .map(|(_, rule)| rule.pattern.clone())
-            .collect()
-    };
-    assert_eq!(patterns(&shown), [".github/**", "make deploy"]);
-    // The rule widened after it was shown, before the password's yes.
-    world.project_config(&PROJECT.replace(".github/**", "**"));
-    let refused = core
-        .trust_project_with(
-            &project,
-            &shown,
-            &cineris_core::Approving::default(),
-            crate::person_key(),
-        )
-        .unwrap_err();
-    assert_eq!(refused.code, "rules_moved", "{refused:?}");
-    let (store, key) = store(&world);
-    assert!(
-        !store.project(&key, None).unwrap().has_entry(),
-        "something was written"
-    );
-    // A setting changed alike.
-    world.project_config(&PROJECT.replace("10m", "20m"));
-    let shown = core.trust_reading(&project).unwrap();
-    world.project_config(PROJECT);
-    let refused = core
-        .trust_project_with(
-            &project,
-            &shown,
-            &cineris_core::Approving::default(),
-            crate::person_key(),
-        )
-        .unwrap_err();
-    assert_eq!(refused.code, "rules_moved", "{refused:?}");
-    assert!(!store.project(&key, None).unwrap().has_entry());
-    // Git alike: the folder made a repository after the reading was shown,
-    // which said it was not one (the second review of the signed approvals,
-    // finding 2: git was worked out at the yes, and signed unseen).
-    let shown = core.trust_reading(&project).unwrap();
-    assert!(!shown.git, "no repository is above a test's workspace");
-    std::fs::create_dir(world.workspace.join(".git")).unwrap();
-    let refused = core
-        .trust_project_with(
-            &project,
-            &shown,
-            &cineris_core::Approving::default(),
-            crate::person_key(),
-        )
-        .unwrap_err();
-    assert_eq!(refused.code, "rules_moved", "{refused:?}");
-    assert!(refused.message.contains("git"), "{refused:?}");
-    assert!(!store.project(&key, None).unwrap().has_entry());
-    // Read again and shown, it is pinned as shown, git with it.
-    let shown = core.trust_reading(&project).unwrap();
-    assert!(shown.git);
-    let trusted = core
-        .trust_project_with(
-            &project,
-            &shown,
-            &cineris_core::Approving::default(),
-            crate::person_key(),
-        )
-        .unwrap();
-    assert!(trusted.git);
-    assert_eq!(trusted.rules.len(), 2);
-    assert!(read_stored(&store, &key).is_trusted());
-    assert_eq!(
-        core.project_trust(&project).unwrap(),
-        cineris_core::TrustState::Trusted
-    );
-}
-
 /// A project trusted with its rules changed since is asked about again,
 /// its rules marked changed, and a yes approves them.
 #[test]
@@ -702,55 +616,6 @@ fn a_trusted_folder_that_became_a_repository_is_asked_about_git() {
             assert!(read_stored(&store, &key).git_trusted());
         }
     }
-}
-
-/// A store of an older version, which signed nothing, approves nothing: a
-/// project trusted by one is asked about again as a project not trusted,
-/// and a yes writes the store as version 3, signed (the signed approvals
-/// step: nothing unsigned is signed in bulk).
-#[test]
-fn a_store_of_an_older_version_is_asked_about_again() {
-    let world = world("trusting_v1");
-    std::fs::create_dir_all(world.workspace.join(".git")).unwrap();
-    let (_, asked) = world.run(open(&world, &world.core(), ClientInfo::user(), trust_it()));
-    assert_eq!(asked.len(), 1);
-    let (store, key) = store(&world);
-    assert!(read_stored(&store, &key).git_trusted());
-    // The same trust as a build before the follow-ups wrote it.
-    let written = std::fs::read_to_string(store.path()).unwrap();
-    let older: String = written
-        .replace("version = 3", "version = 1")
-        .lines()
-        .filter(|line| {
-            !line.starts_with("git =")
-                && !line.starts_with("revision =")
-                && !line.starts_with("signature =")
-        })
-        .map(|line| format!("{line}\n"))
-        .collect();
-    assert_ne!(older, written);
-    std::fs::write(store.path(), &older).unwrap();
-    let old = read_stored(&store, &key);
-    assert!(old.from_older_store() && old.has_entry() && !old.is_trusted());
-    let (state, asked) = world.run(open(&world, &world.core(), ClientInfo::user(), trust_it()));
-    assert_eq!(asked.len(), 1, "an older store is asked about again");
-    assert!(!asked[0].trusted, "as a project not trusted");
-    assert!(
-        asked[0]
-            .summary
-            .iter()
-            .any(|line| line.contains("not signed by your key")),
-        "{:?}",
-        asked[0].summary
-    );
-    assert_eq!(model(&state.expect("the session opens")), OTHER_MODEL);
-    assert!(
-        std::fs::read_to_string(store.path())
-            .unwrap()
-            .starts_with("version = 3")
-    );
-    let (_, asked) = world.run(open(&world, &world.core(), ClientInfo::user(), not_now()));
-    assert!(asked.is_empty());
 }
 
 /// A change to the project's rules while the question is open is not
@@ -1249,4 +1114,147 @@ fn a_projects_sysv_ipc_is_in_the_question() {
             "sandbox.sysv_ipc = true (it widens what the session may do)".to_owned()
         )]
     );
+}
+
+/// What a trust pins is what was read and shown, signed, each step a world
+/// of its own (folded by the signed approvals' cost part, each step's
+/// assertions as they were):
+///
+/// 1. `cineris permissions trust` pins the project's rules as they were
+///    read to be shown before the password (`Core::trust_reading`): when
+///    the project's files hold other rules or settings by the yes, the
+///    trust is refused and nothing is written; a reading taken again, as
+///    shown, is pinned (the full review of the signed approvals). (Was
+///    `a_trust_is_refused_when_the_rules_changed_after_they_were_shown`.)
+/// 2. A store of an older version, which signed nothing, approves nothing:
+///    a project trusted by one is asked about again as a project not
+///    trusted, and a yes writes the store as version 3, signed (the signed
+///    approvals step: nothing unsigned is signed in bulk). (Was
+///    `a_store_of_an_older_version_is_asked_about_again`.)
+#[test]
+fn a_trust_pins_only_what_was_read_and_shown_and_signed() {
+    // 1. The rules changed after they were shown.
+    {
+        let world = world("trusting_reading_moved");
+        let core = world.core();
+        let project = core.project(&world.workspace).unwrap();
+        let shown = core.trust_reading(&project).unwrap();
+        let patterns = |reading: &cineris_core::TrustReading| -> Vec<String> {
+            reading
+                .rules
+                .iter()
+                .map(|(_, rule)| rule.pattern.clone())
+                .collect()
+        };
+        assert_eq!(patterns(&shown), [".github/**", "make deploy"]);
+        // The rule widened after it was shown, before the password's yes.
+        world.project_config(&PROJECT.replace(".github/**", "**"));
+        let refused = core
+            .trust_project_with(
+                &project,
+                &shown,
+                &cineris_core::Approving::default(),
+                crate::person_key(),
+            )
+            .unwrap_err();
+        assert_eq!(refused.code, "rules_moved", "{refused:?}");
+        let (store, key) = store(&world);
+        assert!(
+            !store.project(&key, None).unwrap().has_entry(),
+            "something was written"
+        );
+        // A setting changed alike.
+        world.project_config(&PROJECT.replace("10m", "20m"));
+        let shown = core.trust_reading(&project).unwrap();
+        world.project_config(PROJECT);
+        let refused = core
+            .trust_project_with(
+                &project,
+                &shown,
+                &cineris_core::Approving::default(),
+                crate::person_key(),
+            )
+            .unwrap_err();
+        assert_eq!(refused.code, "rules_moved", "{refused:?}");
+        assert!(!store.project(&key, None).unwrap().has_entry());
+        // Git alike: the folder made a repository after the reading was shown,
+        // which said it was not one (the second review of the signed approvals,
+        // finding 2: git was worked out at the yes, and signed unseen).
+        let shown = core.trust_reading(&project).unwrap();
+        assert!(!shown.git, "no repository is above a test's workspace");
+        std::fs::create_dir(world.workspace.join(".git")).unwrap();
+        let refused = core
+            .trust_project_with(
+                &project,
+                &shown,
+                &cineris_core::Approving::default(),
+                crate::person_key(),
+            )
+            .unwrap_err();
+        assert_eq!(refused.code, "rules_moved", "{refused:?}");
+        assert!(refused.message.contains("git"), "{refused:?}");
+        assert!(!store.project(&key, None).unwrap().has_entry());
+        // Read again and shown, it is pinned as shown, git with it.
+        let shown = core.trust_reading(&project).unwrap();
+        assert!(shown.git);
+        let trusted = core
+            .trust_project_with(
+                &project,
+                &shown,
+                &cineris_core::Approving::default(),
+                crate::person_key(),
+            )
+            .unwrap();
+        assert!(trusted.git);
+        assert_eq!(trusted.rules.len(), 2);
+        assert!(read_stored(&store, &key).is_trusted());
+        assert_eq!(
+            core.project_trust(&project).unwrap(),
+            cineris_core::TrustState::Trusted
+        );
+    }
+    // 2. A store of an older version.
+    {
+        let world = world("trusting_v1");
+        std::fs::create_dir_all(world.workspace.join(".git")).unwrap();
+        let (_, asked) = world.run(open(&world, &world.core(), ClientInfo::user(), trust_it()));
+        assert_eq!(asked.len(), 1);
+        let (store, key) = store(&world);
+        assert!(read_stored(&store, &key).git_trusted());
+        // The same trust as a build before the follow-ups wrote it.
+        let written = std::fs::read_to_string(store.path()).unwrap();
+        let older: String = written
+            .replace("version = 3", "version = 1")
+            .lines()
+            .filter(|line| {
+                !line.starts_with("git =")
+                    && !line.starts_with("revision =")
+                    && !line.starts_with("signature =")
+            })
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert_ne!(older, written);
+        std::fs::write(store.path(), &older).unwrap();
+        let old = read_stored(&store, &key);
+        assert!(old.from_older_store() && old.has_entry() && !old.is_trusted());
+        let (state, asked) = world.run(open(&world, &world.core(), ClientInfo::user(), trust_it()));
+        assert_eq!(asked.len(), 1, "an older store is asked about again");
+        assert!(!asked[0].trusted, "as a project not trusted");
+        assert!(
+            asked[0]
+                .summary
+                .iter()
+                .any(|line| line.contains("not signed by your key")),
+            "{:?}",
+            asked[0].summary
+        );
+        assert_eq!(model(&state.expect("the session opens")), OTHER_MODEL);
+        assert!(
+            std::fs::read_to_string(store.path())
+                .unwrap()
+                .starts_with("version = 3")
+        );
+        let (_, asked) = world.run(open(&world, &world.core(), ClientInfo::user(), not_now()));
+        assert!(asked.is_empty());
+    }
 }
