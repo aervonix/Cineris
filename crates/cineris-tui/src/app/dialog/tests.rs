@@ -79,6 +79,7 @@ fn ctrl_t_opens_the_rounds_box_from_a_dialog_whenever_it_comes() {
             cineris_protocol::methods::ApprovalResponse {
                 choice: ApprovalChoice::Deny,
                 note: None,
+                signature: None,
             }
         ))
     );
@@ -96,6 +97,8 @@ fn held_tool(properties: usize) -> ApprovalDetail {
         held: cineris_protocol::methods::ToolHold::New,
         arguments: serde_json::json!({}),
         pins: Vec::new(),
+        proposal: None,
+        summary: Vec::new(),
     }))
 }
 

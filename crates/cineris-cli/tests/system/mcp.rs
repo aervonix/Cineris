@@ -18,18 +18,24 @@ fn hash_after(run: &Run, label: &str) -> String {
         .to_owned()
 }
 
-/// A server of the user's is added and approved with no terminal by the
-/// two hashes shown, in order, and started for nothing before the first
-/// (`inspect` of it unapproved shows it and starts nothing):
-/// the entry's hash alone starts it and shows its tools; both pin it and
-/// its tool; `inspect` starts it again and shows its standard error;
-/// `remove` takes its pins and its entry on its own hash. A project's
+/// A server of the user's is added, and started for nothing before the
+/// first hash shown (`inspect` of it unapproved shows it and starts
+/// nothing): the entry's hash alone starts it and shows its tools. What
+/// pins it and its tool is signed (the signed approvals step): with no
+/// terminal both hashes pin nothing, and at a terminal the person's
+/// password does. `remove` takes its pins and its entry on the password,
+/// and not on its hash alone. A project's
 /// `.mcp.json` server is listed and never started in an untrusted project.
 /// The other clients' files of the user's are imported on their hash, none
 /// approved.
 #[test]
 fn sys_mcp_adds_approves_inspects_and_removes_by_the_hashes_shown() {
-    let machine = Machine::new("mcp_commands");
+    use crate::approvals::PASSWORD;
+    let mut machine = Machine::new("mcp_commands");
+    machine.quick_dialogs();
+    machine.person();
+    // The variable the server is given, at a terminal too.
+    machine.set_var("ECHO_TOKEN", "tk-5e3c7a91");
     // The variable the server is given, set where the binary runs: its
     // value is never shown.
     let run = |arguments: &[&str]| {
@@ -97,13 +103,24 @@ fn sys_mcp_adds_approves_inspects_and_removes_by_the_hashes_shown() {
     wrong.expect_code(2);
     assert!(wrong.stderr.contains("is not the hash"), "{}", wrong.stderr);
 
-    // Both pin the server and its tool.
-    let approved = run(&["mcp", "approve", "echo", "--hash", &entry, "--hash", &tools]);
+    // Both, with no terminal, pin nothing: what pins is signed.
+    let unsigned = run(&["mcp", "approve", "echo", "--hash", &entry, "--hash", &tools]);
+    unsigned.expect_code(2);
+    assert!(
+        unsigned
+            .stderr
+            .contains("was not approved, and nothing was pinned")
+            && unsigned.stderr.contains("in your own terminal"),
+        "{}",
+        unsigned.stderr
+    );
+    // At a terminal the password pins the server and its tool.
+    let approved = machine.signing(&["mcp", "approve", "echo"], &["y"], PASSWORD);
     approved.expect_code(0);
     assert!(
-        approved.stdout.contains("`echo/echo`"),
+        approved.screen.contains("`echo/echo`") && !approved.screen.contains("tk-5e3c7a91"),
         "{}",
-        approved.stdout
+        approved.screen
     );
     let listed = run(&["mcp", "list"]);
     listed.expect_code(0);
@@ -121,11 +138,22 @@ fn sys_mcp_adds_approves_inspects_and_removes_by_the_hashes_shown() {
         inspected.stdout
     );
 
-    // Removed on its own hash: its pins and its entry.
+    // Removed on the password, not on its hash alone: its pins and its
+    // entry.
     let asked = run(&["mcp", "remove", "echo"]);
     asked.expect_code(2);
     let removal = hash_after(&asked, "Its hash: ");
-    run(&["mcp", "remove", "echo", "--hash", &removal]).expect_code(0);
+    let unsigned = run(&["mcp", "remove", "echo", "--hash", &removal]);
+    unsigned.expect_code(2);
+    assert!(
+        unsigned.stderr.contains("was not removed")
+            && unsigned.stderr.contains("in your own terminal"),
+        "{}",
+        unsigned.stderr
+    );
+    machine
+        .signing(&["mcp", "remove", "echo"], &[], PASSWORD)
+        .expect_code(0);
     let listed = run(&["mcp", "list"]);
     assert!(!listed.stdout.contains("`echo`"), "{}", listed.stdout);
 

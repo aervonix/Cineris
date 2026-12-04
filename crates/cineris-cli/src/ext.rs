@@ -3,10 +3,26 @@
 //! in step 28: managing extensions").
 //!
 //! The core decides; this prints and asks, by the hash shown
-//! (`crate::by_hash`, shared with `cineris mcp`): a question is put only at
-//! a terminal, as `cineris permissions trust` puts its own, and with no
-//! terminal to ask at only `--hash H` approves, and only what has that
-//! hash: what was shown.
+//! (`crate::by_hash`, shared with `cineris mcp`). A question is put only
+//! at a terminal, as `cineris permissions trust` puts its own.
+//!
+//! - **What is signed** (since the signed approvals step): `add`, and
+//!   `remove` of a pinned extension, change the person's pins, which are
+//!   signed with the key their password makes. After what it approves is
+//!   shown, the password is asked for at the terminal, with lines that
+//!   name it (`crate::approvals::key_at_terminal`): `Enter` is the yes,
+//!   `Esc` the no, and with no key set up the yes sets one up. With no
+//!   terminal there is no approval: `--hash` stays a check of what is
+//!   shown, and is not enough on its own (the owner accepted that scripted
+//!   approval stops working without a person).
+//! - **What is not signed:** `disable`, which writes the user's
+//!   configuration, and `remove` of a folder nothing pins. A yes (`y` or
+//!   `yes`) at a terminal does it, anything else, an empty line included,
+//!   does not; with no terminal to ask at, only `--hash H`, the hash of
+//!   what was shown (the owner's answer to the early review of step 28's
+//!   third pull request, which took `--yes` away).
+//! - **A `--hash` given** must be the hash of what is shown wherever it is
+//!   given: otherwise nothing is asked or done.
 //!
 //! **Under a session's command** each of `add`, `remove` and `disable` is
 //! refused before anything is read (`cineris_sandbox::session`).
@@ -31,14 +47,14 @@ use cineris_core::{
 use cineris_protocol::ErrorKind;
 
 use crate::args::ExtCommand;
-use crate::by_hash::{Answer, asked, not_done};
+use crate::by_hash::{Answer, ToSign, asked, not_done, signed};
 use crate::exit;
 
 /// A finished subcommand: its exit code.
 type Done = u8;
 
 fn say(name: &str, text: &str) {
-    eprintln!("{name}: {}", crate::visible(text));
+    crate::print_err(&format!("{name}: {}\n", crate::visible(text)));
 }
 
 fn out(text: &str) {
@@ -56,15 +72,40 @@ fn fail(name: &str, error: &OpError) -> Done {
 /// A core as the other subcommands start one, with the launcher a session
 /// is given, so that what an extension's programs are said to be able to do
 /// is what a session would let them do, and the guard of process trees,
-/// which the checks' child of `ext add` is started under.
-fn core(name: &str) -> Result<Core, Done> {
-    let mut options = CoreOptions::new(Env::from_process(), Arc::new(TokioTimer));
+/// which the checks' child of `ext add` is started under. With `asks`, at
+/// a terminal, the terminal for the approvals' password too, taken before
+/// the core starts (and before anything else slow), with the `[terminal]`
+/// settings of the configuration the core is given: a password typed early
+/// is not echoed (`crate::approvals::Taken`).
+fn core(name: &str, asks: bool) -> Result<(Core, Option<crate::approvals::Taken>), Done> {
+    let env = Env::from_process();
+    let loaded = cineris_config::load(&cineris_config::LoadOptions::new(env.clone())).map_err(
+        |failure| {
+            say(name, &failure.render(&env));
+            exit::USAGE
+        },
+    )?;
+    let taken = if asks {
+        crate::approvals::Taken::take(crate::interactive::overrides(&loaded.settings.terminal))
+    } else {
+        None
+    };
+    let mut options = CoreOptions::new(env, Arc::new(TokioTimer));
+    options.loaded = Some(loaded);
     let exe = std::env::current_exe().ok();
     options.launcher = exe
         .clone()
         .map(|exe| (exe, vec![std::ffi::OsString::from(crate::args::SANDBOX)]));
     options.guard = exe.map(|exe| (exe, vec![std::ffi::OsString::from(crate::args::GUARD)]));
-    Core::start(options).map_err(|error| fail(name, &error))
+    cineris_base::hook::hold_core();
+    match Core::start(options) {
+        Ok(core) => Ok((core, taken)),
+        Err(error) => {
+            // Put back first, so that what is said is said as usual.
+            drop(taken);
+            Err(fail(name, &error))
+        }
+    }
 }
 
 /// The project of the working directory, as a session's would be.
@@ -118,7 +159,10 @@ pub(crate) fn ext(command: ExtCommand, name: &'static str) -> Done {
             ExtCommand::Disable { .. } => crate::not_under_a_session(name, "ext disable")?,
             ExtCommand::List | ExtCommand::Inspect { .. } => {}
         }
-        let core = core(name)?;
+        // `add` and `remove` may ask for the approvals' password: the
+        // terminal is taken before the core starts.
+        let asks = matches!(command, ExtCommand::Add { .. } | ExtCommand::Remove { .. });
+        let (core, mut taken) = core(name, asks)?;
         let project = project(name, &core)?;
         let fail = |error: OpError| fail(name, &error);
         match command {
@@ -159,6 +203,7 @@ pub(crate) fn ext(command: ExtCommand, name: &'static str) -> Done {
                         &format!("Turn `{}` off, letting its gates go?", in_code(&wanted)),
                         hash.as_deref(),
                         shown.as_deref(),
+                        None,
                     );
                     if answer != Answer::Yes {
                         say(
@@ -189,7 +234,7 @@ pub(crate) fn ext(command: ExtCommand, name: &'static str) -> Done {
                 if removal.project_only {
                     // The core refuses it, naming the commands for a
                     // project's extensions.
-                    return match core.remove_extension(&removal, false) {
+                    return match core.remove_extension(&removal, false, None) {
                         Err(error) => Err(fail(error)),
                         Ok(_) => Err(exit::USAGE),
                     };
@@ -198,31 +243,52 @@ pub(crate) fn ext(command: ExtCommand, name: &'static str) -> Done {
                 // Its pin and its folder go on one yes that names both (the
                 // early review's M1), and nothing goes without it.
                 let shown = removal.hash.map(|hash| hash.to_string());
-                let (answer, at_terminal) = asked(
-                    &removal_question(&removal),
-                    hash.as_deref(),
-                    shown.as_deref(),
+                let not_removed = format!(
+                    "`{}` was not removed, and nothing was changed",
+                    in_code(&removal.name)
                 );
-                if answer != Answer::Yes {
-                    say(
+                // Taking a pin away is signed with the person's key: the
+                // password is the yes. A folder with no pin is deleted on a
+                // plain yes.
+                let key = if removal.pin.is_some() {
+                    Some(signed(
                         name,
-                        &not_done(
-                            answer,
-                            at_terminal,
-                            hash.as_deref(),
-                            shown.as_deref(),
-                            &format!(
-                                "`{}` was not removed, and nothing was changed",
-                                in_code(&removal.name)
-                            ),
-                        ),
+                        &core,
+                        taken.as_mut(),
+                        &ToSign {
+                            given: hash.as_deref(),
+                            shown: shown.as_deref(),
+                            lines: &[removal_signed(&removal)],
+                            not_done: &not_removed,
+                            command: &format!("ext remove {wanted}"),
+                        },
+                    )?)
+                } else {
+                    let (answer, at_terminal) = asked(
+                        &removal_question(&removal),
+                        hash.as_deref(),
+                        shown.as_deref(),
+                        taken.as_mut(),
                     );
-                    return Err(exit::USAGE);
-                }
-                let removed = core
-                    .remove_extension(&removal, removal.folder.is_some())
-                    .map_err(fail)?;
-                out(&removed_text(&removal, removed));
+                    if answer != Answer::Yes {
+                        say(
+                            name,
+                            &not_done(
+                                answer,
+                                at_terminal,
+                                hash.as_deref(),
+                                shown.as_deref(),
+                                &not_removed,
+                            ),
+                        );
+                        return Err(exit::USAGE);
+                    }
+                    None
+                };
+                // The key goes when this arm ends, once it has signed.
+                let removed =
+                    core.remove_extension(&removal, removal.folder.is_some(), key.as_ref());
+                out(&removed_text(&removal, removed.map_err(fail)?));
                 Ok(exit::COMPLETED)
             }
             // Without the script engine nothing can be evaluated, and an
@@ -254,27 +320,27 @@ pub(crate) fn ext(command: ExtCommand, name: &'static str) -> Done {
                     ));
                     return Ok(exit::COMPLETED);
                 }
+                // The password is the yes: the pin is signed with the key it
+                // makes (the signed approvals step).
                 let shown = to_add.hash.to_string();
-                let (answer, at_terminal) =
-                    asked(&add_question(&to_add), hash.as_deref(), Some(&shown));
-                if answer != Answer::Yes {
-                    say(
-                        name,
-                        &not_done(
-                            answer,
-                            at_terminal,
-                            hash.as_deref(),
-                            Some(&shown),
-                            &format!(
-                                "`{}` was not added, and nothing was written or pinned",
-                                in_code(&to_add.name)
-                            ),
+                let key = signed(
+                    name,
+                    &core,
+                    taken.as_mut(),
+                    &ToSign {
+                        given: hash.as_deref(),
+                        shown: Some(&shown),
+                        lines: &add_signed(&to_add),
+                        not_done: &format!(
+                            "`{}` was not added, and nothing was written or pinned",
+                            in_code(&to_add.name)
                         ),
-                    );
-                    return Err(exit::USAGE);
-                }
-                let added = runtime.block_on(core.add_extension(to_add)).map_err(fail)?;
-                out(&added_text(&added));
+                        command: &format!("ext add {path}"),
+                    },
+                )?;
+                // The key goes when this arm ends, once it has signed.
+                let added = runtime.block_on(core.add_extension(to_add, &key));
+                out(&added_text(&added.map_err(fail)?));
                 Ok(exit::COMPLETED)
             }
         }
@@ -505,20 +571,18 @@ fn to_add_text(to_add: &ToAdd) -> String {
     text
 }
 
-/// `ext add`'s question, naming what a yes replaces.
+/// What the password approves at `ext add`, under the prompt's sentence:
+/// the extension as shown, where it goes (naming what it replaces), and
+/// its hash.
 #[cfg(feature = "scripts")]
-fn add_question(to_add: &ToAdd) -> String {
+fn add_signed(to_add: &ToAdd) -> Vec<String> {
     let code = in_code(&to_add.name);
-    match &to_add.replaces {
-        Some(what) => format!("Approve `{code}` as shown, and replace {what} with it?"),
-        None if to_add.in_place => {
-            format!("Approve `{code}` as shown, in `{}`?", to_add.destination)
-        }
-        None => format!(
-            "Approve `{code}` as shown, written to `{}`?",
-            to_add.destination
-        ),
-    }
+    let first = match &to_add.replaces {
+        Some(what) => format!("`{code}` as shown, replacing {what}"),
+        None if to_add.in_place => format!("`{code}` as shown, in `{}`", to_add.destination),
+        None => format!("`{code}` as shown, written to `{}`", to_add.destination),
+    };
+    vec![first, format!("its hash {}", to_add.hash)]
 }
 
 /// What `ext add` says once it is approved.
@@ -547,6 +611,7 @@ fn added_text(added: &Added) -> String {
              registers it again.\n"
         ));
     }
+    text.push_str(&crate::approvals::signed_text(&added.summary));
     text
 }
 
@@ -679,6 +744,22 @@ fn removal_question(removal: &Removal) -> String {
     }
 }
 
+/// What the password approves at `ext remove` of a pinned extension, under
+/// the prompt's sentence.
+fn removal_signed(removal: &Removal) -> String {
+    let code = in_code(&removal.name);
+    match &removal.folder {
+        None => format!("taking away your approval of `{code}`"),
+        Some((folder, true)) => format!(
+            "taking away your approval of `{code}`, and unlinking `{folder}`, which is a link, \
+             leaving what it leads to"
+        ),
+        Some((folder, false)) => format!(
+            "taking away your approval of `{code}`, and deleting `{folder}` and everything in it"
+        ),
+    }
+}
+
 /// What `ext remove` says it did.
 fn removed_text(removal: &Removal, removed: Removed) -> String {
     let code = in_code(&removal.name);
@@ -694,6 +775,8 @@ fn removed_text(removal: &Removal, removed: Removed) -> String {
             format!("Deleted `{folder}`.\n")
         });
     }
+    // What a removal of a pin signed: nothing when there was none.
+    text.push_str(&crate::approvals::signed_text(&removed.summary));
     text
 }
 

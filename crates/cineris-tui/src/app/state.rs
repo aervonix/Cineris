@@ -45,8 +45,8 @@ use cineris_protocol::jsonrpc::RequestId;
 use cineris_protocol::message::Part;
 use cineris_protocol::methods::{
     CommandCall, Disposition, ModelsListResult, Op, OpResult, ServerRequest, ServerResponse,
-    SessionForkParams, SessionListParams, SessionNewParams, SessionRef, TurnInterruptParams,
-    TurnStartParams,
+    SessionForkParams, SessionListParams, SessionNewParams, SessionRef, TrustResponse,
+    TurnInterruptParams, TurnStartParams,
 };
 use cineris_protocol::model::{ModelInfo, ModelRole};
 use cineris_protocol::session::{SandboxStatus, SessionSettings, SessionState};
@@ -54,11 +54,13 @@ use cineris_protocol::usage::{CostBasis, SessionUsage, UsageTotals};
 use cineris_protocol::{ErrorData, SessionEvent, SessionId, Speed};
 use cineris_term::{Capabilities, Cursor, Event as TermEvent, Key, Line};
 
+mod approvals;
 mod commands;
 mod custom;
 mod export;
 mod first_run;
 mod panel;
+mod password;
 mod recolour;
 mod restyle;
 mod rewind;
@@ -486,6 +488,13 @@ pub struct App {
     /// unless the file's own theme changed.
     theme_picked: Option<crate::app::ThemeChoice>,
     dialogs: VecDeque<Dialog>,
+    /// The approvals password asked (since the signed approvals), the one
+    /// shown first: while one is, keys and pastes go to it alone.
+    passwords: VecDeque<password::PasswordDialog>,
+    /// The program's approvals, and where the application is with them
+    /// (the signed approvals step): `None` where the program gives none
+    /// (`cineris attach`).
+    approvals: Option<approvals::Here>,
     /// When the running turn began, from this app's point of view.
     running: Option<Instant>,
     /// Whether a turn runs, as the core last said: the open, the history's
@@ -653,6 +662,8 @@ impl App {
             models: Vec::new(),
             usage: None,
             dialogs: VecDeque::new(),
+            passwords: VecDeque::new(),
+            approvals: start.approvals.map(approvals::Here::new),
             restyle: start.restyle,
             writer: start.export,
             points: None,
@@ -759,6 +770,19 @@ impl App {
     /// "Start-up": after the first frame), and a dialog's first starts its
     /// guard.
     pub fn drawn(&mut self, at: Instant) {
+        // After the first frame, the approvals' password when the session
+        // has approvals to use: the open waits for it (the signed
+        // approvals step). It is asked once this frame's own bookkeeping is
+        // done: the frame just written did not show it.
+        let unlock = self.approvals_look();
+        self.frame_drawn(at);
+        if unlock {
+            self.ask_unlock(None);
+        }
+    }
+
+    /// [`drawn`](Self::drawn), but for the approvals' password.
+    fn frame_drawn(&mut self, at: Instant) {
         // The first run holds the session until the configuration file is
         // written and read again (since step 25).
         if !self.first_run_holds_open()
@@ -774,6 +798,7 @@ impl App {
         if self.viewing() {
             return;
         }
+        self.password_drawn(at);
         self.panel_drawn_at(at);
         if let Some(dialog) = self.dialogs.front_mut() {
             let first = dialog.shown().is_none();
@@ -954,7 +979,8 @@ impl App {
             return wait;
         }
         let drawn = self
-            .first_run_deadline()
+            .password_deadline()
+            .or_else(|| self.first_run_deadline())
             .or_else(|| self.dialogs.front().and_then(Dialog::deadline));
         match (drawn, wait) {
             (Some(drawn), Some(wait)) => Some(drawn.min(wait)),
@@ -1041,6 +1067,11 @@ impl App {
     /// paste), whose frame is drawn at once.
     pub fn terminal(&mut self, event: &TermEvent, at: Instant) -> bool {
         self.drop_stale_viewer();
+        // The approvals password takes every key and paste while it is
+        // asked (since the signed approvals).
+        if let Some(taken) = self.password_event(event, at) {
+            return taken;
+        }
         // A step of the first run takes the input box's place, and its keys
         // (since step 25).
         if let Some(taken) = self.first_run_event(event, at) {
@@ -1656,6 +1687,36 @@ impl App {
             self.mapper.answered(&mut self.transcript, call);
         }
         if let DialogId::Request(id) = dialog.id {
+            // A yes to a trust question that proposes what it writes is
+            // answered once the person has signed it (the signed approvals
+            // step); so is an allow of a held MCP tool's definition, which
+            // proposes the tool's pin: unsigned, it keeps nothing and runs
+            // nothing, and the tool stays held. One with no proposal (the
+            // approvals are not open) goes unsigned,
+            // and the core says why.
+            match (dialog.asks, &response) {
+                (
+                    Asks::Trust { request },
+                    ServerResponse::Trust(TrustResponse { trusted: true, .. }),
+                ) if request.proposal.is_some() => {
+                    self.trust_yes(id, request);
+                    return;
+                }
+                (Asks::Approval { request, .. }, ServerResponse::Approval(answer))
+                    if matches!(
+                        answer.choice,
+                        cineris_protocol::methods::ApprovalChoice::AllowOnce
+                            | cineris_protocol::methods::ApprovalChoice::AllowSession
+                            | cineris_protocol::methods::ApprovalChoice::AllowProject
+                    ) && crate::app::approvals::held_detail(&request)
+                        .is_some_and(|detail| detail.proposal.is_some()) =>
+                {
+                    let choice = answer.choice.clone();
+                    self.held_yes(id, request, choice);
+                    return;
+                }
+                _ => {}
+            }
             self.link.respond(id, response);
         }
     }
@@ -1663,6 +1724,11 @@ impl App {
     // ------------------------------------------------------------- core
 
     fn send_open(&mut self, open: Open) {
+        // While the approvals' password is asked for, the open waits for
+        // its answer: the approvals open first, or not at all.
+        let Some(open) = self.approvals_hold(open) else {
+            return;
+        };
         self.opening = true;
         let (op, pending) = match open {
             Open::New {
@@ -1737,6 +1803,10 @@ impl App {
         }
         // The first run's worker wakes the loop when it answers (step 25).
         if self.first_run_answers() {
+            drained.changed = true;
+        }
+        // So does each call of the approvals (the signed approvals step).
+        if self.approvals_answers() {
             drained.changed = true;
         }
         let mut taken = 0;
@@ -2778,7 +2848,13 @@ impl App {
         // The panels' block (step 24), between the live rows and the bottom.
         let mut block = Vec::new();
         self.panel_drawn = None;
-        if self.dialogs.is_empty()
+        if let Some(lines) = self.password_bottom(now, width) {
+            // The approvals password, in the input box's place, over
+            // everything else (since the signed approvals).
+            self.input.focus_mut().update(boxes, &[]);
+            bottom.extend(lines);
+            cursor_row = None;
+        } else if self.dialogs.is_empty()
             && let Some(lines) = self.first_run_bottom(now, width)
         {
             // A step of the first run, in the input box's place (step 25).

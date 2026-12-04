@@ -258,6 +258,21 @@ fn transcripts(
         // A fresh list: a gate a scenario opens is opened for good.
         let mut out = Vec::new();
         for (number, scenario) in conformance::scenarios().into_iter().enumerate() {
+            // A yes to a trust question, and a held tool's allow, is signed
+            // with the person's key, and `serve` has no way yet to open
+            // their approvals (the signed approvals step's second pull
+            // request gives it one): a scenario that signs is left out on
+            // both sides, and runs in `cineris-rpc`'s conformance tests,
+            // whose cores have their approvals open. The held MCP tool's
+            // scenario, the one with a server, is among them.
+            if scenario.signs() {
+                continue;
+            }
+            assert!(
+                scenario.mcp.is_none(),
+                "{}: a scenario with an MCP server that signs nothing",
+                scenario.name
+            );
             let workspace = work.join(format!("s{number:02}"));
             std::fs::create_dir_all(&workspace).unwrap();
             for (path, text) in &scenario.files {
@@ -268,22 +283,10 @@ fn transcripts(
             for reply in scenario.model.clone() {
                 machine.server.push(reply);
             }
-            // The scenario's MCP server: in the user's configuration, its
-            // entry pinned and its tools not, for this scenario alone. A
-            // core of the test's pins it, as a person's yes would.
-            let config = machine.dirs().user_config.unwrap();
-            let _put_back = scenario.mcp.as_ref().map(|server| {
-                let put_back = server.written(&config);
-                InProcess::start(&machine)
-                    .core
-                    .mcp_pin_entry(&workspace, server.name)
-                    .expect("the server's entry is pinned");
-                put_back
-            });
             let workspace = workspace.to_str().unwrap().to_owned();
             out.push((
                 scenario.name,
-                conformance::run(&scenario, carrier, &workspace, &known),
+                conformance::run(&scenario, carrier, &workspace, &known, None),
             ));
         }
         out
@@ -311,7 +314,13 @@ fn sys_serve_stdio_conforms_to_the_core_in_process() {
         assert_eq!(served.end(), Some(0), "the server's exit");
         transcripts
     });
-    assert_eq!(in_process.len(), conformance::scenarios().len());
+    assert_eq!(
+        in_process.len(),
+        conformance::scenarios()
+            .iter()
+            .filter(|scenario| !scenario.signs())
+            .count()
+    );
     for ((name, first), (_, second)) in in_process.iter().zip(&over_stdio) {
         for (at, (one, other)) in first.0.iter().zip(&second.0).enumerate() {
             if one != other {
@@ -337,11 +346,6 @@ fn sys_serve_stdio_conforms_to_the_core_in_process() {
             "{name}: one carrier has more entries"
         );
     }
-    let (_, held) = over_stdio
-        .iter()
-        .find(|(name, _)| *name == "a held MCP tool asked about over RPC")
-        .expect("the held tool's scenario");
-    conformance::the_held_tool_scenario_says_what_it_does(held);
 }
 
 /// A signal ends the server as that signal, with no client's help: its
@@ -358,7 +362,7 @@ fn sys_a_signal_ends_the_server_with_its_code() {
         .stdout(Stdio::from(written));
     // Spawning takes the command, and with it this side's copies of the
     // binary's ends.
-    let tree = Tree::spawn(command, None).expect("the binary starts");
+    let tree = Tree::spawn(command, crate::tree_guard().as_ref()).expect("the binary starts");
     let mut output = BufReader::new(output);
     // The server is serving once it has answered.
     let initialize = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",

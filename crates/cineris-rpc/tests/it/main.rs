@@ -544,9 +544,47 @@ pub fn probing(test: &str, connect: &str) -> Option<(World, CoreThread)> {
     let project = core.core.project(&world.workspace).unwrap();
     let to_add = core.core.extension_to_add(&project, &folder).unwrap();
     let adding = core.core.clone();
-    core.on(async move { adding.add_extension(to_add).await })
+    // Signed with the person's key, as `cineris ext add` signs it, which
+    // opens the core's approvals with it (the signed approvals step).
+    let key = set_up_person(&world, &core);
+    core.on(async move { adding.add_extension(to_add, &key).await })
         .expect("the probe extension is approved");
     Some((world, core))
+}
+
+/// The person's key, made from a password at a cost small enough for a
+/// test: what signs an approval of the tests' own.
+pub fn person_key() -> cineris_core::signed::PersonKey {
+    person().1
+}
+
+/// Writes the person's key file where `core` reads it, as set-up wrote it,
+/// and gives their key: for a test whose core signs, which checks the key
+/// against that file first (the signed approvals step).
+pub fn set_up_person(world: &World, core: &CoreThread) -> cineris_core::signed::PersonKey {
+    let (file, key) = person();
+    file.write(
+        &core.core.approval_key_file().expect("a state directory"),
+        &world.clock,
+    )
+    .expect("the key file is written");
+    key
+}
+
+/// The person's key file and key, made from a password at a cost small
+/// enough for a test: what signs an approval of the tests' own.
+fn person() -> (
+    cineris_core::signed::KeyFile,
+    cineris_core::signed::PersonKey,
+) {
+    use cineris_core::signed::{Cost, KeyFile, Salt};
+    KeyFile::make(
+        b"the person's own password",
+        Salt::from_bytes([7; Salt::LEN]),
+        Cost::new(64, 1, 1).expect("within the caps"),
+        cineris_protocol::ids::Timestamp::new("2026-11-25T10:00:00Z"),
+    )
+    .expect("a test's key is made")
 }
 
 /// What the `probing` world's probes said: every request of the session's

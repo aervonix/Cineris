@@ -516,6 +516,8 @@ fn every_field_of_the_trust_question_escapes_what_acts_unseen() {
     let request = TrustRequest {
         session_id: SessionId::from("s_1"),
         trusted: false,
+        proposal: None,
+        summary: Vec::new(),
         workspace: format!("workspace{UNSEEN}"),
         resources: vec![
             TrustResource {
@@ -555,6 +557,8 @@ fn each_line_of_a_trust_resources_detail_begins_a_row() {
     let request = TrustRequest {
         session_id: SessionId::from("s_1"),
         trusted: false,
+        proposal: None,
+        summary: Vec::new(),
         workspace: "app".to_owned(),
         resources: vec![TrustResource {
             kind: TrustResourceKind::Extension,
@@ -666,6 +670,8 @@ fn held_tool(properties: usize) -> ApprovalDetail {
         held: cineris_protocol::methods::ToolHold::Changed,
         arguments: serde_json::json!({"q": "install"}),
         pins: Vec::new(),
+        proposal: None,
+        summary: Vec::new(),
     }))
 }
 
@@ -726,6 +732,8 @@ fn a_keep_of_servers_and_hooks_is_for_this_run() {
             trusted: true,
             workspace: "app".to_owned(),
             resources: kinds.into_iter().map(resource).collect(),
+            proposal: None,
+            summary: Vec::new(),
         };
         let said = trust_answers_said(&request, true);
         assert!(
@@ -741,6 +749,8 @@ fn a_keep_of_servers_and_hooks_is_for_this_run() {
             resource(TrustResourceKind::McpServer),
             resource(TrustResourceKind::Rules),
         ],
+        proposal: None,
+        summary: Vec::new(),
     };
     let said = trust_answers_said(&mixed, true);
     assert!(

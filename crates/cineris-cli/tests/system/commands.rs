@@ -25,9 +25,20 @@ fn trust_line(machine: &Machine) -> String {
     list.stdout.lines().next().unwrap().to_owned()
 }
 
+/// `permissions trust`, signed with the person's password at a terminal,
+/// pins every rule; a session opened with their approvals uses the
+/// project's model, and a headless run with no terminal uses no approvals,
+/// and says so. A change of the rules sets the trust aside until it is
+/// approved again (since the signed approvals step: read through a session
+/// opened with the password, since nothing without it checks the
+/// signature).
 #[test]
 fn sys_a_project_trusted_with_permissions_trust_is_trusted_on_the_next_start() {
-    let machine = Machine::new("sys_trust");
+    use crate::approvals::{PASSWORD, ended, header_with_the_password, type_password};
+    use crate::tui::{LIMIT, shows_ever};
+    let mut machine = Machine::new("sys_trust");
+    machine.quick_dialogs();
+    machine.person();
     // A dearer model, which waits for trust, and rules of all three
     // actions: the pin covers each of them.
     let rules = "[[permissions.rules]]\neffect = \"exec\"\nmatch = \"make test\"\naction = \
@@ -50,47 +61,105 @@ fn sys_a_project_trusted_with_permissions_trust_is_trusted_on_the_next_start() {
     assert_eq!(jsonl(&once.expect_code(0).stdout)[0]["model"], OTHER_MODEL);
     assert!(trust_line(&machine).ends_with(": not trusted"));
 
-    let trusted = machine.run(&["permissions", "trust"]);
-    trusted.expect_code(0);
+    // With no terminal there is no trust: nothing is asked or written.
+    let piped = machine.run(&["permissions", "trust"]);
+    piped.expect_code(2);
+    assert!(
+        piped.stderr.contains("in your own terminal"),
+        "{}",
+        shown(&piped)
+    );
+    assert!(trust_line(&machine).ends_with(": not trusted"));
+    // Its rules and settings are shown before the password, which signs
+    // them as shown: changed while the password is asked, the project is
+    // not trusted (the full review of the signed approvals).
+    let mut session = machine.tui(&["permissions", "trust"]);
+    session.wait_for(LIMIT, "the password's prompt", |t| {
+        shows_ever(t, "Type your approvals password to approve:")
+    });
+    // As the terminal shows it, scrollback and screen, with the lines'
+    // breaks folded away: the command wraps its summary to the terminal's
+    // width itself, a word at a time, and draws each break with the
+    // terminal's own codes, so the project's path (longer on a hosted
+    // runner) moves where its lines break.
+    let before = session
+        .screen()
+        .history()
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     for expected in [
         "allow exec make test",
         "deny exec make deploy",
         "ask read secret/**",
         "model.main",
+        "as shown above",
     ] {
-        assert!(
-            trusted.stdout.contains(expected),
-            "{expected}: {}",
-            shown(&trusted)
-        );
+        assert!(before.contains(expected), "{expected}: {before}");
     }
-    assert!(trust_line(&machine).ends_with(": trusted"));
+    machine.project_config(&format!(
+        "[model]\nmain = \"{OTHER_MODEL}\"\n\n{rules}\n[[permissions.rules]]\neffect = \
+         \"exec\"\nmatch = \"rm *\"\naction = \"allow\"\n"
+    ));
+    type_password(&mut session, PASSWORD);
+    let moved = ended(&mut session);
+    moved.expect_code(2);
+    assert!(
+        moved.says("changed after they were shown"),
+        "{}",
+        moved.screen
+    );
+    assert!(trust_line(&machine).ends_with(": not trusted"));
+    machine.project_config(&format!("[model]\nmain = \"{OTHER_MODEL}\"\n\n{rules}"));
+    let trusted = machine.signing(&["permissions", "trust"], &[], PASSWORD);
+    trusted.expect_code(0);
+    assert!(
+        trusted.says("with its permission rules and settings as shown above"),
+        "{}",
+        trusted.screen
+    );
+    // What a command with no password reads: a signature, whose it is not
+    // known, not checked.
+    assert!(
+        trust_line(&machine).contains("carries a signature, not checked here"),
+        "{}",
+        trust_line(&machine)
+    );
+    header_with_the_password(&machine, OTHER_MODEL);
+    // A headless run with no terminal uses no approvals, and says why.
     let (model, stderr) = model_of_a_run(&machine);
-    assert_eq!(model, OTHER_MODEL, "trusted on the next start: {stderr}");
-    assert!(!stderr.contains("rules have changed"), "{stderr}");
+    assert_eq!(model, MODEL, "{stderr}");
+    assert!(
+        stderr.contains("no terminal to ask your approvals' password at"),
+        "{stderr}"
+    );
 
     // A rule the user has not seen sets the project's settings aside
-    // again, until the change is approved.
+    // again, until the change is approved, signed.
     machine.project_config(&format!(
         "[model]\nmain = \"{OTHER_MODEL}\"\n\n{rules}\n[[permissions.rules]]\neffect = \
          \"exec\"\nmatch = \"curl *\"\naction = \"allow\"\n"
     ));
-    assert!(trust_line(&machine).contains("rules have changed"));
-    assert_eq!(model_of_a_run(&machine).0, MODEL);
-    let approved = machine.run(&["permissions", "trust"]);
+    let approved = machine.signing(&["permissions", "trust"], &[], PASSWORD);
+    approved.expect_code(0);
     assert!(
-        approved.expect_code(0).stdout.starts_with("Approved"),
+        approved.screen.contains("Approved the permission rules of"),
         "{}",
-        shown(&approved)
+        approved.screen
     );
-    assert_eq!(model_of_a_run(&machine).0, OTHER_MODEL);
+    header_with_the_password(&machine, OTHER_MODEL);
 
-    // Run headless from a folder below the root: the root's trust and
-    // configuration apply, the workspace is the root, and commands start
-    // in the folder, which the model is told (the follow-ups of step 23).
+    // Run headless from a folder below the root, trusted for the run: the
+    // root's configuration applies, the workspace is the root, and commands
+    // start in the folder, which the model is told (the follow-ups of step
+    // 23).
     machine.reply_text("Done.");
     let below = machine.workspace.join("src");
-    let run = machine.run_in(&below, &["-p", "go", "--output", "jsonl"]);
+    let run = machine.run_in(
+        &below,
+        &["-p", "go", "--output", "jsonl", "--trust-project"],
+    );
     let start = &jsonl(&run.expect_code(0).stdout)[0];
     assert_eq!(
         start["model"],
@@ -390,14 +459,25 @@ fn sys_project_writes_lists_accepts_and_turns_off_entries() {
     );
 }
 
-/// `permissions trust` shows a project's extensions as the trust question
-/// does, and with no terminal to ask at approves one only by its name and
-/// the hash it was shown (`--extension NAME=HASH`): without it, it trusts
-/// the rules and says the extensions were left unapproved, and with
-/// another hash it approves nothing (step 28).
+/// `permissions trust` shows a project's extensions and MCP servers as the
+/// trust question does (step 28, and step 30 for the servers), and
+/// approves them on one yes at a terminal, the trust signed with the
+/// person's password (the signed approvals step): with no terminal nothing
+/// is trusted, whatever is named; a name with another hash, of either
+/// kind, is refused before anything is asked (for a server, the full
+/// review of step 30's third part); a no trusts the rules and leaves both
+/// unapproved. The test kit's trust, which other tests start from, writes
+/// what the no and the yes wrote. One project with both, since the signed
+/// approvals' cost of the tests on Windows: they were two tests, which
+/// started the binary for each kind (the extensions'
+/// `sys_permissions_trust_approves_a_projects_extensions_on_a_signed_yes`,
+/// the servers' `sys_permissions_trust_approves_a_projects_mcp_server_on_a_signed_yes`).
 #[test]
-fn sys_permissions_trust_approves_a_projects_extensions_only_with_the_flag_where_none_can_ask() {
-    let machine = Machine::new("sys_trust_extensions");
+fn sys_permissions_trust_approves_a_projects_extensions_and_mcp_servers_on_a_signed_yes() {
+    use crate::approvals::PASSWORD;
+    let mut machine = Machine::new("sys_trust_extensions");
+    machine.quick_dialogs();
+    machine.person();
     let folder = machine.workspace.join(".cineris/extensions/probe");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(
@@ -407,11 +487,16 @@ fn sys_permissions_trust_approves_a_projects_extensions_only_with_the_flag_where
     )
     .unwrap();
     std::fs::write(folder.join("main.js"), "// nothing yet\n").unwrap();
+    std::fs::write(
+        machine.workspace.join(".cineris").join("config.toml"),
+        "[mcp.servers.docs]\ncommand = \"docs-mcp\"\nargs = [\"--root\", \".\"]\n",
+    )
+    .unwrap();
     let trust_file = machine.dirs().state.unwrap().join("trust.toml");
     let pinned = || std::fs::read_to_string(&trust_file).unwrap_or_default();
 
     let plain = machine.run(&["permissions", "trust"]);
-    plain.expect_code(0);
+    plain.expect_code(2);
     for shown_too in [
         "Its extensions",
         "`probe` in `.cineris/extensions/probe`.",
@@ -419,6 +504,8 @@ fn sys_permissions_trust_approves_a_projects_extensions_only_with_the_flag_where
         // Its programs get the user's environment (the fixes of the full
         // review of step 28, its finding 11).
         cineris_core::ext::ITS_ENVIRONMENT,
+        "Its MCP servers",
+        "command = \"docs-mcp\"",
     ] {
         assert!(
             plain.stdout.contains(shown_too),
@@ -441,17 +528,16 @@ fn sys_permissions_trust_approves_a_projects_extensions_only_with_the_flag_where
         shown(&plain)
     );
     assert!(
-        plain.stderr.contains("left unapproved")
-            && plain.stderr.contains("`--extension NAME=HASH`"),
+        plain.stderr.contains("in your own terminal"),
         "{}",
         shown(&plain)
     );
-    assert!(!pinned().contains("kind = \"extension\""), "{}", pinned());
+    assert!(pinned().is_empty(), "{}", pinned());
 
-    // Named with another hash, nothing is trusted or pinned; named with the
-    // hash shown, it is approved (the owner's answer to the early review
-    // of step 28's third pull request).
+    // Named with another hash, of either kind, nothing is trusted or
+    // pinned; named with the hashes shown and no terminal, nothing either.
     let hash = shown_hash(&plain.stdout, "`probe` in");
+    let server_hash = shown_hash(&plain.stdout, "`docs`, from");
     let wrong = machine.run(&["permissions", "trust", "--extension", "probe=0000"]);
     wrong.expect_code(2);
     assert!(
@@ -459,28 +545,109 @@ fn sys_permissions_trust_approves_a_projects_extensions_only_with_the_flag_where
         "{}",
         shown(&wrong)
     );
-    assert!(!pinned().contains("kind = \"extension\""), "{}", pinned());
+    let wrong = machine.run(&["permissions", "trust", "--mcp-server", "docs=0000"]);
+    wrong.expect_code(2);
+    assert!(
+        wrong.stderr.contains("which is not the hash"),
+        "{}",
+        shown(&wrong)
+    );
+    assert!(pinned().is_empty(), "{}", pinned());
     let named = format!("probe={hash}");
-    let flagged = machine.run(&["permissions", "trust", "--extension", &named]);
+    let named_server = format!("docs={server_hash}");
+    let flagged = machine.run(&[
+        "permissions",
+        "trust",
+        "--extension",
+        &named,
+        "--mcp-server",
+        &named_server,
+    ]);
+    flagged.expect_code(2);
+    assert!(pinned().is_empty(), "{}", pinned());
+
+    // At a terminal, a no trusts the rules alone, signed; a yes approves the
+    // extension and the server with them.
+    let rules_only = machine.signing(&["permissions", "trust"], &["n"], PASSWORD);
+    rules_only.expect_code(0);
+    assert!(
+        rules_only.screen.contains("left unapproved"),
+        "{}",
+        rules_only.screen
+    );
+    assert!(!pinned().contains("kind = \"extension\""), "{}", pinned());
+    assert!(!pinned().contains("kind = \"mcp_server\""), "{}", pinned());
+    let trusted_by_its_no = signed_entry(&pinned());
+    let flagged = machine.signing(&["permissions", "trust"], &["y"], PASSWORD);
     flagged.expect_code(0);
     assert!(
-        flagged.stdout.contains("Approved its extensions: `probe`."),
+        flagged.screen.contains("Approved its extensions: `probe`."),
         "{}",
-        shown(&flagged)
+        flagged.screen
     );
+    assert!(
+        flagged.screen.contains("Approved its MCP servers: `docs`."),
+        "{}",
+        flagged.screen
+    );
+    let approved_by_its_yes = signed_entry(&pinned());
     let file = pinned();
     assert!(
         file.contains("kind = \"extension\"") && file.contains("name = \"probe\""),
         "{file}"
     );
-    // Approved as it is, it is not offered again.
-    let again = machine.run(&["permissions", "trust"]);
-    again.expect_code(0);
     assert!(
-        !again.stdout.contains("Its extensions"),
-        "{}",
-        shown(&again)
+        file.contains("kind = \"mcp_server\"") && file.contains("name = \"docs\""),
+        "{file}"
     );
+    // Asked again, it is shown again: a subcommand's core checks no
+    // signature before the password is typed, so what the entry approves is
+    // not seen as approved until then, and what the store names is said to
+    // be unchecked (the full review of the signed approvals). A no keeps
+    // its pin.
+    let again = machine.signing(&["permissions", "trust"], &["n"], PASSWORD);
+    again.expect_code(0);
+    assert!(again.screen.contains("Its extensions"), "{}", again.screen);
+    assert!(
+        again.says(
+            "The trust store names it at this hash; this is not checked here: if you do not \
+             remember approving it, answer no."
+        ),
+        "{}",
+        again.screen
+    );
+    assert!(!again.says("Approved before"), "{}", again.screen);
+    let file = pinned();
+    assert!(
+        file.contains("kind = \"extension\"") && file.contains("name = \"probe\""),
+        "{file}"
+    );
+
+    // The test kit's trust (`Machine::trusted`), which the tests that need
+    // a trusted project start from, writes what the command's no and yes
+    // wrote: the same entry, revision, pins and signature, the server's pin
+    // with the extension's.
+    machine.run(&["permissions", "forget"]).expect_code(0);
+    assert!(!pinned().contains("[[project]]"), "{}", pinned());
+    machine.trusted(false);
+    assert_eq!(signed_entry(&pinned()), trusted_by_its_no);
+    machine.trusted(true);
+    assert_eq!(signed_entry(&pinned()), approved_by_its_yes);
+}
+
+/// The trust store's file, `text`, as its signature covers it: every line
+/// but the time the project was trusted at, which is the clock's.
+fn signed_entry(text: &str) -> String {
+    let kept: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.starts_with("trusted_at"))
+        .collect();
+    assert!(
+        kept.iter().any(|line| line.starts_with("signature"))
+            && kept.iter().any(|line| line.starts_with("revision")),
+        "no signed entry: {text}"
+    );
+    kept.join("\n")
 }
 
 /// `setup skill-folders off` loads the configuration in force after its
@@ -516,76 +683,19 @@ fn sys_setup_skill_folders_off_says_when_the_profile_keeps_them_read() {
     );
 }
 
-/// `permissions trust` shows a project's MCP servers as the trust question
-/// does (since step 30), and with no terminal to ask at approves one only
-/// by its name and the hash of the entry shown (`--mcp-server NAME=HASH`):
-/// without it the rules are trusted and the server is left unapproved, and
-/// with another hash nothing is (the full review of step 30's third part).
+/// `ext add` shows what the script registers, evaluated before its
+/// question, and approves only on the person's password at a terminal (the
+/// signed approvals step); `disable` of one that holds a gate asks first,
+/// and with no terminal turns it off only with its pinned version's hash
+/// (the owner's answer to the early review of step 28's third pull
+/// request); `remove` of a pinned extension unpins and deletes on the
+/// password, and not with the hash alone.
 #[test]
-fn sys_permissions_trust_approves_a_projects_mcp_server_only_with_the_flag_where_none_can_ask() {
-    let machine = Machine::new("sys_trust_mcp_servers");
-    let config = machine.workspace.join(".cineris");
-    std::fs::create_dir_all(&config).unwrap();
-    std::fs::write(
-        config.join("config.toml"),
-        "[mcp.servers.docs]\ncommand = \"docs-mcp\"\nargs = [\"--root\", \".\"]\n",
-    )
-    .unwrap();
-    let trust_file = machine.dirs().state.unwrap().join("trust.toml");
-    let pinned = || std::fs::read_to_string(&trust_file).unwrap_or_default();
-
-    let plain = machine.run(&["permissions", "trust"]);
-    plain.expect_code(0);
-    assert!(
-        plain.stdout.contains("Its MCP servers") && plain.stdout.contains("command = \"docs-mcp\""),
-        "{}",
-        shown(&plain)
-    );
-    assert!(
-        plain.stderr.contains("left unapproved")
-            && plain.stderr.contains("`--mcp-server NAME=HASH`"),
-        "{}",
-        shown(&plain)
-    );
-    assert!(!pinned().contains("kind = \"mcp_server\""), "{}", pinned());
-
-    let hash = shown_hash(&plain.stdout, "`docs`, from");
-    let wrong = machine.run(&["permissions", "trust", "--mcp-server", "docs=0000"]);
-    wrong.expect_code(2);
-    assert!(!pinned().contains("kind = \"mcp_server\""), "{}", pinned());
-    let named = format!("docs={hash}");
-    let flagged = machine.run(&["permissions", "trust", "--mcp-server", &named]);
-    flagged.expect_code(0);
-    assert!(
-        flagged.stdout.contains("Approved its MCP servers: `docs`."),
-        "{}",
-        shown(&flagged)
-    );
-    let file = pinned();
-    assert!(
-        file.contains("kind = \"mcp_server\"") && file.contains("name = \"docs\""),
-        "{file}"
-    );
-    // Approved as it is, it is not offered again.
-    let again = machine.run(&["permissions", "trust"]);
-    again.expect_code(0);
-    assert!(
-        !again.stdout.contains("Its MCP servers"),
-        "{}",
-        shown(&again)
-    );
-}
-
-/// With no terminal to ask at, `ext add`, `remove` and `disable` act only
-/// on the hash of what they show (the owner's answer to the early review
-/// of step 28's third pull request): `add` shows what the script
-/// registers, evaluated before its question, and approves only with the
-/// snapshot's hash; `disable` of one that holds a gate asks first, and
-/// turns it off only with its pinned version's hash; `remove` unpins and
-/// deletes on that hash, and does neither without it.
-#[test]
-fn sys_ext_add_disable_and_remove_act_only_on_the_hash_shown() {
-    let machine = Machine::new("sys_ext_by_hash");
+fn sys_ext_add_disable_and_remove_act_only_on_what_is_shown() {
+    use crate::approvals::PASSWORD;
+    let mut machine = Machine::new("sys_ext_by_hash");
+    machine.quick_dialogs();
+    machine.person();
     let folder = machine.home.join("src").join("guard");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(
@@ -630,21 +740,23 @@ fn sys_ext_add_disable_and_remove_act_only_on_the_hash_shown() {
     );
     let hash = hash_of(&plain.stdout, "(its hash is ");
     assert!(
-        plain.stderr.contains(&format!("`--hash {hash}`")),
+        plain.stderr.contains("in your own terminal"),
         "{}",
         shown(&plain)
     );
+    let hashed = machine.run(&["ext", "add", &path, "--hash", &hash]);
+    hashed.expect_code(2);
     assert!(
         !kept.exists() && !pinned().contains("guard"),
         "{}",
         pinned()
     );
-    let added = machine.run(&["ext", "add", &path, "--hash", &hash]);
+    let added = machine.signing(&["ext", "add", &path], &[], PASSWORD);
     added.expect_code(0);
     assert!(
         kept.exists() && pinned().contains("guard"),
         "{}",
-        shown(&added)
+        added.screen
     );
 
     // Its gate is named, and it is not turned off without the hash.
@@ -671,17 +783,23 @@ fn sys_ext_add_disable_and_remove_act_only_on_the_hash_shown() {
         shown(&off)
     );
 
-    // Not removed at all without the hash; unpinned and deleted with it.
-    let kept_pin = machine.run(&["ext", "remove", "guard"]);
-    kept_pin.expect_code(2);
-    assert!(
-        kept.exists() && pinned().contains("guard"),
-        "{}",
-        shown(&kept_pin)
-    );
-    let removed = machine.run(&["ext", "remove", "guard", "--hash", &hash]);
+    // Not removed at all with no terminal, the hash given or not; unpinned
+    // and deleted on the password.
+    for words in [
+        &["ext", "remove", "guard"][..],
+        &["ext", "remove", "guard", "--hash", &hash],
+    ] {
+        let kept_pin = machine.run(words);
+        kept_pin.expect_code(2);
+        assert!(
+            kept.exists() && pinned().contains("guard"),
+            "{}",
+            shown(&kept_pin)
+        );
+    }
+    let removed = machine.signing(&["ext", "remove", "guard"], &[], PASSWORD);
     removed.expect_code(0);
-    assert!(!kept.exists(), "{}", shown(&removed));
+    assert!(!kept.exists(), "{}", removed.screen);
     assert!(!pinned().contains("guard"), "{}", pinned());
 }
 /// A harness whose mark of its sessions' commands failed (on Windows, a job

@@ -21,10 +21,15 @@
 //!
 //! **Start-up,** in the order 15-efficiency's "Start-up" asks: the
 //! configuration of the user's own layers (for `[terminal]`, `[tui]`,
-//! `[keys]` and `log.level`); the log; the core, given that configuration,
-//! started on its thread and waited for, so that an invalid catalog stops
-//! the program before the terminal is touched; the terminal; the first
-//! frame; and only then the session, which the application opens itself.
+//! `[keys]` and `log.level`); the log; the terminal, taken (raw, no echo)
+//! so that a password typed while the core starts is not echoed by the
+//! terminal's own line mode (since the full review of the signed
+//! approvals); the core, given that configuration, started on its thread
+//! and waited for, so that an invalid catalog stops the program, the
+//! terminal put back first, before anything is drawn; the first frame; and
+//! only then the session, which the application opens itself: after the
+//! approvals' password when the session has approvals to use
+//! (`CoreApprovals`, the signed approvals step).
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -48,6 +53,7 @@ use cineris_protocol::session::SessionSettings;
 use cineris_protocol::{ErrorData, ErrorKind, SessionId};
 use cineris_rpc::lane::Dispatcher;
 use cineris_rpc::order::{Next, Order};
+use cineris_tui::app::approvals::Refused;
 use cineris_tui::app::{
     self, ColorDepth, Exit, Inbound, Link, Open, Overrides, Start, Ticket, Waker,
 };
@@ -148,10 +154,24 @@ pub(crate) fn run(run: Run, name: &'static str, _started: Instant) -> u8 {
         options.level_at_most = Some(crate::UNMARKED_LEVEL);
         options.level_at_most_why = Some(crate::UNMARKED_WHY.to_owned());
     }
+    let overrides = overrides(&loaded.settings.terminal);
+    // The terminal, taken before the core starts, as the subcommands that
+    // ask for the approvals' password take theirs: from here a password
+    // typed early is not echoed by the terminal's own line mode (the full
+    // review of the signed approvals). Where it cannot be taken, the
+    // application says why when it tries.
+    let taken = if cineris_tui_terminal() {
+        app::TakenTerminal::enter(overrides).ok()
+    } else {
+        None
+    };
     // The core, on its thread, waited for.
+    cineris_base::hook::hold_core();
     let core = match CoreThread::start(options) {
         Ok(core) => core,
         Err(error) => {
+            // Put back first, so that what is said is said as usual.
+            drop(taken);
             eprintln!("{name}: {}", crate::visible(&error.message));
             return exit::for_outcome(
                 &exit::outcome_for_kind(&error.kind),
@@ -167,7 +187,6 @@ pub(crate) fn run(run: Run, name: &'static str, _started: Instant) -> u8 {
     notices.extend(errors);
     notices.extend(here.passed_over_said());
     notices.extend(unmarked);
-    let overrides = overrides(&loaded.settings.terminal);
     let folder = shown_folder(&workspace, env.home().as_deref());
     let open = open(&run, &workspace);
     let root = workspace.to_string_lossy().into_owned();
@@ -186,12 +205,20 @@ pub(crate) fn run(run: Run, name: &'static str, _started: Instant) -> u8 {
             file,
         )) as Arc<dyn app::Setup>
     });
+    // The person's approvals, which the application opens when a session
+    // with approvals to use opens, and signs the trust question's yes with
+    // (the signed approvals step).
+    let approvals: Arc<dyn app::Approvals> = Arc::new(CoreApprovals {
+        core: core.core.clone(),
+        workspace: workspace.clone(),
+        may_ask: crate::approvals::may_ask,
+    });
 
     // A panic of the interface's own unwinds to here: the terminal has been
     // put back by then (the terminal layer's hook, and its drop), and the
     // core is still ended in order and the report's pointer printed.
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-        app::interactive(overrides, move |waker, _caps| {
+        app::interactive_taken(taken, overrides, move |waker, _caps| {
             link.slot.set(waker.clone());
             let wake = waker.clone();
             let start = Start {
@@ -212,6 +239,7 @@ pub(crate) fn run(run: Run, name: &'static str, _started: Instant) -> u8 {
                 restyle: Some(Box::new(restyle)),
                 export: Some(crate::export::writer(started_in)),
                 setup,
+                approvals: Some(approvals),
             };
             (Box::new(link) as Box<dyn Link>, start)
         })
@@ -241,6 +269,94 @@ pub(crate) fn run(run: Run, name: &'static str, _started: Instant) -> u8 {
     // A signal's watchdog on Windows waits for this.
     cineris_tui::app::signal_ended();
     code
+}
+
+/// The person's approvals as the application uses them (the signed
+/// approvals step; `cineris_tui::app::approvals`): the key made from the
+/// password the application's dialog read, on the call's own thread, and
+/// dropped once it has opened the approvals or signed.
+struct CoreApprovals {
+    core: Core,
+    /// The workspace the session opens in: whose project's entry is looked
+    /// at.
+    workspace: PathBuf,
+    /// Whether the password may be asked now: `crate::approvals::may_ask`,
+    /// or a test's answer.
+    may_ask: crate::approvals::MayAsk,
+}
+
+impl app::Approvals for CoreApprovals {
+    fn to_use(&self) -> bool {
+        if self.core.approvals_open() {
+            return false;
+        }
+        let project = self.core.project(&self.workspace).ok();
+        self.core
+            .approvals_held(project.as_ref())
+            .is_ok_and(|held| held.to_use())
+    }
+
+    fn state(&self) -> app::ApprovalsState {
+        if self.core.approvals_open() {
+            app::ApprovalsState::Open
+        } else if matches!(self.core.approval_key(), Ok(None)) {
+            app::ApprovalsState::NotSetUp
+        } else {
+            app::ApprovalsState::Locked
+        }
+    }
+
+    // Asked before the dialog opens; `unlock`, `set_up` and `sign` ask
+    // again, for a debugger attached while the dialog was open.
+    fn why_not_asked(&self) -> Option<String> {
+        (self.may_ask)().err()
+    }
+
+    fn unlock(&self, password: &cineris_base::Password) -> Result<(), Refused> {
+        (self.may_ask)().map_err(Refused::Failed)?;
+        let key = self
+            .core
+            .person_key(password.expose_bytes())
+            .map_err(refused)?;
+        self.core.open_approvals(&key).map_err(refused)
+    }
+
+    fn set_up(&self, password: &cineris_base::Password) -> Result<(), Refused> {
+        (self.may_ask)().map_err(Refused::Failed)?;
+        self.core
+            .set_up_approvals(password.expose_bytes())
+            .map(drop)
+            .map_err(refused)
+    }
+
+    fn sign(
+        &self,
+        password: &cineris_base::Password,
+        proposal: &cineris_protocol::methods::ApprovalProposal,
+    ) -> Result<String, Refused> {
+        (self.may_ask)().map_err(Refused::Failed)?;
+        // Rebuilt here, as the store makes it: what is signed is what the
+        // question proposes, whatever else it says.
+        let statement = cineris_core::signed::statement_of(proposal).map_err(|why| {
+            Refused::Failed(format!("what the question proposes does not read: {why}"))
+        })?;
+        let key = self
+            .core
+            .person_key(password.expose_bytes())
+            .map_err(refused)?;
+        self.core.open_approvals(&key).map_err(refused)?;
+        Ok(key.sign(&statement).to_string())
+    }
+}
+
+/// A refusal of the core's, as the application takes it: one that says the
+/// password was not the person's asks again.
+fn refused(refusal: cineris_core::KeyRefusal) -> Refused {
+    match refusal {
+        cineris_core::KeyRefusal::NotThePassword { .. }
+        | cineris_core::KeyRefusal::NotTheOpenKey => Refused::NotThePassword(refusal.to_string()),
+        other => Refused::Failed(other.to_string()),
+    }
 }
 
 /// The exit code of the interface's end, and the line to print for it. A
@@ -1360,5 +1476,119 @@ mod tests {
         answer.insert("tui.prose_width".to_owned(), "wide".into());
         let error = restyle(&answer).unwrap_err();
         assert!(error.contains("stay as they were"), "{error}");
+    }
+
+    /// The application's approvals (`CoreApprovals`), on a core in this
+    /// process: the blocking tests, on every system, of what the system
+    /// tests type at a real terminal for (ConPTY's starts on Windows are
+    /// the nightly's; the signed approvals' cost of the tests). The dialog
+    /// that asks, and what it says of each refusal, is `cineris-tui`'s, on
+    /// its fake terminal.
+    mod approvals {
+        use cineris_base::secret_buf::SecretBuf;
+        use cineris_protocol::ids::ProjectKey;
+        use cineris_protocol::methods::ApprovalProposal;
+        use cineris_tui::app::Approvals as _;
+        use cineris_tui::app::approvals::{ApprovalsState, Refused};
+
+        use super::super::CoreApprovals;
+        use crate::approvals::{MayAsk, TRACED, may_ask_with};
+        use crate::test_home::{Home, PASSWORD};
+
+        fn password(text: &str) -> cineris_base::Password {
+            let mut buffer = SecretBuf::new();
+            buffer.push_str(text).unwrap();
+            cineris_base::Password::new(buffer)
+        }
+
+        fn allowed() -> Result<(), String> {
+            Ok(())
+        }
+
+        fn traced() -> Result<(), String> {
+            may_ask_with(true, false)
+        }
+
+        /// The approvals of a session that opens now on `home`, as the
+        /// binary's next start makes them.
+        fn opening(home: &Home, may_ask: MayAsk) -> CoreApprovals {
+            CoreApprovals {
+                core: home.another_core(),
+                workspace: home.workspace.clone(),
+                may_ask,
+            }
+        }
+
+        /// A session whose project's trust carries a signature has
+        /// approvals to use, and asks for the password: one that is not the
+        /// person's asks again, and theirs opens them, after which nothing
+        /// is asked. With no key set up there is nothing to use. At a real
+        /// terminal:
+        /// `sys_the_application_asks_for_the_password_when_a_session_has_approvals_to_use`.
+        #[test]
+        fn a_session_with_a_signed_projects_trust_asks_and_the_persons_password_opens_it() {
+            let home = Home::new("app_approvals_to_use");
+            let project = home.core.project(&home.workspace).unwrap();
+            let none = opening(&home, allowed);
+            assert!(!none.to_use());
+            assert_eq!(none.state(), ApprovalsState::NotSetUp);
+
+            let key = home.put_key();
+            home.core.open_approvals(&key).unwrap();
+            home.core.trust_project(&project, &key).unwrap();
+            let session = opening(&home, allowed);
+            assert!(session.to_use());
+            assert_eq!(session.state(), ApprovalsState::Locked);
+            assert_eq!(session.why_not_asked(), None);
+            let wrong = session.unlock(&password("not the person's password at all"));
+            assert!(
+                matches!(&wrong, Err(Refused::NotThePassword(why)) if why.contains("not the password")),
+                "{wrong:?}"
+            );
+            assert!(!session.core.approvals_open());
+            session.unlock(&password(PASSWORD)).unwrap();
+            assert_eq!(session.state(), ApprovalsState::Open);
+            assert!(!session.to_use());
+        }
+
+        /// While a debugger is attached, the dialog is not opened
+        /// (`why_not_asked`), and each call made with a password read while
+        /// it was open refuses before the password is used: the open
+        /// (`unlock`), the trust question's yes (`sign`), and a yes that
+        /// sets the password up (`set_up`), which writes no key file. The
+        /// system test,
+        /// `sys_the_application_asks_no_password_while_a_debugger_is_attached`,
+        /// keeps the first at a real terminal.
+        #[test]
+        fn no_call_made_with_a_password_goes_on_while_a_debugger_is_attached() {
+            let home = Home::new("app_approvals_traced");
+            let session = opening(&home, traced);
+            assert_eq!(session.why_not_asked().as_deref(), Some(TRACED));
+            assert_eq!(
+                session.set_up(&password(PASSWORD)),
+                Err(Refused::Failed(TRACED.to_owned()))
+            );
+            assert!(!home.key_file().exists(), "a key file was written");
+
+            home.put_key();
+            let session = opening(&home, traced);
+            assert_eq!(
+                session.unlock(&password(PASSWORD)),
+                Err(Refused::Failed(TRACED.to_owned()))
+            );
+            let proposal = ApprovalProposal::Project {
+                key: ProjectKey::new("work-1234"),
+                revision: 1,
+                root: "~/work".to_owned(),
+                git_trusted: false,
+                pins: Vec::new(),
+                held: Vec::new(),
+            };
+            assert_eq!(
+                session.sign(&password(PASSWORD), &proposal),
+                Err(Refused::Failed(TRACED.to_owned()))
+            );
+            assert!(!session.core.approvals_open());
+        }
     }
 }

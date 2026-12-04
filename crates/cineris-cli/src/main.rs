@@ -13,6 +13,7 @@
 //! | [`exit`] | The exit codes. |
 //! | [`signals`] | Ctrl-C, SIGTERM and the console's events. |
 //! | [`commands`] | The subcommands: sessions, configuration, permissions, credentials. |
+//! | [`approvals`] | `cineris approvals`, and the password typed at a terminal for the subcommands that sign. |
 //! | [`serve`] | The RPC server over standard input and output. |
 //!
 //! The program behaves identically under both names. It reads the name it
@@ -31,6 +32,7 @@
               environment, outside the core's runtime"
 )]
 
+mod approvals;
 mod args;
 mod attach;
 mod by_hash;
@@ -50,6 +52,8 @@ mod report;
 mod serve;
 mod setup;
 mod signals;
+#[cfg(test)]
+mod test_home;
 mod usage_view;
 mod workspace;
 
@@ -69,10 +73,21 @@ const ALIAS: &str = "cin";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn main() -> ExitCode {
-    let started = Instant::now();
+    // Before anything is read: the process is closed to the user's other
+    // programs (`cineris_sandbox::harden`), in every process of the binary,
+    // the guard's and the sandbox launcher's too. Only the arguments are
+    // looked at first, and only to leave out the two commands that read
+    // nothing and start nothing: `--version` and help, which print text
+    // built into the binary and end (`needs_closing`).
     let mut arguments = env::args_os();
     let name = invoked_name(arguments.next().as_deref());
     let rest: Vec<OsString> = arguments.collect();
+    let hardened = if needs_closing(&rest) {
+        cineris_sandbox::harden::harden()
+    } else {
+        Ok(())
+    };
+    let started = Instant::now();
 
     // The guard of process trees is started by the harness itself, and is
     // started for every command: nothing else is done before it.
@@ -94,6 +109,14 @@ fn main() -> ExitCode {
         }
         return ExitCode::from(cineris_core::ext::checks::child_main());
     }
+    // Said once, where the person sees it; it does not stop the program
+    // (on Linux the call cannot fail).
+    if let Err(error) = hardened {
+        eprintln!(
+            "{name}: this process could not close itself to your other programs ({error}): a \
+             program of yours could read its memory."
+        );
+    }
 
     let command = match args::parse(rest) {
         Ok(command) => command,
@@ -104,6 +127,24 @@ fn main() -> ExitCode {
         }
     };
     ExitCode::from(dispatch(command, name, started))
+}
+
+/// Whether a process given `rest` closes itself
+/// (`cineris_sandbox::harden`): every one but `--version` and help. Those
+/// two print text built into the binary and end: they read no
+/// configuration, no state, no key file and no password, open no session
+/// and start no process, so nothing secret is ever in them to keep, and
+/// nothing they could start inherits a handle. Leaving them out keeps
+/// their start as fast as before the hardening, which on Windows costs a
+/// list set on the process and on each of its threads. The arguments are
+/// already readable to the user's other programs (a process's command
+/// line is among the limited questions), so reading them first opens
+/// nothing.
+fn needs_closing(rest: &[OsString]) -> bool {
+    !matches!(
+        args::parse(rest.to_vec()),
+        Ok(Command::Help(_) | Command::Version)
+    )
 }
 
 fn dispatch(command: Command, name: &'static str, started: Instant) -> u8 {
@@ -124,6 +165,7 @@ fn dispatch(command: Command, name: &'static str, started: Instant) -> u8 {
         Command::Config(command) => commands::config(command, name),
         Command::Permissions(command) => commands::permissions(command, name),
         Command::Auth(command) => commands::auth(command, name),
+        Command::Approvals(command) => approvals::approvals(command, name),
         Command::Models => commands::models(name),
         Command::Usage(command) => commands::usage(command, name),
         Command::Stats(command) => commands::stats(command, name),
@@ -227,24 +269,76 @@ pub(crate) fn nested_run(name: &str, run: &crate::args::Run) -> Result<bool, u8>
         return Err(exit::USAGE);
     }
     // Its configuration and its approvals are read where the session's
-    // are, or it does not run (the re-look at the early review, B).
-    if let Some(moved) = cineris_sandbox::session::moved_stores() {
-        eprintln!(
-            "{name}: `{name} -p` was refused under a session's command: {moved} is set otherwise \
-             than for the session that started it, and moves where its configuration and its \
-             approvals are read from. If you mean it, run it in your own terminal."
-        );
-        return Err(exit::USAGE);
+    // are, or it does not run (the re-look at the early review, B); and
+    // where the session's are cannot be told, it does not run either (the
+    // review of the harness's word, W2).
+    match cineris_sandbox::session::moved_stores() {
+        None => Ok(true),
+        Some(cineris_sandbox::session::Moved::Variable(moved)) => {
+            eprintln!(
+                "{name}: `{name} -p` was refused under a session's command: {moved} is set \
+                 otherwise than for the session that started it, and moves where its \
+                 configuration and its approvals are read from. If you mean it, run it in your \
+                 own terminal."
+            );
+            Err(exit::USAGE)
+        }
+        Some(cineris_sandbox::session::Moved::NotKnown(why)) => {
+            eprintln!(
+                "{name}: `{name} -p` was refused under a session's command: it reads its \
+                 configuration and its approvals where the session that started it reads its \
+                 own, or does not run, and where that is could not be told ({why}). If you mean \
+                 it, run it in your own terminal."
+            );
+            Err(exit::USAGE)
+        }
     }
-    Ok(true)
 }
 
 /// Writes `text` to standard output. A reader that has gone (`| head`)
-/// ends the output quietly, where `print!` would panic.
+/// ends the output quietly, where `print!` would panic. While the terminal
+/// is taken for the approvals' password, in raw mode, each line break is
+/// written as the terminal needs it there ([`approvals::raw`]).
 pub(crate) fn print_out(text: &str) {
     use std::io::Write as _;
+    let text = for_the_terminal(text);
     let mut out = std::io::stdout().lock();
     let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+}
+
+/// Writes `text` to standard error, as [`print_out`] writes standard
+/// output.
+pub(crate) fn print_err(text: &str) {
+    use std::io::Write as _;
+    let text = for_the_terminal(text);
+    let mut err = std::io::stderr().lock();
+    let _ = err.write_all(text.as_bytes()).and_then(|()| err.flush());
+}
+
+/// `text` as the terminal needs it while it is taken in raw mode: each line
+/// break a carriage return and a line feed, since raw mode writes a line
+/// feed alone as a step down; and with automatic wrap on while it is
+/// written, and off again after it, as the terminal layer keeps it while
+/// taken, so that a line longer than the window goes on to the next row
+/// and is not cut at its edge (try run 46007848036, where ConPTY showed
+/// each long line cut). Outside raw mode, as it is.
+fn for_the_terminal(text: &str) -> std::borrow::Cow<'_, str> {
+    if approvals::raw() {
+        std::borrow::Cow::Owned(in_raw_mode(text))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
+/// [`for_the_terminal`]'s text in raw mode.
+fn in_raw_mode(text: &str) -> String {
+    /// Automatic wrap on, and off (DECAWM).
+    const WRAP: &str = "\x1b[?7h";
+    const NO_WRAP: &str = "\x1b[?7l";
+    format!(
+        "{WRAP}{}{NO_WRAP}",
+        text.replace("\r\n", "\n").replace('\n', "\r\n")
+    )
 }
 
 /// Text as it is safe to show at a terminal: every character that would act
@@ -296,7 +390,50 @@ fn invoked_name(arg0: Option<&OsStr>) -> &'static str {
 mod tests {
     use std::ffi::OsStr;
 
-    use super::{Mode, Run, invoked_name, mode, visible};
+    use super::{Mode, Run, in_raw_mode, invoked_name, mode, needs_closing, visible};
+
+    /// Every command closes its process but `--version` and help, which
+    /// read nothing and start nothing.
+    #[test]
+    fn only_version_and_help_leave_the_process_open() {
+        let closes = |words: &[&str]| {
+            needs_closing(
+                &words
+                    .iter()
+                    .map(std::ffi::OsString::from)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        for open in [
+            &["--version"][..],
+            &["--help"],
+            &["-h"],
+            &["approvals", "--help"],
+        ] {
+            assert!(!closes(open), "{open:?}");
+        }
+        for closed in [
+            &[][..],
+            &["-p", "go"],
+            &["approvals", "status"],
+            &["serve", "--stdio"],
+            &["permissions", "trust"],
+            &["--no-such-flag"],
+        ] {
+            assert!(closes(closed), "{closed:?}");
+        }
+    }
+
+    /// Text written while the terminal is taken wraps, and the terminal is
+    /// left as its layer keeps it: a long line is not cut at the window's
+    /// edge.
+    #[test]
+    fn text_in_raw_mode_wraps_and_steps_to_each_line_start() {
+        assert_eq!(
+            in_raw_mode("one\ntwo\r\nthree"),
+            "\u{1b}[?7hone\r\ntwo\r\nthree\u{1b}[?7l"
+        );
+    }
 
     #[test]
     fn control_characters_are_shown_as_escapes() {
