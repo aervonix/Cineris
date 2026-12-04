@@ -6,6 +6,7 @@ This step is not a numbered step of the build plan. CI verification sets the pac
 
 - **The order.** A `mutate` run shared out among runners first; then a start-up A/B on one runner; then reading runs without a local machine; then `try`'s checks of what it is sent; then scratch tests on runners. Each is a pull request of its own, merged as it is ready.
 - **What may change.** `try.yml` and the nightly may change; `ci.yml`'s required jobs, the tier budgets and what the blocking jobs run do not. `try` stays `workflow_dispatch` only, and the rule that a pull request's workflow may not download another run's artifacts stays.
+- **The first frame's A/B.** `perf_start_to_first_frame_under_both_names` (`crates/cineris-cli/tests/system/tui.rs`) is to report its two medians with `cineris_testkit::numbers::report`, so that `perf -p cineris-cli` with `against` compares it on one runner: a change to a product crate's test, outside this step's tooling, made by the maintainers' agreement with part B.
 - **`try`'s inputs in use.** Other sessions use `try` while this step builds it: every input and command form they use keeps working, and a new input is told to the maintainers before it is added.
 
 ## Where the step stands (2026-12-04, paused)
