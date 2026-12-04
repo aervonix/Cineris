@@ -773,6 +773,10 @@ export type ExpiryKind = "never" | "at" | "end_of_task" | "end_of_session";
 
 /** `extension/review` (since step 29): may this extension the model wrote, which passed its checks, be approved? Put only to the session's `user` clients that declared `reviews`. A front end works out the hash of the files, the manifest in words, the broad capabilities and the prompt's text itself, from the files it shows, and signs only what it showed (`docs/steps/29/answered.md`, section 3). */
 export interface ExtensionReviewRequest {
+  /** For a change of an extension the person approved: the version their pins approve now, counted with the session's key. Absent when the user's pins approve nothing of this name. */
+  approved?: ReviewApproved | null;
+  /** The folder a yes writes the files to, as the person is shown paths: under `~` where it is in the home directory, with `/` between names. */
+  destination: string;
   /** The proposal's files, whole, by path. */
   files: Array<ReviewFile>;
   /** The hash of the files, lowercase hexadecimal: what the pin names. */
@@ -789,6 +793,8 @@ export interface ExtensionReviewRequest {
   summary?: Array<string>;
   /** Each test the model gave, with what it did. The tests ran with the host's functions simulated: they show what the script asked for in those cases, not what it will do. */
   tests?: Array<ReviewTest>;
+  /** What is at `destination` now, which a yes replaces, read afresh each time the review is put. */
+  there: ReviewThere;
   /** The turn whose call proposed it. */
   turn_id?: TurnId | null;
 }
@@ -1821,6 +1827,14 @@ export interface RetryNotice {
   next_attempt_at: Timestamp;
 }
 
+/** The version of an extension the user's pins approve now, for a review of a change to it. */
+export interface ReviewApproved {
+  /** The approved version's files, whole, by path, read from the copy kept when it was approved. Absent when no copy is kept or it does not hash to its name: a front end then says that the approved version's files are not kept. */
+  files?: Array<ReviewFile> | null;
+  /** The approved version's hash, lowercase hexadecimal: the pin's. */
+  hash: string;
+}
+
 /** One host call a test's script made. */
 export interface ReviewCall {
   /** Its arguments, as JSON. */
@@ -1887,6 +1901,31 @@ export interface ReviewTest {
   passed: boolean;
   /** What came back, as compact JSON. */
   returned?: string | null;
+}
+
+/** What is at an extension review's destination now: what a yes replaces there. */
+export type ReviewThere = ({
+    kind: "nothing";
+  } & Empty) | ({
+    kind: "link";
+  } & Empty) | ({
+    kind: "file";
+  } & Empty) | ({
+    kind: "folder";
+  } & ReviewThereFolder) | ({
+    kind: "unreadable";
+  } & ReviewThereUnreadable);
+
+/** A folder at an [`ExtensionReviewRequest`]'s destination. */
+export interface ReviewThereFolder {
+  /** Its hash as an extension's folder, lowercase hexadecimal, read without following links: the hash a pin of it would name. */
+  hash: string;
+}
+
+/** Something at an [`ExtensionReviewRequest`]'s destination that could not be read as an extension's folder. */
+export interface ReviewThereUnreadable {
+  /** Why, in words. */
+  why: string;
 }
 
 /** One file of a rewind's plan. */

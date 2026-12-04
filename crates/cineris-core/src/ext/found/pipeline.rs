@@ -1105,13 +1105,22 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
 /// approval writes. `None` with no configuration directory, or one that
 /// cannot be resolved.
 fn users_folder(inputs: &Inputs) -> Option<PathBuf> {
-    let root = Root::user(inputs.config_dir.as_ref()?).dir;
+    user_extensions_folder(inputs.config_dir.as_deref(), &inputs.resolver)
+}
+
+/// The user's folder of extensions under the configuration directory
+/// `config_dir`, resolved with `resolver` as a session's finding resolves
+/// it: what `propose_extension`'s review names as where a yes writes.
+pub(crate) fn user_extensions_folder(
+    config_dir: Option<&std::path::Path>,
+    resolver: &cineris_base::PathResolver,
+) -> Option<PathBuf> {
+    let root = Root::user(config_dir?).dir;
     if root.is_absolute() {
         return Some(root);
     }
     root.to_str().and_then(|text| {
-        inputs
-            .resolver
+        resolver
             .resolve(text)
             .ok()
             .map(|resolved| resolved.to_fs_path())

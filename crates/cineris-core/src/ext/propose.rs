@@ -23,7 +23,9 @@
 //!    its snapshot's hash, with its registration's hash
 //!    ([`cineris_policy::PinStore::propose`]).
 //! 5. **The review asked** (`extension/review`), of the session's
-//!    reviewers alone ([`crate::policy::EnginePolicy::put_review`]). A yes
+//!    reviewers alone ([`crate::policy::EnginePolicy::put_review`]), with
+//!    what a yes replaces at the destination and the version the user's
+//!    pins approve now, read afresh at each ask. A yes
 //!    reaches here only signed by the open key over exactly that proposal.
 //! 6. **The answer acted on:** a rejection is quoted to the model and its
 //!    hash remembered; an interrupt writes nothing; a signed yes is handed
@@ -31,19 +33,21 @@
 //!    again, afresh.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use cineris_base::{CancelToken, ContentHash, PathResolver, SharedClock, in_code};
+use cineris_base::{CancelToken, ContentHash, PathResolver, SharedClock, in_code, visible};
+use cineris_config::StateDir;
 use cineris_ext::checks::{Input, Report, Test, shown_to_the_model};
 use cineris_ext::folder::Snapshot;
 use cineris_ext::manifest::Manifest;
-use cineris_policy::signed::Signature;
+use cineris_policy::signed::{Signature, Verifier};
 use cineris_policy::{Approved as Pinned, Definition, PinChange, PinProposal, PinStore};
 use cineris_protocol::lease::{Level, RuleAction};
 use cineris_protocol::methods::{
-    ExtensionReviewRequest, ReviewCall, ReviewFile, ReviewHook, ReviewNamed, ReviewRegistered,
-    ReviewTest, TrustResourceKind,
+    Empty, ExtensionReviewRequest, ReviewApproved, ReviewCall, ReviewFile, ReviewHook, ReviewNamed,
+    ReviewRegistered, ReviewTest, ReviewThere, ReviewThereFolder, ReviewThereUnreadable,
+    TrustResourceKind,
 };
 use cineris_tools::{
     BoxFuture, Concurrency, ConcurrencyClass, Effect, Plan, PlanCx, RunCx, SourceKind, Tool,
@@ -52,6 +56,7 @@ use cineris_tools::{
 use serde_json::{Value as Json, json};
 
 use super::approving::{Approval, Approve, Approved, NotApproved};
+use super::found::{shown_path, with_paths_shown};
 use crate::core::Inner;
 use crate::policy::EnginePolicy;
 use crate::sandbox::SessionSandbox;
@@ -181,6 +186,14 @@ pub(crate) struct ProposeParts {
     pub(crate) pins: Option<PathBuf>,
     /// The core's clock, which the pins' times are from.
     pub(crate) clock: SharedClock,
+    /// The state directory, whose approved copies a review of a change
+    /// shows the approved version from.
+    pub(crate) state: Option<StateDir>,
+    /// The user's folder of extensions, resolved as the session's finding
+    /// resolves it: where a yes writes.
+    pub(crate) users: Option<PathBuf>,
+    /// The home directory, which a path the person is shown is under.
+    pub(crate) home: Option<PathBuf>,
 }
 
 /// `propose_extension`, in a session where a person may review.
@@ -415,10 +428,18 @@ impl ProposeTool {
         for _ in 0..ASKED_AT_MOST {
             let store = PinStore::new(&pins_file, Arc::clone(&self.parts.clock));
             let changes = change.to_vec();
-            let proposed =
-                run_blocking(&cx.cancel, move |_| store.propose(&changes, &verifier)).await;
-            let pin = match proposed {
-                Ok(Ok(Some(pin))) => pin,
+            let places = ReviewPlaces::of(&self.parts, &proposal.name);
+            // What a yes replaces and what the pins approve now, read
+            // afresh at each ask, beside the proposal.
+            let proposed = run_blocking(&cx.cancel, move |_| {
+                let pin = store.propose(&changes, &verifier)?;
+                Ok::<_, cineris_policy::PinError>(
+                    pin.map(|pin| (pin, places.read(&store, &verifier))),
+                )
+            })
+            .await;
+            let (pin, shown) = match proposed {
+                Ok(Ok(Some(proposed))) => proposed,
                 Ok(Ok(None)) => {
                     return ToolResult::error(format!(
                         "Approving it would change nothing of the person's pins. \
@@ -439,6 +460,7 @@ impl ProposeTool {
                 &proposal.files,
                 &hash,
                 &pin,
+                shown,
                 &passed.entry.registration,
                 &passed.report,
             );
@@ -696,14 +718,121 @@ fn approved_result(name: &str, approved: &Approved) -> ToolResult {
     ToolResult::success(lines.join(" "))
 }
 
+/// Where a review of the extension `name` looks: its destination, the
+/// approved copies, and the home directory paths are shown under.
+struct ReviewPlaces {
+    name: String,
+    users: Option<PathBuf>,
+    state: Option<StateDir>,
+    home: Option<PathBuf>,
+}
+
+/// What a review shows of the destination and of the approved version, read
+/// at the ask it goes with.
+struct ReviewShown {
+    destination: String,
+    there: ReviewThere,
+    approved: Option<ReviewApproved>,
+}
+
+impl ReviewPlaces {
+    fn of(parts: &ProposeParts, name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            users: parts.users.clone(),
+            state: parts.state.clone(),
+            home: parts.home.clone(),
+        }
+    }
+
+    /// What is at the destination now, as `cineris ext add` reads it (a
+    /// link is not followed, a folder is read unfollowed and hashed), and
+    /// the version the user's pins approve now, counted with `verifier`,
+    /// with its files from its approved copy. Blocks.
+    fn read(&self, store: &PinStore, verifier: &Verifier) -> ReviewShown {
+        let home = self.home.as_deref();
+        let (destination, there) = match &self.users {
+            None => (
+                String::new(),
+                ReviewThere::Unreadable(ReviewThereUnreadable {
+                    why: "no configuration directory could be worked out to write it in".to_owned(),
+                }),
+            ),
+            Some(users) => {
+                let target = users.join(&self.name);
+                (shown_path(&target, home), there_now(&target, home))
+            }
+        };
+        let approved = store
+            .pins(Some(verifier))
+            .ok()
+            .and_then(|pins| {
+                pins.get(&TrustResourceKind::Extension, &self.name)
+                    .map(|pin| pin.hash)
+            })
+            .map(|hash| ReviewApproved {
+                hash: hash.to_hex(),
+                files: self
+                    .state
+                    .as_ref()
+                    .and_then(|state| super::approving::copies::read(state, &hash).ok())
+                    .map(|copy| {
+                        copy.files()
+                            .map(|(path, content)| ReviewFile {
+                                path: path.to_owned(),
+                                text: String::from_utf8_lossy(content).into_owned(),
+                            })
+                            .collect()
+                    }),
+            });
+        ReviewShown {
+            destination,
+            there,
+            approved,
+        }
+    }
+}
+
+/// What is at `target` now, which a yes replaces. Blocks.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "it looks at the file system on the blocking pool"
+)]
+fn there_now(target: &Path, home: Option<&Path>) -> ReviewThere {
+    match std::fs::symlink_metadata(target) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            ReviewThere::Nothing(Empty {})
+        }
+        Err(error) => ReviewThere::Unreadable(ReviewThereUnreadable {
+            why: visible(&with_paths_shown(&error.to_string(), &[target], home)).into_owned(),
+        }),
+        Ok(found) if found.file_type().is_symlink() => ReviewThere::Link(Empty {}),
+        Ok(found) if found.is_dir() => match Snapshot::read_unfollowed(target).0 {
+            Ok(there) => ReviewThere::Folder(ReviewThereFolder {
+                hash: there.hash().to_hex(),
+            }),
+            Err(why) => ReviewThere::Unreadable(ReviewThereUnreadable {
+                why: visible(&with_paths_shown(&why.to_string(), &[target], home)).into_owned(),
+            }),
+        },
+        Ok(_) => ReviewThere::File(Empty {}),
+    }
+}
+
 /// The review of the proposal of `name` and `files`, at `hash`, for the
-/// person to sign `pin`, with what it registered and its tests.
+/// person to sign `pin`, with what a yes replaces, what it registered and
+/// its tests.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is a part of the review, read at a different step of the call"
+)]
 fn review_request(
     call: &cineris_tools::CallRef,
     name: &str,
     files: &BTreeMap<String, String>,
     hash: &ContentHash,
     pin: &PinProposal,
+    shown: ReviewShown,
     registration: &cineris_ext::registration::Registration,
     report: &Report,
 ) -> ExtensionReviewRequest {
@@ -719,6 +848,9 @@ fn review_request(
             })
             .collect(),
         hash: hash.to_hex(),
+        destination: shown.destination,
+        there: shown.there,
+        approved: shown.approved,
         proposal: pin.view(),
         summary: pin.summary().to_vec(),
         registered: ReviewRegistered {

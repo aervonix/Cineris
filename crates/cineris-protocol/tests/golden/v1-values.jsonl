@@ -35,3 +35,8 @@
 {"type":"ApprovalProposal","value":{"unit":"user_config","revision":2,"content":"[permissions]\nmode = \"supervised\"\n"}}
 {"type":"TrustRequest","value":{"session_id":"s_01JCX4T9Q2","workspace":"~/.config/cineris/config.toml","resources":[{"kind":"user_setting","name":"permissions.mode","detail":"permissions.mode = \"autonomous\" (approved: \"supervised\"), ~/.config/cineris/config.toml:4","changed":true}],"proposal":{"unit":"user_config","revision":3,"content":"{\"file\":{\"permissions\":{\"mode\":\"autonomous\"}},\"profiles\":{}}"},"summary":["Approves your configuration as it is now, at revision 3."]}}
 {"type":"ProjectProposeResult","value":{"proposal":{"unit":"knowledge","key":"pk_example","revision":5,"accepted":[{"id":"k_2","hash":"0000000000000000000000000000000000000000000000000000000000000000"}],"decisions":[{"hash":"1111111111111111111111111111111111111111111111111111111111111111"}]},"summary":["run `cargo test` in crates/app without asking, to test (k_2)"],"shown":[{"id":"k_2","hash":"0000000000000000000000000000000000000000000000000000000000000000"}]}}
+{"type":"ReviewThere","value":{"kind":"nothing"}}
+{"type":"ReviewThere","value":{"kind":"link"}}
+{"type":"ReviewThere","value":{"kind":"file"}}
+{"type":"ReviewThere","value":{"kind":"unreadable","why":"`extension.toml` is larger than 1 MiB"}}
+{"type":"ReviewApproved","value":{"hash":"2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e"}}
