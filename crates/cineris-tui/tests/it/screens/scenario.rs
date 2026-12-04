@@ -593,6 +593,7 @@ fn trust_question() -> TrustRequest {
         name: name.to_owned(),
         detail: detail.to_owned(),
         changed: false,
+        hash: None,
     };
     TrustRequest {
         session_id: SessionId::from(SESSION),

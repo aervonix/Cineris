@@ -21,6 +21,18 @@
 //! trees and the Job Object end its commands. This is headless mode's table
 //! of signals with its second step left out: a server has no one turn to
 //! interrupt now.
+//!
+//! **The person's approvals** (the signed approvals step's second pull
+//! request; `docs/steps/signed-approvals/parts/second-pr-calls.md`, call 8).
+//! `serve --socket` at a terminal takes it before anything slow, as a
+//! headless run does, and once its core has started asks for the
+//! approvals' password there when it has approvals to use
+//! (`approvals::serves_with`): typed, every session of the server checks
+//! the stores with the key it makes; `Esc` goes on without them, and
+//! `Ctrl+C` ends the server, 130, before it serves. With no terminal, and
+//! always over `--stdio`, whose standard input and output are the
+//! protocol, it runs without them, and says so once on standard error. No
+//! password ever crosses the socket, and nothing else opens them.
 
 use std::future::Future;
 use std::io;
@@ -77,6 +89,22 @@ pub(crate) fn run(serve: Serve, name: &'static str) -> u8 {
         return exit::USAGE;
     }
     let env = Env::from_process();
+    // At a terminal, `serve --socket` takes it for the approvals' password
+    // before anything slow: from here a password typed early is not echoed.
+    // Its signals are left to the server's own watch, which starts once it
+    // is put back. `--stdio` asks nothing: its standard input and output
+    // are the protocol.
+    let (asking, left) = match serve
+        .socket
+        .as_ref()
+        .and_then(|_| crate::approvals::taken_for_the_password(&env))
+    {
+        Some(terminal) => {
+            let (left, put_back) = oneshot::channel::<()>();
+            (Some((terminal, left)), Some(put_back))
+        }
+        None => (None, None),
+    };
     let log = crate::headless::start_log(&serve.run, &env, name);
     let unmarked = crate::mark_sessions();
     let mut load = LoadOptions::new(env.clone());
@@ -117,6 +145,7 @@ pub(crate) fn run(serve: Serve, name: &'static str) -> u8 {
         }
     }
     let stalled_client = rpc.stalled_client;
+    let quiet = serve.run.quiet;
     let over = match serve.socket.clone() {
         None => Over::Stdio,
         Some(named) => Over::Socket {
@@ -141,7 +170,7 @@ pub(crate) fn run(serve: Serve, name: &'static str) -> u8 {
                 options,
                 (stalled_client, over),
                 (&core_stop, &core_ending),
-                &ready,
+                (&ready, asking, quiet),
                 name,
             );
             let _ = done.send(code);
@@ -159,15 +188,24 @@ pub(crate) fn run(serve: Serve, name: &'static str) -> u8 {
         .enable_all()
         .build()
         .map(|runtime| {
-            runtime.block_on(watch(
-                finished,
-                interrupts,
-                interrupted,
-                &core_done,
-                (&stop, &ending),
-                watched,
-                &signalled,
-            ))
+            runtime.block_on(async {
+                // Watched once the terminal taken for the password is put
+                // back: the terminal's handlers would restore the ones
+                // there when it was taken, over this watch's.
+                if let Some(put_back) = left {
+                    let _ = put_back.await;
+                }
+                watch(
+                    finished,
+                    interrupts,
+                    interrupted,
+                    &core_done,
+                    (&stop, &ending),
+                    watched,
+                    &signalled,
+                )
+                .await
+            })
         });
     if let Some(log) = log {
         log.flush();
@@ -261,13 +299,17 @@ async fn poll_either(first: impl Future<Output = ()>, second: impl Future<Output
     .await;
 }
 
-/// The core thread: a runtime, the core, and its connections. Returns the
-/// exit code.
+/// The terminal `serve --socket` took for the approvals' password, and what
+/// tells the main thread it is put back.
+type Asking = (cineris_tui::secret::PasswordTerminal, oneshot::Sender<()>);
+
+/// The core thread: a runtime, the core, the person's approvals, and its
+/// connections. Returns the exit code.
 fn core_thread(
     options: cineris_core::CoreOptions,
     (stalled_client, over): (Duration, Over),
     (stop, ending): (&CancelToken, &CancelToken),
-    ready: &std::sync::mpsc::Receiver<()>,
+    (ready, asking, quiet): (&std::sync::mpsc::Receiver<()>, Option<Asking>, bool),
     name: &str,
 ) -> u8 {
     let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -292,6 +334,30 @@ fn core_thread(
                 );
             }
         };
+        // The person's approvals, before anything is served: what a session
+        // checks its stores with is the key the core has when it opens.
+        let (terminal, left) = asking.map_or((None, None), |(terminal, left)| {
+            (Some(terminal), Some(left))
+        });
+        let at_start =
+            crate::approvals::open_for_serve(&core, terminal, matches!(over, Over::Stdio));
+        if let Some(left) = left {
+            let _ = left.send(());
+        }
+        match at_start {
+            crate::approvals::AtStart::GoesOn(said) => {
+                if let Some(said) = said
+                    && !quiet
+                {
+                    eprintln!("{name}: {}", crate::visible(&said));
+                }
+            }
+            crate::approvals::AtStart::Interrupted => {
+                eprintln!("{name}: interrupted at the approvals' password, before it served");
+                core.shutdown().await;
+                return exit::INTERRUPTED;
+            }
+        }
         // Nothing is read before the signals are watched; a main thread
         // that could not watch them has let the channel go.
         let _ = ready.recv();

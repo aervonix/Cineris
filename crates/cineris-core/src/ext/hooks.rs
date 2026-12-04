@@ -233,6 +233,7 @@ pub(crate) fn asked(configured: &Configured, stored: &ProjectTrust, confined: bo
             name: visible(&hook.name).into_owned(),
             detail: detail(hook, changed, confined),
             changed,
+            hash: Some(definition.hash.to_string()),
         });
         asked.pins.push(definition);
     }
@@ -320,6 +321,7 @@ pub(crate) fn list_removed(
             name: visible(&name).into_owned(),
             detail: removed_detail(&name, *hash, how, *told),
             changed: true,
+            hash: Some(hash.to_string()),
         });
         asked.removed.push(Definition {
             kind: TrustResourceKind::Hook,

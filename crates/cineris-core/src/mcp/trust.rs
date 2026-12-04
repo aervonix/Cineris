@@ -113,6 +113,7 @@ pub(crate) fn asked(proposed: &[Proposed], stored: &ProjectTrust, confined: bool
             name: cineris_base::visible(&server.definition.name).into_owned(),
             detail: detail(server, changed, confined),
             changed,
+            hash: Some(definition.hash.to_string()),
         });
         asked.pins.push(definition);
     }

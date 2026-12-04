@@ -525,12 +525,14 @@ fn every_field_of_the_trust_question_escapes_what_acts_unseen() {
                 name: "repository".to_owned(),
                 detail: format!("detail{UNSEEN}"),
                 changed: false,
+                hash: None,
             },
             TrustResource {
                 kind: TrustResourceKind::Rules,
                 name: format!("profiles.ci{UNSEEN}.permissions.rules"),
                 detail: format!("rule{UNSEEN}"),
                 changed: false,
+                hash: None,
             },
         ],
     };
@@ -567,6 +569,7 @@ fn each_line_of_a_trust_resources_detail_begins_a_row() {
                      describes it, in their words:\n\"Tracks issues\""
                 .to_owned(),
             changed: false,
+            hash: None,
         }],
     };
     let view = TrustView {
@@ -722,6 +725,7 @@ fn a_keep_of_servers_and_hooks_is_for_this_run() {
         name: "docs".to_owned(),
         detail: "an entry".to_owned(),
         changed: false,
+        hash: None,
     };
     for kinds in [
         vec![TrustResourceKind::McpServer],

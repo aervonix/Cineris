@@ -47,6 +47,7 @@ mod manage;
 // servers as `cineris-mcp`'s definitions (step 30).
 #[cfg(feature = "mcp")]
 pub mod mcp;
+mod own_proposal;
 mod paging;
 mod person;
 mod policy;
@@ -86,6 +87,7 @@ pub use crate::manage::{
     Approving, Project, ProjectExtension, ProjectFiles, ProjectHookCommand, ProjectMcpServer,
     ProjectRemoved, ProviderCredential, TrustReading, TrustState, Trusted,
 };
+pub use crate::own_proposal::OwnProposal;
 pub use crate::person::{ApprovalsHeld, HELD, HeldKey, KeyRefusal, ResetReport};
 pub use crate::policy::{
     AFTER_THE_LOOK, BEFORE_THE_APPROVAL_IS_OPEN, BEFORE_THE_NEW_LEVEL_IS_IN_FORCE,

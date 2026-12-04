@@ -42,6 +42,31 @@ pub(crate) fn tool_definition(server: &str, tool: &ToolDefinition) -> Definition
     )
 }
 
+/// A tool's definition as its `mcp_tool` pin is of, from what a question
+/// about it showed (`shown`, named `server/tool`): hashed as
+/// [`tool_definition`] hashes the server's, for a front end that checks the
+/// hash a question names against the definition it shows (`cineris attach`,
+/// the signed approvals step). `None` when `shown` holds more than is
+/// pinned of a definition, which the hash would not be of.
+pub(crate) fn shown_definition(name: &str, shown: &Json) -> Option<Definition> {
+    let tool = ToolDefinition {
+        name: String::new(),
+        title: None,
+        description: None,
+        input_schema: Json::Null,
+        output_schema: None,
+        annotations: None,
+        raw: shown.clone(),
+    };
+    (hash::tool_shown(&tool) == *shown).then(|| {
+        Definition::of(
+            TrustResourceKind::McpTool,
+            name.to_owned(),
+            [hash::tool_canonical(&tool).as_str()],
+        )
+    })
+}
+
 /// What a session's servers and tools are judged against.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Pins<'a> {

@@ -360,6 +360,30 @@ pub(crate) fn signed_text(summary: &[String]) -> String {
     text
 }
 
+/// Takes the terminal for the approvals' password, when standard input and
+/// standard output are both terminals: `None` otherwise, or when it cannot
+/// be taken (the run then asks nothing). The configuration is read for its
+/// `[terminal]` settings, as `auth login` reads it. A headless run and
+/// `serve --socket` take it before anything slow, with the signals left to
+/// their own watch, which starts once it is put back.
+pub(crate) fn taken_for_the_password(env: &Env) -> Option<PasswordTerminal> {
+    if !at_terminal() {
+        return None;
+    }
+    // With no key file there are no approvals to use: the terminal is left
+    // as it is, and the run costs nothing more. Only whether it is there is
+    // asked; it is read once the terminal is taken.
+    let key_file = cineris_config::StateDir::from_dirs(&cineris_config::Dirs::from_env(env))
+        .map(|state| state.root().join(cineris_core::signed::KEY_FILE))?;
+    if std::fs::symlink_metadata(&key_file).is_err() {
+        return None;
+    }
+    let overrides = cineris_config::load(&LoadOptions::new(env.clone()))
+        .map(|loaded| crate::interactive::overrides(&loaded.settings.terminal))
+        .unwrap_or_default();
+    PasswordTerminal::enter_leaving_signals(overrides).ok()
+}
+
 /// What a headless run says when it has approvals to use and no terminal to
 /// ask for the password at.
 pub(crate) const NO_TERMINAL: &str = "no terminal to ask your approvals' password at: your \
@@ -369,6 +393,86 @@ pub(crate) const NO_TERMINAL: &str = "no terminal to ask your approvals' passwor
 /// approvals.
 pub(crate) const WITHOUT: &str = "this run goes on without your approvals: your extensions and \
      this project's trust are not used in it";
+
+/// What `serve` says when it has approvals to use and no terminal to ask
+/// for the password at.
+pub(crate) const SERVE_NO_TERMINAL: &str = "no terminal to ask your approvals' password at: this \
+     server runs without your approvals, so your extensions and your projects' trust are not used \
+     in its sessions, and no approval can be signed in them";
+
+/// What `serve --stdio` says when there are approvals to use: its standard
+/// input and output are the protocol, so it asks nothing.
+pub(crate) const SERVE_STDIO: &str = "`serve --stdio` speaks the protocol on standard input and \
+     output, so it asks no password: this server runs without your approvals, so your extensions \
+     and your projects' trust are not used in its sessions, and no approval can be signed in \
+     them. `serve --socket`, started in your own terminal, asks for it";
+
+/// What `serve` says when the person went on without their approvals.
+pub(crate) const SERVE_WITHOUT: &str = "this server goes on without your approvals: your \
+     extensions and your projects' trust are not used in its sessions, and no approval can be \
+     signed in them";
+
+/// The words of a start that asks for the approvals' password: a headless
+/// run's or a server's.
+#[derive(Debug, Clone, Copy)]
+struct Words {
+    /// What it says when it goes on without them.
+    without: &'static str,
+    /// What follows a refusal to ask, after a colon.
+    not_used: &'static str,
+}
+
+/// A headless run's words.
+const RUN: Words = Words {
+    without: WITHOUT,
+    not_used: "your extensions and this project's trust are not used in this run",
+};
+
+/// A server's words.
+const SERVER: Words = Words {
+    without: SERVE_WITHOUT,
+    not_used: "your extensions and your projects' trust are not used in this server's sessions",
+};
+
+/// Whether a server has approvals to use (`serve`, which has no project of
+/// its own): a key is set up, or its file cannot be read, and the user's
+/// pins or any project's trust carry a signature. What
+/// [`ApprovalsHeld::to_use`] says of one session's project, said of every
+/// project the server may serve.
+pub(crate) fn serves_with(held: &ApprovalsHeld) -> bool {
+    !matches!(held.key, HeldKey::None) && (held.pins_carry_signature || held.projects_carrying > 0)
+}
+
+/// A server's approvals, once its core has started and before it serves
+/// (the signed approvals' second pull request): `serve --socket` asks for
+/// the password on the terminal it took before anything slow
+/// (`terminal`), under [`serves_with`], as a headless run asks
+/// ([`open_at_start`]); `serve --stdio` (`over_stdio`), whose standard
+/// input and output are the protocol, asks nothing and says so. The
+/// terminal is put back before this returns. What to say on standard error
+/// once, when it goes on without them; or that `Ctrl+C` ends the server.
+pub(crate) fn open_for_serve(
+    core: &Core,
+    terminal: Option<PasswordTerminal>,
+    over_stdio: bool,
+) -> AtStart {
+    let to_use = core
+        .approvals_held(None)
+        .is_ok_and(|held| serves_with(&held));
+    let mut terminal = match terminal {
+        Some(terminal) if !to_use => {
+            let _ = terminal.put_back();
+            return AtStart::GoesOn(None);
+        }
+        _ if !to_use => return AtStart::GoesOn(None),
+        None if over_stdio => return AtStart::GoesOn(Some(SERVE_STDIO.to_owned())),
+        None => return AtStart::GoesOn(Some(SERVE_NO_TERMINAL.to_owned())),
+        Some(terminal) => terminal,
+    };
+    let at_start = unlock_with(core, may_ask, &mut terminal, SERVER);
+    let _ = terminal.put_back();
+    at_start
+}
 
 /// How a headless run's asking for the approvals' password ended
 /// ([`open_at_start`]).
@@ -420,11 +524,15 @@ pub(crate) fn open_at_start(
 /// [`open_at_start`]'s asking, with approvals to use and `prompt` to ask
 /// on, when `may_ask` lets it.
 fn unlock_at_start(core: &Core, may_ask: MayAsk, terminal: &mut dyn Prompt) -> AtStart {
+    unlock_with(core, may_ask, terminal, RUN)
+}
+
+/// [`unlock_at_start`], saying what it says in `words`.
+fn unlock_with(core: &Core, may_ask: MayAsk, terminal: &mut dyn Prompt, words: Words) -> AtStart {
+    let Words { without, not_used } = words;
     let mut interrupted = false;
     let said = (|| {
-        may_ask().map_err(|why| {
-            format!("{why}: your extensions and this project's trust are not used in this run")
-        })?;
+        may_ask().map_err(|why| format!("{why}: {not_used}"))?;
         let mut warning: Option<String> = None;
         for _ in 0..TRIES {
             let mut ask = PasswordAsk::new(
@@ -438,26 +546,26 @@ fn unlock_at_start(core: &Core, may_ask: MayAsk, terminal: &mut dyn Prompt) -> A
                 Ok(password) => password,
                 Err(NotSigned::Interrupted) => {
                     interrupted = true;
-                    return Err(WITHOUT.to_owned());
+                    return Err(without.to_owned());
                 }
-                Err(NotSigned::Declined | NotSigned::Signal(_)) => return Err(WITHOUT.to_owned()),
-                Err(NotSigned::Refused(why)) => return Err(format!("{why}; {WITHOUT}")),
+                Err(NotSigned::Declined | NotSigned::Signal(_)) => return Err(without.to_owned()),
+                Err(NotSigned::Refused(why)) => return Err(format!("{why}; {without}")),
             };
             match core.person_key(password.expose_bytes()) {
                 Ok(key) => {
                     return core
                         .open_approvals(&key)
-                        .map_err(|why| format!("{why}; {WITHOUT}"));
+                        .map_err(|why| format!("{why}; {without}"));
                 }
                 Err(refusal @ (KeyRefusal::NotThePassword { .. } | KeyRefusal::NotTheOpenKey)) => {
                     warning = Some(refusal.to_string());
                 }
-                Err(other) => return Err(format!("{other}; {WITHOUT}")),
+                Err(other) => return Err(format!("{other}; {without}")),
             }
         }
         Err(format!(
             "{TRIES} passwords were typed, and none was the password of your approvals; \
-             {WITHOUT}"
+             {without}"
         ))
     })()
     .err();

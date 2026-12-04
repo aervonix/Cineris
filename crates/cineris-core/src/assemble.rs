@@ -844,6 +844,7 @@ pub(crate) fn look(
         None => trusted_load(None)?,
     };
     let rules = pinned_rules(&peek, &|profile| trusted_load(Some(profile)))?;
+    let rules_pin = Definition::of_project_rules(&rules);
     let mut resources = Vec::new();
     if git_shown {
         resources.push(TrustResource {
@@ -854,6 +855,7 @@ pub(crate) fn look(
                      reads the repository's state."
                 .to_owned(),
             changed: false,
+            hash: None,
         });
     }
     for (profile, rule) in rules.each().filter(|_| rules_shown) {
@@ -870,6 +872,7 @@ pub(crate) fn look(
                 rule.pattern
             ),
             changed: trusted,
+            hash: Some(rules_pin.hash.to_string()),
         });
     }
     let untrusted_load = |profile: &str| {
@@ -900,6 +903,7 @@ pub(crate) fn look(
             },
             detail: held_back(&withheld),
             changed: false,
+            hash: None,
         });
     }
     resources.extend(extensions.resources);
@@ -923,6 +927,7 @@ pub(crate) fn look(
             name: "sandbox.write".to_owned(),
             detail,
             changed: false,
+            hash: None,
         })
         .collect();
         resources.splice(0..0, warnings);
@@ -934,7 +939,7 @@ pub(crate) fn look(
         root: shown_root(&place.root, inner.options.env.home().as_deref()),
         key,
         resources,
-        pin: Definition::of_project_rules(&rules),
+        pin: rules_pin,
         trusted,
         rules_shown,
         git_shown,

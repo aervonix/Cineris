@@ -6,8 +6,9 @@
 //! This crate sees neither the policy nor the core, so the program gives an
 //! [`Approvals`], as it gives a [`Setup`](super::Setup): the key is made,
 //! the statement rebuilt and the signature made there, from the password
-//! the application's dialog read. `cineris attach` gives none: until the
-//! second pull request of the step, its yes cannot be signed.
+//! the application's dialog read. `cineris attach` gives one that builds
+//! what a yes signs on its own side ([`Approvals::builds_its_own`]): the
+//! server's question is only what it is compared with.
 //!
 //! - **The password goes to the [`Approvals`] call and nowhere else:** the
 //!   dialog hands it to the handler (`App::ask_password`), the handler
@@ -27,9 +28,39 @@
 //!   and the answer is the signature. A password that is not the person's
 //!   asks again; `Esc` is not now. With no key set up, the yes sets one up
 //!   first: a password chosen, typed twice.
+//! - **A program that builds what it signs on its own side** (`cineris
+//!   attach`, which answers a server's questions over a socket) is asked,
+//!   at a yes and before the password, what to show above it
+//!   ([`Approvals::review`], on a thread of its own): the lines it built
+//!   itself, in place of the question's summary, or why the yes cannot be
+//!   signed there, which is said, and the yes is not signed. It signs with
+//!   [`Approvals::sign_yes`], given the whole question.
 
 use cineris_base::Password;
-use cineris_protocol::methods::ApprovalProposal;
+use cineris_protocol::methods::{ApprovalProposal, ToolDefinitionDetail, TrustRequest};
+
+/// A yes the person is asked to sign, as the question put it: what a
+/// program that builds the proposal on its own side
+/// ([`Approvals::builds_its_own`]) builds it from.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub enum Yes<'a> {
+    /// A yes to the trust question.
+    Trust(&'a TrustRequest),
+    /// An allow of a held MCP tool's definition.
+    HeldTool(&'a ToolDefinitionDetail),
+}
+
+impl<'a> Yes<'a> {
+    /// What the question proposed a yes writes.
+    #[must_use]
+    pub fn proposal(self) -> Option<&'a ApprovalProposal> {
+        match self {
+            Self::Trust(request) => request.proposal.as_ref(),
+            Self::HeldTool(detail) => detail.proposal.as_ref(),
+        }
+    }
+}
 
 /// How the person's approvals stand in the program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +146,51 @@ pub trait Approvals: Send + Sync {
     /// [`Refused::NotThePassword`] when it is not the person's password;
     /// [`Refused::Failed`] otherwise.
     fn sign(&self, password: &Password, proposal: &ApprovalProposal) -> Result<String, Refused>;
+
+    /// Whether the program builds what a yes signs on its own side, from
+    /// what it reads itself, rather than sign the question's proposal as it
+    /// came (`cineris attach`; the signed approvals' call B). When it does,
+    /// [`review`](Self::review) is asked at each yes before the password,
+    /// and the yes is signed with [`sign_yes`](Self::sign_yes). No by
+    /// default.
+    fn builds_its_own(&self) -> bool {
+        false
+    }
+
+    /// What to show above the password for `yes`, built by the program on
+    /// its own side: its own summary of what it would sign. Asked on a
+    /// thread of its own, before the password, only of a program that
+    /// [builds its own](Self::builds_its_own). Reads files, and asks for
+    /// no password.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Failed`], with why the yes cannot be signed here: said,
+    /// and the yes is not signed.
+    fn review(&self, yes: Yes<'_>) -> Result<Vec<String>, Refused> {
+        let _ = yes;
+        Err(Refused::Failed(
+            "this interface does not build what it signs".to_owned(),
+        ))
+    }
+
+    /// Signs `yes` with the key `password` makes. By default the question's
+    /// proposal, as [`sign`](Self::sign) signs it; a program that [builds
+    /// its own](Self::builds_its_own) signs only what it built, and only
+    /// when it is the question's.
+    ///
+    /// # Errors
+    ///
+    /// As [`sign`](Self::sign); and [`Refused::Failed`] when the question
+    /// proposes nothing.
+    fn sign_yes(&self, password: &Password, yes: Yes<'_>) -> Result<String, Refused> {
+        match yes.proposal() {
+            Some(proposal) => self.sign(password, proposal),
+            None => Err(Refused::Failed(
+                "the question proposes nothing to sign".to_owned(),
+            )),
+        }
+    }
 }
 
 /// What a call made on its thread answered.
@@ -122,6 +198,14 @@ pub trait Approvals: Send + Sync {
 pub(crate) enum Answer {
     /// The approvals were opened, or not.
     Unlocked(Result<(), Refused>),
+    /// What the program built of the question `id` on its own side, to
+    /// show above the password, or why it cannot be signed
+    /// ([`Approvals::review`]).
+    Reviewed {
+        id: cineris_protocol::jsonrpc::RequestId,
+        signing: Signing,
+        result: Result<Vec<String>, Refused>,
+    },
     /// The question `id` was signed, or not: what was signed, for asking
     /// again.
     Signed {
@@ -149,6 +233,15 @@ pub(crate) enum Signing {
 }
 
 impl Signing {
+    /// The yes as the question put it, for the program's own build of it:
+    /// `None` for a held tool's question that has no detail of one.
+    pub(crate) fn yes(&self) -> Option<Yes<'_>> {
+        match self {
+            Self::Trust(request) => Some(Yes::Trust(request)),
+            Self::Held { request, .. } => held_detail(request).map(Yes::HeldTool),
+        }
+    }
+
     /// What the core proposed a yes writes, which is signed.
     pub(crate) fn proposal(&self) -> Option<&cineris_protocol::methods::ApprovalProposal> {
         match self {
