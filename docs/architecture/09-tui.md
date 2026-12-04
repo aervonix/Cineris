@@ -350,9 +350,9 @@ Dialogs appear in the live region, above the hint row, in place of the input box
   ! `bash` runs any program or code it is given: in effect, any program
   A yes writes it to ~/.config/cineris/extensions/words, where nothing is now.
 
-  main.lua
-       1 │ local n = 0
-       2 │ -- a comment long enough that a narrow window has to wrap it onto
+  main.js
+       1 │ let n = 0;
+       2 │ // a comment long enough that a narrow window has to wrap it onto
          │ the rows below it
 
   y Approve and sign   n Reject   e Reject with a note
@@ -360,10 +360,10 @@ Dialogs appear in the live region, above the hint row, in place of the input box
   esc rejects · ctrl+o shows it whole                                 opus-5.5 high
 ```
 
-- **It is worded off the interface's thread.** The program's `Reviews::shown` runs on a thread of its own and wakes the loop; the dialog opens when it answers, and opens in the viewer, with its search, unless the viewer shows something else or a password is asked. A review the program refuses to show, or fails at inside, is said, and answered with a rejection and no note; so is a call no thread can be made for, and a yes no thread can be made to sign is not approved, saying why. Without a `Reviews` (`cineris attach`), a review is rejected at once with no note.
+- **It is worded off the interface's thread.** The program's `Reviews::shown` runs on a thread of its own and wakes the loop; the dialog opens when it answers, and opens in the viewer, with its search, unless the viewer shows something else or a password is asked. A review the program refuses to show, or fails at inside, is said, and answered as a failure (`failed`, in the program's words), which the core does not take as the person's no; so is a call no thread can be made for. Without a `Reviews` (`cineris attach`), a review is answered at once as a failure. Every answer the person did not choose is a failure; `n`, `Esc` and a note are their no, and never set `failed`.
 - **The flags come first,** as warnings, then what a yes replaces at the destination, then the sections in the program's order, each under its heading. A file's and a diff's lines each keep a numbered row, and a line too long for the width goes on below with its number blank, never in another line's place; a diff's line is coloured by its first character. A file or a diff whose characters that act unseen are written as escapes is flagged with how many.
 - **Approving is offered only once every row has been on screen,** in the dialog or in the viewer, at the window's width: a change of width starts the reading again, since the rows change, and what was offered at the old width is taken away at once. It is offered only where the program gave `Approvals`; elsewhere the dialog says why. While the yes is signed, only the plain rejection is offered: a note begun then would be overtaken by the signature, and the plain rejection wins over a signature that comes after it. The review's rows are made once for each width, and the dialog and the viewer draw from them, so a frame of a proposal at its cap does not make its rows again.
-- **The yes is the password.** Approving asks `Approvals::why_not_asked`, then the password with *sign* and the review's own lines, or *choose* with no key set up, and calls `Reviews::sign` with it on a thread of its own. The signature answers the yes; a password that is not the person's asks again; a failure is said and answers a rejection with no note; `Esc` at the password goes back to the review. The password goes to that call alone.
+- **The yes is the password.** Approving asks `Approvals::why_not_asked`, then the password with *sign* and the review's own lines, or *choose* with no key set up, and calls `Reviews::sign` with it on a thread of its own. The signature answers the yes; a password that is not the person's asks again; a failure is said ("Your yes was not signed: …", which reads before the program's words whether they say why or that the review is put again) and answered as a failure, as are approvals that may not be asked here and a yes no thread can be made to sign; a failure that comes after the person rejected the review while it was signed is neither said nor sent, and their no stands; `Esc` at the password goes back to the review. The password goes to that call alone.
 - **Rejecting** takes a note (`e`), which goes to the model as the person's words; `n` and `Esc` reject with none, as `Esc` denies an approval. A review the core withdraws closes its dialog, its viewer and the password asked for its yes; one withdrawn while it is worded is never shown, and a signature that comes after it answers nothing. A second review waits behind the first, as any dialog does.
 
 **Menus** (slash commands, file completion, model and session pickers) open below the input box, in place of the hint row. They show up to 8 rows, filtered as the user types. The selected row is marked with `◆` and drawn in the accent, in bold. `Tab` or `Enter` accepts, and `Esc` closes. The `/effort` menu ends with its fast-mode row, `tab - fast mode` and its state, when the model offers a fast speed.

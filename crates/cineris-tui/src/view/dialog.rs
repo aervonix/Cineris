@@ -1039,8 +1039,8 @@ pub struct ReviewRows {
 ///   ! `bash` runs any program or code it is given: in effect, any program
 ///   A yes writes it to ~/.config/cineris/extensions/todo, where nothing is.
 ///
-///   main.lua
-///      1 │ local x = 1
+///   main.js
+///      1 │ let x = 1;
 ///
 ///   y Approve and sign   n Reject   e Reject with a note
 /// ```

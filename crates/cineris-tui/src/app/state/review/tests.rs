@@ -368,7 +368,7 @@ fn approving_signs_with_the_password_and_chooses_one_when_none_is_set_up() {
 /// A password that is not the person's asks again, saying so; a failure
 /// is said, and answers a rejection with no note.
 #[test]
-fn a_wrong_password_asks_again_and_a_failure_rejects() {
+fn a_wrong_password_asks_again_and_a_failure_is_not_a_no() {
     let now = Instant::now();
     let reviews = FakeReviews::new(Ok(shown(3, 0)));
     reviews.then(Err(Refused::NotThePassword(
@@ -389,13 +389,13 @@ fn a_wrong_password_asks_again_and_a_failure_rejects() {
     assert!(app.wait_for_reviews(BOUND));
     assert_eq!(
         link.take_answers(),
-        [(
-            RequestId::Number(40),
-            ServerResponse::ExtensionReview(ExtensionReviewResponse::default())
-        )]
+        failed_40("the key file cannot be read")
     );
     let (_, after) = inline(&mut app, at);
-    assert!(after.contains("the key file cannot be read"), "{after}");
+    assert!(
+        after.contains("Your yes was not signed: the key file cannot be read"),
+        "{after}"
+    );
 }
 
 /// `Esc` at the password goes back to the review, which is answered
@@ -482,7 +482,7 @@ fn with_no_approvals_approving_is_not_offered_and_it_says_why() {
 /// With no reviews given (`cineris attach`), a review is rejected at once
 /// with no note; one the program refuses to show is said, and rejected.
 #[test]
-fn no_reviews_or_a_refused_show_rejects_with_no_note() {
+fn no_reviews_or_a_refused_show_answers_a_failure() {
     let now = Instant::now();
     let (mut app, link) = crate::testkit::app(now);
     opened(&mut app, &link, now);
@@ -491,14 +491,13 @@ fn no_reviews_or_a_refused_show_rejects_with_no_note() {
         ServerRequest::ExtensionReview(request()),
     ));
     drain(&mut app, now);
-    let rejected = [(
-        RequestId::Number(40),
-        ServerResponse::ExtensionReview(ExtensionReviewResponse::default()),
-    )];
-    assert_eq!(link.take_answers(), rejected);
+    assert_eq!(link.take_answers(), failed_40(NO_REVIEWS));
     let reviews = FakeReviews::new(Err("its files do not hash to its hash".to_owned()));
     let (mut app, link) = asked(&reviews, Some(ApprovalsState::Locked), now);
-    assert_eq!(link.take_answers(), rejected);
+    assert_eq!(
+        link.take_answers(),
+        failed_40("its files do not hash to its hash")
+    );
     assert!(!app.viewing());
     let (_, shown) = inline(&mut app, now);
     assert!(shown.contains("do not hash to its hash"), "{shown}");
@@ -607,6 +606,21 @@ fn withdrawn(id: i64) -> Inbound {
     }))
 }
 
+/// The answer to the review 40 that is not the person's: a failure, for
+/// `why`.
+fn failed_40(why: &str) -> [(RequestId, ServerResponse); 1] {
+    [(
+        RequestId::Number(40),
+        ServerResponse::ExtensionReview(ExtensionReviewResponse {
+            approved: false,
+            signature: None,
+            note: None,
+            failed: Some(why.to_owned()),
+        }),
+    )]
+}
+
+/// The person's plain rejection of the review 40: no note, no failure.
 fn rejected_40() -> [(RequestId, ServerResponse); 1] {
     [(
         RequestId::Number(40),
@@ -646,11 +660,21 @@ fn a_reviews_rows_are_made_once_for_each_width() {
 
 /// While the yes is being signed, neither approving nor a rejection with a
 /// note is offered: a note begun then would be overtaken by the signature.
-/// The plain rejection is, and it wins over a late signature.
+/// The plain rejection is, and it stays the person's no whatever comes
+/// after it: a signature, or the program's failure to sign.
 #[test]
 fn while_signing_only_the_plain_rejection_is_offered() {
+    for late in [None, Some("your approvals did not open")] {
+        while_signing(late);
+    }
+}
+
+fn while_signing(late: Option<&str>) {
     let now = Instant::now();
     let reviews = FakeReviews::new(Ok(shown(3, 0)));
+    if let Some(why) = late {
+        reviews.then(Err(Refused::Failed(why.to_owned())));
+    }
     let (mut app, link) = asked(&reviews, Some(ApprovalsState::Locked), now);
     let (at, _) = inline(&mut app, now);
     let made = app.dialogs.front().map(|dialog| dialog.rows_made);
@@ -675,8 +699,10 @@ fn while_signing_only_the_plain_rejection_is_offered() {
     assert_eq!(
         link.take_answers(),
         rejected_40(),
-        "the late signature is dropped"
+        "what came late: {late:?}"
     );
+    let (_, shown) = inline(&mut app, at);
+    assert!(!shown.contains("not signed"), "{shown}");
 }
 
 /// A change of width takes approving away at once: a `y` read after it,
@@ -742,7 +768,8 @@ fn a_call_with_no_thread_rejects_and_says_why() {
         ServerRequest::ExtensionReview(request()),
     ));
     drain(&mut app, now);
-    assert_eq!(link.take_answers(), rejected_40());
+    let unmade = "no thread could be made for it (the test makes none)";
+    assert_eq!(link.take_answers(), failed_40(unmade));
     let (_, shown) = inline(&mut app, now);
     assert!(
         shown.contains("extension `words` could not be shown"),
@@ -755,9 +782,9 @@ fn a_call_with_no_thread_rejects_and_says_why() {
     press(&mut app, plain(KeyCode::Char('y')), at);
     app.reviews.as_mut().unwrap().no_thread = true;
     let (at, _) = type_password(&mut app, PASSWORD, at);
-    assert_eq!(link.take_answers(), rejected_40());
+    assert_eq!(link.take_answers(), failed_40(unmade));
     let (_, shown) = inline(&mut app, at);
-    assert!(shown.contains("not approved: no thread"), "{shown}");
+    assert!(shown.contains("not signed: no thread"), "{shown}");
 }
 
 /// A signing whose review has gone is not made: the password is dropped.
@@ -808,7 +835,10 @@ fn a_call_that_panics_rejects() {
     drain(&mut app, now);
     // A short bound: a broken guard leaves the call unanswered.
     assert!(app.wait_for_reviews(Duration::from_secs(1)));
-    assert_eq!(link.take_answers(), rejected_40());
+    assert_eq!(
+        link.take_answers(),
+        failed_40("it failed inside the program; the log says how")
+    );
     let (_, shown) = inline(&mut app, now);
     assert!(shown.contains("failed inside the program"), "{shown}");
 }
@@ -852,7 +882,10 @@ fn approvals_refused_here_reject_the_yes_and_say_why() {
     let (at, _) = inline(&mut app, now);
     press(&mut app, plain(KeyCode::Char('y')), at);
     assert!(!app.asking_password());
-    assert_eq!(link.take_answers(), rejected_40());
+    assert_eq!(
+        link.take_answers(),
+        failed_40("the approvals are asked in another window")
+    );
     let (_, shown) = inline(&mut app, at);
     assert!(shown.contains("asked in another window"), "{shown}");
 }

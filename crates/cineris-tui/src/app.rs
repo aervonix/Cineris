@@ -242,8 +242,10 @@ pub struct Start {
     /// they sign on its own side ([`Approvals::builds_its_own`]).
     pub approvals: Option<std::sync::Arc<dyn Approvals>>,
     /// The review of a self-written extension (step 29): what words it and
-    /// signs its yes. With it the application declares `reviews`; `cineris
-    /// attach` gives none.
+    /// signs its yes. The program declares the `reviews` capability where
+    /// it gives one (`cineris-cli`'s `interactive::app_client`); `cineris
+    /// attach` gives none, and the application then answers each review
+    /// at once as a failure.
     pub reviews: Option<std::sync::Arc<dyn Reviews>>,
 }
 
