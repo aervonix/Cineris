@@ -190,6 +190,30 @@ pub fn visible_keeping_after<'a>(
     text: &'a str,
     keep: &[char],
 ) -> Cow<'a, str> {
+    escaped_counting(before, text, keep, &mut 0)
+}
+
+/// [`visible_keeping`], and how many characters it wrote as escapes: what a
+/// review of code counts in each file, since such characters can make code
+/// read as something it is not (a bidirectional control reordering a line,
+/// a character of no width inside a name: the "Trojan Source" attacks). A
+/// variation selector written as an escape is counted; one kept after the
+/// character it draws is not.
+#[must_use]
+pub fn visible_counted<'a>(text: &'a str, keep: &[char]) -> (Cow<'a, str>, usize) {
+    let mut count = 0;
+    let shown = escaped_counting(None, text, keep, &mut count);
+    (shown, count)
+}
+
+/// [`visible_keeping_after`], adding to `count` each character written as
+/// an escape.
+fn escaped_counting<'a>(
+    before: Option<char>,
+    text: &'a str,
+    keep: &[char],
+    count: &mut usize,
+) -> Cow<'a, str> {
     // Whether the character before was shown as it is, and is one a
     // selector may follow. That depends on the character alone, which is
     // why the last one of the piece before is all a piece needs.
@@ -212,10 +236,12 @@ pub fn visible_keeping_after<'a>(
     // The first was judged already.
     if let Some(character) = characters.next() {
         push_escape(&mut out, character);
+        *count += 1;
     }
     for character in characters {
         if escaped(character) {
             push_escape(&mut out, character);
+            *count += 1;
         } else {
             out.push(character);
         }
@@ -388,6 +414,21 @@ pub fn one_line(text: &str, max_bytes: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a review counts: each character written as an escape, a
+    /// selector kept after its character not among them, and what is kept
+    /// left as it is and not counted.
+    #[test]
+    fn visible_counted_counts_each_escape() {
+        assert_eq!(visible_counted("plain", &[]), (Cow::Borrowed("plain"), 0));
+        let (shown, count) = visible_counted("a\u{202e}b\u{200b}c\u{2764}\u{fe0f}\u{fe0f}", &[]);
+        assert_eq!(shown, "a\\u{202e}b\\u{200b}c\u{2764}\u{fe0f}\\u{fe0f}");
+        assert_eq!(count, 3);
+        assert_eq!(
+            visible_counted("\tx\u{7}", &['\t']),
+            (Cow::Owned("\tx\\u{7}".to_owned()), 1)
+        );
+    }
 
     #[test]
     fn one_line_takes_out_what_acts_unseen_and_cuts_at_an_edge() {

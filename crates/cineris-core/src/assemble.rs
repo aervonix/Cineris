@@ -331,6 +331,11 @@ pub(crate) struct Assembled {
     /// finding starts.
     #[cfg(feature = "scripts")]
     pub(crate) approve: Arc<crate::ext::approving::SessionApprove>,
+    /// The session's review put while the person's approvals were locked
+    /// (step 29): `Some` exactly where the session declares
+    /// `propose_extension`.
+    #[cfg(feature = "scripts")]
+    pub(crate) reviews: Option<Arc<crate::ext::propose::ReviewSlot>>,
 }
 
 /// The root of the workspace at `path`, as a session opened there would
@@ -3902,7 +3907,11 @@ pub(crate) fn assemble(
     // headless run's. Its definition is fixed text; whether a client of the
     // session can sign is asked at each call.
     #[cfg(feature = "scripts")]
+    let mut reviews: Option<Arc<crate::ext::propose::ReviewSlot>> = None;
+    #[cfg(feature = "scripts")]
     if options.reviews {
+        let slot = Arc::new(crate::ext::propose::ReviewSlot::default());
+        reviews = Some(Arc::clone(&slot));
         // The session's own approval, or a test's recorder where one was
         // given (`Core::approve_with`).
         let session_approves = Arc::clone(&approve) as Arc<dyn crate::ext::approving::Approve>;
@@ -3931,6 +3940,8 @@ pub(crate) fn assemble(
                     &resolver,
                 ),
                 home: env.home(),
+                unlocks: options.unlocks,
+                slot,
             },
             to_approve,
         )));
@@ -4286,6 +4297,8 @@ pub(crate) fn assemble(
         mcp,
         #[cfg(feature = "scripts")]
         approve,
+        #[cfg(feature = "scripts")]
+        reviews,
     })
 }
 
