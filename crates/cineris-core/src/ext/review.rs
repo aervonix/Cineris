@@ -162,3 +162,19 @@ impl crate::core::Core {
         read(request, confined)
     }
 }
+
+/// An author's text (a tool's or a command's description) as a review shows
+/// it, as every approval does: trimmed, quoted so that it cannot close its
+/// quote, and escaped, between double quotes.
+#[must_use]
+pub fn authors_words(text: &str) -> String {
+    super::found::quoted_shown(text)
+}
+
+/// What a hook on `event` lets an extension see, in the harness's words:
+/// worked out here from the event's name, never taken from a request.
+#[must_use]
+pub fn hook_sees(event: &str) -> &'static str {
+    cineris_ext::event::Event::parse(event)
+        .map_or("an event this build does not know", |event| event.sees())
+}

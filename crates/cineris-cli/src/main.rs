@@ -49,6 +49,8 @@ mod mcp;
 mod nested;
 mod project_view;
 mod report;
+#[cfg(feature = "scripts")]
+mod review;
 mod serve;
 mod setup;
 mod signals;
