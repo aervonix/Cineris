@@ -94,3 +94,8 @@ The second of step 29's four pull requests ([../answered.md](../answered.md), "T
   - **Where it costs:** it is in the prefix only of the sessions that declare the tool, and does not change there.
   - **Kept, as the maintainers settled (call 13):** a shorter text would cost more in proposals that fail their checks than it saves.
   - **To repeat:** `cargo xtask test -p cineris-core -E 'test(=proposing::a_signed_proposal_is_written_pinned_and_called_in_the_same_turn)' --no-capture` prints it.
+
+## Open items
+
+- [script-hooks-keyed-by-an-extensions-name-alone](../../../outstanding/script-hooks-keyed-by-an-extensions-name-alone.md), for step 32, from the early review.
+- [the-found-pipelines-project-trust-read-is-never-reached](../../../outstanding/the-found-pipelines-project-trust-read-is-never-reached.md), for a small-fix session: step 28's `project_trust` is never called, as on `main`, so a break of it could not be caught and was dropped.
