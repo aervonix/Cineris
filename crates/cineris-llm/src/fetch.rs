@@ -729,15 +729,15 @@ fn prepare(
 
 /// The URL of a fetch, read and checked.
 #[derive(Debug)]
-struct Target {
-    url: reqwest::Url,
-    host: Host,
-    port: u16,
-    https: bool,
+pub(crate) struct Target {
+    pub(crate) url: reqwest::Url,
+    pub(crate) host: Host,
+    pub(crate) port: u16,
+    pub(crate) https: bool,
 }
 
 #[derive(Debug)]
-enum Host {
+pub(crate) enum Host {
     Name(String),
     Address(IpAddr),
 }
@@ -746,7 +746,7 @@ impl Target {
     /// Reads `url` and checks what can be checked before a lookup: the
     /// scheme, the host's form, and that plain `http` goes to an allowed
     /// address.
-    fn parse(url: &str, allowance: &AddressAllowance) -> Result<Self, Refusal> {
+    pub(crate) fn parse(url: &str, allowance: &AddressAllowance) -> Result<Self, Refusal> {
         if let Some(host) = crate::http::host_outside_ascii(url) {
             return Err(Refusal::Url {
                 detail: crate::http::host_outside_ascii_hint(host),
@@ -827,7 +827,7 @@ impl Target {
     }
 
     /// The host as the URL has it, without brackets.
-    fn host_text(&self) -> String {
+    pub(crate) fn host_text(&self) -> String {
         match &self.host {
             Host::Name(name) => name.clone(),
             Host::Address(address) => address.to_string(),
@@ -868,7 +868,10 @@ fn check_addresses(
 }
 
 /// The connection's peer, when it is one of the checked addresses.
-fn check_peer(peer: Option<SocketAddr>, checked: &[SocketAddr]) -> Result<SocketAddr, Refusal> {
+pub(crate) fn check_peer(
+    peer: Option<SocketAddr>,
+    checked: &[SocketAddr],
+) -> Result<SocketAddr, Refusal> {
     match peer {
         Some(found)
             if checked.iter().any(|address| {
@@ -884,7 +887,7 @@ fn check_peer(peer: Option<SocketAddr>, checked: &[SocketAddr]) -> Result<Socket
 
 /// The request's headers, each checked: none HTTP sets itself, none for a
 /// proxy, and each one HTTP can carry.
-fn header_map(headers: &[(String, String)]) -> Result<HeaderMap, Refusal> {
+pub(crate) fn header_map(headers: &[(String, String)]) -> Result<HeaderMap, Refusal> {
     // Counted before anything is made of them: a map of tens of thousands
     // would not be made at all (`HeaderMap::with_capacity` panics).
     let bytes = headers
@@ -925,9 +928,9 @@ fn is_refused_header(name: &str) -> bool {
 /// is the checked addresses, and every other name is refused, so nothing
 /// under the client looks a name up.
 #[derive(Debug)]
-struct Pinned {
-    host: String,
-    addresses: Vec<SocketAddr>,
+pub(crate) struct Pinned {
+    pub(crate) host: String,
+    pub(crate) addresses: Vec<SocketAddr>,
 }
 
 impl reqwest::dns::Resolve for Pinned {
@@ -948,7 +951,7 @@ impl reqwest::dns::Resolve for Pinned {
 
 /// An HTTP client for one fetch, made on the blocking pool: creating one
 /// loads the system's certificate store.
-async fn client_for(
+pub(crate) async fn client_for(
     target: &Target,
     checked: &[SocketAddr],
 ) -> Result<reqwest::Client, FetchError> {

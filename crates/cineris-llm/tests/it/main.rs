@@ -20,6 +20,8 @@ mod client;
 mod fetch;
 #[cfg(feature = "http")]
 mod live;
+#[cfg(feature = "http")]
+mod mcp_http;
 mod openai_chat;
 mod retry;
 mod speed;
