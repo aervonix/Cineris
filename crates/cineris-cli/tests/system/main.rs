@@ -17,6 +17,7 @@
 //! | `names` | `--version`, help and usage errors under both names. |
 //! | `runs` | Every exit code, each output format, and that standard output carries only the result. |
 //! | `signals` | Ctrl-C, SIGTERM and Ctrl-Break, in a turn and in an extension's running command; the second Ctrl-C; the guard of a killed harness; a run with no console. |
+//! | `approvals` | The approvals password at a terminal: `approvals setup`, `reset` and `status`, `ext add` and `permissions trust` signing, the application asking for it, guard A. |
 //! | `commands` | The subcommands, and a project trusted through one. |
 //! | `guards` | The guards of the harness's own approvals where the review of step 28 found a way past: a harness that is process 1 (Linux), and another harness's command at `serve --socket`. |
 //! | `examples` | The three examples under `examples/`, added and run as their READMEs say. |
@@ -88,11 +89,14 @@ macro_rules! parts {
     };
 }
 
+mod approvals;
 mod commands;
 mod examples;
 mod ext_check;
 mod first_run;
 mod guards;
+#[cfg(any(target_os = "linux", windows))]
+mod hardened;
 mod live;
 mod mcp;
 mod names;
@@ -119,6 +123,15 @@ use serde_json::{Value, json};
 
 /// The binary Cargo built for this test run.
 pub const CINERIS: &str = env!("CARGO_BIN_EXE_cineris");
+
+/// What a test that starts the binary as a process tree of its own gives
+/// the tree, so that it can be sent a console event on Windows: the binary
+/// itself under its hidden subcommand, which sends the event from inside
+/// the binary's own console, as the harness does for its commands. Linux
+/// needs none.
+pub fn tree_guard() -> Option<cineris_sandbox::tree::Guard> {
+    cfg!(windows).then(|| cineris_sandbox::tree::Guard::new(CINERIS, ["__tree-guard"]))
+}
 
 /// The model of the test's configuration: one of the built-in catalog.
 pub const MODEL: &str = "claude-haiku-5-5";
@@ -241,6 +254,13 @@ impl Machine {
         ));
     }
 
+    /// The variable `name` as `value` in every start of the binary, at a
+    /// terminal too: for a test whose MCP server is given a variable of the
+    /// user's, and whose yes is the password at a terminal.
+    pub fn set_var(&mut self, name: &str, value: &str) {
+        self.vars.push((name.to_owned(), OsString::from(value)));
+    }
+
     /// The binary's mark of its sessions' commands made to fail
     /// (`cineris_base::hook::MARK_FAILS`): what a harness does then, which
     /// a runner cannot otherwise bring about.
@@ -258,6 +278,17 @@ impl Machine {
         self.vars.push((
             cineris_base::hook::HOLD_CORE.to_owned(),
             folder.as_os_str().to_owned(),
+        ));
+    }
+
+    /// The binary told a debugger is attached while `file` exists
+    /// (`cineris_sandbox::harden::TEST_TRACED`): for the tests of each
+    /// prompt for the approvals' password, which a runner cannot otherwise
+    /// attach a debugger to at the moment wanted.
+    pub fn traced_while(&mut self, file: &std::path::Path) {
+        self.vars.push((
+            cineris_sandbox::harden::TEST_TRACED.to_owned(),
+            file.as_os_str().to_owned(),
         ));
     }
 

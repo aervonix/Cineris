@@ -12,6 +12,18 @@
 //! tools' hash, and `--hash E --hash T` pins. A server pinned as it is
 //! already is not asked about again: its first `--hash` is the tools'.
 //!
+//! **What is signed** (since the signed approvals step): the second yes,
+//! which pins, and `remove` of a server something pins, change the
+//! person's pins or a project's trust, which are signed with the key their
+//! password makes. After what it changes is shown, the password is asked
+//! for at the terminal (`crate::by_hash::signed`), and with no terminal
+//! nothing is pinned or unpinned: the `--hash` stays a check of what is
+//! shown. Before the password nothing of the stores is checked, so a
+//! server is shown as not approved, and asked about, until it is typed.
+//! The first yes, which only starts the server to list its tools, and
+//! `import` and `remove` of an entry nothing pins, which write only the
+//! user's configuration, are not signed.
+//!
 //! **Under a session's command** every subcommand but `list` is refused
 //! before anything is read (`cineris_sandbox::session`): `inspect` starts
 //! a server, and the rest approve or write.
@@ -136,7 +148,7 @@ mod with_mcp {
 
     use super::{Done, say};
     use crate::args::McpCommand;
-    use crate::by_hash::{Answer, asked, not_done};
+    use crate::by_hash::{Answer, ToSign, asked, not_done, signed};
     use crate::exit;
 
     fn out(text: &str) {
@@ -153,12 +165,35 @@ mod with_mcp {
 
     /// A core as `cineris ext` starts one, with the launcher a session is
     /// given: a server is started confined as a session would start it.
-    fn core(name: &str) -> Result<Core, Done> {
-        let mut options = CoreOptions::new(Env::from_process(), Arc::new(TokioTimer));
+    /// With `asks`, at a terminal, the terminal for the approvals' password
+    /// too, taken before the core starts, with the `[terminal]` settings of
+    /// the configuration the core is given, as `cineris ext` takes it.
+    fn core(name: &str, asks: bool) -> Result<(Core, Option<crate::approvals::Taken>), Done> {
+        let env = Env::from_process();
+        let loaded = cineris_config::load(&cineris_config::LoadOptions::new(env.clone())).map_err(
+            |failure| {
+                say(name, &failure.render(&env));
+                exit::USAGE
+            },
+        )?;
+        let taken = if asks {
+            crate::approvals::Taken::take(crate::interactive::overrides(&loaded.settings.terminal))
+        } else {
+            None
+        };
+        let mut options = CoreOptions::new(env, Arc::new(TokioTimer));
+        options.loaded = Some(loaded);
         options.launcher = std::env::current_exe()
             .ok()
             .map(|exe| (exe, vec![std::ffi::OsString::from(crate::args::SANDBOX)]));
-        Core::start(options).map_err(|error| fail(name, &error))
+        match Core::start(options) {
+            Ok(core) => Ok((core, taken)),
+            Err(error) => {
+                // Put back first, so that what is said is said as usual.
+                drop(taken);
+                Err(fail(name, &error))
+            }
+        }
     }
 
     fn project(name: &str, core: &Core) -> Result<Project, Done> {
@@ -282,8 +317,9 @@ mod with_mcp {
         given: Option<&str>,
         shown: &str,
         what: &str,
+        taken: Option<&mut crate::approvals::Taken>,
     ) -> Result<(), Done> {
-        let (answer, at_terminal) = asked(question, given, Some(shown));
+        let (answer, at_terminal) = asked(question, given, Some(shown), taken);
         if answer == Answer::Yes {
             return Ok(());
         }
@@ -294,13 +330,16 @@ mod with_mcp {
         Err(exit::USAGE)
     }
 
-    /// `approve`'s two questions, the hashes given taken in order.
+    /// `approve`'s two questions, the hashes given taken in order: the
+    /// second, which pins, is the person's password (the signed approvals
+    /// step).
     fn approve(
         name: &str,
         core: &Core,
         project: &Project,
         wanted: &str,
         hashes: &[String],
+        mut taken: Option<&mut crate::approvals::Taken>,
     ) -> Result<Done, Done> {
         let listed = core
             .mcp_servers(project)
@@ -326,6 +365,7 @@ mod with_mcp {
                     "`{}` was not started, and nothing was pinned",
                     in_code(wanted)
                 ),
+                taken.as_deref_mut(),
             )?;
         }
         let probed = runtime(name)?
@@ -339,26 +379,37 @@ mod with_mcp {
             ));
             return Ok(exit::COMPLETED);
         }
-        yes(
+        // The yes pins: it is signed with the key the person's password
+        // makes (the signed approvals step).
+        let shown = probed.hash.to_string();
+        let key = signed(
             name,
-            &format!(
-                "Approve `{}` and every tool shown{}?",
-                in_code(wanted),
-                if probed.whose.is_project() {
-                    ", with this project's trust"
-                } else {
-                    ""
-                }
-            ),
-            given.next(),
-            &probed.hash.to_string(),
-            &format!(
-                "`{}` was not approved, and nothing was pinned",
-                in_code(wanted)
-            ),
+            core,
+            taken,
+            &ToSign {
+                given: given.next(),
+                shown: Some(&shown),
+                lines: &[
+                    format!(
+                        "`{}` and every tool shown{}",
+                        in_code(wanted),
+                        if probed.whose.is_project() {
+                            ", with this project's trust"
+                        } else {
+                            ""
+                        }
+                    ),
+                    format!("its tools' hash {shown}"),
+                ],
+                not_done: &format!(
+                    "`{}` was not approved, and nothing was pinned",
+                    in_code(wanted)
+                ),
+                command: &format!("mcp approve {wanted}"),
+            },
         )?;
         let written = core
-            .approve_mcp(project, &probed)
+            .approve_mcp(project, &probed, &key)
             .map_err(|error| fail(name, &error))?;
         out(&format!("{}\n", written.join("\n")));
         Ok(exit::COMPLETED)
@@ -444,7 +495,13 @@ mod with_mcp {
     }
 
     pub(super) fn run(command: McpCommand, name: &'static str) -> Result<Done, Done> {
-        let core = core(name)?;
+        // `approve`, `add` and `remove` may ask for the approvals' password:
+        // the terminal is taken before the core starts.
+        let asks = matches!(
+            command,
+            McpCommand::Approve { .. } | McpCommand::Add { .. } | McpCommand::Remove { .. }
+        );
+        let (core, mut taken) = core(name, asks)?;
         let project = project(name, &core)?;
         let fail = |error: OpError| fail(name, &error);
         match command {
@@ -474,21 +531,47 @@ mod with_mcp {
             McpCommand::Approve {
                 name: wanted,
                 hashes,
-            } => approve(name, &core, &project, &wanted, &hashes),
+            } => approve(name, &core, &project, &wanted, &hashes, taken.as_mut()),
             McpCommand::Remove { name: wanted, hash } => {
                 let removal = core.mcp_removal(&project, &wanted).map_err(fail)?;
                 out(&removal_text(&removal));
-                yes(
-                    name,
-                    &format!("Remove `{}`?", in_code(&wanted)),
-                    hash.as_deref(),
-                    &removal.hash.to_string(),
-                    &format!(
-                        "`{}` was not removed, and nothing was changed",
-                        in_code(&wanted)
-                    ),
-                )?;
-                core.remove_mcp(&project, &removal).map_err(fail)?;
+                let not_removed = format!(
+                    "`{}` was not removed, and nothing was changed",
+                    in_code(&wanted)
+                );
+                let shown = removal.hash.to_string();
+                // Taking a pin away is signed with the key the person's
+                // password makes (the signed approvals step); an entry
+                // nothing pins is removed on a plain yes.
+                let key = if removal.signed {
+                    Some(signed(
+                        name,
+                        &core,
+                        taken.as_mut(),
+                        &ToSign {
+                            given: hash.as_deref(),
+                            shown: Some(&shown),
+                            lines: &[
+                                format!("removing `{}` as listed above", in_code(&wanted)),
+                                format!("its hash {shown}"),
+                            ],
+                            not_done: &not_removed,
+                            command: &format!("mcp remove {wanted}"),
+                        },
+                    )?)
+                } else {
+                    yes(
+                        name,
+                        &format!("Remove `{}`?", in_code(&wanted)),
+                        hash.as_deref(),
+                        &shown,
+                        &not_removed,
+                        taken.as_mut(),
+                    )?;
+                    None
+                };
+                core.remove_mcp(&project, &removal, key.as_ref())
+                    .map_err(fail)?;
                 out(&format!("`{}` was removed.\n", in_code(&wanted)));
                 Ok(exit::COMPLETED)
             }
@@ -514,7 +597,7 @@ mod with_mcp {
                      it is.\n",
                     in_code(&wanted)
                 ));
-                let approved = approve(name, &core, &project, &wanted, &hashes);
+                let approved = approve(name, &core, &project, &wanted, &hashes, taken.as_mut());
                 if approved.is_err() {
                     say(
                         name,
@@ -541,6 +624,7 @@ mod with_mcp {
                     hash.as_deref(),
                     &import.hash.to_string(),
                     "nothing was imported",
+                    taken.as_mut(),
                 )?;
                 let written = core.import_mcp(&import).map_err(fail)?;
                 out(&format!(

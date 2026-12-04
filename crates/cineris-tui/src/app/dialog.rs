@@ -371,6 +371,7 @@ impl Dialog {
             Asks::Approval { .. } => ServerResponse::Approval(ApprovalResponse {
                 choice: ApprovalChoice::Deny,
                 note: None,
+                signature: None,
             }),
             Asks::Trust { .. } => ServerResponse::Trust(TrustResponse::default()),
             // The rewind's `Esc` is `Keyed::Rewound(None)`, before this.
@@ -389,6 +390,7 @@ impl Dialog {
                 ServerResponse::Approval(ApprovalResponse {
                     choice: ApprovalChoice::Deny,
                     note,
+                    signature: None,
                 })
             }
         }
@@ -946,7 +948,11 @@ fn unused(key: Key) -> Keyed {
 
 /// An approval's answer with no note.
 fn approve(choice: ApprovalChoice) -> ServerResponse {
-    ServerResponse::Approval(ApprovalResponse { choice, note: None })
+    ServerResponse::Approval(ApprovalResponse {
+        choice,
+        note: None,
+        signature: None,
+    })
 }
 
 /// Whether `action` is one of a dialog's own, not a global one.

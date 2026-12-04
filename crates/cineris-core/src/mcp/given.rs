@@ -113,18 +113,21 @@ impl crate::Core {
     /// defines it now, and none of its tools: a test's way to a server the
     /// person approved whose tools are held, such as the conformance
     /// scenario's (`cineris_testkit::conformance`). What `cineris mcp
-    /// approve` would ask a person first, written with no question. Blocks.
+    /// approve` would ask a person first, written with no question, and
+    /// signed with `key` as the person's password signs it (the signed
+    /// approvals step); the core's approvals are opened with it. Blocks.
     ///
     /// # Errors
     ///
     /// When the configuration defines no server of the user's of that
-    /// name, or the user's pins cannot be written.
+    /// name, `key` may not sign, or the user's pins cannot be written.
     #[doc(hidden)]
     #[cfg(feature = "test-hooks")]
     pub fn mcp_pin_entry(
         &self,
         directory: &std::path::Path,
         name: &str,
+        key: &cineris_policy::signed::PersonKey,
     ) -> Result<(), crate::OpError> {
         let project = self.project(directory)?;
         let loaded = self.load(&project, cineris_config::ProjectTrust::Untrusted)?;
@@ -136,13 +139,12 @@ impl crate::Core {
             .into_iter()
             .find(|server| server.name == name && server.origin == cineris_mcp::Origin::User)
             .ok_or_else(|| failed(format!("no server of the user's named `{name}`")))?;
-        cineris_policy::PinStore::new(
-            self.state()?.pins_file(),
-            Arc::clone(&self.inner.options.clock),
-        )
-        .pin(&standing::server_definition(&server))
-        .map_err(|failure| failed(failure.to_string()))?;
-        Ok(())
+        let not_done = format!("`{name}` was not pinned");
+        let stores = self.mcp_signing_stores(&project, key, &not_done)?;
+        let proposal = stores.propose(super::stores::Change::PinUsers(vec![
+            standing::server_definition(&server),
+        ]));
+        Self::mcp_commit_signed(&stores, &proposal, key, &not_done)
     }
 }
 

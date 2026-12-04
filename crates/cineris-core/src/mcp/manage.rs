@@ -378,7 +378,7 @@ impl Core {
     /// sign (`Core::signing_key_refusal`): proposed against what it
     /// approves, and what is committed counts in this core from then on.
     /// `not_done` begins what a refusal says.
-    fn mcp_signing_stores(
+    pub(super) fn mcp_signing_stores(
         &self,
         project: &Project,
         key: &PersonKey,
@@ -401,7 +401,7 @@ impl Core {
 
     /// Commits `proposal`, signed with `key`; `not_done` begins what a
     /// failure says.
-    fn mcp_commit_signed(
+    pub(super) fn mcp_commit_signed(
         stores: &Stores,
         proposal: &Proposal,
         key: &PersonKey,

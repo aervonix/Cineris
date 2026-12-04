@@ -97,7 +97,7 @@ impl Context {
     }
 
     fn say(&self, text: &str) {
-        eprintln!("{}: {}", self.name, crate::visible(text));
+        crate::print_err(&format!("{}: {}\n", self.name, crate::visible(text)));
     }
 
     /// Says what went wrong and gives the exit code of its kind.
@@ -696,17 +696,46 @@ pub(crate) fn permissions(command: PermissionsCommand, name: &'static str) -> Do
                 crate::not_under_a_session(name, "permissions forget")?;
             }
         }
-        let core = context.core(&Common::default())?;
+        // The configuration first, for the `[terminal]` settings the
+        // password's prompt honours; the core is given it.
+        let loaded =
+            cineris_config::load(&LoadOptions::new(context.env.clone())).map_err(|failure| {
+                context.say(&failure.render(&context.env));
+                exit::USAGE
+            })?;
+        // `trust` asks for the approvals' password: at a terminal, the
+        // terminal is taken before the core starts, so that a password typed
+        // early is not echoed.
+        let mut taken = if matches!(command, PermissionsCommand::Trust { .. }) {
+            crate::approvals::Taken::take(crate::interactive::overrides(&loaded.settings.terminal))
+        } else {
+            None
+        };
+        let core = match context.start_core(&Common::default(), Some(loaded)) {
+            Ok(core) => core,
+            Err(error) => {
+                drop(taken);
+                return Err(context.fail(&error));
+            }
+        };
         let project = context.project(&core)?;
         let fail = |error: OpError| context.fail(&error);
         match command {
             PermissionsCommand::List => {
                 let trust = core.project_trust(&project).map_err(fail)?;
                 let approvals = core.stored_approvals(&project).map_err(fail)?;
+                // No password is typed here, so a signature is not checked:
+                // an entry that carries one is said to (the signed
+                // approvals step), rather than not trusted.
+                let carries = trust == TrustState::Untrusted
+                    && core
+                        .approvals_held(Some(&project))
+                        .is_ok_and(|held| held.project_carries);
                 let mut out = format!(
                     "{}: {}\n",
                     project.shown,
                     match trust {
+                        TrustState::Untrusted if carries => CARRIES,
                         TrustState::Untrusted => "not trusted",
                         TrustState::Trusted => "trusted",
                         TrustState::RulesChanged =>
@@ -755,15 +784,23 @@ pub(crate) fn permissions(command: PermissionsCommand, name: &'static str) -> Do
                 mcp_servers: named_servers,
             } => {
                 // Its extensions are shown as the trust question shows
-                // them, each with its hash, and approved only on a yes at a
-                // terminal or, with none to ask at, each one named with that
-                // hash (since step 28; by hash since the owner's answer to
-                // the early review of its third pull request).
+                // them, each with its hash, and approved on a yes at a
+                // terminal (since step 28). The trust is signed with the
+                // person's key: the password is asked for once what it
+                // trusts has been shown, and with no terminal nothing is
+                // trusted, whatever is named (the signed approvals step).
                 // What trusting it would turn the sandbox off with, said
                 // first, in the trust question's words.
                 for warning in core.project_sandbox_warnings(&project).map_err(fail)? {
                     out!("{warning}\n");
                 }
+                // Its rules and settings, read once and shown before the
+                // password: what the password signs is this reading, which
+                // the core pins as it is, and refuses when the project's
+                // files hold other rules by the yes (the full review of
+                // the signed approvals).
+                let reading = core.trust_reading(&project).map_err(fail)?;
+                out!("{}", reading_text(&reading));
                 let extensions = core.project_extensions(&project).map_err(fail)?;
                 // Its hook commands, shown and approved with its
                 // extensions, as the trust question lists them (step 28).
@@ -817,17 +854,44 @@ pub(crate) fn permissions(command: PermissionsCommand, name: &'static str) -> Do
                     .filter(|(_, _, _, shown)| !shown.is_empty())
                     .map(|(what, _, _, _)| *what)
                     .collect();
+                let at_terminal = crate::approvals::at_terminal();
                 let mut approving = cineris_core::Approving::default();
                 if !listed.is_empty() {
+                    // What the project's entry names already, signed or
+                    // not: no signature is checked before the password, so
+                    // each is shown again, and the line says that what the
+                    // store names is not checked (the full review of the
+                    // signed approvals: an entry the model wrote reads the
+                    // same).
+                    let held = core
+                        .approvals_held(Some(&project))
+                        .map(|held| held.project_pins)
+                        .unwrap_or_default();
+                    let before = |what: &str, name: &str, hash: &str| {
+                        let kind = match what {
+                            "extensions" => "extension",
+                            "hooks" => "hook",
+                            _ => "mcp_server",
+                        };
+                        if held
+                            .iter()
+                            .any(|(k, n, h)| k == kind && n == name && h.to_string() == hash)
+                        {
+                            NAMED_BEFORE
+                        } else {
+                            ""
+                        }
+                    };
                     let mut listing = String::new();
                     for (what, _, _, shown) in kinds.iter().filter(|kind| !kind.3.is_empty()) {
                         listing.push_str(&format!(
                             "Its {what}, which trusting them would let run, as they are now:\n"
                         ));
-                        for (_, detail, hash) in shown {
+                        for (name, detail, hash) in shown {
                             // The author's words on a line of their own.
                             listing.push_str(&format!("  {}\n", detail.replace('\n', "\n    ")));
                             listing.push_str(&format!("    Its hash is {hash}.\n"));
+                            listing.push_str(before(what, name, hash));
                         }
                     }
                     out!("{listing}");
@@ -848,36 +912,25 @@ pub(crate) fn permissions(command: PermissionsCommand, name: &'static str) -> Do
                             return Err(exit::USAGE);
                         }
                     }
-                    let at_terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
-                    if at_terminal {
-                        out!("Approve these {what} too? [y/N] ");
-                        let mut line = String::new();
-                        let yes = io::stdin().read_line(&mut line).is_ok()
-                            && matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes");
-                        if yes {
-                            approving = cineris_core::Approving {
-                                extensions,
-                                hooks,
-                                servers,
-                            };
+                    if !at_terminal {
+                        context.say(&format!(
+                            "the project was not trusted: {}",
+                            crate::approvals::no_terminal(context.name, "permissions trust")
+                        ));
+                        return Err(exit::USAGE);
+                    }
+                    let yes = match taken.as_mut() {
+                        Some(taken) => taken.confirm(&format!("Approve these {what} too?")),
+                        None => {
+                            out!("Approve these {what} too? [y/N] ");
+                            crate::approvals::read_yes()
                         }
-                    } else {
-                        let is_named = |named: &[(String, String)], name: &str| {
-                            named.iter().any(|(one, _)| one == name)
-                        };
+                    };
+                    if yes {
                         approving = cineris_core::Approving {
-                            extensions: extensions
-                                .into_iter()
-                                .filter(|one| is_named(&named_extensions, &one.name))
-                                .collect(),
-                            hooks: hooks
-                                .into_iter()
-                                .filter(|one| is_named(&named_hooks, &one.name))
-                                .collect(),
-                            servers: servers
-                                .into_iter()
-                                .filter(|one| is_named(&named_servers, &one.name))
-                                .collect(),
+                            extensions,
+                            hooks,
+                            servers,
                         };
                     }
                     let left = kinds.iter().map(|kind| kind.3.len()).sum::<usize>()
@@ -887,145 +940,115 @@ pub(crate) fn permissions(command: PermissionsCommand, name: &'static str) -> Do
                     if left > 0 {
                         context.say(&format!(
                             "{left} of the project's {what} were left unapproved: `{} \
-                             permissions trust` asks again{}",
+                             permissions trust` asks again",
                             context.name,
-                            if at_terminal {
-                                ""
-                            } else {
-                                ", or approves each with `--extension NAME=HASH`, `--hook \
-                                 NAME=HASH` or `--mcp-server NAME=HASH`, naming it with the hash \
-                                 it is shown with"
-                            }
                         ));
                     }
                 }
-                // What was approved and is no longer in the project as
-                // approved: shown as removed, and its approval taken away
-                // only on a yes at a terminal (the review of step 28,
-                // finding 4). Without a terminal it is said, and left.
-                let removed = core.project_removed(&project).map_err(fail)?;
+                // What the trust store names, signed or held, and is no
+                // longer in the project as named: shown as removed before
+                // the password, and taken out of the entry by the same
+                // signed change as the rest, when the person says yes to
+                // that (the review of step 28, finding 4; a removal is
+                // signed, as a change of the whole entry). Read with no
+                // key, since the password comes after: the store's word,
+                // never said to be approved; the key, once opened, drops
+                // only what the entry still names at the hash shown (the
+                // third review of the signed approvals, finding 1: read
+                // with the key this core does not have yet, nothing was
+                // ever listed).
+                let removed = core.project_removed_as_named(&project).map_err(fail)?;
                 let mut dropping = Vec::new();
                 if !removed.is_empty() {
+                    // Named by the store, which no password checked here,
+                    // and some held, approved by nothing: never "approved
+                    // before" (the second review, finding 1).
                     let mut listing = String::from(
-                        "Approved before, and no longer in the project as approved:\n",
+                        "Named by the trust store, and no longer in the project as named:\n",
                     );
                     for one in &removed {
                         listing.push_str(&format!("  {}\n", one.detail.replace('\n', "\n    ")));
                     }
                     out!("{listing}");
-                    if io::stdin().is_terminal() && io::stdout().is_terminal() {
-                        out!("Take these approvals away? [y/N] ");
-                        let mut line = String::new();
-                        if io::stdin().read_line(&mut line).is_ok()
-                            && matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
-                        {
+                    if at_terminal {
+                        let yes = match taken.as_mut() {
+                            Some(taken) => taken.confirm("Take these out of the trust store too?"),
+                            None => {
+                                out!("Take these out of the trust store too? [y/N] ");
+                                crate::approvals::read_yes()
+                            }
+                        };
+                        if yes {
                             dropping = removed;
+                        } else {
+                            context.say(&format!(
+                                "{} named by the trust store and removed from the project were \
+                                 left in it, and hold their gates: `{} permissions trust` asks \
+                                 again, as does the project's trust question when a session \
+                                 opens",
+                                removed.len(),
+                                context.name
+                            ));
                         }
-                    } else {
+                    }
+                }
+                if !at_terminal {
+                    context.say(&format!(
+                        "the project was not trusted: {}",
+                        crate::approvals::no_terminal(context.name, "permissions trust")
+                    ));
+                    return Err(exit::USAGE);
+                }
+                let key = match crate::approvals::key_at_terminal(
+                    &core,
+                    taken.as_mut(),
+                    &trust_signed(&project.shown, reading.git, &approving, &dropping),
+                ) {
+                    Ok(key) => key,
+                    Err(crate::approvals::NotSigned::Signal(code)) => return Err(code),
+                    Err(
+                        crate::approvals::NotSigned::Declined
+                        | crate::approvals::NotSigned::Interrupted,
+                    ) => {
+                        context.say("the project was not trusted, and nothing was changed");
+                        return Err(exit::USAGE);
+                    }
+                    Err(crate::approvals::NotSigned::Refused(why)) => {
                         context.say(&format!(
-                            "{} approvals of what was removed from the project were left, and \
-                             hold their gates: `{} permissions trust` at a terminal takes them \
-                             away, or the project's trust question when a session opens",
-                            removed.len(),
-                            context.name
+                            "the project was not trusted, and nothing was changed: {why}"
                         ));
+                        return Err(exit::USAGE);
                     }
-                }
+                };
+                // The key goes when this arm ends, once it has signed. The
+                // rules and settings pinned are the reading shown above.
                 let (trusted, dropped) = core
-                    .trust_project_dropping(&project, &approving, &dropping)
+                    .trust_project_dropping(&project, &reading, &approving, &dropping, &key)
                     .map_err(fail)?;
-                let mut out = format!(
-                    "{} {}{}.\n",
-                    if trusted.was_trusted && trusted.git {
-                        "Approved the permission rules and git of"
-                    } else if trusted.was_trusted {
-                        "Approved the permission rules of"
-                    } else {
-                        "Trusted"
-                    },
-                    project.shown,
-                    if trusted.was_refused {
-                        ", which you had said never to trust"
-                    } else {
-                        ""
-                    }
-                );
-                if trusted.git {
-                    out.push_str(
-                        "Git may read this repository's own configuration, which can name \
-                         programs for git to run.\n",
-                    );
-                }
-                if !trusted.rules.is_empty() {
-                    out.push_str("Its permission rules, as they are now:\n");
-                    for (profile, rule) in &trusted.rules {
-                        let place = profile
-                            .as_deref()
-                            .map(|profile| format!("  (profile {profile})"))
-                            .unwrap_or_default();
-                        out.push_str(&format!(
-                            "  {} {} {}{place}\n",
-                            rule.action.as_str(),
-                            rule.effect.as_str(),
-                            rule.pattern
-                        ));
-                    }
-                }
-                if !trusted.extensions.is_empty() {
-                    out.push_str(&format!(
-                        "Approved its extensions: {}.\n",
-                        trusted
-                            .extensions
-                            .iter()
-                            .map(|name| format!("`{name}`"))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ));
-                }
-                if !trusted.hooks.is_empty() {
-                    out.push_str(&format!(
-                        "Approved its hooks: {}.\n",
-                        trusted
-                            .hooks
-                            .iter()
-                            .map(|name| format!("`{name}`"))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ));
-                }
+                out!("{}", trusted_text(&project.shown, &trusted));
                 if dropped > 0 {
-                    out.push_str(&format!(
-                        "Took away the approvals of what was removed: {}.\n",
+                    out!(
+                        "Took out of the trust store what was removed: {}.\n",
                         dropping
                             .iter()
-                            .map(|one| format!("`{}`", one.name))
+                            .map(|one| format!("`{}`", cineris_base::in_code(&one.name)))
                             .collect::<Vec<_>>()
                             .join(", ")
+                    );
+                }
+                if dropped < dropping.len() {
+                    // Listed without the key: what the entry, read with it,
+                    // no longer names at the hash shown, or an entry that did
+                    // not count, which this trust replaced, carrying what it
+                    // named forward as held.
+                    context.say(&format!(
+                        "{} of what was shown as removed was not taken out of the trust store: \
+                         its entry did not name it as shown, read with your key, or did not \
+                         count. `{} permissions trust` shows what is left",
+                        dropping.len().saturating_sub(dropped),
+                        context.name
                     ));
                 }
-                if !trusted.servers.is_empty() {
-                    out.push_str(&format!(
-                        "Approved its MCP servers: {}. Each of their tools is asked about at \
-                         its first call.\n",
-                        trusted
-                            .servers
-                            .iter()
-                            .map(|name| format!("`{name}`"))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ));
-                }
-                if !trusted.settings.is_empty() {
-                    out.push_str("Its settings that now apply:\n");
-                    for (profile, setting) in &trusted.settings {
-                        let place = profile
-                            .as_deref()
-                            .map(|profile| format!("  (profile {profile})"))
-                            .unwrap_or_default();
-                        out.push_str(&format!("  {} = {}{place}\n", setting.key, setting.value));
-                    }
-                }
-                out!("{out}");
                 Ok(exit::COMPLETED)
             }
             PermissionsCommand::Forget => {
@@ -1151,6 +1174,185 @@ pub(crate) fn auth(command: AuthCommand, name: &'static str) -> Done {
             }
         }
     })())
+}
+
+/// What `permissions trust` says under an extension or a hook the trust
+/// store names already at the hash shown. Nothing is checked before the
+/// password, so an entry the model wrote reads the same as the person's own
+/// (the full review of the signed approvals).
+const NAMED_BEFORE: &str = "    The trust store names it at this hash; this is not checked here: \
+                            if you do not remember approving it, answer no.\n";
+
+/// What `permissions list` says of an untrusted project whose entry carries
+/// a signature, which no password checked here.
+const CARRIES: &str = "its trust carries a signature, not checked here: it counts in a session \
+                       opened with your approvals password";
+
+/// What trusting a project pins of its rules and turns on of its settings,
+/// as `reading` holds them: shown before the password, which signs this.
+fn reading_text(reading: &cineris_core::TrustReading) -> String {
+    let place = |profile: &Option<String>| {
+        profile
+            .as_deref()
+            .map(|profile| format!("  (profile {profile})"))
+            .unwrap_or_default()
+    };
+    let mut out = String::new();
+    if reading.rules.is_empty() {
+        out.push_str("It has no permission rules of its own.\n");
+    } else {
+        out.push_str("Its permission rules, which trusting it pins, as they are now:\n");
+        for (profile, rule) in &reading.rules {
+            out.push_str(&format!(
+                "  {} {} {}{}\n",
+                rule.action.as_str(),
+                rule.effect.as_str(),
+                rule.pattern,
+                place(profile)
+            ));
+        }
+    }
+    // Git as read, which the password signs, and the trust is refused when
+    // it is no longer so at the yes (the second review, finding 2).
+    if reading.git {
+        out.push_str(
+            "It is a git repository: trusting it lets git read the repository's own \
+             configuration, which can name programs for git to run.\n",
+        );
+    }
+    if !reading.settings.is_empty() {
+        out.push_str(
+            "Its settings, which trusting it turns on, as they are now (not pinned: they apply \
+             while it is trusted, and a change to them is not asked about):\n",
+        );
+        for (profile, setting) in &reading.settings {
+            out.push_str(&format!(
+                "  {} = {}{}\n",
+                setting.key,
+                setting.value,
+                place(profile)
+            ));
+        }
+    }
+    out
+}
+
+/// What `permissions trust` says once the trust is signed and written: the
+/// rules and settings it pinned were shown before the password.
+fn trusted_text(shown: &str, trusted: &cineris_core::Trusted) -> String {
+    let mut out = format!(
+        "{} {shown}{}, with its permission rules and settings as shown above: the rules \
+         pinned, and the settings applying while it is trusted, not asked about again when \
+         they change.\n",
+        if trusted.was_trusted && trusted.git {
+            "Approved the permission rules and git of"
+        } else if trusted.was_trusted {
+            "Approved the permission rules of"
+        } else {
+            "Trusted"
+        },
+        if trusted.was_refused {
+            ", which you had said never to trust"
+        } else {
+            ""
+        }
+    );
+    if trusted.git {
+        out.push_str(
+            "Git may read this repository's own configuration, which can name programs for git \
+             to run.\n",
+        );
+    }
+    let names = |names: &[String]| {
+        names
+            .iter()
+            .map(|name| format!("`{name}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if !trusted.extensions.is_empty() {
+        out.push_str(&format!(
+            "Approved its extensions: {}.\n",
+            names(&trusted.extensions)
+        ));
+    }
+    if !trusted.hooks.is_empty() {
+        out.push_str(&format!("Approved its hooks: {}.\n", names(&trusted.hooks)));
+    }
+    if !trusted.servers.is_empty() {
+        out.push_str(&format!(
+            "Approved its MCP servers: {}. Each of their tools is asked about at its first \
+             call.\n",
+            names(&trusted.servers)
+        ));
+    }
+    out.push_str(&crate::approvals::signed_text(&trusted.summary));
+    out
+}
+
+/// What the password approves at `permissions trust`, under the prompt's
+/// sentence: the project, with the rules shown before it, git where it was
+/// shown, what its settings do, the extensions and hooks approved with it,
+/// and what the trust store named and was removed that it takes out.
+fn trust_signed(
+    shown: &str,
+    git: bool,
+    approving: &cineris_core::Approving,
+    removed: &[cineris_core::ProjectRemoved],
+) -> Vec<String> {
+    let cineris_core::Approving {
+        extensions,
+        hooks,
+        servers,
+    } = approving;
+    let names = |names: Vec<&str>| {
+        names
+            .iter()
+            .map(|name| format!("`{}`", cineris_base::in_code(name)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    // What is signed, and no more (the second review of the signed
+    // approvals, findings 2 and 8): the rules are pinned, git is signed as
+    // shown, and the settings are shown but not pinned.
+    let mut lines = vec![format!(
+        "trusting {shown}, with its permission rules as shown above, pinned"
+    )];
+    if git {
+        lines
+            .push("letting git read the repository's own configuration, as shown above".to_owned());
+    }
+    lines.push(
+        "its settings, shown above, apply while it is trusted, and are not asked about again \
+         when they change"
+            .to_owned(),
+    );
+    if !extensions.is_empty() {
+        lines.push(format!(
+            "its extensions {}, as shown",
+            names(extensions.iter().map(|one| one.name.as_str()).collect())
+        ));
+    }
+    if !hooks.is_empty() {
+        lines.push(format!(
+            "its hooks {}, as shown",
+            names(hooks.iter().map(|one| one.name.as_str()).collect())
+        ));
+    }
+    if !servers.is_empty() {
+        lines.push(format!(
+            "its MCP servers {}, each entry as shown",
+            names(servers.iter().map(|one| one.name.as_str()).collect())
+        ));
+    }
+    if !removed.is_empty() {
+        lines.push(format!(
+            "taking {} out of the trust store, named there and removed from the project, as \
+             shown",
+            names(removed.iter().map(|one| one.name.as_str()).collect())
+        ));
+    }
+    lines
 }
 
 /// Why a `NAME=HASH` named for `flag` is refused: a name not shown, or
@@ -1338,6 +1540,68 @@ mod tests {
             named_not_shown("--mcp-server", &named(&[("lint", "CD34")]), &shown),
             None
         );
+    }
+
+    /// What `permissions trust` says once it is signed: what it trusted,
+    /// that its rules and settings are the ones shown before the password,
+    /// and what the password signed, a pin kept as held among it (the full
+    /// review of the signed approvals).
+    #[test]
+    fn a_trust_says_what_it_signed() {
+        let trusted = cineris_core::Trusted {
+            rules: Vec::new(),
+            settings: Vec::new(),
+            was_trusted: false,
+            was_refused: false,
+            git: false,
+            extensions: vec!["tracker".to_owned()],
+            hooks: Vec::new(),
+            servers: Vec::new(),
+            summary: vec![
+                "trust the project at ~/src/app".to_owned(),
+                "the hook `lint`, kept as held: it holds its gates".to_owned(),
+            ],
+        };
+        let said = trusted_text("~/src/app", &trusted);
+        assert!(
+            said.starts_with(
+                "Trusted ~/src/app, with its permission rules and settings as shown above: the \
+                 rules pinned, and the settings applying while it is trusted, not asked about \
+                 again when they change.\n"
+            ),
+            "{said}"
+        );
+        assert!(
+            said.contains("Approved its extensions: `tracker`.\n"),
+            "{said}"
+        );
+        assert!(
+            said.ends_with(
+                "What your password signed:\n  trust the project at ~/src/app\n  the hook \
+                 `lint`, kept as held: it holds its gates\n"
+            ),
+            "{said}"
+        );
+    }
+
+    /// The second review of the signed approvals, findings 2 and 8: the
+    /// password's lines name git where it was shown, and say of the
+    /// settings only what holds (shown, applying while trusted, not asked
+    /// about again), never that they are signed.
+    #[test]
+    fn the_passwords_lines_say_what_a_trust_signs() {
+        let lines = trust_signed("~/src/app", true, &cineris_core::Approving::default(), &[]);
+        assert_eq!(
+            lines,
+            [
+                "trusting ~/src/app, with its permission rules as shown above, pinned",
+                "letting git read the repository's own configuration, as shown above",
+                "its settings, shown above, apply while it is trusted, and are not asked about \
+                 again when they change",
+            ]
+        );
+        let lines = trust_signed("~/src/app", false, &cineris_core::Approving::default(), &[]);
+        assert!(lines.iter().all(|line| !line.contains("git")), "{lines:?}");
     }
 
     /// Every hostile name, inside a text that is otherwise plain.

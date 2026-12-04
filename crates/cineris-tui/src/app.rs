@@ -32,14 +32,16 @@
 //! | `ready` | When a dialog or a panel takes keys: the rule they share (step 24) |
 //! | `panels` | The panels: the `Panel` kind, their layout in the live region, their focus and readiness (step 24) |
 //! | [`setup`] | What the first run asks of the program: the [`Setup`] trait and the worker its calls run on (step 25) |
+//! | [`approvals`] | What opens the person's approvals and signs the trust question's yes: the [`Approvals`] trait (the signed approvals step) |
 //! | `wording` | What an error says, and what to do next |
 
+pub mod approvals;
 pub(crate) mod dialog;
 mod files;
 mod items;
 pub mod link;
 mod panels;
-mod ready;
+pub(crate) mod ready;
 mod scroll;
 mod search;
 pub mod setup;
@@ -58,6 +60,7 @@ use cineris_protocol::{ErrorData, SessionId};
 pub use cineris_term::{Capabilities, ColorDepth, Overrides, Waker, signal_ended, signalled};
 use cineris_term::{Device, Event, Frame, Full, Inline, Scheduler, Screen, Terminal, Wake};
 
+pub use approvals::{Approvals, ApprovalsState};
 pub use link::{Inbound, Link, Ticket};
 pub use setup::Setup;
 pub use state::{App, Drained, Effect, Restyle, Restyled, SECOND_INTERRUPT};
@@ -230,6 +233,10 @@ pub struct Start {
     /// gives one when the user's configuration file does not exist; `cineris
     /// attach` never does.
     pub setup: Option<std::sync::Arc<dyn Setup>>,
+    /// The person's approvals (the signed approvals step): what opens them
+    /// when a session with approvals to use opens, and signs the trust
+    /// question's yes. `cineris attach` gives none.
+    pub approvals: Option<std::sync::Arc<dyn Approvals>>,
 }
 
 impl std::fmt::Debug for Start {
@@ -239,6 +246,7 @@ impl std::fmt::Debug for Start {
             .field("open", &self.open)
             .field("settings", &self.settings)
             .field("setup", &self.setup.is_some())
+            .field("approvals", &self.approvals.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -317,7 +325,52 @@ pub fn interactive(
     overrides: Overrides,
     make: impl FnOnce(&Waker, &Capabilities) -> (Box<dyn Link>, Start),
 ) -> io::Result<Exit> {
-    let mut terminal = Some(Terminal::enter(overrides)?);
+    interactive_taken(None, overrides, make)
+}
+
+/// The terminal taken for the application before anything slow is done
+/// (the program's core's start): from [`enter`](Self::enter) on, the
+/// terminal echoes nothing, so a password typed early, before the
+/// application asks for it, is not echoed by the terminal's own line mode
+/// (the full review of the signed approvals). What is typed meanwhile
+/// waits for the application, whose dialogs drop what was typed before
+/// they were shown. Dropped, the terminal is put back, and a signal while
+/// it is held puts it back and ends the program as the signal's own end
+/// does; [`interactive_taken`] hands the signals over to the application.
+pub struct TakenTerminal(Terminal);
+
+impl std::fmt::Debug for TakenTerminal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TakenTerminal").finish_non_exhaustive()
+    }
+}
+
+impl TakenTerminal {
+    /// Takes the terminal on standard input and output, with `overrides`.
+    ///
+    /// # Errors
+    ///
+    /// As [`interactive`]'s, when the terminal cannot be entered.
+    pub fn enter(overrides: Overrides) -> io::Result<Self> {
+        Terminal::enter(overrides).map(Self)
+    }
+}
+
+/// [`interactive`], on the terminal `taken` before anything slow, when it
+/// was; otherwise the terminal is entered here.
+///
+/// # Errors
+///
+/// As [`interactive`].
+pub fn interactive_taken(
+    taken: Option<TakenTerminal>,
+    overrides: Overrides,
+    make: impl FnOnce(&Waker, &Capabilities) -> (Box<dyn Link>, Start),
+) -> io::Result<Exit> {
+    let mut terminal = Some(match taken {
+        Some(TakenTerminal(terminal)) => terminal,
+        None => Terminal::enter(overrides)?,
+    });
     // A signal that ends the program is the application's to end: the
     // terminal is put back at once, then the loop is woken.
     if let Some(entered) = terminal.as_mut() {
@@ -450,6 +503,12 @@ fn run_with<D: Device>(
             draw(terminal, presenter, full, app, now)?;
             scheduler.drawn(now);
             app.drawn(terminal.now());
+            // The approvals decided with no password asked: what was typed
+            // while the program started goes nowhere (the second review of
+            // the signed approvals, finding 5).
+            if app.take_typed_ahead() {
+                crate::secret::password::drain_on(terminal)?;
+            }
         }
         if app.exit().is_some() {
             break;
@@ -477,6 +536,7 @@ fn run_with<D: Device>(
         let mut input = false;
         while let Some(event) = next.take() {
             input |= take(terminal, presenter, full, &mut scheduler, app, &event)?;
+            forget(event);
             // After the last key the application takes, what is typed is
             // the shell's: nothing more is read.
             if app.exit().is_some() {
@@ -520,12 +580,14 @@ fn run_with<D: Device>(
                 break;
             }
             // Keys first, between batches.
-            if let Some(event) = terminal.next(Some(Duration::ZERO))?
-                && take(terminal, presenter, full, &mut scheduler, app, &event)?
-            {
-                scheduler.input();
-                scheduler.stream();
-                break;
+            if let Some(event) = terminal.next(Some(Duration::ZERO))? {
+                let taken = take(terminal, presenter, full, &mut scheduler, app, &event)?;
+                forget(event);
+                if taken {
+                    scheduler.input();
+                    scheduler.stream();
+                    break;
+                }
             }
         }
         if app.exit().is_some() {
@@ -606,6 +668,13 @@ fn take<D: Device>(
     Ok(input)
 }
 
+/// A terminal event the application has taken: a paste's text, which may
+/// have been a password (since the signed approvals), is written over
+/// before it is freed.
+fn forget(event: Event) {
+    crate::secret::password::forget(event);
+}
+
 fn draw<D: Device>(
     terminal: &mut Terminal<D>,
     presenter: &mut Inline,
@@ -613,6 +682,10 @@ fn draw<D: Device>(
     app: &mut App,
     now: Instant,
 ) -> io::Result<()> {
+    // While the approvals password is asked, the terminal opens to no other
+    // program (since the signed approvals). Tried again at the next frame
+    // when the system refuses: the password is asked either way.
+    let _ = terminal.set_exclusive(app.asking_password());
     // The viewer and the full-screen presenter own the alternate screen:
     // the main screen, its scrollback and the live region wait as they
     // were. A screen entered again is drawn whole.

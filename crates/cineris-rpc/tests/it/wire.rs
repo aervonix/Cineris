@@ -947,6 +947,7 @@ fn a_supervisor_cannot_answer_beyond_the_servers_grant_and_the_user_does() {
         ServerResponse::Approval(ApprovalResponse {
             choice: ApprovalChoice::AllowOnce,
             note: None,
+            signature: None,
         }),
     );
     // A request read after the answer: the answer was put to the core
@@ -962,6 +963,7 @@ fn a_supervisor_cannot_answer_beyond_the_servers_grant_and_the_user_does() {
         ServerResponse::Approval(ApprovalResponse {
             choice: ApprovalChoice::Deny,
             note: None,
+            signature: None,
         }),
     );
     let mut outcomes = Vec::new();

@@ -51,13 +51,20 @@ cineris-testkit.workspace = true
 # conformance runner pins its MCP scenario's server with no person asked
 # (`Core::mcp_pin_entry`), as `cineris-rpc`'s tests do.
 cineris-core = { workspace = true, features = ["test-hooks"] }
+# `harden::traced` made to say yes while a test's file exists, for the
+# system tests of each prompt for the approvals' password.
+cineris-sandbox = { workspace = true, features = ["test-hooks"] }
 
-# The system test of `__ext-check` reads the integrity level of the child's
-# token through the handle it holds, which only the Windows API reaches.
+# The system tests that read what only the Windows API reaches: that of
+# `__ext-check` reads the integrity level of the child's token through the
+# handle it holds, and the one that the shipped binary closes its own
+# process opens it and its threads, as an ordinary process of the user, with
+# each right (since the full review of the signed approvals).
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Threading",
 ] }
 

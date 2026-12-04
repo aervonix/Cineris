@@ -597,6 +597,8 @@ fn trust_question() -> TrustRequest {
     TrustRequest {
         session_id: SessionId::from(SESSION),
         trusted: false,
+        proposal: None,
+        summary: Vec::new(),
         workspace: "~/src/parser".to_owned(),
         resources: vec![
             resource(
@@ -764,6 +766,7 @@ fn app_dialog(
         restyle: None,
         export: None,
         setup: None,
+        approvals: None,
     };
     let mut caps = super::capabilities(spec);
     caps.background = Some(background);

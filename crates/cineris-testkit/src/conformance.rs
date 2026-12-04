@@ -284,15 +284,21 @@ impl std::fmt::Debug for Step {
 /// open: this crate cannot see the policy crate, which makes both.
 pub type Signer<'a> = &'a dyn Fn(&cineris_protocol::methods::ApprovalProposal) -> String;
 
-/// The scenarios whose trust question is answered yes, which a yes must
-/// sign: a carrier whose core cannot have its approvals opened (the real
-/// binary's `serve --stdio`, until the signed approvals' second pull
-/// request lets a server open them) runs every scenario but these.
-const SIGNING: [&str; 3] = [
+/// The scenarios whose yes the person's key must sign, a trust question's
+/// or a held tool's allow: a carrier whose core cannot have its approvals
+/// opened (the real binary's `serve --stdio`, until the signed approvals'
+/// second pull request lets a server open them) runs every scenario but
+/// these.
+const SIGNING: [&str; 4] = [
     "trusting the project when asked",
     PLANTED,
     "a project's commands and extensions",
+    HELD_TOOL,
 ];
+
+/// The scenario of a held MCP tool's question over RPC, which pins the
+/// tool on a signed allow.
+pub const HELD_TOOL: &str = "a held MCP tool asked about over RPC";
 
 /// The scenario whose project starts with a trust entry another program
 /// wrote ([`planted_entry`]): unsigned, so it counts for nothing, and
@@ -818,6 +824,7 @@ pub fn scenarios() -> Vec<Scenario> {
         },
         Scenario {
             name: PLANTED,
+            mcp: None,
             files: vec![(
                 ".cineris/config.toml",
                 "[[permissions.rules]]\neffect = \"exec\"\nmatch = \"cargo *\"\naction = \"allow\"\n",
@@ -1000,7 +1007,7 @@ pub fn scenarios() -> Vec<Scenario> {
         // a yes pins it and runs the call. Last: its server is the user's,
         // which every session would start.
         Scenario {
-            name: "a held MCP tool asked about over RPC",
+            name: HELD_TOOL,
             mcp: Some(McpServer {
                 name: "echo",
                 tools: "echo",
@@ -1030,9 +1037,13 @@ pub fn scenarios() -> Vec<Scenario> {
                         ),
                         "not the held tool's question: {request:?}"
                     );
+                    // Signed by the run, as the person's front end signs
+                    // it: an allow with no signature keeps nothing and runs
+                    // nothing (the signed approvals step).
                     ServerResponse::Approval(ApprovalResponse {
                         choice: ApprovalChoice::AllowOnce,
                         note: None,
+                        signature: None,
                     })
                 }),
                 Step::Until("session.idle"),
@@ -1343,6 +1354,19 @@ pub fn run(
                     {
                         let signer = signer.unwrap_or_else(|| {
                             panic!("{}: a yes to sign, and no signer", scenario.name)
+                        });
+                        answer.signature = Some(signer(proposal));
+                    }
+                    if let (ServerResponse::Approval(answer), ServerRequest::Approval(asked)) =
+                        (&mut response, &request)
+                        && answer.choice != ApprovalChoice::Deny
+                        && answer.signature.is_none()
+                        && let cineris_protocol::methods::ApprovalDetail::ToolDefinition(detail) =
+                            &asked.detail
+                        && let Some(proposal) = &detail.proposal
+                    {
+                        let signer = signer.unwrap_or_else(|| {
+                            panic!("{}: an allow to sign, and no signer", scenario.name)
                         });
                         answer.signature = Some(signer(proposal));
                     }
