@@ -25,17 +25,34 @@ The first of step 29's four pull requests ([../answered.md](../answered.md), "Th
 | List | Breaks | Verdicts |
 |---|---|---|
 | `mutations/step-29-checks-lib.breaks` | 19 | 19 caught |
-| `mutations/step-29-bare-child.breaks` | 23 (17 Linux, 6 Windows) | Linux: 17 caught locally. Windows: 8 of 9 caught on a hosted runner; the ninth's replacement did not compile, was corrected, and is re-run below |
+| `mutations/step-29-bare-child.breaks` | 23 (17 Linux, 6 Windows) | Linux: 17 caught locally. Windows: 6 caught on a hosted runner, one of them once its replacement, which did not compile, was corrected |
 | `mutations/step-29-wiring.breaks` | 22 | 22 caught |
 
 ## Measured
 
-<!-- filled from the final runs -->
+- **Start-up and the first frame:** untouched by design, not measured. Nothing of this part runs before a session's first turn; the binary's only new work on every start is one comparison of its first argument with `__ext-check`, beside the two it made already. `ext add`'s check costs one process start (a whole `ext add` ran in 25 ms in a debug build, the child included).
+- **The tiers on Windows,** the pull request against `main` on one hosted runner, the median of five rounds each (a slow runner, 8 ms a process start, where `main` too reads over the budgets' lines):
+
+  | Tier | This part | `main` | Change |
+  |---|---|---|---|
+  | 1, unit | 26.6 s (3,741 tests) | 26.9 s (3,709) | −0.2 s |
+  | 2, integration | 57.8 s (2,044 tests) | 57.9 s (2,024) | −0.1 s |
+  | 3, system | 99.9 s (292 tests) | 98.0 s (286) | +1.9 s |
+
+  Tier 2 does not grow: the checks' engine tests run in process on the paused timer, and only the six new system tests start a child.
+- **The binary's size,** the `dist` profile against `main`'s latest:
+  - Linux (`x86_64-unknown-linux-musl`): +304 KB, within its budget (`size --check` passed): `cineris_ext` +113.7 KB, the standard library +57.5 KB, `cineris_core` +33.6 KB.
+  - Windows: 21,956,608 bytes (20.94 MB of a 25 MB budget), +427,008 bytes against `main`'s 21,529,600.
+  - **Against the estimate:** the design estimated 150 to 300 KB on Linux and 200 to 400 KB on Windows for the whole step; this part alone is about that. The budgets hold with room (Windows 4.06 MB under its own), so the part is not cut; the estimate for the whole step is raised to about 0.6 to 0.9 MB, measured again with each part, and reported to the maintainers.
 
 ## What only Windows can show, and was shown
 
-- The bare child's tests (environment, folder, job limits, low integrity, the console it cannot attach to) on a hosted runner: passed.
-- The whole test suite at the wiring's commit: passed. The core's tests with a real child at the deadline: below.
+On hosted Windows runners:
+
+- The bare child's tests (an empty environment and folder, the job's limits and every limit of the user interface, low integrity read back, the console it cannot attach to): passed.
+- The whole test suite at the wiring's commit, and the core's checks' tests with a real child ended at the deadline and a start nobody waited for: passed.
+- The Windows breaks: 9 of 9 caught, once the ninth's replacement was corrected.
+- The system test of `cineris __ext-check` itself, which reads the child token's integrity: passed in the whole suite.
 
 ## Open items
 
