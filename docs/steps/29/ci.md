@@ -1,0 +1,37 @@
+# After step 29: self-written extensions
+
+## Windows' tier 2, pull request by pull request
+
+Windows' tier 2 is the tier nearest its budget (40 s), so each of the step's pull requests gives its own share of it here: both trees on one runner, from the pull request's `try --final` (the median of five rounds).
+
+| Pull request | Run, and the runner's start of a process | Tier 2, the PR | Tier 2, `main` | Change | Of it, the step's own tests |
+|---|---|---|---|---|---|
+| #145, the checks | `try --final` 47251850114, 8 ms | 57.8 s | 57.9 s | −0.1 s | none moved by more than the runner's noise: the checks' engine tests run in process, and the tests that start the child are system tests |
+
+## The first pull request: the checks
+
+<!-- written by cargo xtask ci-times, section "The first pull request: the checks": it replaces this up to the end mark -->
+Pull request 145, on `main` at `43afde1`. "Main" is main's own run at `43afde1` (run 47256506889).
+The PR's run is 47257027215, at `a112e21`.
+
+| Job | Main, `43afde1` | The PR at `a112e21` |
+|---|---|---|
+| `lint-linux` | 128 s | 117 s |
+| `test-linux` | 196 s | 186 s |
+| `lint-windows` | 120 s | 100 s |
+| `build-windows` | 243 s | 171 s |
+| `test-windows-tiers` | 110 s | 162 s |
+| `test-windows-system` | 102 s | 105 s |
+| `pr-size-linux` (blocks nothing) | — | 438 s |
+| `ts-client` (blocks nothing) | 0 s | 82 s |
+| `pr-size-windows` (blocks nothing) | — | 380 s |
+
+| Time above process start, against the budget | Linux, main (4 ms) | Linux, `a112e21` (5 ms) | Windows, main (5 ms; tier 3 7 ms) | Windows, `a112e21` (7 ms; tier 3 7 ms) |
+|---|---|---|---|---|
+| Tier 1, unit (20 s on Linux, 25 s on Windows) | 20.6 s | 16.7 s | 15.1 s | 24.7 s |
+| Tier 2, integration (40 s) | 33.1 s | 31.1 s | 35.2 s | 55.7 s |
+| Tier 3, system (60 s on Linux, 90 s on Windows) | 51.6 s | 47.3 s | 108.4 s | 110.3 s |
+
+<!-- end of what cargo xtask ci-times wrote, section "The first pull request: the checks" -->
+
+The pull request's Windows tiers ran on a slower runner than `main`'s (7 ms a process start against 5 ms), and hosted Windows runners differ by up to a factor of two. Both trees on one runner, the `try --final` above, read the pull request's tier 2 at −0.1 s against `main`, and its tier 3 at +1.9 s, the six new system tests.

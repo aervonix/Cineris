@@ -43,7 +43,7 @@ The first of step 29's four pull requests ([../answered.md](../answered.md), "Th
 - **The binary's size,** the `dist` profile against `main`'s latest:
   - Linux (`x86_64-unknown-linux-musl`): +304 KB, within its budget (`size --check` passed): `cineris_ext` +113.7 KB, the standard library +57.5 KB, `cineris_core` +33.6 KB.
   - Windows: 21,956,608 bytes (20.94 MB of a 25 MB budget), +427,008 bytes against `main`'s 21,529,600.
-  - **Against the estimate:** the design estimated 150 to 300 KB on Linux and 200 to 400 KB on Windows for the whole step; this part alone is about that. The budgets hold with room (Windows 4.06 MB under its own), so the part is not cut; the estimate for the whole step is raised to about 0.6 to 0.9 MB, measured again with each part, and reported to the maintainers.
+  - **Against the estimate:** the design estimated 150 to 300 KB on Linux and 200 to 400 KB on Windows for the whole step; this part alone is about that. The budgets hold with room (Windows 4.06 MB under its own), so the part is not cut; the estimate for the whole step was raised to about 0.6 to 0.9 MB, measured again with each part, which the maintainers accepted.
 
 ## What only Windows can show, and was shown
 
