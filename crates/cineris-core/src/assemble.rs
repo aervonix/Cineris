@@ -741,19 +741,17 @@ pub(crate) fn look(
     // the project's own settings in it: the question's own may hold back
     // a `sandbox.write` that turns the sandbox off (the fresh review of
     // step 28). A project whose rules are trusted has it loaded already.
-    let confined = if found.found.is_empty()
-        && configured_hooks.project.is_empty()
-        && !project_servers
-    {
-        false
-    } else if trust.rules {
-        programs_confined(inner, &trust.loaded, &place.root, place.state.as_ref())
-    } else {
-        let load = trusted_load(None)?;
-        let confined = programs_confined(inner, &load, &place.root, place.state.as_ref());
-        peeked = Some(load);
-        confined
-    };
+    let confined =
+        if found.found.is_empty() && configured_hooks.project.is_empty() && !project_servers {
+            false
+        } else if trust.rules {
+            programs_confined(inner, &trust.loaded, &place.root, place.state.as_ref())
+        } else {
+            let load = trusted_load(None)?;
+            let confined = programs_confined(inner, &load, &place.root, place.state.as_ref());
+            peeked = Some(load);
+            confined
+        };
     let pinned_extensions = !stored.pinned_of(&TrustResourceKind::Extension).is_empty();
     let users = (!found.found.is_empty() || pinned_extensions).then(|| {
         crate::ext::found::UserNames::listed(&place.resolver, place.load.dirs.config.as_deref())

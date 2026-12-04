@@ -338,8 +338,7 @@ replace: parts.optional("description", server.description.as_deref()); parts.fie
 packages: cineris-mcp, cineris-core
 caught-by:
     cineris-mcp hash::tests::its_time_limits_and_its_switch_are_not_pinned
-    cineris-core::it mcp_held::an_untrusted_projects_file_does_not_change_the_users_server_pin
-    cineris-core::it mcp_held::the_users_approved_server_stands_beside_an_untrusted_projects_file
+    cineris-core::it mcp_held::an_untrusted_projects_file_changes_neither_the_users_server_pin_nor_its_standing
 
 [break] a-held-tool-the-registry-holds-runs
 rule: A tool the registry holds, of which the session's table has no definition to show, is refused, needing approval, never run.
