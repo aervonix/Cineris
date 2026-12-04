@@ -1,0 +1,8 @@
+A session's script hooks are kept by an extension's name alone, not its source and name, so that a user's extension approved under the name of a project's extension that is held could, for a moment, release the project's held gates.
+
+- Area: cineris-core
+- Owner: step 32
+
+| Item | Who | When |
+|---|---|---|
+| **What is open.** `ScriptHooks` (`crates/cineris-core/src/ext/script_hooks.rs`) keeps the hooks that are on, and the gates held for extensions that are not loaded, by the extension's name. Step 29's approval puts a newly approved user's extension through `ScriptHooks::put`, which releases a held extension of that name. **The case:** (1) the model removes a project's extension's folder that is held (its project not trusted, or its entry changed), so that `propose_extension`'s check finds no project's extension of that name, and proposes a user's extension of the same name; (2) it puts the project's folder back before the person answers; (3) the person signs a yes. The approval's settle then releases the project's held gates under the user's extension's name, and they hold again at the end of that same settle, when the gates found are held again. Between the two, a call or a prompt the project's gate would have refused is not refused. It needs the person's yes, and the window is one settle. Found by the early review of step 29's second pull request. **What would close it:** keep `ScriptHooks`' hooks that are on and gates that are held by source and name (`Source::User` or `Source::Project`, and the name), as the found pipeline's own keys are, so that a release names exactly the extension approved. | Step 32 | Before the first release |
