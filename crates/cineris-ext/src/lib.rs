@@ -24,11 +24,25 @@
 //! - [`skills`]: the skills in the project's and the user's folders, and
 //!   the list of them in section 6 of the system prompt.
 //!
+//! For self-written extensions (step 29, `docs/steps/29/answered.md`):
+//!
+//! - [`proposal`]: the rules of a proposal's files, made into a snapshot
+//!   in memory;
+//! - [`checks`]: the checks a proposal passes before the person is asked,
+//!   their input and their report, the stub host its tests run against,
+//!   and, behind `scripts`, the runner;
+//! - [`broad`]: the capabilities that reach far beyond what one tool needs;
+//! - [`approved`]: the approved copy of each approved version, which can
+//!   never be loaded.
+//!
 //! Behind the `scripts` feature, [`engine`]: QuickJS, one runtime an
 //! extension on a thread of its own.
 
+pub mod approved;
+pub mod broad;
 pub mod cache;
 pub mod capability;
+pub mod checks;
 pub mod commands;
 pub mod discover;
 #[cfg(feature = "scripts")]
@@ -38,6 +52,7 @@ pub mod folder;
 pub mod hook;
 pub mod host;
 pub mod manifest;
+pub mod proposal;
 pub mod registration;
 pub mod skills;
 pub mod source;

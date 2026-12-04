@@ -224,17 +224,17 @@ impl Snapshot {
     #[must_use]
     pub fn from_files(files: BTreeMap<String, Vec<u8>>) -> Self {
         let mut hasher = ContentHasher::new();
-        hasher.update(DOMAIN);
-        for (path, content) in &files {
-            hasher.update(&(path.len() as u64).to_le_bytes());
-            hasher.update(path.as_bytes());
-            hasher.update(&(content.len() as u64).to_le_bytes());
-            hasher.update(content);
-        }
+        hash_input(&files, |bytes| hasher.update(bytes));
         Self {
             files,
             hash: hasher.finish(),
         }
+    }
+
+    /// The files, by path: for the approved copy's bytes, which are the
+    /// hash's input.
+    pub(crate) fn files(&self) -> &BTreeMap<String, Vec<u8>> {
+        &self.files
     }
 
     /// The hash of every file's path and content: what is pinned.
@@ -262,6 +262,26 @@ impl Snapshot {
             .map(|content| content.len() as u64)
             .sum()
     }
+}
+
+/// What a snapshot's hash is taken over, given piece by piece to `out`:
+/// the domain line, then each file in the order of its path's bytes, as its
+/// path's length (eight bytes, little-endian), its path, its content's
+/// length and its content. The approved copy's bytes are exactly these
+/// (`crate::approved`).
+pub(crate) fn hash_input(files: &BTreeMap<String, Vec<u8>>, mut out: impl FnMut(&[u8])) {
+    out(DOMAIN);
+    for (path, content) in files {
+        out(&(path.len() as u64).to_le_bytes());
+        out(path.as_bytes());
+        out(&(content.len() as u64).to_le_bytes());
+        out(content);
+    }
+}
+
+/// The domain line every snapshot's hash input starts with.
+pub(crate) const fn domain() -> &'static [u8] {
+    DOMAIN
 }
 
 #[cfg(test)]

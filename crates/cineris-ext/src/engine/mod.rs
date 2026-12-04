@@ -50,8 +50,15 @@ pub const STACK_BYTES: usize = 256 * 1024;
 /// as whoever heard of the end sees it.
 pub const AFTER_A_CALLS_END_IS_TOLD: &str = "cineris-ext: after a call's end is told";
 
-/// The longest the main module's first evaluation may take.
+/// The longest the main module's first evaluation may take, unless its
+/// start gives less ([`ScriptRuntime::start_within`]: the pre-review
+/// checks' 2 s, since step 29).
 pub const EVALUATION_TIME: Duration = Duration::from_secs(10);
+
+/// What a call's host calls are told to, each as its answer comes back:
+/// the call as the script made it, and the answer it is given, the
+/// manifest's refusal included ([`ScriptRuntime::call_observed`]).
+pub type Observer<'a> = &'a (dyn Fn(&HostCall, &crate::host::HostAnswer) + Send + Sync);
 /// How long a call is given to stop after its deadline before its thread
 /// is abandoned.
 pub const GRACE: Duration = Duration::from_secs(2);
@@ -769,6 +776,42 @@ impl ScriptRuntime {
         timer: &dyn Timer,
         watch: &StartWatch,
     ) -> Result<Self, LoadError> {
+        Self::start_inner(name, source, expected, timer, watch, EVALUATION_TIME).await
+    }
+
+    /// [`start`](Self::start) with `evaluation` as the main module's time,
+    /// at most [`EVALUATION_TIME`]: the pre-review checks give 2 s (step
+    /// 29). Everything else is the start's.
+    ///
+    /// # Errors
+    ///
+    /// As [`start`](Self::start).
+    pub async fn start_within(
+        name: &str,
+        source: Source,
+        expected: Option<Registration>,
+        timer: &dyn Timer,
+        evaluation: Duration,
+    ) -> Result<Self, LoadError> {
+        Self::start_inner(
+            name,
+            source,
+            expected,
+            timer,
+            &StartWatch::default(),
+            evaluation.min(EVALUATION_TIME),
+        )
+        .await
+    }
+
+    async fn start_inner(
+        name: &str,
+        source: Source,
+        expected: Option<Registration>,
+        timer: &dyn Timer,
+        watch: &StartWatch,
+        evaluation: Duration,
+    ) -> Result<Self, LoadError> {
         // Every way out of here tells `watch` the start ended; once its
         // thread runs, a drop before its end stops it.
         let mut starting = Starting { stop: None, watch };
@@ -816,7 +859,7 @@ impl ScriptRuntime {
         .map_err(|error| LoadError::Engine(format!("its thread could not start: {error}")))?;
         starting.stop = Some((Arc::clone(&stop), Arc::clone(&watched)));
         let mut readied = pin!(readied);
-        let mut limit = timer.sleep(EVALUATION_TIME);
+        let mut limit = timer.sleep(evaluation);
         let mut grace: Option<cineris_base::Sleep> = None;
         let loaded = poll_fn(|cx| {
             if let Poll::Ready(result) = readied.as_mut().poll(cx) {
@@ -925,6 +968,35 @@ impl ScriptRuntime {
         input: Json,
         cx: CallContext<'_, H>,
     ) -> Result<Json, CallError> {
+        self.call_inner(target, input, cx, None).await
+    }
+
+    /// [`call`](Self::call), with every host call the script makes told to
+    /// `observe` as its answer comes back from [`serve`]: the manifest's
+    /// refusals, which never reach the host, included. What the pre-review
+    /// checks record a test's calls with (step 29). The calls are served
+    /// exactly as [`call`](Self::call) serves them.
+    ///
+    /// # Errors
+    ///
+    /// As [`call`](Self::call).
+    pub async fn call_observed<H: Host + ?Sized>(
+        &self,
+        target: Target,
+        input: Json,
+        cx: CallContext<'_, H>,
+        observe: Observer<'_>,
+    ) -> Result<Json, CallError> {
+        self.call_inner(target, input, cx, Some(observe)).await
+    }
+
+    async fn call_inner<H: Host + ?Sized>(
+        &self,
+        target: Target,
+        input: Json,
+        cx: CallContext<'_, H>,
+        observe: Option<Observer<'_>>,
+    ) -> Result<Json, CallError> {
         // A call already cancelled is not sent at all.
         if cx.cancel.is_cancelled() {
             return Err(CallError::Cancelled);
@@ -937,7 +1009,9 @@ impl ScriptRuntime {
             runtime: Some(self),
             claim: Arc::clone(&claim),
         };
-        let result = self.call_to_its_end(target, input, cx, claim).await;
+        let result = self
+            .call_to_its_end(target, input, cx, claim, observe)
+            .await;
         guard.disarm();
         result
     }
@@ -948,6 +1022,7 @@ impl ScriptRuntime {
         input: Json,
         cx: CallContext<'_, H>,
         claim: Arc<AtomicU8>,
+        observe: Option<Observer<'_>>,
     ) -> Result<Json, CallError> {
         if !self.is_alive() {
             return Err(CallError::Gone);
@@ -1065,6 +1140,7 @@ impl ScriptRuntime {
                     // time (the review of step 28: dropped, its look and
                     // its record were skipped).
                     let to_its_end = matches!(call, HostCall::Exec { .. });
+                    let observed = observe.map(|observe| (observe, call.clone()));
                     // Any other host call runs under the same deadline and
                     // cancellation: dropped when either fires.
                     let mut ending: Option<CallError> = None;
@@ -1096,6 +1172,9 @@ impl ScriptRuntime {
                         })
                         .await
                     };
+                    if let (Some((observe, call)), Some(answer)) = (&observed, &answer) {
+                        observe(call, answer);
+                    }
                     // Its time ran out, or it was cancelled, after it had
                     // ended: nothing runs to be stopped, and its end, on its
                     // way, is its result.
@@ -1310,6 +1389,55 @@ pub async fn register(
         runtime.loaded.manifest.clone(),
         runtime.loaded.registration.clone(),
     ))
+}
+
+/// A module of an extension that does not parse.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyntaxError {
+    /// The file, relative to the extension's folder.
+    pub file: String,
+    /// What the engine said, with where.
+    pub message: String,
+}
+
+/// Parses every module of `snapshot` (each `.js` and `.mjs` file), running
+/// none of it, in a runtime of its own with no host functions, no loader
+/// and the engine's stack limit: what the pre-review checks ask before the
+/// main module is evaluated, so that a module no import reaches is parsed
+/// too (step 29). A runtime that cannot be made says nothing: the
+/// evaluation that follows says it.
+///
+/// It runs on the calling thread, and is bounded by the files' sizes.
+///
+/// # Errors
+///
+/// The first module, in the order of the paths, that does not parse.
+pub fn parse_modules(snapshot: &Snapshot) -> Result<(), SyntaxError> {
+    let Ok(runtime) = rquickjs::Runtime::new() else {
+        return Ok(());
+    };
+    runtime.set_memory_limit(64 * 1024 * 1024);
+    runtime.set_max_stack_size(STACK_BYTES);
+    let Some(context) = thread::parsing_context(&runtime) else {
+        return Ok(());
+    };
+    for path in snapshot
+        .paths()
+        .filter(|path| path.ends_with(".js") || path.ends_with(".mjs"))
+    {
+        let source = snapshot.file(path).map(<[u8]>::to_vec).unwrap_or_default();
+        context.with(|ctx| {
+            use rquickjs::CatchResultExt as _;
+            rquickjs::Module::declare(ctx.clone(), path, source)
+                .catch(&ctx)
+                .map(|_| ())
+                .map_err(|error| SyntaxError {
+                    file: path.to_owned(),
+                    message: error.to_string(),
+                })
+        })?;
+    }
+    Ok(())
 }
 
 impl From<HostError> for Failure {

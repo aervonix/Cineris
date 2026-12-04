@@ -13,11 +13,13 @@
 )]
 
 mod capability;
+mod checks;
 mod engine;
 mod examples;
 mod folder;
 mod left_running;
 mod manifest;
+mod proposal;
 mod serve;
 
 use std::collections::BTreeMap;
