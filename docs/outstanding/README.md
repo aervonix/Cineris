@@ -212,6 +212,7 @@ One line an item: what it covers and who settles it. It is the place to look fir
 - [a-file-is-opened-by-name-after-its-decision](a-file-is-opened-by-name-after-its-decision.md): A file a call was allowed to read or write is opened by its path after the decision, and a folder above it can become a link in between. Security. Owner: step 32 (hardening pass).
 - [a-git-look-too-slow-on-a-loaded-windows-runner](a-git-look-too-slow-on-a-loaded-windows-runner.md): The shell's look at changes gave up as too slow on a loaded Windows runner, failing one system test once. Owner: the next step that changes the look, or step 32.
 - [names-that-escape-to-the-same-text](names-that-escape-to-the-same-text.md): Two names that are one text once escaped are counted twice and shown once by `list`, and share their matches in `search`. Owner: a later `cineris-tools` step, or step 32.
+- [the-built-in-tools-schemas-are-built-with-code](the-built-in-tools-schemas-are-built-with-code.md): The built-in tools' argument schemas are built with `json!`, which costs about 40 KiB of the shipped binary on Linux where JSON text read at the tool's making would cost a call. Owner: the maintainers, a small-fix session.
 - [the-editing-tools-write-a-private-file-open-on-windows](the-editing-tools-write-a-private-file-open-on-windows.md): On Windows an edit by `write` or `edit` gives a file the person made private its folder's access rules, so other users the folder admits can read it. Security, Windows only. Owner: step 32 (hardening pass).
 
 ### cineris-tui
