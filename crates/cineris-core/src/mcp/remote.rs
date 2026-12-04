@@ -73,8 +73,12 @@ pub(crate) async fn connect(
             .filter
             .write()
             .unwrap_or_else(PoisonError::into_inner);
+        // The value, and the credential after its scheme word, which a
+        // server may echo alone.
         for (_, value) in &headers {
-            filter.add_value(value);
+            for part in cineris_mcp::http::secret_parts(value.expose()) {
+                filter.add_value(&Secret::new(part));
+            }
         }
     }
     let filter = Arc::clone(&remote.filter);
@@ -219,6 +223,7 @@ fn error(error: McpHttpError) -> HttpError {
         McpHttpError::Refused(words) => HttpError::Refused(words),
         McpHttpError::Connect(words) => HttpError::Connect(words),
         McpHttpError::Broken(words) => HttpError::Broken(words),
+        McpHttpError::TooLarge(words) => HttpError::TooLarge(words),
     }
 }
 
@@ -323,9 +328,9 @@ mod tests {
             .filter
             .read()
             .unwrap()
-            .redact("it said Bearer literal-token-0123456789")
+            .redact("it said Bearer literal-token-0123456789, then literal-token-0123456789")
             .into_owned();
-        assert_eq!(shown, "it said [redacted]");
+        assert_eq!(shown, "it said [redacted], then [redacted]");
     }
 
     #[test]

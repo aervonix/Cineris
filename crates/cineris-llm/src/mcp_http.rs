@@ -45,8 +45,11 @@ use crate::transport::describe;
 /// The largest JSON body or event read: 4 MiB.
 pub const BODY_CAP: usize = 4 * 1024 * 1024;
 
-/// How much of any other body is read: 2 KiB.
-pub const OTHER_BODY_CAP: usize = 2 * 1024;
+/// How much of any other body is read: the 2 KiB an error body is shown
+/// cut to, and room for the longest header value a request may carry
+/// (64 KiB), so that a value the server echoes across the cut is still
+/// whole when it is masked.
+pub const OTHER_BODY_CAP: usize = 66 * 1024;
 
 /// How many lookups may be in flight in the process.
 pub const LOOKUPS_AT_ONCE: usize = 8;
@@ -80,9 +83,12 @@ pub enum McpHttpError {
     /// No connection was made; nothing was sent.
     #[error("{0}")]
     Connect(String),
-    /// It broke after it was sent, or a body was over its cap.
+    /// It broke after it was sent.
     #[error("{0}")]
     Broken(String),
+    /// A JSON body or an event was over [`BODY_CAP`].
+    #[error("{0}")]
+    TooLarge(String),
 }
 
 /// A response's body, by its content type.
@@ -137,7 +143,7 @@ impl McpEvents {
                 return Some(
                     event
                         .map(|event| event.data.to_owned())
-                        .map_err(|error| McpHttpError::Broken(error.to_string())),
+                        .map_err(|error| McpHttpError::TooLarge(format!("it sent {error}"))),
                 );
             }
             match self.response.chunk().await {
@@ -427,8 +433,8 @@ async fn read(
         let room = cap.saturating_sub(body.len());
         if chunk.len() > room {
             if whole {
-                return Err(McpHttpError::Broken(format!(
-                    "its response is larger than {} MiB",
+                return Err(McpHttpError::TooLarge(format!(
+                    "it sent a response larger than {} MiB",
                     cap / 1024 / 1024
                 )));
             }
@@ -438,4 +444,43 @@ async fn read(
         body.extend_from_slice(&chunk);
     }
     Ok(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use cineris_testkit::{ServerReply, SseServer};
+
+    use super::*;
+
+    /// The second guard: a response whose connection's peer is not one of
+    /// the checked addresses is refused, even when the client reached it.
+    #[test]
+    fn a_response_from_a_peer_that_was_not_checked_is_refused() {
+        let server = SseServer::start();
+        server.push(
+            ServerReply::status(200)
+                .header("content-type", "application/json")
+                .send("{}"),
+        );
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let http = McpHttp::new(Arc::new(SystemResolver), Arc::new(Semaphore::new(1)));
+                let mut link = http
+                    .open("server", &server.url("/mcp"), McpReach::User)
+                    .await
+                    .unwrap();
+                // Another port of the same address: not the peer.
+                for checked in &mut link.checked {
+                    checked.set_port(checked.port().wrapping_add(1));
+                }
+                let refused = link.send(McpMethod::Post, &[], b"{}".to_vec()).await;
+                assert!(
+                    matches!(&refused, Err(McpHttpError::Refused(words)) if words.contains("not an address that was checked")),
+                    "{refused:?}"
+                );
+            });
+    }
 }
