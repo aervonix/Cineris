@@ -25,12 +25,12 @@ The first of step 29's four pull requests ([../answered.md](../answered.md), "Th
 | List | Breaks | Verdicts |
 |---|---|---|
 | `mutations/step-29-checks-lib.breaks` | 19 | 19 caught |
-| `mutations/step-29-bare-child.breaks` | 23 (17 Linux, 6 Windows) | Linux: 17 caught locally. Windows: 6 caught on a hosted runner, one of them once its replacement, which did not compile, was corrected |
+| `mutations/step-29-bare-child.breaks` | 23 (14 of Linux only, 6 of Windows only, 3 of both) | Linux: 17 caught locally. Windows: 9 caught on a hosted runner, one of them once its replacement, which did not compile, was corrected |
 | `mutations/step-29-wiring.breaks` | 22 | 22 caught |
 
 ## Measured
 
-- **Start-up and the first frame:** untouched by design, not measured. Nothing of this part runs before a session's first turn; the binary's only new work on every start is one comparison of its first argument with `__ext-check`, beside the two it made already. `ext add`'s check costs one process start (a whole `ext add` ran in 25 ms in a debug build, the child included).
+- **Start-up and the first frame:** untouched by design, not measured. Nothing of this part runs before a session's first turn; the binary's only new work on every start is one comparison of its first argument with `__ext-check`, beside the two it made already. `ext add`'s check costs one more process start.
 - **The tiers on Windows,** the pull request against `main` on one hosted runner, the median of five rounds each (a slow runner, 8 ms a process start, where `main` too reads over the budgets' lines):
 
   | Tier | This part | `main` | Change |
@@ -51,7 +51,7 @@ On hosted Windows runners:
 
 - The bare child's tests (an empty environment and folder, the job's limits and every limit of the user interface, low integrity read back, the console it cannot attach to): passed.
 - The whole test suite at the wiring's commit, and the core's checks' tests with a real child ended at the deadline and a start nobody waited for: passed.
-- The Windows breaks: 9 of 9 caught, once the ninth's replacement was corrected.
+- The breaks that run on Windows: 9 of 9 caught, once one replacement that did not compile was corrected.
 - The system test of `cineris __ext-check` itself, which reads the child token's integrity: passed in the whole suite.
 
 ## Open items
