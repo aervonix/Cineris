@@ -215,3 +215,12 @@ replace: if let Err(error) = cineris_ext::proposal::snapshot(&proposal.files) { 
 caught-by:
     cineris-core::it proposing::while_the_approvals_are_locked_it_is_refused_before_any_check
 
+
+[break] the-tools-schema-text-asks-less
+rule: The tool's argument schema, read from its text, is the one it was written as: the definition the model is given does not change with the way it is built.
+file: crates/cineris-core/src/ext/propose.rs
+find: "required": ["name", "files"]
+occurrence: 1
+replace: "required": ["name"]
+caught-by:
+    cineris-core ext::propose::tests::the_schema_is_the_text_read
