@@ -1,0 +1,48 @@
+# Step 29, a version approved again: the script engine's wait for a thread
+# being stopped is keyed by the extension (where it was found and its name)
+# as well as by its snapshot's hash, so that a new version does not start
+# while the old version's thread is being stopped; what is disabled stays
+# keyed by the hash. Broken one at a time, with the tests that must fail
+# (step 29's design, section 5: "No old thread is left uncounted").
+
+[break] the-wait-ignores-the-extension
+rule: A start or a call waits for a thread of its extension being stopped under any hash, not only for one of its own hash.
+file: crates/cineris-ext/src/engine/mod.rs
+find: other.hash == self.hash || (self.extension.is_some() && other.extension == self.extension)
+replace: other.hash == self.hash
+caught-by:
+    cineris-ext::it left_running::a_new_version_waits_for_the_old_versions_thread_and_starts_once_that_one_is_left
+    cineris-ext::it left_running::a_new_version_waits_for_the_old_versions_thread_and_starts_once_that_one_ends
+
+[break] the-wait-ignores-where-it-was-found
+rule: An extension is told apart by where it was found as well as by its name: the project's `probe` is not held by the user's.
+file: crates/cineris-ext/src/engine/mod.rs
+find: other.hash == self.hash || (self.extension.is_some() && other.extension == self.extension)
+replace: other.hash == self.hash || (self.extension.is_some() && other.extension.as_ref().map(|(_, name)| name) == self.extension.as_ref().map(|(_, name)| name))
+caught-by:
+    cineris-ext::it left_running::another_extensions_start_is_not_held_by_a_thread_being_stopped
+
+[break] a-start-with-no-extension-waits-for-any
+rule: A start that names no extension (the pre-review checks') waits by its hash alone.
+file: crates/cineris-ext/src/engine/mod.rs
+find: other.hash == self.hash || (self.extension.is_some() && other.extension == self.extension)
+replace: other.hash == self.hash || self.extension.is_none() || other.extension == self.extension
+caught-by:
+    cineris-ext::it left_running::a_checks_start_is_not_held_by_an_extension_of_its_name_being_stopped
+
+[break] disabled-is-keyed-by-the-extension
+rule: What is disabled for the process stays keyed by the hash, so that a new version the person approves starts fresh.
+file: crates/cineris-ext/src/engine/mod.rs
+find: if is_disabled(&hash) {
+replace: if is_disabled(&hash) || (key.extension.is_some() && abandoned > 0) {
+caught-by:
+    cineris-ext::it left_running::a_new_version_of_a_disabled_extension_starts
+    cineris-ext::it left_running::a_new_version_waits_for_the_old_versions_thread_and_starts_once_that_one_is_left
+
+[break] the-core-names-no-extension
+rule: The core's start names the extension it starts (where it was found), so that its wait covers the extension's other versions.
+file: crates/cineris-core/src/ext/tools.rs
+find: Some(self.approved.source)
+replace: None
+caught-by:
+    cineris-core::it extensions::a_new_versions_start_waits_for_the_old_versions_thread_being_stopped

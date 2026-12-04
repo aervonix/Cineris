@@ -1836,8 +1836,8 @@ caught-by:
 rule: An extension whose thread was left running is marked so for the whole process.
 file: crates/cineris-ext/src/engine/mod.rs
 in: Watched::leave
-find: disable(self.hash);
-replace: let _ = self.hash;
+find: disable(self.key.hash);
+replace: let _ = self.key.hash;
 caught-by:
     cineris-ext::it engine::a_loop_the_interrupt_never_reaches_leaves_its_thread_and_is_counted
 

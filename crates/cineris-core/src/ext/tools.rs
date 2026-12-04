@@ -300,6 +300,9 @@ impl LoadedExtension {
                 path: self.approved.folder.clone(),
                 pinned: self.approved.hash,
             },
+            // Its start waits for an older version's thread being stopped
+            // (step 29's design, section 5).
+            Some(self.approved.source),
             Some(self.approved.registration.clone()),
             self.parts.timer.as_ref(),
             watch,
