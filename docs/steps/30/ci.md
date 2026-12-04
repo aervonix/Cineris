@@ -8,6 +8,7 @@ Windows' tier 2 is the tier nearest its budget (40 s), so each of the step's pul
 |---|---|---|---|---|---|
 | #141, the client | `try --final` 46004391500, 7 ms | 39.7 s | 37.5 s | +2.1 s | `cineris-mcp` +1.0 s, of which three listing-cap tests 0.8 s |
 | #142, the process and `[mcp]` | `try --final` 47229996098, 6 ms | 45.0 s | 43.7 s | +1.3 s | `cineris-core` +0.57 s, `cineris-config` +0.17 s, `cineris-mcp` −0.53 s (the listing cap made a client option) |
+| #143, the registry and the tool | `try --final` 47235912879, 8 ms | 56.6 s | 56.7 s | −0.1 s | `cineris-mcp` +0.15 s; main's own tier 2 is over its budget on this slow runner |
 
 ## The first pull request: the client
 
@@ -60,3 +61,29 @@ The PR's run is 47233834250, at `d8b2fb7`.
 | Tier 3, system (60 s on Linux, 90 s on Windows) | 32.2 s | 47.1 s | 70.8 s | 66.5 s |
 
 <!-- end of what cargo xtask ci-times wrote, section "The second pull request: the process and the configuration" -->
+
+## The third pull request: the registry and the tool
+
+<!-- written by cargo xtask ci-times, section "The third pull request: the registry and the tool": it replaces this up to the end mark -->
+Pull request 143, on `main` at `a72dd51`. "Main" is main's own run at `a72dd51` (run 47235679952).
+The PR's run is 47244504455, at `9e32f09`.
+
+| Job | Main, `a72dd51` | The PR at `9e32f09` |
+|---|---|---|
+| `lint-linux` | 146 s | 102 s |
+| `test-linux` | 146 s | 194 s |
+| `lint-windows` | 118 s | 120 s |
+| `build-windows` | 235 s | 97 s |
+| `test-windows-tiers` | 105 s | 93 s |
+| `test-windows-system` | 84 s | 88 s |
+| `pr-size-linux` (blocks nothing) | — | 259 s |
+| `ts-client` (blocks nothing) | — | 9 s |
+| `pr-size-windows` (blocks nothing) | — | 422 s |
+
+| Time above process start, against the budget | Linux, main (4 ms) | Linux, `9e32f09` (5 ms) | Windows, main (8 ms; tier 3 6 ms) | Windows, `9e32f09` (8 ms; tier 3 6 ms) |
+|---|---|---|---|---|
+| Tier 1, unit (20 s on Linux, 25 s on Windows) | 13.0 s | 18.9 s | 21.5 s | 20.8 s |
+| Tier 2, integration (40 s) | 26.9 s | 32.6 s | 46.6 s | 45.0 s |
+| Tier 3, system (60 s on Linux, 90 s on Windows) | 40.7 s | 46.6 s | 82.4 s | 83.4 s |
+
+<!-- end of what cargo xtask ci-times wrote, section "The third pull request: the registry and the tool" -->
