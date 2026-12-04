@@ -125,6 +125,7 @@ find: self.hold_gates_keeping(&found_gates, &coming);
 replace: self.hold_gates_keeping(&found_gates, &[]);
 caught-by:
     cineris-core::it extensions_approving::a_held_extension_approved_again_keeps_its_gate_across_the_switch
+    cineris-core::it extensions_approving::approvals_opened_mid_session_load_a_pinned_extension_at_the_next_turn_with_no_gap
 
 [break] release-takes-on-first
 rule: `ScriptHooks::release` takes the held gates' lock, then the lock of the hooks on.
@@ -175,3 +176,45 @@ replace:
     *lock(&self.on) = on;
 caught-by:
     cineris-core::it extensions_approving::a_reload_replaces_tools_and_hooks_with_no_moment_without_a_gate
+
+# The person's key read live (the maintainers, step 29): the finding reads
+# the core's open key at each look, so that approvals opened while a session
+# runs count from its next look; only the open key counts; the prompt waits
+# for the next epoch.
+
+[break] the-key-is-read-once
+rule: A look counts the stores' signatures with the key open now, not the one open as the session opened.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+in: Held::settle
+find: let key = self.inputs.person.verifier();
+replace: let key = self.inputs.verifier;
+caught-by:
+    cineris-core::it extensions_approving::a_proposal_approved_after_the_approvals_are_opened_in_a_locked_session_loads_at_once
+    cineris-core::it extensions_approving::approvals_opened_mid_session_load_a_pinned_extension_at_the_next_turn_with_no_gap
+
+[break] a-key-opened-since-is-no-change
+rule: A turn's start looks again when the approvals were opened since the last look, though no file changed.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+in: Shared::recheck
+find: changed.is_none() && held.inputs.person.verifier() == held.inputs.verifier
+replace: changed.is_none()
+caught-by:
+    cineris-core::it extensions_approving::approvals_opened_mid_session_load_a_pinned_extension_at_the_next_turn_with_no_gap
+
+[break] another-key-is-opened-in-place-of-the-open-one
+rule: Only the open key counts: a core opens one key, and another is refused, never put in its place.
+file: crates/cineris-core/src/person.rs
+in: Core::open_approvals
+find: Some(open) if open != key.verifier() => Err(KeyRefusal::NotTheOpenKey),
+replace: Some(open) if open != key.verifier() => { self.inner.person.open(key.verifier()); Ok(()) }
+caught-by:
+    cineris-core::it extensions_approving::only_the_open_key_counts_and_no_other_is_opened_beside_it
+
+[break] the-prompt-changes-mid-epoch
+rule: An extension that starts counting while a session runs has its text wait for the next epoch: the prompt of every request in the epoch is the first's.
+file: crates/cineris-agent/src/turn/epochs.rs
+find: if self.context.epoch.is_none() || self.context.unchecked {
+replace: if true {
+packages: cineris-core
+caught-by:
+    cineris-core::it extensions_approving::approvals_opened_mid_session_load_a_pinned_extension_at_the_next_turn_with_no_gap
