@@ -32,7 +32,7 @@ caught-by:
 rule: An extension whose pin carries no registration is evaluated at each session's start, and nothing is said of it (the part on the registration bound to its pin, point 2).
 file: crates/cineris-core/src/ext/found/pipeline.rs
 in: settle
-find: if said {
+find: if signed.is_some() {
 replace: if true {
 caught-by:
     cineris-core::it signed::the_registration_cache_counts_only_at_the_registration_the_pin_signed
@@ -41,9 +41,9 @@ caught-by:
 [break] a-miss-at-a-signed-registration-is-not-said
 rule: Where a pin carries a registration and the cache does not match it, the session says it registers the extension before the turn (the part on the registration bound to its pin, point 2).
 file: crates/cineris-core/src/ext/found/pipeline.rs
-in: decide
-find: .push((listed, snapshot, registration.is_some()));
-replace: .push((listed, snapshot, false));
+in: settle
+find: if signed.is_some() {
+replace: if false {
 caught-by:
     cineris-core::it signed::the_registration_cache_counts_only_at_the_registration_the_pin_signed
     cineris-core::it extensions_found::an_approved_extension_the_cache_misses_is_registered_and_the_first_turn_waits_for_it

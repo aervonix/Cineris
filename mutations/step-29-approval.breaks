@@ -223,8 +223,8 @@ caught-by:
 [break] a-rewritten-registration-is-taken
 rule: A registration cache entry other than the one the person signed in the pin is not taken: the extension is registered again from its approved code.
 file: crates/cineris-core/src/ext/found/pipeline.rs
-find: && signed.is_none_or(|signed| entry.hash() == signed)
-replace:
+find: && registration == Some(entry.hash())
+replace: && registration.is_some()
 caught-by:
     cineris-core::it extensions_approving::a_rewritten_registration_is_not_taken_over_the_one_signed
 
