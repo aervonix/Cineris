@@ -13,6 +13,7 @@
 //!   `ext add|remove|disable`, `mcp add|import|approve|remove` (since step
 //!   30), `permissions trust|untrust|revoke|forget`,
 //!   `project accept|add|edit|promote|disable|delete`, `auth login|logout`,
+//!   `approvals setup|reset` (the password approvals are signed with),
 //!   `stats reset`, `setup`, `serve` and `attach`; and the internal
 //!   `__sandbox`, `__tree-guard` and `__ext-check`;
 //! - the application itself (no subcommand, not headless, not the help or
@@ -307,11 +308,12 @@ const RUN_WORDS: usize = 128;
 const MENTIONS: usize = 64;
 
 /// The subcommands, by their first word.
-const TOPICS: [&str; 13] = [
+const TOPICS: [&str; 14] = [
     "sessions",
     "config",
     "permissions",
     "auth",
+    "approvals",
     "models",
     "usage",
     "stats",
@@ -327,7 +329,7 @@ const TOPICS: [&str; 13] = [
 /// (`None`), or those named. A topic with actions not named here only reads.
 /// `mcp`'s four write a server's entry or pin it and its tools (since step
 /// 30); its `list` and `inspect` only read.
-const APPROVING: [(&str, Option<&[&str]>); 9] = [
+const APPROVING: [(&str, Option<&[&str]>); 10] = [
     ("ext", Some(&["add", "remove", "disable"])),
     ("mcp", Some(&["add", "import", "approve", "remove"])),
     (
@@ -339,6 +341,9 @@ const APPROVING: [(&str, Option<&[&str]>); 9] = [
         Some(&["accept", "add", "edit", "promote", "disable", "delete"]),
     ),
     ("auth", Some(&["login", "logout"])),
+    // Setting the password every approval is signed with (the signed
+    // approvals step); `status` only reads.
+    ("approvals", Some(&["setup", "reset"])),
     ("stats", Some(&["reset"])),
     ("setup", None),
     ("serve", None),
@@ -353,11 +358,12 @@ const INTERNAL: [&str; 3] = ["__sandbox", "__tree-guard", "__ext-check"];
 
 /// The topics whose action is the next word: with that word not known, so
 /// is what runs.
-const WITH_ACTIONS: [&str; 8] = [
+const WITH_ACTIONS: [&str; 9] = [
     "sessions",
     "config",
     "permissions",
     "auth",
+    "approvals",
     "stats",
     "project",
     "ext",
