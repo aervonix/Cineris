@@ -75,12 +75,18 @@ fn tampered(change: impl FnOnce(&mut ApprovalProposal)) -> ApprovalProposal {
 fn pins(proposal: &mut ApprovalProposal) -> &mut Vec<ProposedPin> {
     match proposal {
         ApprovalProposal::Project { pins, .. } | ApprovalProposal::UserPins { pins, .. } => pins,
+        ApprovalProposal::StoredApprovals { .. } | ApprovalProposal::Knowledge { .. } => {
+            unreachable!("no pins")
+        }
     }
 }
 
 fn held(proposal: &mut ApprovalProposal) -> &mut Vec<ProposedPin> {
     match proposal {
         ApprovalProposal::Project { held, .. } | ApprovalProposal::UserPins { held, .. } => held,
+        ApprovalProposal::StoredApprovals { .. } | ApprovalProposal::Knowledge { .. } => {
+            unreachable!("no pins")
+        }
     }
 }
 

@@ -404,6 +404,7 @@ fn parts(proposal: &ApprovalProposal) -> (&[ProposedPin], &[ProposedPin]) {
     match proposal {
         ApprovalProposal::Project { pins, held, .. }
         | ApprovalProposal::UserPins { pins, held, .. } => (pins, held),
+        ApprovalProposal::StoredApprovals { .. } | ApprovalProposal::Knowledge { .. } => (&[], &[]),
     }
 }
 
@@ -544,6 +545,9 @@ pub(crate) fn summary_of(proposal: &ApprovalProposal) -> Vec<String> {
         } => {
             lines.push(format!("Your own pins, as revision {revision} of them."));
             (pins, held)
+        }
+        ApprovalProposal::StoredApprovals { .. } | ApprovalProposal::Knowledge { .. } => {
+            return Vec::new();
         }
     };
     if pins.is_empty() {
