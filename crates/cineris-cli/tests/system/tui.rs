@@ -260,7 +260,7 @@ fn first_frame_drawn(session: &mut Session, phases: &Phases) -> Duration {
 /// The approvals' password at the session's start, typed, and then the
 /// session's header: for a machine whose user's file was approved
 /// ([`Machine::approve_user_config`]), whose session has approvals to use.
-fn unlocked_at_the_start(session: &mut Session, phases: &Phases) {
+pub(crate) fn unlocked_at_the_start(session: &mut Session, phases: &Phases) {
     phases.mark("the approvals' password");
     session.wait_for(LIMIT, "the approvals' password", |t| {
         t.shows("to use this session's approvals")
