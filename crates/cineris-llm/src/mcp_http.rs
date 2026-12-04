@@ -226,10 +226,12 @@ impl McpHttp {
                 checked.push(socket);
             }
         }
-        let client = client_for(&target, &checked).await.map_err(|error| match error {
-            FetchError::Refused(refusal) => McpHttpError::Refused(refusal.to_string()),
-            other => McpHttpError::Connect(other.to_string()),
-        })?;
+        let client = client_for(&target, &checked)
+            .await
+            .map_err(|error| match error {
+                FetchError::Refused(refusal) => McpHttpError::Refused(refusal.to_string()),
+                other => McpHttpError::Connect(other.to_string()),
+            })?;
         Ok(McpLink {
             client,
             url: target.url,
@@ -249,7 +251,10 @@ impl McpHttp {
         );
         let closed = |_| McpHttpError::Connect("the lookup was not made".to_owned());
         let own = own.acquire_owned().await.map_err(closed)?;
-        let all = Arc::clone(&self.lookups).acquire_owned().await.map_err(closed)?;
+        let all = Arc::clone(&self.lookups)
+            .acquire_owned()
+            .await
+            .map_err(closed)?;
         let resolver = Arc::clone(&self.resolver);
         let name = host.to_owned();
         let found = tokio::spawn(async move {
@@ -280,11 +285,19 @@ fn loopback_named(url: &str) -> bool {
         .strip_prefix('[')
         .and_then(|inner| inner.strip_suffix(']'))
         .unwrap_or(host);
-    host.eq_ignore_ascii_case("localhost") || bare.parse::<IpAddr>().is_ok_and(|address| address.is_loopback())
+    host.eq_ignore_ascii_case("localhost")
+        || bare
+            .parse::<IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
 }
 
 /// The kind of `address`, when a server's URL may not reach it.
-fn refused_kind(address: IpAddr, named: bool, literal: bool, reach: McpReach) -> Option<AddressKind> {
+fn refused_kind(
+    address: IpAddr,
+    named: bool,
+    literal: bool,
+    reach: McpReach,
+) -> Option<AddressKind> {
     let kind = classify(address)?;
     let allowed = match kind {
         AddressKind::Loopback => named,
@@ -300,9 +313,10 @@ fn refused_kind(address: IpAddr, named: bool, literal: bool, reach: McpReach) ->
 fn hint(kind: AddressKind, reach: McpReach) -> &'static str {
     match (kind, reach) {
         (AddressKind::Loopback, _) => " unless the URL names this machine",
-        (AddressKind::Private | AddressKind::Shared | AddressKind::UniqueLocal, McpReach::Project) => {
-            " from a project's entry unless the URL names that address itself"
-        }
+        (
+            AddressKind::Private | AddressKind::Shared | AddressKind::UniqueLocal,
+            McpReach::Project,
+        ) => " from a project's entry unless the URL names that address itself",
         _ => "",
     }
 }
@@ -337,7 +351,10 @@ impl McpLink {
             McpMethod::Get => reqwest::Method::GET,
             McpMethod::Delete => reqwest::Method::DELETE,
         };
-        let mut request = self.client.request(method, self.url.clone()).headers(headers);
+        let mut request = self
+            .client
+            .request(method, self.url.clone())
+            .headers(headers);
         if !body.is_empty() {
             request = request.body(body);
         }

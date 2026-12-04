@@ -174,7 +174,10 @@ fn a_modern_exchange_carries_its_headers_and_leaves_out_a_tool_with_a_broken_ann
         assert!(!format!("{client:?}").contains("secret-token"));
 
         client.shutdown().await;
-        assert!(fake.of("DELETE").is_empty(), "a modern server keeps no session");
+        assert!(
+            fake.of("DELETE").is_empty(),
+            "a modern server keeps no session"
+        );
     });
 }
 
@@ -194,7 +197,11 @@ fn a_legacy_exchange_keeps_its_session_answers_requests_and_begins_again_after_a
         let cancel = CancelToken::new();
         client.list_tools(&cancel).await.unwrap();
         fake.wait_for("(answer)", 2).await;
-        let answers: Vec<Json> = fake.of("(answer)").into_iter().map(|seen| seen.body).collect();
+        let answers: Vec<Json> = fake
+            .of("(answer)")
+            .into_iter()
+            .map(|seen| seen.body)
+            .collect();
         assert!(answers.contains(&json!({"jsonrpc": "2.0", "id": "ping-1", "result": {}})));
         assert!(
             answers
@@ -203,7 +210,11 @@ fn a_legacy_exchange_keeps_its_session_answers_requests_and_begins_again_after_a
             "{answers:?}"
         );
         for seen in fake.seen().iter().skip(2) {
-            assert_eq!(header(seen, "mcp-session-id"), Some("session-1"), "{seen:?}");
+            assert_eq!(
+                header(seen, "mcp-session-id"),
+                Some("session-1"),
+                "{seen:?}"
+            );
             assert_eq!(header(seen, "mcp-protocol-version"), Some("2025-06-18"));
             assert_eq!(header(seen, "authorization"), Some(TOKEN));
         }
@@ -228,8 +239,13 @@ fn a_legacy_get_stream_is_opened_again_afresh_and_a_call_is_cancelled_by_a_post(
         let timer = timer();
         let fake = FakeHttp::legacy("2025-11-25", false);
         fake.set_tools(vec![tool("a")]);
-        let client = connect_http(&fake, &timer, Some(Era::Legacy)).await.unwrap();
-        assert!(fake.of("server/discover").is_empty(), "the era kept skips the probe");
+        let client = connect_http(&fake, &timer, Some(Era::Legacy))
+            .await
+            .unwrap();
+        assert!(
+            fake.of("server/discover").is_empty(),
+            "the era kept skips the probe"
+        );
         fake.wait_for("GET", 1).await;
         let get = &fake.of("GET")[0];
         assert_eq!(header(get, "accept"), Some("text/event-stream"));
@@ -285,9 +301,14 @@ fn the_era_is_found_by_the_status_and_credentials_refused_are_no_evidence() {
             matches!(&refused, ClientError::NotStarted(words) if words.contains("credentials") && words.contains("401")),
             "{refused:?}"
         );
-        assert!(fake.of("initialize").is_empty(), "401 is not the legacy era");
+        assert!(
+            fake.of("initialize").is_empty(),
+            "401 is not the legacy era"
+        );
 
-        fake.once("server/discover", |seen| FakeReply::error(seen, 404, -32601));
+        fake.once("server/discover", |seen| {
+            FakeReply::error(seen, 404, -32601)
+        });
         let unknown = connect_http(&fake, &timer, None).await.unwrap_err();
         assert!(unknown.to_string().contains("modern server"), "{unknown}");
 
@@ -301,7 +322,9 @@ fn the_era_is_found_by_the_status_and_credentials_refused_are_no_evidence() {
 
         // An era kept as legacy, of a server now modern: `initialize`
         // refused, and the server asked what it speaks.
-        let again = connect_http(&fake, &timer, Some(Era::Legacy)).await.unwrap();
+        let again = connect_http(&fake, &timer, Some(Era::Legacy))
+            .await
+            .unwrap();
         assert_eq!(again.info().era, Era::Modern);
 
         fake.refuse("`mcp.example` is at 169.254.169.254, a cloud's metadata service");
@@ -311,8 +334,7 @@ fn the_era_is_found_by_the_status_and_credentials_refused_are_no_evidence() {
 }
 
 #[test]
-fn a_modern_call_is_cancelled_by_its_stream_and_a_broken_stream_is_sent_again_only_for_a_listing()
-{
+fn a_modern_call_is_cancelled_by_its_stream_and_a_broken_stream_is_sent_again_only_for_a_listing() {
     run(async {
         let timer = timer();
         let fake = FakeHttp::modern(true);
@@ -341,7 +363,10 @@ fn a_modern_call_is_cancelled_by_its_stream_and_a_broken_stream_is_sent_again_on
 
         fake.once("tools/call", |_| FakeReply::Events(Vec::new(), End::Break));
         let broke = client.call("a", json!({}), &cancel).await;
-        assert!(matches!(broke, Err(ClientError::MayHaveRun(_))), "{broke:?}");
+        assert!(
+            matches!(broke, Err(ClientError::MayHaveRun(_))),
+            "{broke:?}"
+        );
         assert_eq!(fake.of("tools/call").len(), 2, "never sent again");
 
         // The change stream broken: opened again, and the changes missed

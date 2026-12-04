@@ -558,7 +558,13 @@ impl Session {
             let params = self.params(params);
             let mut asked = self
                 .rpc
-                .ask("tools/list", params.clone(), Some(limit), Some(cancel), true)
+                .ask(
+                    "tools/list",
+                    params.clone(),
+                    Some(limit),
+                    Some(cancel),
+                    true,
+                )
                 .await;
             // An HTTP stream that broke on a connection still open: sent
             // again once, with a new id, as the specification asks.

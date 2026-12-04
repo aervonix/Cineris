@@ -46,7 +46,10 @@ impl FakeReply {
     /// A 200 answering `seen` with `result`.
     #[must_use]
     pub fn answer(seen: &Seen, result: Json) -> Self {
-        Self::Json(200, json!({"jsonrpc": "2.0", "id": seen.id(), "result": result}))
+        Self::Json(
+            200,
+            json!({"jsonrpc": "2.0", "id": seen.id(), "result": result}),
+        )
     }
 
     /// A response of `status` whose body is a JSON-RPC error answering
@@ -207,7 +210,10 @@ impl FakeHttp {
     /// The requests of `rpc` received, in order.
     #[must_use]
     pub fn of(&self, rpc: &str) -> Vec<Seen> {
-        self.seen().into_iter().filter(|seen| seen.rpc() == rpc).collect()
+        self.seen()
+            .into_iter()
+            .filter(|seen| seen.rpc() == rpc)
+            .collect()
     }
 
     /// Each connection opened: the server's name, the URL and the reach.
@@ -228,12 +234,17 @@ impl FakeHttp {
 
     /// Completes once `count` requests of `rpc` have come.
     pub async fn wait_for(&self, rpc: &str, count: usize) {
-        self.wait_until(|server| server.of(rpc).len() >= count).await;
+        self.wait_until(|server| server.of(rpc).len() >= count)
+            .await;
     }
 
     /// Sends `message` on the last stream of `rpc` held open.
     pub fn push(&self, rpc: &str, message: &Json) {
-        if let Some((_, sender)) = lock(&self.inner.streams).iter().rev().find(|(of, _)| of == rpc) {
+        if let Some((_, sender)) = lock(&self.inner.streams)
+            .iter()
+            .rev()
+            .find(|(of, _)| of == rpc)
+        {
             let _sent = sender.send(Ok(message.to_string()));
         }
     }
@@ -307,9 +318,11 @@ impl FakeHttp {
             ),
             "tools/call" => self.called(seen),
             "subscriptions/listen" => FakeReply::Events(
-                vec![json!({"jsonrpc": "2.0", "method": "notifications/subscriptions/acknowledged",
+                vec![
+                    json!({"jsonrpc": "2.0", "method": "notifications/subscriptions/acknowledged",
                     "params": {"_meta": {"io.modelcontextprotocol/subscriptionId": seen.id()},
-                               "notifications": {"toolsListChanged": true}}})],
+                               "notifications": {"toolsListChanged": true}}}),
+                ],
                 End::Hold,
             ),
             _ => FakeReply::error(seen, 404, -32601),
@@ -343,7 +356,12 @@ impl FakeHttp {
         let live = lock(&self.inner.live).clone();
         match seen.header("mcp-session-id") {
             Some(session) if live.as_deref() == Some(session) => {}
-            Some(_) => return (FakeReply::Status(404, "no such session".to_owned()), Vec::new()),
+            Some(_) => {
+                return (
+                    FakeReply::Status(404, "no such session".to_owned()),
+                    Vec::new(),
+                );
+            }
             None => return (FakeReply::Status(400, "no session".to_owned()), Vec::new()),
         }
         let reply = match rpc {
@@ -371,8 +389,16 @@ impl FakeHttp {
 
     /// A call's answer: the tool's name and its arguments, as text.
     fn called(&self, seen: &Seen) -> FakeReply {
-        let name = seen.body.pointer("/params/name").cloned().unwrap_or_default();
-        let arguments = seen.body.pointer("/params/arguments").cloned().unwrap_or_default();
+        let name = seen
+            .body
+            .pointer("/params/name")
+            .cloned()
+            .unwrap_or_default();
+        let arguments = seen
+            .body
+            .pointer("/params/arguments")
+            .cloned()
+            .unwrap_or_default();
         FakeReply::answer(
             seen,
             json!({"content": [{"type": "text", "text": format!("{name} {arguments}")}],
@@ -380,7 +406,12 @@ impl FakeHttp {
         )
     }
 
-    fn respond(&self, rpc: String, reply: FakeReply, headers: Vec<(String, String)>) -> Result<Response, HttpError> {
+    fn respond(
+        &self,
+        rpc: String,
+        reply: FakeReply,
+        headers: Vec<(String, String)>,
+    ) -> Result<Response, HttpError> {
         let (status, body) = match reply {
             FakeReply::Unreachable => {
                 return Err(HttpError::Connect("it could not be reached".to_owned()));

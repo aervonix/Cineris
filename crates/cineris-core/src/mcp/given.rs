@@ -28,6 +28,9 @@ pub struct Given {
     /// What starts the session's local servers in place of the harness's
     /// own spawner: a test's fake processes.
     pub spawner: Option<Arc<dyn Spawner>>,
+    /// What the session's remote servers are reached through in place of
+    /// the harness's own HTTP: a test's fake servers.
+    pub http: Option<Arc<dyn cineris_mcp::http::Connector>>,
 }
 
 impl std::fmt::Debug for Given {
@@ -36,6 +39,7 @@ impl std::fmt::Debug for Given {
             .field("servers", &self.servers)
             .field("tools", &self.tools.len())
             .field("spawner", &self.spawner.is_some())
+            .field("http", &self.http.is_some())
             .finish()
     }
 }

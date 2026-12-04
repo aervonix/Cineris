@@ -113,17 +113,16 @@ impl HttpClient {
             Ok((rpc, router, transport, agreed))
         };
         let mut limit = Limit::new(&timer, "start", definition.start_timeout);
-        let (rpc, router, transport, agreed) =
-            match bounded(start, Some(&mut limit), None).await {
-                Ok(Ok(started)) => started,
-                Ok(Err(error)) | Err(error) => {
-                    let transport = lock(&current).take();
-                    if let Some(transport) = transport {
-                        transport.shutdown(options.shutdown_grace).await;
-                    }
-                    return Err(error);
+        let (rpc, router, transport, agreed) = match bounded(start, Some(&mut limit), None).await {
+            Ok(Ok(started)) => started,
+            Ok(Err(error)) | Err(error) => {
+                let transport = lock(&current).take();
+                if let Some(transport) = transport {
+                    transport.shutdown(options.shutdown_grace).await;
                 }
-            };
+                return Err(error);
+            }
+        };
         let info = ServerInfo {
             era: agreed.era,
             version: agreed.version.clone(),
