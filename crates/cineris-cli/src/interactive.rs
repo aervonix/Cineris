@@ -216,6 +216,16 @@ pub(crate) fn run(run: Run, name: &'static str, _started: Instant) -> u8 {
         workspace: workspace.clone(),
         may_ask: crate::approvals::may_ask,
     });
+    // The review of a self-written extension, worded and signed by the
+    // program (step 29); none in a build without the script engine, whose
+    // sessions propose nothing.
+    #[cfg(feature = "scripts")]
+    let reviews: Option<Arc<dyn app::Reviews>> = Some(Arc::new(crate::review::CoreReviews {
+        core: core.core.clone(),
+        may_ask: crate::approvals::may_ask,
+    }));
+    #[cfg(not(feature = "scripts"))]
+    let reviews: Option<Arc<dyn app::Reviews>> = None;
 
     // A panic of the interface's own unwinds to here: the terminal has been
     // put back by then (the terminal layer's hook, and its drop), and the
@@ -243,7 +253,7 @@ pub(crate) fn run(run: Run, name: &'static str, _started: Instant) -> u8 {
                 export: Some(crate::export::writer(started_in)),
                 setup,
                 approvals: Some(approvals),
-                reviews: None,
+                reviews,
             };
             (Box::new(link) as Box<dyn Link>, start)
         })
@@ -419,7 +429,7 @@ impl CoreApprovals {
 
 /// A refusal of the core's, as the application takes it: one that says the
 /// password was not the person's asks again.
-fn refused(refusal: cineris_core::KeyRefusal) -> Refused {
+pub(crate) fn refused(refusal: cineris_core::KeyRefusal) -> Refused {
     match refusal {
         cineris_core::KeyRefusal::NotThePassword { .. }
         | cineris_core::KeyRefusal::NotTheOpenKey => Refused::NotThePassword(refusal.to_string()),
@@ -594,6 +604,12 @@ pub(crate) fn core_options(
             log.add_secret(secret);
         }));
     }
+    // A person here can review what the model proposes and sign it
+    // (step 29): its sessions declare `propose_extension`. Its dialog is in
+    // this process, so it opens the person's approvals at the yes, and a
+    // proposal made while they are locked is put to it (`Start.reviews`).
+    options.reviews = true;
+    options.unlocks = true;
     Ok(options)
 }
 
