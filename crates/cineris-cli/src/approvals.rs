@@ -434,20 +434,25 @@ const SERVER: Words = Words {
     not_used: "your extensions and your projects' trust are not used in this server's sessions",
 };
 
-/// Whether a server has approvals to use (`serve`, which has no project of
-/// its own): a key is set up, or its file cannot be read, and the user's
-/// pins or any project's trust carry a signature. What
-/// [`ApprovalsHeld::to_use`] says of one session's project, said of every
-/// project the server may serve.
+/// Whether a server asks for the approvals' password (`serve`, which has
+/// no project of its own): a key is set up, or its file cannot be read,
+/// whether or not anything carries a signature yet. A headless run asks
+/// only when something does ([`ApprovalsHeld::to_use`]), since a run with
+/// nothing signed has nothing to open; a server's every signed yes is
+/// typed in another process, `attach`, and checked by the key the server's
+/// own password made, so a server that did not ask could sign nothing,
+/// started again or not (the signed approvals' second pull request, its
+/// calls' record, call 8, settled by the maintainers).
 pub(crate) fn serves_with(held: &ApprovalsHeld) -> bool {
-    !matches!(held.key, HeldKey::None) && (held.pins_carry_signature || held.projects_carrying > 0)
+    !matches!(held.key, HeldKey::None)
 }
 
 /// A server's approvals, once its core has started and before it serves
 /// (the signed approvals' second pull request): `serve --socket` asks for
 /// the password on the terminal it took before anything slow
 /// (`terminal`), under [`serves_with`], as a headless run asks
-/// ([`open_at_start`]); `serve --stdio` (`over_stdio`), whose standard
+/// ([`open_at_start`]) but with a key set up alone; `serve --stdio`
+/// (`over_stdio`), whose standard
 /// input and output are the protocol, asks nothing and says so. The
 /// terminal is put back before this returns. What to say on standard error
 /// once, when it goes on without them; or that `Ctrl+C` ends the server.

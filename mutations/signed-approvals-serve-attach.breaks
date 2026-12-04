@@ -2,11 +2,20 @@
 # (docs/steps/signed-approvals/parts/serve-attach.md).
 #
 # `serve --socket` at a terminal asks for the approvals' password before it
-# serves, under the rule a headless run asks by, and says at `initialize`
+# serves, whenever a key is set up, and says at `initialize`
 # whether its approvals are open; `attach` signs only a proposal it builds
 # itself with the person's key, byte for byte the server's, a held tool's
 # at the hash of the definition shown, and none that carries a
 # registration.
+
+[break] serve-asks-only-once-something-is-signed
+rule: `serve --socket` at a terminal asks for the approvals' password whenever a key is set up, with nothing signed yet as well: its signed yeses are checked by the key its own password made, so a server that did not ask could sign nothing (the serve and attach part, "The rule"; call 8).
+file: crates/cineris-cli/src/approvals.rs
+in: serves_with
+find: !matches!(held.key, HeldKey::None)
+replace: !matches!(held.key, HeldKey::None) && (held.pins_carry_signature || held.projects_carrying > 0)
+caught-by:
+    cineris-cli::system serve::sys_serve_socket_asks_after_setup_with_nothing_signed
 
 [break] attach-signs-with-a-key-the-password-does-not-make
 rule: `attach` signs only with the person's key: a password that does not make the key its file is of asks again, and nothing is signed (the serve and attach part, "attach").

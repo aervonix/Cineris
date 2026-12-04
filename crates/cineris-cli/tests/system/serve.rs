@@ -928,6 +928,59 @@ fn sys_serve_socket_asks_at_its_terminal_and_the_signing_scenarios_pass_over_it(
     drop(server);
 }
 
+/// Right after `cineris approvals setup`, with nothing signed yet,
+/// `serve --socket` at a terminal asks for the password all the same, and
+/// the first trust question's yes signed over its socket is kept: a server
+/// that asked only once something was signed could never sign the first
+/// (the signed approvals' second pull request, call 8).
+#[test]
+fn sys_serve_socket_asks_after_setup_with_nothing_signed() {
+    let machine = Machine::with_config("serve-first", "index.map = false\n");
+    machine.person();
+    let root = machine.home.parent().unwrap().to_str().unwrap().to_owned();
+    let model = machine.server.base_url();
+    let scenario = conformance::scenarios()
+        .into_iter()
+        .find(|s| s.signs() && s.mcp.is_none() && s.name != conformance::PLANTED)
+        .expect("a scenario whose trust yes is signed");
+    let place = OwnPlace::new("first");
+    let server = serving_on_a_terminal(&machine, &place);
+    let mut lines = socket_lines(&place.socket);
+    assert!(
+        approvals_open(&lines.initialize(conformance::initialize())),
+        "the server did not open its approvals with nothing signed"
+    );
+    let workspace = machine.home.parent().unwrap().join("work").join("first");
+    std::fs::create_dir_all(&workspace).unwrap();
+    for (path, text) in &scenario.files {
+        let path = workspace.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    for reply in scenario.model.clone() {
+        machine.server.push(reply);
+    }
+    let known = [(root.as_str(), "<root>"), (model.as_str(), "<server>")];
+    let transcript = conformance::run(
+        &scenario,
+        &mut lines,
+        workspace.to_str().unwrap(),
+        &known,
+        Some(&super::approvals::sign),
+    );
+    let opened = transcript
+        .0
+        .iter()
+        .find(|entry| entry["method"] == "session/new")
+        .unwrap_or_else(|| panic!("no session: {:#?}", transcript.0));
+    assert_eq!(
+        opened["result"]["session"]["trust"], "trusted",
+        "the first signed yes was not kept: {opened:#}"
+    );
+    drop(lines);
+    drop(server);
+}
+
 /// Writes the entry another program wrote for the project at `workspace`
 /// into the machine's trust store ([`conformance::PLANTED`]).
 fn plant(machine: &Machine, workspace: &std::path::Path) {

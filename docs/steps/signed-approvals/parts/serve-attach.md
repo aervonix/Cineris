@@ -6,7 +6,7 @@ Calls 8, 9 and B of the second pull request ([second-pr-calls.md](second-pr-call
 
 - **`serve --socket` at a terminal asks for the approvals' password before it serves.**
   - It takes the terminal first, before the core starts (`approvals::taken_for_the_password`, moved from `headless.rs` unchanged).
-  - It asks under the rule a headless run asks by, which needs a key set up and a signed approval to open (`approvals::serves_with`, called by `open_for_serve`). It reads no project's entry, since a server has no project of its own.
+  - It asks whenever a key is set up, with something signed or not (`approvals::serves_with`, called by `open_for_serve`). A headless run asks only when something is signed, since it has nothing else to open. A server's signed yeses are typed in `attach` and checked by the key the server's own password made, so a server that asked only once something was signed could never sign the first: after `cineris approvals setup`, or a reset, a person who uses only `serve` and `attach` would be locked out of signing. The maintainers settled this while the part was being placed. It reads no project's entry, since a server has no project of its own.
   - `Ctrl+C` at the prompt ends it with 130, before it serves.
   - With no terminal it runs without the approvals, and says so once on standard error.
   - **`serve --stdio`** always runs without them and says so once. Its standard input and output are the protocol, so it asks no password.
@@ -36,8 +36,7 @@ Calls 8, 9 and B of the second pull request ([second-pr-calls.md](second-pr-call
 
 ## What changed in behaviour
 
-- `serve --socket` at a terminal, with a key set up and something signed, now asks for the password before it serves. A script that starts it from a terminal must type it, or start it with no terminal.
-- **`serve` asks only when something is already signed.** `serves_with` asks only when the pins carry a signature or a project's entry does. After `cineris approvals setup` alone, or after a reset, `serve` asks nothing and runs without the approvals, as `-p` does.
+- `serve --socket` at a terminal, with a key set up, now asks for the password before it serves, with something signed or not. A script that starts it from a terminal must type it, or start it with no terminal.
 - `attach` asks for the password at a trust yes or a held tool's allow, where it used to answer not now. It refuses at a server whose approvals are closed.
 - A trust question's resources carry `hash`. A client that does not know the field ignores it.
 
@@ -92,9 +91,7 @@ The verdicts are in the part's report.
 
 > An attached terminal (`cineris attach`) signs a yes only for a proposal it builds itself, with a core of its own over the person's files and the key the typed password makes, and only when that proposal's statement is the server's byte for byte; a held tool's definition is hashed again from what was shown. What it shows before the password is derived from the proposal's content, never the server's text. A server reached over a socket that someone else took over can then get signed only what the person's own files would make; it can still ask, and can show a question that is refused at the password.
 
-**For the outstanding items:** call 9's residual (a server's proposal signed on the strength of its own text) is closed by call B and needs no item. One item may be added if the maintainers want it:
-
-> `serve` asks for the password only when something is already signed (`approvals::serves_with`): after `cineris approvals setup` alone, or a reset, a server runs without the approvals, and its first signed yes is refused until it is started again. Owner: the maintainers.
+**For the outstanding items:** call 9's residual (a server's proposal signed on the strength of its own text) is closed by call B and needs no item. `serve` asks whenever a key is set up, so no item is needed for a server that asks only once something is signed.
 
 **For `answered.md`**, under the second pull request:
 
