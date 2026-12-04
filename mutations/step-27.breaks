@@ -394,7 +394,7 @@ caught-by:
 [break] a-socket-ends-its-clients-sessions
 rule: A socket's sessions outlive their clients, for another to open.
 file: crates/cineris-cli/src/serve.rs
-in: run
+in: server_options
 find: options.keep_sessions = serve.socket.is_some();
 replace: options.keep_sessions = false;
 caught-by:

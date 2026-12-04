@@ -658,8 +658,6 @@ impl Clients {
         });
     }
 
-    /// Closes a request that will not be answered through here any more:
-    /// it timed out, or was withdrawn. Says whether it was open.
     /// Gives the open review of `session` whose files hash to `hash`, put
     /// with no proposal while the person's approvals were locked, the
     /// proposal the core made for it once they opened (step 29's third
@@ -693,6 +691,8 @@ impl Clients {
         }
     }
 
+    /// Closes a request that will not be answered through here any more:
+    /// it timed out, or was withdrawn. Says whether it was open.
     pub(crate) fn close(&self, id: &RequestId) -> bool {
         lock(&self.open).remove(id).is_some()
     }

@@ -119,30 +119,14 @@ pub(crate) fn run(serve: Serve, name: &'static str) -> u8 {
             return exit::USAGE;
         }
     };
-    let mut options =
-        match crate::interactive::core_options(&serve.run, &env, &loaded, log.as_ref()) {
-            Ok(options) => options,
-            Err(message) => {
-                eprintln!("{name}: {}", crate::visible(&message));
-                return exit::USAGE;
-            }
-        };
+    let mut options = match server_options(&serve, &env, &loaded, log.as_ref()) {
+        Ok(options) => options,
+        Err(message) => {
+            eprintln!("{name}: {}", crate::visible(&message));
+            return exit::USAGE;
+        }
+    };
     let rpc = &loaded.settings.rpc;
-    options.approval_timeout = approval_timeout(rpc);
-    // A socket's sessions outlive their clients, for another to open: a
-    // server on standard I/O has one client, whose end is the server's.
-    options.keep_sessions = serve.socket.is_some();
-    // A client that declares `reviews` can sign a self-written extension
-    // (step 29): `propose_extension` is declared, and used only where one
-    // does.
-    options.reviews = true;
-    // Only the server's own command line or configuration may let a client
-    // have a session at `unrestricted`: the core refuses one otherwise, on
-    // what its configuration comes to.
-    options.allow_unrestricted = matches!(
-        loaded.settings.permissions.mode,
-        cineris_protocol::lease::Level::Unrestricted
-    );
     if let Some(unmarked) = &unmarked {
         options.level_at_most = Some(crate::UNMARKED_LEVEL);
         options.level_at_most_why = Some(crate::UNMARKED_WHY.to_owned());
@@ -456,6 +440,39 @@ async fn serve_stdio(
 /// limit, and the approval waits for as long as it takes.
 fn approval_timeout(rpc: &cineris_config::schema::RpcSettings) -> Option<Duration> {
     (!rpc.approval_timeout.is_zero()).then_some(rpc.approval_timeout)
+}
+
+/// The server's core options: the application's
+/// ([`crate::interactive::core_options`]) with what a server changes of
+/// them. Its clients are reached over RPC, so nothing here can open the
+/// person's approvals at a yes: `unlocks` stays off, and a proposal made
+/// while they are locked is refused at once rather than put to a client
+/// that could never sign it (step 29, call 12).
+pub(crate) fn server_options(
+    serve: &Serve,
+    env: &Env,
+    loaded: &cineris_config::Loaded,
+    log: Option<&Arc<cineris_base::log::LogHandle>>,
+) -> Result<cineris_core::CoreOptions, String> {
+    let mut options = crate::interactive::core_options(&serve.run, env, loaded, log)?;
+    let rpc = &loaded.settings.rpc;
+    options.approval_timeout = approval_timeout(rpc);
+    // A socket's sessions outlive their clients, for another to open: a
+    // server on standard I/O has one client, whose end is the server's.
+    options.keep_sessions = serve.socket.is_some();
+    // A client that declares `reviews` can sign a self-written extension
+    // (step 29): `propose_extension` is declared, and used only where one
+    // does.
+    options.reviews = true;
+    options.unlocks = false;
+    // Only the server's own command line or configuration may let a client
+    // have a session at `unrestricted`: the core refuses one otherwise, on
+    // what its configuration comes to.
+    options.allow_unrestricted = matches!(
+        loaded.settings.permissions.mode,
+        cineris_protocol::lease::Level::Unrestricted
+    );
+    Ok(options)
 }
 
 #[cfg(test)]
