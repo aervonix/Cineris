@@ -1525,7 +1525,7 @@ fn prepare_ledger(
         .max(verified.revision())
         .max(floor)
         .saturating_add(1);
-    let summary = summary_of(
+    let (summary, preview) = summary_of(
         (&base.0, verified),
         (before, after),
         shared,
@@ -1544,9 +1544,14 @@ fn prepare_ledger(
         accepted: private.into_iter().collect(),
         decisions: decisions.into_iter().collect(),
         summary,
+        preview,
         shown: outcome.shown,
     }
 }
+
+/// How a line of a proposal's summary that takes an acceptance away for
+/// good begins.
+const TAKEN_AWAY: &str = "take away for good";
 
 /// An entry's command as the person reads it before they sign: the command
 /// line, its folder and its purpose (finding H1).
@@ -1573,7 +1578,7 @@ fn summary_of(
     shared: &[Entry],
     outcome: &Outcome,
     (private, decisions): (&BTreeSet<(EntryId, ContentHash)>, &BTreeSet<ContentHash>),
-) -> Vec<String> {
+) -> (Vec<String>, Vec<String>) {
     let mut lines = Vec::new();
     // As the change leaves it, or as it was before the change took it out
     // (a promote, a delete).
@@ -1601,11 +1606,22 @@ fn summary_of(
     }
     let mut named: BTreeSet<EntryId> = BTreeSet::new();
     let mut named_shared: BTreeSet<ContentHash> = BTreeSet::new();
+    let mut preview = Vec::new();
     for effect in &outcome.effects {
         match effect {
             Effect::Accept { id, edit_of, .. } => {
                 named.insert(id.clone());
                 let Some(entry) = entry_of(id) else { continue };
+                preview.push(match edit_of {
+                    Some(_) => format!(
+                        "edit {id}, which then runs without asking: {}",
+                        described(entry)
+                    ),
+                    None => format!(
+                        "accept {id}, so that it runs without asking: {}",
+                        described(entry)
+                    ),
+                });
                 lines.push(match edit_of {
                     Some(_) if outcome.fresh.contains(id) => format!(
                         "accept {id} as you edited it, which did not run without asking before, \
@@ -1647,12 +1663,14 @@ fn summary_of(
                         shared_id(hash)
                     ));
                 }
+                preview.push(lines.last().cloned().unwrap_or_default());
             }
             Effect::Leaves { id, .. } => {
                 named.insert(id.clone());
                 lines.push(format!(
                     "move {id} to the repository's shared file, accepted there by you"
                 ));
+                preview.push(lines.last().cloned().unwrap_or_default());
             }
         }
     }
@@ -1684,7 +1702,7 @@ fn summary_of(
     // What the key signed and the change leaves out: withdrawn since the
     // last signed write, and gone for good once this is signed.
     let Some(signed) = file.as_ref().filter(|_| verified.is_signed()) else {
-        return lines;
+        return (lines, preview);
     };
     for (id, _) in &signed.accepted {
         if named.contains(id) || private.iter().any(|(kept, _)| kept == id) {
@@ -1709,7 +1727,7 @@ fn summary_of(
             shared_id(hash)
         ));
     }
-    lines
+    (lines, preview)
 }
 
 /// What the person's key finds `state`'s ledger to accept at `key`, less
@@ -1754,6 +1772,7 @@ pub struct Prepared {
     accepted: Vec<(EntryId, ContentHash)>,
     decisions: Vec<ContentHash>,
     summary: Vec<String>,
+    preview: Vec<String>,
     shown: Vec<(EntryId, ContentHash)>,
 }
 
@@ -1771,6 +1790,24 @@ impl Prepared {
     #[must_use]
     pub fn summary(&self) -> &[String] {
         &self.summary
+    }
+
+    /// What the change itself grants, a line each, in words that hold
+    /// whatever the ledger turns out to accept: what a front end shows
+    /// before the password, when the ledger cannot be checked until the
+    /// password opens the approvals (`cineris project accept`). Each line
+    /// names the entry's command line, its folder and its purpose.
+    #[must_use]
+    pub fn preview(&self) -> &[String] {
+        &self.preview
+    }
+
+    /// The lines of [`summary`](Self::summary) that say what it takes away
+    /// for good: the acceptances withdrawn since the last signed write.
+    pub fn taken_away(&self) -> impl Iterator<Item = &String> {
+        self.summary
+            .iter()
+            .filter(|line| line.starts_with(TAKEN_AWAY))
     }
 
     /// Each entry the change grants, with the hash it had when it was

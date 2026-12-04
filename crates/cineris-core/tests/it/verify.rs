@@ -59,8 +59,46 @@ pub(crate) fn user_checks(world: &World, lines: &[&str], extra: &str) {
 }
 
 /// The project's private store, as `cineris project` keeps it: written, and
-/// its path given back.
+/// what it says is accepted accepted again and signed by the person at their
+/// password (the signed approvals' second pull request); its path given
+/// back.
 fn store(world: &World, text: &str) -> std::path::PathBuf {
+    let file = unsigned_store(world, text);
+    let root = cineris_base::PathResolver::new(&world.workspace, cineris_base::PathOptions::new())
+        .unwrap()
+        .root()
+        .clone();
+    let project = cineris_knowledge::Project::new(
+        &file,
+        root.to_fs_path(),
+        std::sync::Arc::new(world.clock.clone()),
+    );
+    let now = project.now();
+    let accept: Vec<cineris_protocol::project::EntryChange> = project
+        .load(None)
+        .entries()
+        .iter()
+        .filter(|entry| entry.would_run_unasked(now))
+        .map(|entry| cineris_protocol::project::EntryChange {
+            id: entry.id.clone(),
+            action: cineris_protocol::project::EntryAction::Accept,
+            text: None,
+        })
+        .collect();
+    if !accept.is_empty() {
+        let prepared = project
+            .prepare(&accept, &[], &root.project_key(), |_, _| false, 0)
+            .unwrap();
+        let statement = cineris_core::signed::statement_of(&prepared.view()).unwrap();
+        let signature = crate::person().sign(&statement).to_string();
+        project.commit(&prepared, &signature, None).unwrap();
+    }
+    file
+}
+
+/// The project's private store, written as it is: what it says is accepted
+/// signed by no one.
+fn unsigned_store(world: &World, text: &str) -> std::path::PathBuf {
     let key = cineris_base::PathResolver::new(&world.workspace, cineris_base::PathOptions::new())
         .unwrap()
         .root()

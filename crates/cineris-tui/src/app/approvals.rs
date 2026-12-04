@@ -23,6 +23,17 @@
 //!   asked once, after the first frame), the password is asked for, and
 //!   the session opens once it is answered: with the approvals, or, after
 //!   `Esc`, without them.
+//! - **At a change of what was learned that grants** (since the signed
+//!   approvals' second pull request): the project panel's accept, edit or
+//!   promote, and the commands the first run keeps, are proposed first
+//!   (`project/propose`). A change that grants nothing is made as it is; one
+//!   that grants is signed at the password, with the core's summary (each
+//!   command that will run without asking: its line, its folder, what it is
+//!   for) above the field, and made with the signature. `Esc` changes
+//!   nothing. Where the approvals are set up and not open, the password
+//!   opens them first and the change is proposed again. With no
+//!   [`Approvals`], nothing that grants is made, and the person is told
+//!   where it can be.
 //! - **At the trust question's yes,** for a question that proposes what a
 //!   yes writes, the password is asked for with the question's summary,
 //!   and the answer is the signature. A password that is not the person's
@@ -249,7 +260,71 @@ pub(crate) enum Answer {
         signing: Signing,
         result: Result<String, Refused>,
     },
+    /// A change of what was learned was signed, or not.
+    SignedKnowledge {
+        proposing: Box<Proposing>,
+        result: Result<String, Refused>,
+    },
+    /// The approvals were opened, or not, for a change of what was learned
+    /// that is proposed again once they are.
+    UnlockedFor {
+        proposing: Box<Proposing>,
+        result: Result<(), Refused>,
+    },
 }
+
+/// Where a change of what was learned that was proposed came from: where
+/// its result goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProposedBy {
+    /// The panel with this id (the project panel).
+    Panel(u64),
+    /// The first run's commands kept.
+    FirstRun,
+}
+
+/// A change of what was learned on its way (since the signed approvals'
+/// second pull request): proposed, then, when it grants, signed and made.
+#[derive(Debug, Clone)]
+pub(crate) struct Proposing {
+    /// The session it is made in.
+    pub(crate) session: cineris_protocol::SessionId,
+    /// Where it came from.
+    pub(crate) by: ProposedBy,
+    /// The change.
+    pub(crate) params: cineris_protocol::methods::ProjectUpdateParams,
+    /// What the core proposed it writes: empty until it has.
+    pub(crate) proposed: cineris_protocol::methods::ProjectProposeResult,
+}
+
+impl Proposing {
+    /// What the change grants, a line each, for the person to read above
+    /// the password: the core's summary, or a line saying what was asked
+    /// when it gave none.
+    pub(crate) fn lines(&self) -> Vec<String> {
+        if self.proposed.summary.is_empty() {
+            vec!["This project's accepted commands, as the change leaves them.".to_owned()]
+        } else {
+            self.proposed.summary.clone()
+        }
+    }
+}
+
+/// Why a change of what was learned that grants was not made, when this
+/// program cannot ask for the password.
+pub(crate) const KNOWLEDGE_CANNOT_SIGN: &str = "Nothing was changed: a command this project \
+     runs without asking is accepted with your approvals password, which this interface cannot \
+     ask for. `cineris project accept`, in your own terminal, accepts it.";
+
+/// Why a change of what was learned that grants was not made, when the
+/// password was not given.
+pub(crate) const KNOWLEDGE_SKIPPED: &str = "Nothing was changed: a command this project runs \
+     without asking is accepted with your approvals password, and none was given.";
+
+/// The line under the password when it opens the approvals for a change of
+/// what was learned.
+pub(crate) const UNLOCKS_TO_CHANGE: &str = "Your approvals are not open in this session: they \
+     open with your password, and the change is then proposed again, for you to approve.";
 
 /// What a yes the person signs answers: the trust question, or an allow of
 /// a held MCP tool's definition (since step 30's tools; the signed

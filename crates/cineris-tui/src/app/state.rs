@@ -191,6 +191,10 @@ enum Pending {
     Fork(Box<rewind::Forking>),
     /// What the first run sent (since step 25).
     FirstRun(first_run::Sent),
+    /// A change of what was learned, proposed (since the signed approvals'
+    /// second pull request): made as it is when it grants nothing, signed
+    /// first when it grants.
+    Propose(Box<super::approvals::Proposing>),
     /// This session's custom commands (since step 28), for the `/` menu and
     /// for what is typed.
     Commands(SessionId),
@@ -1941,6 +1945,7 @@ impl App {
         };
         match (pending, result) {
             (Pending::FirstRun(sent), result) => self.first_run_done(sent, result),
+            (Pending::Propose(proposing), result) => self.proposed(*proposing, result),
             (Pending::Commands(session), result) => {
                 self.commands_listed(ticket, &session, result, now);
             }

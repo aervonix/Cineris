@@ -20,6 +20,8 @@ fn held(key: HeldKey) -> ApprovalsHeld {
         stored_carrying: 0,
         stored_not_carrying: 0,
         project_stored_carries: false,
+        learned_carrying: 0,
+        learned_carries: false,
     }
 }
 
@@ -36,6 +38,7 @@ fn the_status_says_what_carries_a_signature_and_that_nothing_is_checked() {
         none.contains("pins.toml): none") && none.contains("trust.toml): none"),
         "{none}"
     );
+    assert!(none.contains("knowledge.toml): none signed"), "{none}");
     let mut set = held(HeldKey::Made {
         fingerprint: "0123456789abcdef".to_owned(),
         made_at: Timestamp::new("2026-11-27T10:00:00Z"),
@@ -44,7 +47,13 @@ fn the_status_says_what_carries_a_signature_and_that_nothing_is_checked() {
     set.pins_carry_signature = true;
     set.projects_carrying = 3;
     set.projects_not_carrying = 1;
+    set.learned_carrying = 4;
     let text = status_text(&set, "cineris");
+    // The ledgers of what was learned are counted, and not checked.
+    assert!(
+        text.contains("knowledge.toml): 4 project(s) carrying a signature, not checked"),
+        "{text}"
+    );
     assert!(
         text.contains("key 0123456789abcdef, made 2026-11-27T10:00:00Z"),
         "{text}"
@@ -170,6 +179,7 @@ fn a_reset_says_each_store_it_left_as_it_was() {
         pins: 2,
         projects: 1,
         stored: 3,
+        learned: 3,
         left: vec![
             "~/.local/state/cineris/trust.toml could not be read".to_owned(),
             "a\u{1b}[2Jb".to_owned(),
@@ -185,13 +195,22 @@ fn a_reset_says_each_store_it_left_as_it_was() {
         "{said}"
     );
     assert!(!said.contains('\u{1b}'), "{said}");
+    // What was learned keeps its entries, and counts none of its accepted
+    // commands (the signed approvals' second pull request).
+    assert!(
+        said.contains("off 3 projects' accepted commands") && said.contains("every entry is kept"),
+        "{said}"
+    );
     let none = cineris_core::ResetReport {
         pins: 0,
         projects: 0,
         stored: 0,
+        learned: 0,
         left: Vec::new(),
     };
-    assert!(!reset_text("key 0123", &none).contains("Left as it was"));
+    let said = reset_text("key 0123", &none);
+    assert!(!said.contains("Left as it was"));
+    assert!(!said.contains("accepted commands"), "{said}");
 }
 
 /// What a signed change did is said once it is written, a line each, the

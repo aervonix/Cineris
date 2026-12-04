@@ -91,9 +91,48 @@ async fn list(front: &Front) -> Vec<ProjectEntry> {
     result.entries
 }
 
-async fn change(front: &Front, id: &str, action: EntryAction) -> Vec<ProjectEntry> {
-    let result = front
+/// `project/update` of `params`, as the application sends it: proposed
+/// first, and, for a change that grants, signed by the person over what
+/// was proposed, with each entry at the hash it was shown at.
+pub(crate) async fn update(
+    front: &Front,
+    params: ProjectUpdateParams,
+) -> Result<OpResult, cineris_core::OpError> {
+    let OpResult::ProjectPropose(proposed) = front.op(Op::ProjectPropose(params.clone())).await?
+    else {
+        panic!("not the result of project/propose");
+    };
+    let Some(proposal) = proposed.proposal else {
+        return front.op(Op::ProjectUpdate(params)).await;
+    };
+    let statement = cineris_core::signed::statement_of(&proposal).unwrap();
+    front
         .op(Op::ProjectUpdate(ProjectUpdateParams {
+            signature: Some(crate::person().sign(&statement).to_string()),
+            shown: proposed.shown,
+            ..params
+        }))
+        .await
+}
+
+/// What the person's key finds the ledger of `snapshot` to accept, at the
+/// project's key `key`.
+pub(crate) fn accepted_by(
+    snapshot: &cineris_knowledge::Snapshot,
+    key: &cineris_protocol::ProjectKey,
+) -> cineris_knowledge::Accepted {
+    let verifier = crate::person().verifier();
+    snapshot.judge(key, |view, signature| {
+        let statement = cineris_core::signed::statement_of(view).unwrap();
+        cineris_core::signed::Signature::from_hex(signature)
+            .is_some_and(|signature| verifier.verify(&statement, &signature))
+    })
+}
+
+async fn change(front: &Front, id: &str, action: EntryAction) -> Vec<ProjectEntry> {
+    let result = update(
+        front,
+        ProjectUpdateParams {
             session_id: Some(front.session.clone()),
             workspace: None,
             changes: vec![EntryChange {
@@ -101,10 +140,11 @@ async fn change(front: &Front, id: &str, action: EntryAction) -> Vec<ProjectEntr
                 action,
                 text: None,
             }],
-            add: Vec::new(),
-        }))
-        .await
-        .expect("project/update");
+            ..ProjectUpdateParams::default()
+        },
+    )
+    .await
+    .expect("project/update");
     let OpResult::ProjectUpdate(result) = result else {
         panic!("not the result of project/update");
     };
@@ -166,6 +206,54 @@ fn store_file(world: &World, workspace: &std::path::Path) -> std::path::PathBuf 
         .join("projects")
         .join(key.as_str())
         .join("knowledge.toml")
+}
+
+/// The world, as [`Grant::grant`] takes it.
+fn world_of(world: &World) -> &World {
+    world
+}
+
+/// A change that grants, made by the person at their password in another
+/// process: proposed against the ledger as the person's key finds it,
+/// signed by them, and committed.
+trait Grant {
+    fn grant(
+        &self,
+        world: &World,
+        changes: &[EntryChange],
+        add: &[NewEntry],
+        previous: Option<&cineris_knowledge::Snapshot>,
+    ) -> Result<cineris_knowledge::Updated, cineris_knowledge::UpdateError>;
+}
+
+impl Grant for Project {
+    fn grant(
+        &self,
+        world: &World,
+        changes: &[EntryChange],
+        add: &[NewEntry],
+        previous: Option<&cineris_knowledge::Snapshot>,
+    ) -> Result<cineris_knowledge::Updated, cineris_knowledge::UpdateError> {
+        let key = PathResolver::new(&world.workspace, PathOptions::new())
+            .unwrap()
+            .root()
+            .project_key();
+        let verifier = crate::person().verifier();
+        let prepared = self.prepare(
+            changes,
+            add,
+            &key,
+            |view, signature| {
+                let statement = cineris_core::signed::statement_of(view).unwrap();
+                cineris_core::signed::Signature::from_hex(signature)
+                    .is_some_and(|signature| verifier.verify(&statement, &signature))
+            },
+            0,
+        )?;
+        let statement = cineris_core::signed::statement_of(&prepared.view()).unwrap();
+        let signature = crate::person().sign(&statement).to_string();
+        self.commit(&prepared, &signature, previous)
+    }
 }
 
 /// Another process's handle on the world's project.
@@ -325,7 +413,7 @@ fn an_accepted_command_waits_for_the_projects_trust() {
     // The user wrote the command themselves, in their own store.
     let project = other_process(&world);
     project
-        .update(
+        .grant(world_of(&world), 
             &[],
             &[NewEntry {
                 kind: EntryKind::Command,
@@ -573,7 +661,7 @@ fn sys_a_change_of_level_keeps_what_was_accepted_and_nothing_that_was_turned_off
     ]);
     let project = other_process(&world);
     let added = project
-        .update(
+        .grant(world_of(&world), 
             &[],
             &[NewEntry {
                 kind: EntryKind::Command,
@@ -631,7 +719,7 @@ fn sys_a_command_another_process_turned_off_asks_at_its_next_run() {
     ]);
     let project = other_process(&world);
     let added = project
-        .update(
+        .grant(world_of(&world), 
             &[],
             &[NewEntry {
                 kind: EntryKind::Command,
@@ -812,6 +900,7 @@ fn a_session_cannot_read_another_projects_store() {
                     command: None,
                     check: None,
                 }],
+                ..ProjectUpdateParams::default()
             }))
             .await
             .unwrap_err();
@@ -1051,7 +1140,7 @@ fn sys_a_command_turned_off_elsewhere_asks_though_another_session_read_the_files
     ]);
     let (project, id) = learned(&world, &line);
     project
-        .update(&[change_of(&id, EntryAction::Accept)], &[], None)
+        .grant(world_of(&world), &[change_of(&id, EntryAction::Accept)], &[], None)
         .unwrap();
     let core = world.core_with(|options| options.trust_project = true);
     world.run(async {
@@ -1099,7 +1188,7 @@ fn sys_an_accepted_command_that_expires_while_a_turn_runs_asks() {
     ]);
     let (project, id) = learned(&world, &line);
     project
-        .update(&[change_of(&id, EntryAction::Accept)], &[], None)
+        .grant(world_of(&world), &[change_of(&id, EntryAction::Accept)], &[], None)
         .unwrap();
     let core = world.core_with(|options| options.trust_project = true);
     world.run(async {
@@ -1143,7 +1232,7 @@ fn an_entry_with_a_credential_in_its_evidence_is_not_promoted() {
         .unwrap();
     let id = stored.changed[0].id.clone();
     project
-        .update(&[change_of(&id, EntryAction::Accept)], &[], None)
+        .grant(world_of(&world), &[change_of(&id, EntryAction::Accept)], &[], None)
         .unwrap();
     let core = world.core();
     world.run(async {
@@ -1153,7 +1242,7 @@ fn an_entry_with_a_credential_in_its_evidence_is_not_promoted() {
                 session_id: Some(front.session.clone()),
                 workspace: None,
                 changes: vec![change_of(&id, EntryAction::Promote)],
-                add: Vec::new(),
+                ..ProjectUpdateParams::default()
             }))
             .await
             .unwrap_err();
@@ -1187,7 +1276,7 @@ fn sys_a_write_to_the_store_by_another_process_does_not_take_the_safe_list_away(
         cineris_testkit::ScriptedProvider::new([waiting("c1"), run("c2", &line), says("Done.")]);
     let (project, id) = learned(&world, &line);
     project
-        .update(&[change_of(&id, EntryAction::Accept)], &[], None)
+        .grant(world_of(&world), &[change_of(&id, EntryAction::Accept)], &[], None)
         .unwrap();
     let core = world.core_with(|options| options.trust_project = true);
     world.run(async {
@@ -1374,7 +1463,7 @@ fn a_closed_session_lets_its_knowledge_go() {
 /// is given it as an exact allow rule at its first turn.
 fn accepted(world: &World, line: &str) -> String {
     let added = other_process(world)
-        .update(
+        .grant(world_of(world), 
             &[],
             &[NewEntry {
                 kind: EntryKind::Command,
@@ -1521,9 +1610,10 @@ fn the_command_line_lists_and_changes_a_projects_entries() {
         (&EntryScope::Shared, &EntryStatus::Proposed)
     );
 
-    // The user writes a command, and accepts the repository's entry.
+    // The user writes a command, and accepts the repository's entry: each
+    // signed at their password.
     let added = core
-        .change_project_entries(
+        .change_project_entries_signed(
             &project,
             &[],
             &[NewEntry {
@@ -1537,23 +1627,55 @@ fn the_command_line_lists_and_changes_a_projects_entries() {
                 }),
                 check: None,
             }],
+            crate::person_key(),
         )
         .unwrap();
-    assert_eq!(added.entries.len(), 1);
-    let mine = added.entries[0].id.clone();
-    let accepted = core
+    assert_eq!(added.result.entries.len(), 1);
+    assert!(
+        added.summary.iter().any(|line| line.contains("`cargo test`")),
+        "{:?}",
+        added.summary
+    );
+    let mine = added.result.entries[0].id.clone();
+    // Unsigned, a grant is refused, and nothing is written.
+    let unsigned = core
         .change_project_entries(
+            &project,
+            &[],
+            &[NewEntry {
+                kind: EntryKind::Command,
+                text: "Builds.".to_owned(),
+                command: Some(cineris_protocol::project::NewCommand {
+                    purpose: cineris_protocol::project::CommandPurpose::Build,
+                    command: "cargo build".to_owned(),
+                    cwd: None,
+                    read_only: false,
+                }),
+                check: None,
+            }],
+        )
+        .unwrap_err();
+    assert_eq!(unsigned.code, "not_signed");
+    let accepted = core
+        .change_project_entries_signed(
             &project,
             &[change_of(&listed.entries[0].id, EntryAction::Accept)],
             &[],
+            crate::person_key(),
         )
-        .unwrap();
+        .unwrap()
+        .result;
     assert_eq!(accepted.entries[0].status, EntryStatus::Active);
     assert!(accepted.entries[0].accepted_at.is_some());
 
     // It is the store another handle on the project reads.
     let snapshot = other_process(&world).load(None);
-    assert_eq!(snapshot.runs_unasked(world.clock.now()).count(), 1);
+    assert_eq!(
+        snapshot
+            .runs_unasked(world.clock.now(), &accepted_by(&snapshot, &project.key))
+            .count(),
+        1
+    );
     assert_eq!(snapshot.in_use(world.clock.now()).count(), 2);
 
     // The same refusals as the operation's, with nothing written.
@@ -1621,7 +1743,7 @@ fn sys_a_snapshot_another_change_overtook_does_not_put_a_rule_back() {
     // process's `disable` leaves it.
     let (project, id) = learned(&world, &line);
     project
-        .update(&[change_of(&id, EntryAction::Accept)], &[], None)
+        .grant(world_of(&world), &[change_of(&id, EntryAction::Accept)], &[], None)
         .unwrap();
     let file = store_file(&world, &world.workspace);
     let accepted = std::fs::read(&file).unwrap();
@@ -1710,7 +1832,7 @@ fn a_promote_waits_for_the_turn_to_end() {
         .unwrap();
     let id = stored.changed[0].id.clone();
     project
-        .update(&[change_of(&id, EntryAction::Accept)], &[], None)
+        .grant(world_of(&world), &[change_of(&id, EntryAction::Accept)], &[], None)
         .unwrap();
     let core = world.core();
     world.run(async {
@@ -1720,7 +1842,7 @@ fn a_promote_waits_for_the_turn_to_end() {
                 session_id: Some(front.session.clone()),
                 workspace: None,
                 changes: vec![change_of(&id, EntryAction::Promote)],
-                add: Vec::new(),
+                ..ProjectUpdateParams::default()
             })
         };
         front.prompt("go").await;

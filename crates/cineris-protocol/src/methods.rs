@@ -942,7 +942,7 @@ pub struct ShownEntry {
 /// The result of `project/propose` (since the signed approvals' second pull
 /// request): what `project/update` with the same changes would write of
 /// the project's accepted entries, which the person signs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ProjectProposeResult {
     /// The project's accepted entries as the change would leave them

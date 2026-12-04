@@ -96,15 +96,56 @@ status = "disabled"
 command = { purpose = "test", run = "make test" }
 "#;
 
-fn profile(store: &str) -> (Scratch, cineris_knowledge::Snapshot, cineris_base::UtcTime) {
+fn profile(
+    store: &str,
+) -> (
+    Scratch,
+    cineris_knowledge::Snapshot,
+    cineris_base::UtcTime,
+    cineris_knowledge::Accepted,
+) {
     let scratch = Scratch::outside("cineris-core-verify", "choose");
     let file = scratch.file("knowledge.toml", store);
     let clock: SharedClock = Arc::new(FakeClock::starting_at("2026-11-16T10:00:00Z").unwrap());
     let project = Project::new(file, scratch.dir("work"), clock);
-    let snapshot = project.load(None);
+    let (snapshot, accepted) = signed(&project);
     assert!(snapshot.problems().is_empty(), "{:?}", snapshot.problems());
     let now = project.now();
-    (scratch, snapshot, now)
+    (scratch, snapshot, now, accepted)
+}
+
+/// What the store says is accepted, accepted again and signed by a person
+/// (the signed approvals' second pull request): the snapshot after, and
+/// what the person's key finds its ledger to accept, as a session's look
+/// finds it.
+fn signed(project: &Project) -> (cineris_knowledge::Snapshot, cineris_knowledge::Accepted) {
+    use cineris_protocol::project::{EntryAction, EntryChange};
+    let person = cineris_policy::test_support::Person::new();
+    let key = cineris_protocol::ids::ProjectKey::new("p");
+    let snapshot = project.load(None);
+    let now = project.now();
+    let accept: Vec<EntryChange> = snapshot
+        .entries()
+        .iter()
+        .filter(|entry| entry.would_run_unasked(now))
+        .map(|entry| EntryChange {
+            id: entry.id.clone(),
+            action: EntryAction::Accept,
+            text: None,
+        })
+        .collect();
+    let prepared = project.prepare(&accept, &[], &key, |_, _| false, 0).unwrap();
+    let statement = cineris_policy::signed::statement_of(&prepared.view()).unwrap();
+    let signature = person.sign(&statement).to_string();
+    let snapshot = project.commit(&prepared, &signature, None).unwrap().snapshot;
+    let verifier = person.verifier();
+    let accepted = snapshot.judge(&key, |view, signature| {
+        crate::knowledge::signed_by(&verifier, view, signature)
+    });
+    assert!(accepted.is_signed());
+    // With no check, nothing of it is run.
+    assert!(choose(&settings(&[]), Some((&snapshot, now, &cineris_knowledge::Accepted::nothing()))).checks.is_empty());
+    (snapshot, accepted)
 }
 
 fn lines(chosen: &Chosen) -> Vec<(String, Option<String>, CheckSource)> {
@@ -117,10 +158,10 @@ fn lines(chosen: &Chosen) -> Vec<(String, Option<String>, CheckSource)> {
 
 #[test]
 fn a_round_chooses_the_users_lines_then_the_accepted_tests_and_checks() {
-    let (_scratch, snapshot, now) = profile(STORE);
+    let (_scratch, snapshot, now, accepted) = profile(STORE);
     let chosen = choose(
         &settings(&["make lint", "  cargo  test  "]),
-        Some((&snapshot, now)),
+        Some((&snapshot, now, &accepted)),
     );
     assert_eq!(
         lines(&chosen),
@@ -148,12 +189,12 @@ fn a_round_chooses_the_users_lines_then_the_accepted_tests_and_checks() {
 
 #[test]
 fn the_same_line_in_the_same_place_runs_once_and_a_round_runs_at_most_eight() {
-    let (_scratch, snapshot, now) = profile(STORE);
+    let (_scratch, snapshot, now, accepted) = profile(STORE);
     // The user's own `cargo check` stands for the profile's, and takes its
     // usual time.
     let chosen = choose(
         &settings(&["cargo check", "cargo   check"]),
-        Some((&snapshot, now)),
+        Some((&snapshot, now, &accepted)),
     );
     let checks: Vec<&str> = chosen
         .checks
@@ -763,13 +804,13 @@ fn perf_choosing_a_rounds_checks_from_a_typical_profile() {
     let file = scratch.file("knowledge.toml", &store);
     let clock: SharedClock = Arc::new(FakeClock::starting_at("2026-11-16T10:00:00Z").unwrap());
     let project = Project::new(file, scratch.dir("work"), clock);
-    let snapshot = project.load(None);
+    let (snapshot, accepted) = signed(&project);
     let settings = settings(&["cargo test", "cargo clippy"]);
     let mut times = Vec::new();
     for _ in 0..2_000 {
         let start = std::time::Instant::now();
         assert!(project.is_current(&snapshot));
-        let chosen = choose(&settings, Some((&snapshot, project.now())));
+        let chosen = choose(&settings, Some((&snapshot, project.now(), &accepted)));
         std::hint::black_box(&chosen);
         times.push(start.elapsed());
     }

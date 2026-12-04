@@ -2189,6 +2189,9 @@ impl Core {
             Op::ProjectUpdate(params) => Ok(OpResult::ProjectUpdate(
                 crate::knowledge::update(self, client, params).await?,
             )),
+            Op::ProjectPropose(params) => Ok(OpResult::ProjectPropose(
+                crate::knowledge::propose(self, client, params).await?,
+            )),
             // A turn that only verifies (`SessionHandle::verify`), when a
             // check could run: what would stop every one is said at once.
             Op::VerifyRun(params) => {
