@@ -411,7 +411,11 @@ const FREE_FORM: [&str; 5] = ["config", "arguments", "payload", "details", "orig
 
 /// Enforced values: a field added inside one of these makes the value
 /// invalid. `enforced_values_fail_closed` and its neighbours cover them.
-const ENFORCED: [&str; 1] = ["rule"];
+/// A `proposal` is what the person signs, and `shown` is what they were
+/// shown of it: a field dropped from either would sign, or check, other
+/// bytes than the ones shown (the signed approvals' second pull request;
+/// `what_is_signed_refuses_a_field_it_does_not_know`).
+const ENFORCED: [&str; 3] = ["rule", "proposal", "shown"];
 
 /// Adds a field no version knows to every object the protocol defines.
 fn add_unknown_fields(value: &mut Value, depth: usize) {
@@ -898,6 +902,31 @@ fn a_grant_with_an_unknown_scope_is_refused() {
     let state: Value = json!({"kind": "target", "effect": "clipboard", "target": "x"});
     let _: ApprovalDetail = round_trip(state);
     assert_eq!(Level::from_wire("delegated").as_str(), "delegated");
+}
+
+#[test]
+fn what_is_signed_refuses_a_field_it_does_not_know() {
+    // `project/propose`'s proposal and what was shown of it, as the
+    // transcript has them, each with a field added inside an entry.
+    let hash = "2".repeat(64);
+    let entry = json!({"id": "k_1", "hash": hash, "x_added_later": 1});
+    let proposed = json!({
+        "proposal": {"unit": "knowledge", "key": "pk_example", "revision": 2,
+                     "accepted": [entry]},
+        "summary": [], "shown": [],
+    });
+    let error = OpResult::from_wire("project/propose", proposed)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("unknown field `x_added_later`"), "{error}");
+    let shown = json!({
+        "proposal": {"unit": "knowledge", "key": "pk_example", "revision": 2, "accepted": []},
+        "summary": [], "shown": [entry],
+    });
+    let error = OpResult::from_wire("project/propose", shown)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("unknown field `x_added_later`"), "{error}");
 }
 
 #[test]
