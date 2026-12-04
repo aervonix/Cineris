@@ -15,7 +15,9 @@ use cineris_core::{ClientInfo, Core, Outgoing};
 use cineris_ext::cache::{Entry, RegistrationCache};
 use cineris_ext::folder::Snapshot;
 use cineris_ext::manifest::Manifest;
-use cineris_policy::{Definition, PinStore, Standing, TrustStore};
+use cineris_policy::{
+    Approved, Definition, PinChange, PinStore, Standing, TrustChange, TrustStore,
+};
 use cineris_protocol::ProjectKey;
 use cineris_protocol::event::Event;
 use cineris_protocol::methods::{
@@ -82,12 +84,84 @@ pub(crate) fn definition(folder: &Path) -> Definition {
 }
 
 /// Pins the user's extension in `folder` as it is now, as approving it
-/// does.
+/// does: with what it registered where the cache keeps that at its hash,
+/// as `ext add` binds it ([`bind`]), and with none otherwise.
 pub(crate) fn pin(world: &World, folder: &Path) {
-    crate::person().pin(
-        &PinStore::new(state(world).pins_file(), clock(world)),
-        &definition(folder),
-    );
+    let definition = definition(folder);
+    let registration = registration_of(world, &definition.hash);
+    pin_registered(world, definition, registration);
+}
+
+/// Pins `definition` of the user's with `registration`, the hash of what it
+/// registered, signed by the person.
+pub(crate) fn pin_registered(
+    world: &World,
+    definition: Definition,
+    registration: Option<ContentHash>,
+) {
+    crate::person()
+        .change_pins(
+            &PinStore::new(state(world).pins_file(), clock(world)),
+            &[PinChange::Pin(Approved {
+                definition,
+                registration,
+            })],
+        )
+        .unwrap();
+}
+
+/// The hash of the cache's entry at the folder's `hash` ([`Entry::hash`]),
+/// when it keeps one.
+pub(crate) fn registration_of(world: &World, hash: &ContentHash) -> Option<ContentHash> {
+    cache_file(world).load().cache.get(hash).map(Entry::hash)
+}
+
+/// Binds what the cache keeps at the folder's `hash` to the pins of it, as
+/// `ext add` binds it: the user's pin at that hash and the trusted
+/// project's are signed again, carrying the entry's hash as what it
+/// registered. Neither pinning it, nothing changes.
+pub(crate) fn bind(world: &World, hash: &ContentHash) {
+    let Some(registration) = registration_of(world, hash) else {
+        return;
+    };
+    let verifier = crate::person().verifier();
+    // A store a test made unreadable binds nothing.
+    let pins = PinStore::new(state(world).pins_file(), clock(world))
+        .pins(Some(&verifier))
+        .unwrap_or_default();
+    for pin in pins.list() {
+        if pin.hash == *hash && pin.registration != Some(registration) {
+            pin_registered(world, pin.definition(), Some(registration));
+        }
+    }
+    let key = project_key(world);
+    let trust = trust_store(world)
+        .project(&key, Some(&verifier))
+        .unwrap_or_default();
+    for (name, pinned) in trust.pinned_of(&TrustResourceKind::Extension) {
+        if pinned == *hash
+            && trust.registration(&TrustResourceKind::Extension, &name) != Some(registration)
+        {
+            crate::person()
+                .change_trust(
+                    &trust_store(world),
+                    &key,
+                    TrustChange::Approve {
+                        approved: vec![Approved {
+                            definition: Definition {
+                                kind: TrustResourceKind::Extension,
+                                name,
+                                hash: pinned,
+                            },
+                            registration: Some(registration),
+                        }],
+                        git_shown: false,
+                        dropping: Vec::new(),
+                    },
+                )
+                .unwrap();
+        }
+    }
 }
 
 /// The world's registration cache.
@@ -96,8 +170,9 @@ pub(crate) fn cache_file(world: &World) -> RegistrationCache {
 }
 
 /// Registers the extension in `folder` as approving it does, in a
-/// throwaway runtime (one runtime made), and keeps what it registered in
-/// the cache. Its hash.
+/// throwaway runtime (one runtime made), keeps what it registered in the
+/// cache, and binds it to the pins of that hash ([`bind`]): a session then
+/// takes it from the cache. Its hash.
 pub(crate) fn cache(world: &World, folder: &Path) -> ContentHash {
     let snapshot = Arc::new(Snapshot::read(folder).unwrap());
     let timer = FakeTimer::manual(&FakeClock::new(cineris_base::UtcTime::UNIX_EPOCH));
@@ -106,6 +181,7 @@ pub(crate) fn cache(world: &World, folder: &Path) -> ContentHash {
     cache_file(world)
         .put(&snapshot.hash(), Entry::new(&manifest, registration, None))
         .unwrap();
+    bind(world, &snapshot.hash());
     snapshot.hash()
 }
 
@@ -114,15 +190,28 @@ pub(crate) fn trust_store(world: &World) -> TrustStore {
 }
 
 /// Trusts the project with `definitions` pinned, as a yes to its question
-/// pins them.
+/// pins them, each with what it registered where the cache keeps that at
+/// its hash ([`bind`]).
 pub(crate) fn trust(world: &World, definitions: &[Definition]) {
-    crate::person().trust(
-        &trust_store(world),
-        &project_key(world),
-        "~/work/app",
-        definitions,
-        false,
-    );
+    crate::person()
+        .change_trust(
+            &trust_store(world),
+            &project_key(world),
+            TrustChange::Trust {
+                root: "~/work/app".to_owned(),
+                approved: definitions
+                    .iter()
+                    .map(|definition| Approved {
+                        definition: definition.clone(),
+                        registration: registration_of(world, &definition.hash),
+                    })
+                    .collect(),
+                git_shown: false,
+                lift_refusal: true,
+                dropping: Vec::new(),
+            },
+        )
+        .unwrap();
 }
 
 /// A yes, which the front end signs as the person's over what each
@@ -269,6 +358,14 @@ pub(crate) fn found_probe(front: &Front) -> bool {
     text.contains("probe/echo")
 }
 
+/// Whether the session's last turn was not offered the extension's tool:
+/// its `tool_search` did not find it, or the prompt was refused before the
+/// model was asked, by both gates of one whose registration nothing signed
+/// says.
+pub(crate) fn not_offered(front: &Front) -> bool {
+    front.results().is_empty() || !found_probe(front)
+}
+
 /// The notices that name the extension `probe`.
 pub(crate) fn about_probe(front: &Front) -> Vec<String> {
     front
@@ -403,7 +500,13 @@ fn an_approved_extension_the_cache_misses_is_registered_and_the_first_turn_waits
     let world = World::new("found_cache_missed", searches());
     let folder = users(&world);
     write_extension(&folder, "", "Gives its arguments back");
-    pin(&world, &folder);
+    // Its pin carries what `ext add` saw it register, which the cache does
+    // not hold: a miss, said.
+    pin_registered(
+        &world,
+        definition(&folder),
+        Some(ContentHash::of(b"what ext add saw")),
+    );
     let hash = definition(&folder).hash;
     let core = world.core();
     let made = cineris_ext::engine::runtimes_made();
@@ -454,7 +557,9 @@ fn a_cache_set_aside_is_said_once_and_what_is_approved_is_registered_again() {
     let world = World::new("found_set_aside", searches_times(2));
     let folder = users(&world);
     write_extension(&folder, "", "Gives its arguments back");
+    // Pinned with what it registers bound, as `ext add` pins it.
     pin(&world, &folder);
+    cache(&world, &folder);
     let file = state(&world).registration_cache_file();
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, "{\"version\": 1, \"entries\": {}, \"later\": true}").unwrap();
@@ -730,16 +835,26 @@ fn a_projects_extension_walks_through_its_trust() {
         .project(&project_key(&world), Some(&crate::person().verifier()))
         .unwrap();
     assert_eq!(stored.standing(&definition(&folder)), Standing::Approved);
-    // 2. The next session is asked nothing, and loads it from the cache.
+    // 2. The next session is asked nothing, and evaluates it again, saying
+    // nothing of it: a yes to the trust question binds no registration to
+    // the pin, so the cache's entry is not used.
     let made = cineris_ext::engine::runtimes_made();
     world.run(async {
         let (front, asked) = open_answering(&world, &core, TrustResponse::default()).await;
         assert!(asked.is_empty(), "{asked:?}");
         front.turn("look for the probe").await;
         assert!(found_probe(&front), "{:?}", front.results());
+        assert!(
+            front
+                .notices()
+                .iter()
+                .all(|notice| !notice.starts_with("Registering the extension")),
+            "{:?}",
+            front.notices()
+        );
         front.close().await;
     });
-    assert_eq!(cineris_ext::engine::runtimes_made(), made);
+    assert_eq!(cineris_ext::engine::runtimes_made(), made + 1);
     // 3. Changed since it was approved: disabled, and asked about as
     // changed; not now leaves the project trusted and it off.
     write_described(&folder, description, capabilities, "the second");
@@ -772,10 +887,12 @@ fn a_projects_extension_walks_through_its_trust() {
             "{}",
             resource.detail
         );
+        // Nothing signed says what it registered (a yes to the trust
+        // question binds no registration): both its gates hold, and the
+        // prompt is refused.
         front.turn("look for the probe").await;
-        assert!(!found_probe(&front), "{:?}", front.results());
+        assert!(front.results().is_empty(), "{:?}", front.results());
         let told = about_probe(&front);
-        assert_eq!(told.len(), 1, "{told:?}");
         assert!(
             told[0].contains("has changed since you approved it"),
             "{told:?}"
@@ -800,7 +917,7 @@ fn a_projects_extension_walks_through_its_trust() {
         linked = make_link(&outside.join("extensions"), &inside);
         if linked {
             front.turn("look for the probe").await;
-            assert!(!found_probe(&front), "{:?}", front.results());
+            assert!(not_offered(&front), "{:?}", front.results());
             assert!(
                 front
                     .notices()
@@ -834,7 +951,7 @@ fn a_projects_extension_walks_through_its_trust() {
         world.run(async {
             let front = start(&world, &core).await;
             front.turn("look for the probe").await;
-            assert!(!found_probe(&front), "{:?}", front.results());
+            assert!(not_offered(&front), "{:?}", front.results());
             assert!(
                 front
                     .notices()

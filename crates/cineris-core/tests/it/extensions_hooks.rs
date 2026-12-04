@@ -1689,13 +1689,12 @@ fn a_changed_extension_whose_registration_is_not_known_holds_both_gates() {
 /// extensions found holds failing gates (the maintainers' calls on the
 /// early review of the script hooks, and the full review's L1), two
 /// sessions of one core:
-/// - never loaded in the session (the store unreadable as it opens), it
-///   holds the gates of its approved versions as the registration cache
-///   keeps them, which stands in for the store (the third re-check of the
-///   full review, L2), beside a gate on each gating event its manifest as
-///   found lists, since the cache's entries say nothing of whose they are
-///   (the fourth look, L1): every call is refused, naming why and the way
-///   out, and, changed to list no hook, a `list` all the same; the user is told once, the store's file under `~` and the fix;
+/// - never loaded in the session (the store unreadable as it opens), no pin
+///   names the hash it is found at and nothing signed binds the cache, so
+///   it holds both gates (the signed approvals' binding of the
+///   registration): every prompt is refused before the model is asked,
+///   naming why and the way out, and, changed to list no hook, all the
+///   same; the user is told once, the store's file under `~` and the fix;
 ///   the core's own operations go on (the configuration is read again); the
 ///   store removed and the extension approved again, it is loaded at the
 ///   next turn's start, and the call runs;
@@ -1706,11 +1705,9 @@ fn a_changed_extension_whose_registration_is_not_known_holds_both_gates() {
 ///   review, M1').
 fn an_unreadable_pin_store_holds_the_gates_of_the_users_extensions() {
     let mut responses = Vec::new();
-    responses.extend(one_call("c1", "read", json!({"path": "notes.md"})));
-    for id in ["c2", "c3", "c4", "c5"] {
+    for id in ["c5", "c6"] {
         responses.extend(one_call(id, "list", json!({"path": "."})));
     }
-    responses.extend(one_call("c6", "list", json!({"path": "."})));
     responses.extend(one_call("c7", "read", json!({"path": "notes.md"})));
     for id in ["c8", "c9", "c10"] {
         responses.extend(one_call(id, "list", json!({"path": "."})));
@@ -1724,27 +1721,25 @@ fn an_unreadable_pin_store_holds_the_gates_of_the_users_extensions() {
     world.run(async {
         let front = start(&world, &core).await;
         let told = "could not be read, so your extensions cannot be judged";
-        front.turn("read it").await;
-        let (outcome, text) = last(&front);
-        assert_eq!(
-            outcome, "denied",
-            "the manifest's gate holds beside the cache's: {text}"
-        );
-        for prompt in ["list it", "list again"] {
-            front.turn(prompt).await;
-            let (outcome, text) = last(&front);
-            assert_eq!(outcome, "denied", "{prompt}: {text}");
+        for prompt in ["read it", "list it", "list again"] {
+            let ended = front.turn(prompt).await;
+            assert_eq!(ended.outcome, TurnOutcome::Denied, "{prompt}: {ended:?}");
+            front.drain();
+            let text = returned(&front);
             for words in [
-                "`probe/hook.tool.before` failed",
+                "`probe/hook.prompt.submit`",
                 "the pin store could not be read",
                 "repair or remove `~/",
                 "then approve it again (`cineris ext add",
             ] {
                 assert!(text.contains(words), "{words}: {text}");
             }
-            front.drain();
             assert_eq!(told_times(&front, told), 1, "{:?}", front.notices());
         }
+        assert!(
+            world.provider.requests().is_empty(),
+            "a refused prompt reached the model"
+        );
         assert!(
             front
                 .notices()
@@ -1754,11 +1749,10 @@ fn an_unreadable_pin_store_holds_the_gates_of_the_users_extensions() {
             front.notices()
         );
         reads_the_configuration_again(&front).await;
-        // Changed to list no hook: the cache's approved version holds.
+        // Changed to list no hook: both gates hold all the same.
         write(&world, "", "// changed, its hooks dropped\n");
-        front.turn("changed").await;
-        let (outcome, text) = last(&front);
-        assert_eq!(outcome, "denied", "changed: {text}");
+        let ended = front.turn("changed").await;
+        assert_eq!(ended.outcome, TurnOutcome::Denied, "changed: {ended:?}");
         // The fix: the store removed, and the extension approved again.
         write(&world, "hooks = [\"tool.before\", \"tool.after\"]", GATES);
         std::fs::remove_file(&pins).unwrap();
@@ -2159,9 +2153,9 @@ fn a_session_end_hook_starts_its_runtime_as_the_session_closes() {
 }
 
 /// While the store of the user's pins cannot be read, an extension found
-/// that the registration cache keeps nothing of holds a gate on each gating
-/// event its manifest as found lists: the cache has no approved version to
-/// stand in for the store (the third re-check of the full review, L2).
+/// that the registration cache keeps nothing of holds both gates: no pin
+/// names the hash it is found at, so its manifest as found is not the one
+/// approved (`unverified_events`), and the prompt is refused.
 fn an_unreadable_pin_store_falls_back_to_the_manifest_where_the_cache_has_none() {
     let world = World::new(
         "ext_hooks_pins_no_cache",
@@ -2174,11 +2168,13 @@ fn an_unreadable_pin_store_falls_back_to_the_manifest_where_the_cache_has_none()
     let core = world.core();
     world.run(async {
         let front = start(&world, &core).await;
-        front.turn("read it").await;
-        let (outcome, text) = last(&front);
-        assert_eq!(
-            outcome, "denied",
-            "the manifest's gate is on every call: {text}"
+        let ended = front.turn("read it").await;
+        assert_eq!(ended.outcome, TurnOutcome::Denied, "both gates: {ended:?}");
+        front.drain();
+        assert!(
+            returned(&front).contains("`probe/hook.prompt.submit`"),
+            "{}",
+            returned(&front)
         );
         front.close().await;
     });
@@ -2506,11 +2502,11 @@ fn a_same_named_cache_entry_does_not_lift_a_gate_under_an_unreadable_pin_store()
     let core = world.core();
     world.run(async {
         let front = start(&world, &core).await;
-        front.turn("list it").await;
-        let (outcome, text) = last(&front);
+        let ended = front.turn("list it").await;
         assert_eq!(
-            outcome, "denied",
-            "a same-named cache entry lifted the gate: {text}"
+            ended.outcome,
+            TurnOutcome::Denied,
+            "a same-named cache entry lifted the gate: {ended:?}"
         );
         front.close().await;
     });

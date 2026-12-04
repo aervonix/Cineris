@@ -207,9 +207,12 @@ struct Decided {
     /// Approved, with what they registered from the cache, and the text of
     /// the prompt file the cache holds.
     approved: Vec<(ApprovedExtension, Option<String>)>,
-    /// Approved, and missing from the cache: registered now, from the
-    /// snapshot whose hash is the approved one.
-    missing: Vec<(Listed, Arc<Snapshot>)>,
+    /// Approved, and missing from the cache at the registration its pin
+    /// signed: registered now, from the snapshot whose hash is the approved
+    /// one; with whether the session is told so (its pin carries a
+    /// registration the cache does not match: a real miss, or a forgery).
+    /// One whose pin carries none is evaluated each session, silently.
+    missing: Vec<(Listed, Arc<Snapshot>, bool)>,
     /// The cache, when it was read: written and pruned after.
     cache: Option<RegistrationCache>,
     /// What everything was found in, stamped before it was read.
@@ -563,7 +566,7 @@ impl Held {
             .chain(
                 missing
                     .iter()
-                    .map(|(one, _)| (one.source, one.manifest.name.clone(), one.hash)),
+                    .map(|(one, _, _)| (one.source, one.manifest.name.clone(), one.hash)),
             )
             .collect();
         // What stands approved and is not found as approved holds its gates,
@@ -609,7 +612,7 @@ impl Held {
             new.push(one);
         }
         let mut written: Vec<(ContentHash, Entry)> = Vec::new();
-        for (listed, snapshot) in missing {
+        for (listed, snapshot, said) in missing {
             let hash = listed.hash;
             if self
                 .loaded
@@ -621,12 +624,17 @@ impl Held {
                 continue;
             }
             let name = in_code(&listed.manifest.name).into_owned();
-            // A turn that waits says why.
-            (self.parts.tell)(format!(
-                "Registering the extension `{name}` (`{}`): what it registers is not in the \
-                 registration cache, so it is evaluated once before the turn starts.",
-                listed.shown
-            ));
+            // A turn that waits says why, where the pin carries what it
+            // registered and the cache does not match it. One whose pin
+            // carries nothing is evaluated at each session's start, and
+            // nothing is said: there is no miss to tell of.
+            if said {
+                (self.parts.tell)(format!(
+                    "Registering the extension `{name}` (`{}`): what it registers is not in \
+                     the registration cache, so it is evaluated once before the turn starts.",
+                    listed.shown
+                ));
+            }
             cineris_base::hook::await_point!(BEFORE_AN_EXTENSION_IS_REGISTERED);
             match cineris_ext::engine::register(Arc::clone(&snapshot), self.parts.timer.as_ref())
                 .await
@@ -967,17 +975,30 @@ fn decide(inputs: &Inputs, project_found: Option<Looked>) -> Decided {
     // Said once as the session opened; one that stopped counting since is
     // said here.
     let uncounted_told = inputs.uncounted.is_some();
-    let project: Option<(Vec<Listed>, Vec<LeftOut>, Option<Discovered>)> =
+    let project: Option<(Vec<Candidate>, Vec<LeftOut>, Option<Discovered>)> =
         inputs.project.as_ref().map(|_| match project_found {
             Some(looked) => {
                 decided.watched.extend(looked.watched);
-                (looked.found, looked.left_out, None)
+                // Its bytes, as the question read them: a project's
+                // extension approved through it carries no registration, so
+                // it is evaluated, and they are not read a second time.
+                let found = looked
+                    .found
+                    .into_iter()
+                    .zip(looked.snapshots)
+                    .map(|(listed, snapshot)| (listed, Some(snapshot)))
+                    .collect();
+                (found, looked.left_out, None)
             }
             None => {
                 let (discovered, watched) = in_project(&inputs.resolver, clock);
                 decided.watched.extend(watched);
                 (
-                    discovered.found.iter().map(Listed::of).collect(),
+                    discovered
+                        .found
+                        .iter()
+                        .map(|found| (Listed::of(found), Some(Arc::clone(&found.snapshot))))
+                        .collect(),
                     discovered.left_out.clone(),
                     Some(discovered),
                 )
@@ -1011,25 +1032,14 @@ fn decide(inputs: &Inputs, project_found: Option<Looked>) -> Decided {
         })
         .collect();
     // Each one found, with its bytes when they were read now.
-    let mut candidates: Vec<(Listed, Option<Arc<Snapshot>>)> = user
+    let mut candidates: Vec<Candidate> = user
         .iter()
         .flat_map(|user| &user.found)
         .map(|found| (Listed::of(found), Some(Arc::clone(&found.snapshot))))
         .collect();
     let mut project_read: Option<Discovered> = None;
     if let Some((found, _, read)) = project {
-        let bytes = |listed: &Listed| {
-            read.as_ref().and_then(|read| {
-                read.found
-                    .iter()
-                    .find(|found| found.folder == listed.folder)
-                    .map(|found| Arc::clone(&found.snapshot))
-            })
-        };
-        candidates.extend(found.into_iter().map(|listed| {
-            let snapshot = bytes(&listed);
-            (listed, snapshot)
-        }));
+        candidates.extend(found);
         project_read = read;
     }
     let mut pins: Option<PinsRead> = None;
@@ -1053,7 +1063,7 @@ fn decide(inputs: &Inputs, project_found: Option<Looked>) -> Decided {
     // counts: by name, with its folder as shown. Each holds its gates (the
     // full review of the signed approvals).
     let mut held_found: Vec<(String, String)> = Vec::new();
-    let mut taken_held: Vec<(String, String)> = Vec::new();
+    let mut taken_held: Vec<(String, String, Vec<Event>)> = Vec::new();
     let pins_file = inputs.state.as_ref().map(|state| {
         let file = state.pins_file();
         with_paths_shown(
@@ -1128,7 +1138,15 @@ fn decide(inputs: &Inputs, project_found: Option<Looked>) -> Decided {
                             listed.manifest.name.clone(),
                             listed.shown.clone(),
                             listed.hash,
-                            listed.manifest.capabilities.hooks.clone(),
+                            super::unverified_events(
+                                listed.hash,
+                                unused
+                                    .held
+                                    .iter()
+                                    .find(|(pinned, _)| *pinned == listed.manifest.name)
+                                    .map(|(_, hash)| *hash),
+                                &listed.manifest.capabilities.hooks,
+                            ),
                             unused.checked,
                         ));
                         continue;
@@ -1158,7 +1176,12 @@ fn decide(inputs: &Inputs, project_found: Option<Looked>) -> Decided {
                     held_found.push((listed.manifest.name.clone(), listed.shown.clone()));
                     continue;
                 }
-                standing
+                // What it registered, as its pin carries it under the
+                // person's signature: the cache's entry is used only at it.
+                let registration = pins
+                    .get(&TrustResourceKind::Extension, &listed.manifest.name)
+                    .and_then(|pin| pin.registration);
+                (standing, registration)
             }
             Source::Project => {
                 if users.takes(&listed.manifest.name) {
@@ -1178,7 +1201,26 @@ fn decide(inputs: &Inputs, project_found: Option<Looked>) -> Decided {
                         true,
                     );
                     if !owned {
-                        taken_held.push((listed.manifest.name.clone(), listed.shown.clone()));
+                        // Found at the hash the project's signed entry (or a
+                        // yes of the session's) approved: its manifest is the
+                        // one approved, and its gating events hold where
+                        // nothing signed says what it registered. Otherwise
+                        // both.
+                        let approved = project_standing(
+                            trust.get_or_insert_with(|| project_trust(inputs)),
+                            &inputs.for_the_run,
+                            &definition,
+                        ) == Standing::Approved;
+                        let events = if approved {
+                            listed.manifest.capabilities.hooks.clone()
+                        } else {
+                            vec![Event::PromptSubmit, Event::ToolBefore]
+                        };
+                        taken_held.push((
+                            listed.manifest.name.clone(),
+                            listed.shown.clone(),
+                            events,
+                        ));
                     }
                     continue;
                 }
@@ -1248,11 +1290,21 @@ fn decide(inputs: &Inputs, project_found: Option<Looked>) -> Decided {
                     uncounted_found.push((listed.manifest.name.clone(), listed.shown.clone()));
                     continue;
                 }
-                standing
+                // A yes the store could not keep carries no registration;
+                // the project's signed entry may.
+                let registration = if inputs.for_the_run.contains(&definition) {
+                    None
+                } else {
+                    trust.as_ref().and_then(|trust| {
+                        trust.registration(&TrustResourceKind::Extension, &listed.manifest.name)
+                    })
+                };
+                (standing, registration)
             }
         };
+        let (standing, registration) = standing;
         if standing == Standing::Approved {
-            standing_approved.push((listed, snapshot));
+            standing_approved.push((listed, snapshot, registration));
         } else {
             if standing == Standing::Changed {
                 changed.push((
@@ -1279,26 +1331,25 @@ fn decide(inputs: &Inputs, project_found: Option<Looked>) -> Decided {
             .iter()
             .map(|(source, name, _)| (*source, name.clone())),
     );
-    for (source, name, shown, was) in changed
-        .into_iter()
-        .map(|(source, name, shown)| (source, name, shown, Unstood::Changed))
-        .chain(
-            unreadable
-                .into_iter()
-                .map(|(source, name, shown)| (source, name, shown, Unstood::Unreadable)),
-        )
-        .chain(
-            taken_held
-                .into_iter()
-                .map(|(name, shown)| (Source::Project, name, shown, Unstood::Taken)),
-        )
-        .chain(not_found(
-            inputs,
-            &seen,
-            &mut pins,
-            &mut trust,
-            &mut decided.told,
-        ))
+    for (source, name, shown, was) in
+        changed
+            .into_iter()
+            .map(|(source, name, shown)| (source, name, shown, Unstood::Changed))
+            .chain(
+                unreadable
+                    .into_iter()
+                    .map(|(source, name, shown)| (source, name, shown, Unstood::Unreadable)),
+            )
+            .chain(taken_held.into_iter().map(|(name, shown, events)| {
+                (Source::Project, name, shown, Unstood::Taken(events))
+            }))
+            .chain(not_found(
+                inputs,
+                &seen,
+                &mut pins,
+                &mut trust,
+                &mut decided.told,
+            ))
     {
         // Only the user's word lets a gate go: their configuration turning
         // their own off, or their own extension of a project's name, pinned
@@ -1366,7 +1417,7 @@ fn decide(inputs: &Inputs, project_found: Option<Looked>) -> Decided {
     // that stands approved now, which is loaded.
     if let Some(uncounted) = &uncounted {
         for (name, hash) in &uncounted.extensions {
-            let approved = standing_approved.iter().any(|(listed, _)| {
+            let approved = standing_approved.iter().any(|(listed, _, _)| {
                 listed.source == Source::Project && listed.manifest.name == *name
             });
             if approved
@@ -1489,17 +1540,26 @@ fn decide(inputs: &Inputs, project_found: Option<Looked>) -> Decided {
             inputs.home.as_deref(),
         )));
     }
-    for (listed, snapshot) in standing_approved {
+    for (listed, snapshot, registration) in standing_approved {
         let entry = loaded
             .as_ref()
             .and_then(|(_, loaded)| loaded.cache.get(&listed.hash));
         // Keyed by the hash of the folder, an entry is taken only when it
         // fits the extension as it was read: its name, its `api`, hooks the
         // manifest allows and the prompt file's text. A misfit is missing,
-        // and the extension is registered again (the cache's fixes).
+        // and the extension is registered again (the cache's fixes). And
+        // only when its hash is the registration the pin carries under the
+        // person's signature: the cache is not signed, and an entry planted
+        // in it could drop a gate or change the tools. A pin that carries
+        // none (every pin made before `ext add` bound it, and every
+        // project's extension approved through the trust question) has its
+        // script evaluated at each session's start.
         let against = snapshot.as_deref().unwrap_or(&listed.prompt);
         match entry {
-            Some(entry) if entry.fits(&listed.manifest, against).is_ok() => {
+            Some(entry)
+                if entry.fits(&listed.manifest, against).is_ok()
+                    && registration == Some(entry.hash()) =>
+            {
                 decided.approved.push((
                     ApprovedExtension {
                         source: listed.source,
@@ -1525,7 +1585,9 @@ fn decide(inputs: &Inputs, project_found: Option<Looked>) -> Decided {
                 });
                 match snapshot {
                     Some(snapshot) if snapshot.hash() == listed.hash => {
-                        decided.missing.push((listed, snapshot));
+                        decided
+                            .missing
+                            .push((listed, snapshot, registration.is_some()));
                     }
                     _ => {
                         let said = not_loaded(
@@ -1555,13 +1617,18 @@ fn decide(inputs: &Inputs, project_found: Option<Looked>) -> Decided {
         }
     }
     for (source, name, shown, hash, was) in pending {
-        // What it registered at the hash approved, as the cache keeps it;
-        // none when the cache does not, and the session's own then serves.
-        let hooks = loaded
-            .as_ref()
-            .and_then(|(_, loaded)| loaded.cache.get(&hash))
-            .filter(|entry| entry.name == name)
-            .map(|entry| entry.registration.hooks.clone());
+        // What it registered at the hash approved, as the cache keeps it at
+        // the registration its pin signed; none when the cache does not, or
+        // no registration is signed, and the session's own then serves, or
+        // both gates.
+        let signed = signed_registration(inputs, &pins, trust.as_ref(), source, &name, hash, &was);
+        let hooks = crate::ext::manage::signed_entry(
+            loaded.as_ref().map(|(_, loaded)| &loaded.cache),
+            &hash,
+            &name,
+            signed,
+        )
+        .map(|entry| entry.registration.hooks.clone());
         // One not found has no folder to show, nor to approve from; nor has
         // one of a project whose trust does not count, which is not looked
         // in unless it is trusted for the run.
@@ -1577,15 +1644,17 @@ fn decide(inputs: &Inputs, project_found: Option<Looked>) -> Decided {
             inputs.trust_project,
         ));
     }
-    // The user's found while their pins cannot be read: the registration
-    // cache stands in for the store, pruned as it is to the hashes pinned
-    // when it was last written, so that its entries of the name are approved
-    // versions: their gating hooks, together; the manifest as found only
-    // where it has none. The cache keys an entry by its hash, and names it,
-    // with no source: an entry of a project's of the same name counts too,
-    // which errs toward a gate.
+    // The user's found while their pins cannot be read, or do not count:
+    // nothing signed can be checked (as in `-p` with no terminal, where no
+    // key is open), so the registration cache never narrows: each holds the
+    // events `unverified_events` gives, and the gating hooks of the cache's
+    // entries of its name only add to them (`by_name`, with nothing the
+    // session saw, holds both together). The cache keys an entry by its
+    // hash, and names it, with no source: an entry of a project's of the
+    // same name counts too, which errs toward a gate. What this session saw
+    // one register, while it was loaded, still serves.
     for (name, shown, hash, events, checked) in pins_unread {
-        let approved: Option<Vec<cineris_ext::registration::HookDef>> =
+        let added: Option<Vec<cineris_ext::registration::HookDef>> =
             loaded.as_ref().and_then(|(_, loaded)| {
                 let mut entries = loaded.cache.iter().filter(|(_, entry)| entry.name == name);
                 let first = entries.next()?;
@@ -1601,7 +1670,7 @@ fn decide(inputs: &Inputs, project_found: Option<Looked>) -> Decided {
             Some(&shown),
             hash,
             &Unstood::PinsUnused(events, pins_file.clone().unwrap_or_default(), checked),
-            approved,
+            added,
             inputs.trust_project,
         ));
     }
@@ -1653,7 +1722,8 @@ enum Unstood {
     Unregistered(Vec<Event>),
     /// Found while the store of the user's pins, `file` as shown, cannot be
     /// read (`None`), or what it holds does not count with the session's
-    /// key (how it stands): the events its manifest lets it hook.
+    /// key (how it stands): the events it holds where the session never saw
+    /// it register ([`super::unverified_events`]).
     PinsUnused(Vec<Event>, String, Option<Checked>),
     /// Pinned by a project's entry that does not count (how it stands): the
     /// project is not trusted, and nothing of it is looked at.
@@ -1665,8 +1735,10 @@ enum Unstood {
     /// A project's whose name a folder of the user's takes, while the
     /// user's own extension of the name is not pinned with a signature that
     /// counts: not used, and holding its gates as an approved one not loaded
-    /// does (the full review of the signed approvals).
-    Taken,
+    /// does (the full review of the signed approvals). The events it holds
+    /// where nothing signed says what it registered: its manifest's, found
+    /// at the hash approved; both otherwise.
+    Taken(Vec<Event>),
     /// A project's, found while the trust store, `file` as shown, cannot be
     /// read: the events its manifest lets it hook.
     TrustUnreadable(Vec<Event>, String),
@@ -1695,7 +1767,7 @@ fn gate(
             Stand::Uncounted(*checked)
         }
         Unstood::Held => Stand::Held,
-        Unstood::Taken => Stand::Taken,
+        Unstood::Taken(_) => Stand::Taken,
         _ => Stand::Unapproved { trust_project },
     };
     let out = way_out(source, name, shown, stand);
@@ -1758,13 +1830,13 @@ fn gate(
             "",
             both(),
         ),
-        Unstood::Taken => (
+        Unstood::Taken(events) => (
             "is not used: a folder of the user's own extensions has its name, and the user's \
              own extension of that name is not approved with their key"
                 .to_owned(),
             "is not used: a folder of your own extensions has its name, and your own extension \
              of that name is not approved with your key (said above)",
-            both(),
+            events.clone(),
         ),
         Unstood::TrustUnreadable(events, _) => (
             "cannot be judged: the trust store could not be read".to_owned(),
@@ -1793,8 +1865,9 @@ fn gate(
                 "The pin store (`{file}`) could not be read, so your extensions cannot be judged, \
                  and are not loaded: each one this session loaded keeps the gating hooks it \
                  registered, and each other one found holds a gate on each gating event its \
-                 manifest lists (`tool.before`, `prompt.submit`), refusing every call or prompt it \
-                 is on. For each, {}.",
+                 manifest lists (`tool.before`, `prompt.submit`) where it is found at the hash \
+                 pinned, and both gates otherwise, refusing every call or prompt it is on. For \
+                 each, {}.",
                 way_out(source, name, None, stand)
             ),
             Unstood::PinsUnused(_, file, Some(checked)) => format!(
@@ -1802,7 +1875,8 @@ fn gate(
                  ({}), so your extensions cannot be judged, and are not loaded: each one this \
                  session loaded keeps the gating hooks it registered, and each other one found \
                  holds a gate on each gating event its manifest lists (`tool.before`, \
-                 `prompt.submit`), refusing every call or prompt it is on. For each, {}.",
+                 `prompt.submit`) where it is found at the hash pinned, and both gates otherwise, \
+                 refusing every call or prompt it is on. For each, {}.",
                 crate::person::uncounted(*checked),
                 way_out(source, name, None, stand)
             ),
@@ -1896,15 +1970,64 @@ fn project_standing(
     }
 }
 
+/// An extension found, with its bytes where they were read.
+type Candidate = (Listed, Option<Arc<Snapshot>>);
+
 /// The user's pins as the finding reads them: those that count with the
 /// session's key, or why none does.
 type PinsRead = Result<UserPins, PinsUnused>;
 
 /// One of the user's extensions found while their pins cannot be judged: its
-/// name, its folder as shown, its hash, the events its manifest lets it
-/// hook, and how the pins stand with the session's key (`None`: the store
-/// cannot be read).
+/// name, its folder as shown, its hash, the events it holds where nothing
+/// else is known ([`super::unverified_events`]), and how the pins stand
+/// with the session's key (`None`: the store cannot be read).
 type Unjudged = (String, String, ContentHash, Vec<Event>, Option<Checked>);
+
+/// The hash of what `source`'s `name`, held at `hash` as `was` says,
+/// registered, as its pin carries it under a signature that counts with the
+/// session's key: the user's pins that count, or the project's signed
+/// entry, pinning that hash. `None` for one held unsigned, for a project's
+/// entry that does not count, for a yes the store could not keep, and where
+/// the pin carries none.
+fn signed_registration(
+    inputs: &Inputs,
+    pins: &Option<PinsRead>,
+    trust: Option<&ProjectTrust>,
+    source: Source,
+    name: &str,
+    hash: ContentHash,
+    was: &Unstood,
+) -> Option<ContentHash> {
+    if matches!(was, Unstood::Held | Unstood::ProjectUncounted(_)) {
+        return None;
+    }
+    let extension = TrustResourceKind::Extension;
+    match source {
+        Source::User => match pins {
+            Some(Ok(pins)) => pins
+                .get(&extension, name)
+                .filter(|pin| pin.hash == hash)
+                .and_then(|pin| pin.registration),
+            _ => None,
+        },
+        Source::Project => {
+            if inputs
+                .for_the_run
+                .iter()
+                .any(|run| run.kind == extension && run.name == name)
+            {
+                return None;
+            }
+            let trust = trust?;
+            trust
+                .pinned_of(&extension)
+                .iter()
+                .any(|(pinned, at)| pinned == name && *at == hash)
+                .then(|| trust.registration(&extension, name))
+                .flatten()
+        }
+    }
+}
 
 /// Why none of the user's pins counts in the session.
 #[derive(Debug, Clone)]
@@ -2199,6 +2322,151 @@ mod tests {
                     "us",
                 );
             }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a session's start costs with three project extensions approved,
+    /// their pins carrying no registration (every project's extension
+    /// approved through the trust question: each script evaluated, one after
+    /// another, in a throwaway runtime, before the first turn), against the
+    /// same three bound to what they registered (each taken from the cache,
+    /// no runtime made): the finding and the evaluations together. A release
+    /// build's medians of 40: `cargo xtask perf -p cineris-core
+    /// perf_three_project_extensions_evaluated_or_taken_from_the_cache`.
+    #[test]
+    #[ignore = "a measurement: `cargo xtask perf -p cineris-core`"]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a measurement makes its folders and stores on its own thread"
+    )]
+    fn perf_three_project_extensions_evaluated_or_taken_from_the_cache() {
+        let dir =
+            std::env::temp_dir().join(format!("cineris-core-registration-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let work = dir.join("work");
+        let names = ["tracker", "linter", "notes"];
+        for name in names {
+            let folder = work.join(".cineris/extensions").join(name);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(
+                folder.join("extension.toml"),
+                format!(
+                    "api = 1\nname = \"{name}\"\nversion = \"1\"\nmain = \"main.js\"\n\n\
+                     [capabilities]\nhooks = [\"tool.before\"]\n"
+                ),
+            )
+            .unwrap();
+            std::fs::write(
+                folder.join("main.js"),
+                format!(
+                    "cineris.tool({{ name: 'find', description: 'Finds {name}.', input: {{ type: \
+                     'object', properties: {{ query: {{ type: 'string' }} }} }}, run: (args) => \
+                     ({{ got: args }}) }});\ncineris.tool({{ name: 'list', description: 'Lists \
+                     {name}.', input: {{ type: 'object' }}, run: () => [] }});\n\
+                     cineris.on('tool.before', {{ tools: ['write'] }}, () => undefined);\n"
+                ),
+            )
+            .unwrap();
+        }
+        let state = StateDir::new(dir.join("state"));
+        std::fs::create_dir_all(state.root()).unwrap();
+        let resolver =
+            Arc::new(PathResolver::new(&work, cineris_base::PathOptions::new()).unwrap());
+        let key = resolver.root().project_key();
+        let clock: SharedClock = Arc::new(cineris_base::SystemClock::new());
+        let person = cineris_policy::test_support::Person::new();
+        let (found, _) = in_project(&resolver, &clock);
+        assert_eq!(found.found.len(), 3, "{:?}", found.left_out);
+        // What each registers, kept in the cache as a session keeps it.
+        let timer = cineris_testkit::FakeTimer::manual(&cineris_testkit::FakeClock::new(
+            cineris_base::UtcTime::UNIX_EPOCH,
+        ));
+        let cache = RegistrationCache::new(state.registration_cache_file());
+        let mut bound = Vec::new();
+        for one in &found.found {
+            let (manifest, registration) = cineris_testkit::block_on(
+                cineris_ext::engine::register(Arc::clone(&one.snapshot), &timer),
+            )
+            .unwrap();
+            let entry = Entry::new(&manifest, registration, None);
+            bound.push(cineris_policy::Approved {
+                definition: super::super::definition(one),
+                registration: Some(entry.hash()),
+            });
+            cache.put(&one.snapshot.hash(), entry).unwrap();
+        }
+        let inputs = Inputs {
+            resolver: Arc::clone(&resolver),
+            config_dir: None,
+            home: Some(dir.clone()),
+            state: Some(state.clone()),
+            project: Some(key.clone()),
+            for_the_run: Vec::new(),
+            trust_project: false,
+            verifier: Some(person.verifier()),
+            uncounted: None,
+            disabled: Vec::new(),
+            skills: Vec::new(),
+            read_skill_folders: false,
+            clock: Arc::clone(&clock),
+        };
+        let median = |run: &dyn Fn()| {
+            let mut took: Vec<f64> = (0..40)
+                .map(|_| {
+                    let began = std::time::Instant::now();
+                    run();
+                    began.elapsed().as_secs_f64() * 1e3
+                })
+                .collect();
+            took.sort_by(f64::total_cmp);
+            took[took.len() / 2]
+        };
+        let trust = TrustStore::new(state.trust_file(), Arc::clone(&clock));
+        for case in ["unbound", "bound"] {
+            let approved: Vec<cineris_policy::Approved> = bound
+                .iter()
+                .map(|one| cineris_policy::Approved {
+                    definition: one.definition.clone(),
+                    registration: (case == "bound").then_some(one.registration).flatten(),
+                })
+                .collect();
+            person
+                .change_trust(
+                    &trust,
+                    &key,
+                    cineris_policy::TrustChange::Trust {
+                        root: "~/work".to_owned(),
+                        approved,
+                        git_shown: false,
+                        lift_refusal: true,
+                        dropping: Vec::new(),
+                    },
+                )
+                .unwrap();
+            let start = median(&|| {
+                let decided = decide(&inputs, None);
+                // What a session's start then does before the first turn:
+                // each missing one evaluated, in turn.
+                for (_, snapshot, _) in &decided.missing {
+                    cineris_testkit::block_on(cineris_ext::engine::register(
+                        Arc::clone(snapshot),
+                        &timer,
+                    ))
+                    .unwrap();
+                }
+                let (taken, evaluated) = (decided.approved.len(), decided.missing.len());
+                if case == "bound" {
+                    assert_eq!((taken, evaluated), (3, 0));
+                } else {
+                    assert_eq!((taken, evaluated), (0, 3));
+                }
+            });
+            cineris_testkit::numbers::report(
+                &format!("finding.three_project_extensions.{case}"),
+                start,
+                "ms",
+            );
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

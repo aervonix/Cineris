@@ -153,6 +153,25 @@ fn an_extension_is_added_listed_turned_off_and_removed() {
         text.contains("`tracker`") && text.contains("tools `find`"),
         "{text}"
     );
+    // The pin carries what it registered, under the person's signature: a
+    // listing shows what the cache keeps only at the registration the pin
+    // signed, checked with the key the approvals are open with.
+    let pins = std::fs::read_to_string(
+        cineris_config::StateDir::from_dirs(&world.dirs)
+            .unwrap()
+            .pins_file(),
+    )
+    .unwrap();
+    assert!(pins.contains("registration = \""), "{pins}");
+    let tracker = listing
+        .extensions
+        .iter()
+        .find(|one| one.name == "tracker")
+        .unwrap();
+    assert_eq!(
+        tracker.registered.as_ref().map(|one| one.tools.clone()),
+        Some(vec!["find".to_owned()])
+    );
     let inspected = inspected_text(
         listing
             .extensions

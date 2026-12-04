@@ -3310,6 +3310,7 @@ rule: A project's extension stands by the project's entry in the trust store, no
 file: crates/cineris-core/src/ext/found/pipeline.rs
 in: decide
 find: project_standing(trust.get_or_insert_with(|| project_trust(inputs)), &inputs.for_the_run, &definition)
+occurrence: 2
 replace: pins.get_or_insert_with(|| user_pins(inputs, &mut decided.told)).as_ref().map_or(Standing::New, |pins| pins.standing(&definition))
 caught-by:
     extensions_found::a_projects_extension_walks_through_its_trust
@@ -3367,18 +3368,17 @@ caught-by:
 rule: A cache entry is taken for an extension only when it fits the extension as it was read: its name, its `api`, hooks the manifest allows and its prompt file's text. A misfit is missing, and the extension is registered again.
 file: crates/cineris-core/src/ext/found/pipeline.rs
 in: decide
-find: Some(entry) if entry.fits(&listed.manifest, against).is_ok() =>
-replace: Some(entry) =>
+find: entry.fits(&listed.manifest, against).is_ok() && registration
+replace: registration
 caught-by:
-    extensions_found::the_registration_cache_is_taken_and_pruned_as_the_pins_say
     extensions_review::a_cached_entry_that_does_not_fit_the_extension_is_not_used
 
 [break] pinned-missing-entry-left-out
 rule: A missing entry fails closed: an approved extension the cache does not hold is registered when the session opens, not left out.
 file: crates/cineris-core/src/ext/found/pipeline.rs
 in: decide
-find: decided.missing.push((listed, snapshot));
-replace: drop((listed, snapshot));
+find: decided.missing.push((listed, snapshot, registration.is_some()));
+replace: drop((listed, snapshot, registration));
 caught-by:
     extensions_found::an_approved_extension_the_cache_misses_is_registered_and_the_first_turn_waits_for_it
     extensions_found::a_cache_set_aside_is_said_once_and_what_is_approved_is_registered_again

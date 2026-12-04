@@ -109,7 +109,8 @@ fn a_folder_changed_while_the_question_is_open_is_pinned_as_listed_and_withdrawn
 }
 
 /// After a yes, what the question read is not read again by the session:
-/// an extension the cache holds is loaded with no second reading.
+/// an extension the question approved, which carries no registration, is
+/// evaluated from the bytes the question read, with no second reading.
 #[test]
 fn after_a_yes_what_the_question_read_is_not_read_again() {
     let world = World::new("review_read_after_yes", searches());
@@ -330,7 +331,8 @@ fn a_folder_on_the_way_to_a_linked_folder_of_extensions_swapped_for_a_link_out_i
 
 /// A user's folder of extensions that is there and cannot be opened (a
 /// file, a link to nothing) takes every name: a trusted project's extension
-/// of a name the user's might have is not used.
+/// of a name the user's might have is not used, and holds only the gates its
+/// manifest lists.
 #[test]
 fn a_users_folder_that_cannot_be_opened_takes_every_name() {
     let world = World::new("review_users_folder_unopened", searches_times(2));
@@ -338,8 +340,9 @@ fn a_users_folder_that_cannot_be_opened_takes_every_name() {
     std::fs::create_dir_all(root.parent().unwrap()).unwrap();
     let theirs = projects(&world);
     write_extension(&theirs, "", "the projects");
+    // Approved as the trust question approves, with no registration: what
+    // it holds is what its manifest lists.
     trust(&world, &[definition(&theirs)]);
-    cache(&world, &theirs);
     for form in ["file", "link"] {
         let _ = std::fs::remove_file(&root);
         if form == "file" {
@@ -359,6 +362,18 @@ fn a_users_folder_that_cannot_be_opened_takes_every_name() {
                 "{form}: {:?}",
                 front.notices()
             );
+            // Taken, it holds the gates of the gating events its manifest
+            // lists at the hash its signed entry approved, which are none:
+            // the prompt is not refused, as both gates would refuse it.
+            let refused = front.events().into_iter().any(|event| {
+                matches!(
+                    event.event,
+                    cineris_protocol::event::Event::Notice(
+                        cineris_protocol::event::Notice::PromptReturned(_)
+                    )
+                )
+            });
+            assert!(!refused, "{form}: {:?}", front.notices());
             front.close().await;
         });
     }
@@ -618,6 +633,8 @@ fn a_cached_entry_that_does_not_fit_the_extension_is_not_used() {
             _ => entry.prompt = Some("Use the probe.".to_owned()),
         }
         cache_file(&world).put(&hash, entry).unwrap();
+        // Bound as the entry now is: what is judged is whether it fits.
+        crate::extensions_found::bind(&world, &hash);
         hashes.push((name, hash));
     }
     trust(&world, &trusted);

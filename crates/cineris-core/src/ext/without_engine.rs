@@ -16,7 +16,8 @@
 //! hook whose run fails, saying why and the way out:
 //!
 //! - those it registered at its pin's hash, as the registration cache keeps
-//!   them, each on the tools it named;
+//!   them, each on the tools it named, only where the entry's hash is the
+//!   registration its pin carries under the person's signature;
 //! - where the cache does not keep that and it is found as it was approved, a
 //!   gate on each gating event its manifest lists, on every call;
 //! - where neither is known (it changed, cannot be read, or is gone), both
@@ -24,16 +25,18 @@
 //!
 //! While the pin store cannot be read, or its pins do not count with the
 //! session's key (no key, unsigned, or not the person's: the signed
-//! approvals step), each of the user's extensions found holds the gating
-//! hooks of the cache's entries of its name, and a gate on each gating event
-//! its manifest lists; while they do not count, one they pin that is gone or
-//! left out holds its gates by its pin, signed or not, as it does while they
-//! count. A project's, while the trust store cannot be read, holds nothing:
-//! no repository gates a session by itself, as with the engine. A project
-//! whose entry is there and does not count, whether it is not trusted or
-//! trusted for the run by `--trust-project` (which approves none of its
-//! extensions), holds the gates of each extension its entry pins, from the
-//! cache's entry at the hash pinned, or both where it has none. One approved
+//! approvals step), nothing signed can be checked, so the cache narrows
+//! nothing: each of the user's extensions found holds a gate on each gating
+//! event its manifest lists where it is found at the hash its pin names,
+//! signed or not, and both gates otherwise, with the gating hooks of the
+//! cache's entries of its name only adding to them; while they
+//! do not count, one they pin that is gone or left out holds its gates by its
+//! pin, signed or not, as it does while they count. A project's, while the
+//! trust store cannot be read, holds nothing: no repository gates a session
+//! by itself, as with the engine. A project whose entry is there and does not
+//! count, whether it is not trusted or trusted for the run by
+//! `--trust-project` (which approves none of its extensions), holds both
+//! gates of each extension its entry pins: nothing of it is signed. One approved
 //! for this session by a yes the store could not keep stands approved all
 //! the same, as the session's finding judges it with the engine, which loads
 //! it: it holds its gates.
@@ -169,11 +172,9 @@ pub(crate) fn in_session(
                 // (`UserNames::owns`; the second review of the signed
                 // approvals, finding 9).
                 let users = UserNames::of(judging.user);
-                holding
-                    .held
-                    .extend(uncounted_gates(uncounted, judging.cache, |name| {
-                        super::manage::owns(judging, &users, name)
-                    }));
+                holding.held.extend(uncounted_gates(uncounted, |name| {
+                    super::manage::owns(judging, &users, name)
+                }));
             }
             holding
         },
@@ -182,17 +183,16 @@ pub(crate) fn in_session(
 }
 
 /// The gates of the extensions a project's entry pins where the entry does
-/// not count (the signed approvals step): what each registered at the hash
-/// pinned, as `cache` keeps it, or both gates where it keeps nothing; none
-/// for a name the user `owns`. The session is told of the entry once, as it
-/// opens.
+/// not count (the signed approvals step): both gates of each, since nothing
+/// of the entry is signed with the session's key and the registration cache
+/// narrows nothing without a signed registration; none for a name the user
+/// `owns`. The session is told of the entry once, as it opens.
 pub(crate) fn uncounted_gates(
     uncounted: &super::found::Uncounted,
-    cache: Option<&cineris_ext::cache::Cache>,
     owns: impl Fn(&str) -> bool,
 ) -> Vec<Held> {
     let mut held = Vec::new();
-    for (name, hash) in &uncounted.extensions {
+    for (name, _) in &uncounted.extensions {
         if owns(name) {
             continue;
         }
@@ -202,14 +202,8 @@ pub(crate) fn uncounted_gates(
             uncounted.why(),
             way_out(Source::Project, name)
         );
-        let cached = cache
-            .and_then(|cache| cache.get(hash))
-            .filter(|entry| entry.name == *name);
-        let gates = match cached {
-            Some(entry) => registered(name, &entry.registration.hooks),
-            None => on_every_call(name, &[Event::PromptSubmit, Event::ToolBefore]),
-        };
-        for (hook, event, filter) in gates {
+        for (hook, event, filter) in on_every_call(name, &[Event::PromptSubmit, Event::ToolBefore])
+        {
             let Some(event) = loop_event(event) else {
                 continue;
             };
@@ -300,15 +294,15 @@ fn gates(
             .map(|manifest| manifest.capabilities.hooks.clone())
             .unwrap_or_default()
     };
-    // What the cache keeps at `hash` of the extension's name, or both gates
-    // where it keeps nothing: what was approved is known nowhere else.
-    let at_hash = |hash: ContentHash| match judging
-        .cache
-        .and_then(|cache| cache.get(&hash))
-        .filter(|entry| entry.name == one.name)
-    {
+    let both = || on_every_call(&one.name, &[Event::PromptSubmit, Event::ToolBefore]);
+    // What the cache keeps at the pin's `hash`, at the registration the pin
+    // signed; else, found at that hash where the pins count, a gate on each
+    // gating event its manifest (the one approved) lists; else both gates:
+    // what was approved is known nowhere else.
+    let at_pin = |hash: ContentHash| match judging.signed_entry(one.source, &one.name, hash) {
         Some(entry) => registered(&one.name, &entry.registration.hooks),
-        None => on_every_call(&one.name, &[Event::PromptSubmit, Event::ToolBefore]),
+        None if one.hash == Some(hash) => on_every_call(&one.name, &manifest_events()),
+        None => both(),
     };
     match &one.standing {
         // A project's whose name a folder of the user's takes, while the
@@ -319,16 +313,17 @@ fn gates(
             if one.source == Source::Project
                 && !super::manage::owns(judging, &UserNames::of(judging.user), &one.name) =>
         {
-            pin_of(judging, Source::Project, &one.name).map(at_hash)
+            pin_of(judging, Source::Project, &one.name).map(at_pin)
         }
-        // Held unsigned beside the user's pins that count: at the hash held.
-        // A project's are held with its entry's (`uncounted_gates`).
+        // Held unsigned beside the user's pins that count: nothing signed
+        // says what it registered, so both gates. A project's are held with
+        // its entry's (`uncounted_gates`).
         ExtensionStanding::Held if one.source == Source::User => judging
             .pins
             .as_ref()
             .ok()?
             .unsigned_of(&TrustResourceKind::Extension, &one.name)
-            .map(|pin| at_hash(pin.hash)),
+            .map(|_| both()),
         ExtensionStanding::Held => None,
         ExtensionStanding::TurnedOff
         | ExtensionStanding::NotApproved
@@ -337,8 +332,10 @@ fn gates(
         // No repository gates a session by itself: a project's whose store
         // cannot be read holds nothing.
         ExtensionStanding::Unjudged(_) if one.source == Source::Project => None,
-        // What the cache keeps of its name, whatever its hash, and its
-        // manifest's events as found: only ever adding.
+        // Nothing signed can be checked while the pins do not count, nor
+        // while they cannot be read: the events `unverified_events` gives,
+        // and the hooks of the cache's entries of its name, whatever their
+        // hash, only ever adding to them.
         ExtensionStanding::Unjudged(_) => {
             let mut gates: Vec<(String, Event, Option<Filter>)> = Vec::new();
             if let Some(cache) = judging.cache {
@@ -346,27 +343,25 @@ fn gates(
                     gates.extend(registered(&one.name, &entry.registration.hooks));
                 }
             }
-            gates.extend(on_every_call(&one.name, &manifest_events()));
+            let events = match one.hash {
+                Some(found) => super::found::unverified_events(
+                    found,
+                    pin_of(judging, one.source, &one.name),
+                    &manifest_events(),
+                ),
+                None => vec![Event::PromptSubmit, Event::ToolBefore],
+            };
+            gates.extend(on_every_call(&one.name, &events));
             Some(gates)
         }
         ExtensionStanding::Approved
         | ExtensionStanding::Changed
         | ExtensionStanding::Gone
         | ExtensionStanding::LeftOut(_) => {
-            let pin = pin_of(judging, one.source, &one.name)?;
-            let cached = judging
-                .cache
-                .and_then(|cache| cache.get(&pin))
-                .filter(|entry| entry.name == one.name);
-            Some(match cached {
-                Some(entry) => registered(&one.name, &entry.registration.hooks),
-                // Found as it was approved: its manifest is the one approved.
-                None if one.standing == ExtensionStanding::Approved => {
-                    on_every_call(&one.name, &manifest_events())
-                }
-                // What was approved is known nowhere: both gates.
-                None => on_every_call(&one.name, &[Event::PromptSubmit, Event::ToolBefore]),
-            })
+            // Found as it was approved, its manifest is the one approved;
+            // changed, unreadable or gone, what was approved is known
+            // nowhere but in a signed registration.
+            pin_of(judging, one.source, &one.name).map(at_pin)
         }
     }
 }

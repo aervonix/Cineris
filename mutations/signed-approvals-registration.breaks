@@ -1,0 +1,133 @@
+# Signed approvals, part: the registration cache bound to its pin
+# (docs/steps/signed-approvals/parts/registration.md).
+#
+# A pin carries what its extension registered (the registration cache's
+# entry's hash), signed with it, and the cache counts only at it: a session
+# takes an entry only at the signed registration and evaluates the script
+# otherwise, saying so only where the pin carries one; a held gate narrows
+# from the cache only at it; with nothing signed to check, the manifest's
+# gating events hold where the folder is at the hash pinned, and both gates
+# otherwise; and what is shown before a signature is otherwise not known.
+
+[break] ext-add-binds-no-registration
+rule: `cineris ext add` pins what the extension registered, the hash of the entry its evaluation made, under the person's signature (the part on the registration bound to its pin, point 1).
+file: crates/cineris-core/src/ext/manage.rs
+in: add_extension
+find: registration: Some(entry.hash())
+packages: cineris-core,cineris-cli
+replace: registration: None
+caught-by:
+    cineris-cli::bin/cineris ext::tests::an_extension_is_added_listed_turned_off_and_removed
+
+[break] an-unsigned-entry-is-taken-for-an-approved-extension
+rule: A session takes an approved extension's registration from the cache only where the entry's hash is the registration its pin signed; otherwise it evaluates the script (the part on the registration bound to its pin, point 2).
+file: crates/cineris-core/src/ext/found/pipeline.rs
+in: decide
+find: registration == Some(entry.hash())
+replace: (registration == Some(entry.hash()) || entry.name == listed.manifest.name)
+caught-by:
+    cineris-core::it signed::the_registration_cache_counts_only_at_the_registration_the_pin_signed
+
+[break] an-evaluation-with-no-registration-is-said
+rule: An extension whose pin carries no registration is evaluated at each session's start, and nothing is said of it (the part on the registration bound to its pin, point 2).
+file: crates/cineris-core/src/ext/found/pipeline.rs
+in: settle
+find: if said {
+replace: if true {
+caught-by:
+    cineris-core::it signed::the_registration_cache_counts_only_at_the_registration_the_pin_signed
+    cineris-core::it extensions_found::a_projects_extension_walks_through_its_trust
+
+[break] a-miss-at-a-signed-registration-is-not-said
+rule: Where a pin carries a registration and the cache does not match it, the session says it registers the extension before the turn (the part on the registration bound to its pin, point 2).
+file: crates/cineris-core/src/ext/found/pipeline.rs
+in: decide
+find: .push((listed, snapshot, registration.is_some()));
+replace: .push((listed, snapshot, false));
+caught-by:
+    cineris-core::it signed::the_registration_cache_counts_only_at_the_registration_the_pin_signed
+    cineris-core::it extensions_found::an_approved_extension_the_cache_misses_is_registered_and_the_first_turn_waits_for_it
+
+[break] a-held-gate-narrows-from-an-unsigned-entry
+rule: A held gate takes its hooks from the cache only where the entry's hash is the registration its pin signed: a forged entry with fewer hooks narrows nothing (the part on the registration bound to its pin, point 3).
+file: crates/cineris-core/src/ext/found/pipeline.rs
+in: decide
+find: let signed = signed_registration(inputs, &pins, trust.as_ref(), source, &name, hash, &was);
+replace: let signed = loaded.as_ref().and_then(|(_, loaded)| loaded.cache.get(&hash)).map(Entry::hash);
+caught-by:
+    cineris-core::it signed::the_registration_cache_counts_only_at_the_registration_the_pin_signed
+
+[break] a-taken-extension-at-its-hash-holds-both-gates
+rule: A project's extension whose name a folder of the user's takes, found at the hash its signed entry approved, holds the gating events its manifest lists where nothing signed says what it registered, not both gates (the part on the registration bound to its pin, point 3).
+file: crates/cineris-core/src/ext/found/pipeline.rs
+in: decide
+find: let events = if approved {
+replace: let events = if false {
+caught-by:
+    cineris-core::it extensions_review::a_users_folder_that_cannot_be_opened_takes_every_name
+
+[break] unverified-pins-always-take-the-manifest
+rule: While the pins cannot be read or do not count, an extension of the user's found at another hash than its pin's, or with no pin readable, holds both gates: its manifest as found is not the one approved (the maintainers' call on the registration bound to its pin).
+file: crates/cineris-core/src/ext/found.rs
+in: unverified_events
+find: if pinned == Some(found) {
+replace: if true {
+caught-by:
+    cineris-core ext::without_engine::tests::an_unread_store_holds_the_users_gates_and_no_projects
+    cineris-core::it signed::the_registration_cache_counts_only_at_the_registration_the_pin_signed
+    cineris-core::it extensions_hooks::a_store_that_cannot_be_read_holds_the_gates_known_of_an_extension
+
+[break] unverified-pins-never-take-the-manifest
+rule: While the pins do not count, an extension of the user's found at the hash its pin names, signed or not, holds a gate on each gating event its manifest lists, not both gates (the maintainers' call on the registration bound to its pin).
+file: crates/cineris-core/src/ext/found.rs
+in: unverified_events
+find: if pinned == Some(found) {
+replace: if false {
+caught-by:
+    cineris-core ext::without_engine::tests::an_unread_store_holds_the_users_gates_and_no_projects
+    cineris-core::it signed::the_registration_cache_counts_only_at_the_registration_the_pin_signed
+
+[break] a-build-without-the-engine-holds-from-an-unsigned-entry
+rule: In a build without the script engine, an extension that stands approved holds the hooks the cache keeps only where the entry is the registration its pin signed; otherwise its manifest's gating events, or both gates (the part on the registration bound to its pin, point 4).
+file: crates/cineris-core/src/ext/without_engine.rs
+in: gates
+find: match judging.signed_entry(one.source, &one.name, hash) {
+replace: match judging.cache.and_then(|cache| cache.get(&hash)) {
+caught-by:
+    cineris-core ext::without_engine::tests::an_approved_extensions_gates_hold_without_the_script_engine
+
+[break] a-listing-shows-an-unsigned-entry
+rule: `cineris ext list`, `inspect` and `extensions/status` show what an extension registered only at the registration its pin signed; otherwise it is not known (the part on the registration bound to its pin, point 5).
+file: crates/cineris-core/src/ext/manage.rs
+in: judged
+find: .signed_entry(source, name, hash?)
+replace: .cache?.get(&hash?)
+caught-by:
+    cineris-core ext::manage::tests::each_extension_stands_as_a_session_would_judge_it
+
+[break] disable-names-the-gates-of-an-unsigned-entry
+rule: The gates `cineris ext disable` asks about are taken from the cache only at the registration the pin carries under a signature the open key checks; otherwise what the extension holds is not known (the part on the registration bound to its pin, point 5).
+file: crates/cineris-core/src/ext/manage.rs
+in: extension_gates
+find: signed_entry(Some(&loaded.cache), &hash, name, signed)
+replace: loaded.cache.get(&hash)
+caught-by:
+    cineris-core::it signed::a_key_signs_only_as_the_person_and_what_is_read_without_one_opens_nothing
+
+[break] a-removed-extension-is-said-to-gate-from-an-unsigned-entry
+rule: What a trusted project's extension removed from the project gated is said from the cache only at the registration its signed pin carries; otherwise it is not known (the part on the registration bound to its pin, point 5).
+file: crates/cineris-core/src/ext/found.rs
+in: removed
+find: stored.registration(&TrustResourceKind::Extension, &name)
+replace: cache.and_then(|cache| cache.get(&hash)).map(cineris_ext::cache::Entry::hash)
+caught-by:
+    cineris-core::it signed::what_a_removed_extension_gated_is_said_only_at_its_signed_registration
+
+[break] the-questions-bytes-are-not-kept
+rule: A project's extension the trust question approved, which carries no registration, is evaluated from the bytes the question read, not read again (the part on the registration bound to its pin).
+file: crates/cineris-core/src/ext/found/pipeline.rs
+in: decide
+find: .map(|(listed, snapshot)| (listed, Some(snapshot)))
+replace: .map(|(listed, _)| (listed, None))
+caught-by:
+    cineris-core::it extensions_review::after_a_yes_what_the_question_read_is_not_read_again
