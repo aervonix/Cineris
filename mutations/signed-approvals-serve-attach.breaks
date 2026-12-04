@@ -225,8 +225,8 @@ caught-by:
 rule: What `attach` shows above the password for a change of what was learned is its own reading of the entries, each command's line, folder and purpose, never the server's summary (the serve and attach part, "attach signs 2a's two kinds").
 file: crates/cineris-cli/src/attach/approvals.rs
 in: knowledge_read_here
-find: Ok(preview.lines)
-replace: Ok(proposed.summary.clone())
+find: let mut lines = preview.lines;
+replace: let mut lines = proposed.summary.clone();
 caught-by:
     cineris-cli::bin/cineris attach::approvals::tests::a_grant_of_what_was_learned_is_signed_only_when_built_the_same_here
 
@@ -236,10 +236,9 @@ file: crates/cineris-core/src/knowledge.rs
 in: own_change
 find: as_shown(&prepared, shown)?;
 replace: let _ = shown;
-packages: cineris-core,cineris-cli
+packages: cineris-core
 caught-by:
     cineris-core::it signed::a_grant_of_what_was_learned_is_proposed_alike_on_the_signers_own_side
-    cineris-cli::bin/cineris attach::approvals::tests::a_grant_of_what_was_learned_is_signed_only_when_built_the_same_here
 
 [break] always-allow-is-not-reviewed-by-a-front-end-that-builds-its-own
 rule: "Always allow here" in a front end that builds what it signs on its own side is shown with its lines and signed with what it built, never the question's proposal as it came (the serve and attach part, "attach signs 2a's two kinds").
@@ -266,5 +265,71 @@ in: run
 find: .and_then(|()| approvals.sign_yes(&password, yes))
 occurrence: 2
 replace: .and_then(|()| approvals.sign(&password, yes.proposal().unwrap()))
+caught-by:
+    cineris-tui app::state::approvals::tests::a_grant_of_what_was_learned_in_a_front_end_that_builds_its_own_shows_and_signs_its_own
+
+[break] attach-hides-what-the-ledger-keeps
+rule: Above the password for a grant of what was learned, `attach` shows every entry the proposed ledger keeps running without asking beyond what the change grants, from its own reading of the entries: a ledger put back from before a withdrawal is shown before it is signed again (the serve and attach part, "attach signs 2a's two kinds"; the independent review's F1).
+file: crates/cineris-cli/src/attach/approvals.rs
+in: knowledge_read_here
+find: lines.extend(kept);
+replace: let _ = kept;
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::a_grant_shows_every_entry_the_ledger_keeps_and_refuses_one_it_cannot_place
+
+[break] a-kept-entry-is-placed-at-any-hash
+rule: An entry a proposed ledger keeps is shown only at the hash this reading finds it at: one named at a hash this terminal cannot place is refused before the password (F1).
+file: crates/cineris-knowledge/src/project.rs
+in: kept
+find: .find(|((id, hash), _)| *id == entry.id && *hash == entry.hash);
+replace: .find(|((id, _), _)| *id == entry.id);
+packages: cineris-knowledge,cineris-cli
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::a_grant_shows_every_entry_the_ledger_keeps_and_refuses_one_it_cannot_place
+
+[break] a-granted-entry-is-taken-at-any-hash
+rule: An entry the change grants is taken from a proposed ledger only at the hash the change grants it at: another is refused before the password (F1).
+file: crates/cineris-knowledge/src/project.rs
+in: kept
+find: Some(hash) if hash == entry.hash => continue,
+replace: Some(_) => continue,
+packages: cineris-knowledge,cineris-cli
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::a_grant_shows_every_entry_the_ledger_keeps_and_refuses_one_it_cannot_place
+
+[break] attach-signs-a-grant-it-did-not-read-again
+rule: `attach`'s `sign_yes` holds a grant's shown entries, and every entry its ledger keeps, to its own reading before the password itself, whether or not the review ran first (the independent review's L2).
+file: crates/cineris-cli/src/attach/approvals.rs
+in: sign_yes
+find: self.knowledge_read_here(&core, (change, proposed), theirs)?;
+replace: let _ = (change, proposed);
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::a_grant_of_what_was_learned_is_signed_only_when_built_the_same_here
+    cineris-cli::bin/cineris attach::approvals::tests::a_grant_shows_every_entry_the_ledger_keeps_and_refuses_one_it_cannot_place
+
+[break] attach-asks-at-a-change-that-grants-nothing-here
+rule: A change of what was learned that grants nothing as `attach` reads the entries is refused before the password, whatever the server proposes for it (the serve and attach part, "attach signs 2a's two kinds").
+file: crates/cineris-cli/src/attach/approvals.rs
+in: knowledge_read_here
+find: if !preview.grants {
+replace: if false {
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::a_grant_of_what_was_learned_is_signed_only_when_built_the_same_here
+
+[break] always-allow-does-not-say-what-it-adds
+rule: Above the password for "always allow here", `attach` marks each approval whose rule the question adds as added by this yes, and the rest as kept (the independent review's nit).
+file: crates/cineris-cli/src/attach/approvals.rs
+in: summary_of
+find: let how = if added.contains(&approval.rule) {
+replace: let how = if false {
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::an_always_allow_is_signed_only_when_built_the_same_here
+
+[break] a-grant-shows-only-the-front-ends-first-line
+rule: The application shows every line a front end that builds its own gives for a grant of what was learned, the entries its ledger keeps among them, never the first alone (F1).
+file: crates/cineris-tui/src/app/approvals.rs
+in: Proposing::lines
+find: return reviewed.clone();
+replace: return reviewed.iter().take(1).cloned().collect();
 caught-by:
     cineris-tui app::state::approvals::tests::a_grant_of_what_was_learned_in_a_front_end_that_builds_its_own_shows_and_signs_its_own

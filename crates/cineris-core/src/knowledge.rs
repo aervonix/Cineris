@@ -1727,6 +1727,41 @@ impl Core {
         })
     }
 
+    /// What `proposal`, a ledger proposed for changing `project`'s entries
+    /// with `changes` and `add`, keeps running without asking beyond what
+    /// the change grants, read with no key: each entry it accepts, a line
+    /// each, as [`preview_project_entries`](Self::preview_project_entries)
+    /// names a grant (`Prepared::kept`). For a front end that signs a
+    /// proposal it builds only after the password (`cineris attach`): a
+    /// ledger put back from before a withdrawal is then shown before it is
+    /// signed again. Changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Of kind `usage` with `project/update`'s codes, when the change would
+    /// be refused; with `not_placed`, when `proposal` is not this project's
+    /// ledger or names an entry this reading cannot place.
+    pub fn kept_by_project_proposal(
+        &self,
+        project: &crate::manage::Project,
+        (changes, add): (
+            &[cineris_protocol::project::EntryChange],
+            &[cineris_protocol::project::NewEntry],
+        ),
+        proposal: &ApprovalProposal,
+    ) -> Result<Vec<String>, OpError> {
+        let (knowledge, key) = at(self, &project.root)?;
+        screen(&knowledge, &self.inner.providers.filter, None, changes, add)?;
+        let prepared = prepared(self, &knowledge, &key, None, (changes, add))?;
+        prepared.kept(proposal).map_err(|why| {
+            error(
+                ErrorKind::Usage,
+                "not_placed",
+                format!("The ledger proposed cannot be read here: {why}."),
+            )
+        })
+    }
+
     /// Changes `project`'s entries, signed with `key`, the person's, made
     /// at their password: the change is worked out against the ledger as
     /// the key finds it, the ledger after it signed, and the approvals of

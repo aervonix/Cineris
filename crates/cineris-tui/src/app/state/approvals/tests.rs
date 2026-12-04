@@ -1346,6 +1346,12 @@ fn built_here(kind: &str) -> String {
     format!("built on this side: {kind}")
 }
 
+/// The line [`Builder`] shows, after its first, of an entry a grant of what
+/// was learned keeps running without asking: as `cineris attach` shows each
+/// entry the ledger keeps beside what the change grants (the review of
+/// `attach`'s grants, F1).
+const KEPT_HERE: &str = "k_2 still runs without asking: `./deploy --prod`";
+
 impl Approvals for Builder {
     fn to_use(&self) -> bool {
         false
@@ -1381,6 +1387,7 @@ impl Approvals for Builder {
         self.log.lock().unwrap().push(format!("review {kind}"));
         match &self.refuse {
             Some(why) => Err(Refused::Failed(why.clone())),
+            None if kind == "knowledge" => Ok(vec![built_here(kind), KEPT_HERE.to_owned()]),
             None => Ok(vec![built_here(kind)]),
         }
     }
@@ -1493,6 +1500,10 @@ fn a_grant_of_what_was_learned_in_a_front_end_that_builds_its_own_shows_and_sign
     let mut frames = Frames::default();
     let (at, shown) = frames.field(&mut app, at);
     assert!(shown.contains(&built_here("knowledge")), "{shown}");
+    assert!(
+        shown.contains(KEPT_HERE),
+        "every line of the front end's, what the ledger keeps among them: {shown}"
+    );
     assert!(!shown.contains("harmless"), "the server's words: {shown}");
     type_password(&mut app, &mut frames, PASSWORD, at);
     assert!(app.wait_for_approvals(BOUND));

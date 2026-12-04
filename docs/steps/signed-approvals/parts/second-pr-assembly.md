@@ -27,6 +27,8 @@ No generated file was merged by hand: `cargo xtask regen` wrote them again and f
 | `cineris ext add` and `ext remove` of a pinned extension (`Core::add_extension`, `remove_extension`; the project is the one `extension_to_add` and `extension_removal` were given) | none |
 | `cineris mcp approve` and `mcp remove` (`Core::approve_mcp`, `remove_mcp`, which now gives the fold's lines) | none |
 | `cineris project add`, `accept`, `edit` and `promote` (`Core::change_project_entries_signed`) | what was learned |
+| `serve --socket`'s password (`approvals::open_for_serve`, `unlock_with` given no project) | does not fold: the server has no project when it asks (added when the second part was put under this one) |
+| A yes signed in `cineris attach` (`AttachApprovals::sign_yes`) | does not fold: it writes no file; the yes's own unit folds in the proposal the server builds, and nothing else does ([security.md](../../../security.md), section 3) |
 
 The signers in the core add the fold's lines to what they say they signed, and the command line prints them under "What your password signed". With no session of the project open the lines are also kept for its next session in the same core, as before. `approvals setup` and `reset` make a new key, under which nothing was signed to fold. There is no `approvals unlock`.
 

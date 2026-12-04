@@ -1542,6 +1542,24 @@ fn prepare_ledger(
         &outcome,
         (&private, &decisions),
     );
+    let mut places = Places::default();
+    for entry in after.entries.iter().chain(&before.entries) {
+        let place = (entry.id.clone(), entry.content_hash().to_hex());
+        if !places.private.iter().any(|(named, _)| *named == place) {
+            places.private.push((place, described(entry)));
+        }
+    }
+    for entry in shared {
+        let hash = entry.content_hash();
+        places.shared.push((
+            hash.to_hex(),
+            format!(
+                "the repository's entry {} still runs without asking: {}",
+                shared_id(&hash),
+                described(entry)
+            ),
+        ));
+    }
     Ok(Prepared {
         key: key.clone(),
         changes: changes.to_vec(),
@@ -1556,6 +1574,7 @@ fn prepare_ledger(
         summary,
         preview,
         shown: outcome.shown,
+        places,
     })
 }
 
@@ -1791,6 +1810,19 @@ pub struct Prepared {
     summary: Vec<String>,
     preview: Vec<String>,
     shown: Vec<(EntryId, ContentHash)>,
+    /// Every entry this reading can name, with its content hash in
+    /// hexadecimal and its line: the private store's, before the change
+    /// and after it, and the shared file's ([`kept`](Self::kept)).
+    places: Places,
+}
+
+/// Every entry a reading of the store can name, for [`Prepared::kept`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct Places {
+    /// A private entry's id and hash, and how it reads.
+    private: Vec<((EntryId, String), String)>,
+    /// A shared entry's hash, and how it reads.
+    shared: Vec<(String, String)>,
 }
 
 impl Prepared {
@@ -1851,5 +1883,96 @@ impl Prepared {
     #[must_use]
     pub fn verified(&self) -> &Accepted {
         &self.verified
+    }
+
+    /// What `proposal`, a ledger another program proposes for this
+    /// change, keeps running without asking beyond what the change itself
+    /// grants, a line each, as this reading names it: each accepted entry's
+    /// command line, its folder and its purpose, and each of the shared
+    /// file's. A front end that does not build the proposal before the
+    /// password (`cineris attach`, whose key is made only by it) shows
+    /// these beside [`preview`](Self::preview), so that a ledger put back
+    /// from before a withdrawal is seen before it is signed again (the
+    /// review of `attach`'s grants, F1).
+    ///
+    /// # Errors
+    ///
+    /// When `proposal` is not a ledger of this project, or names an entry
+    /// this reading cannot place: an id or a hash that is not an entry's
+    /// here, or another hash than the change grants an entry at. A line
+    /// that cannot be named is not shown as nothing.
+    pub fn kept(&self, proposal: &ApprovalProposal) -> Result<Vec<String>, String> {
+        let ApprovalProposal::Knowledge {
+            key,
+            accepted,
+            decisions,
+            ..
+        } = proposal
+        else {
+            return Err("it is not a ledger of what was learned".to_owned());
+        };
+        if *key != self.key {
+            return Err(format!("it is the ledger of another project ({key})"));
+        }
+        let mut lines = Vec::new();
+        for entry in accepted {
+            let granted = self.effects.iter().find_map(|effect| match effect {
+                Effect::Accept { id, hash, .. } if *id == entry.id => Some(hash.to_hex()),
+                _ => None,
+            });
+            match granted {
+                Some(hash) if hash == entry.hash => continue,
+                Some(_) => {
+                    return Err(format!(
+                        "it accepts {} at another text than this change grants it at",
+                        entry.id
+                    ));
+                }
+                None => {}
+            }
+            let place = self
+                .places
+                .private
+                .iter()
+                .find(|((id, hash), _)| *id == entry.id && *hash == entry.hash);
+            match place {
+                Some((_, line)) => {
+                    lines.push(format!("{} still runs without asking: {line}", entry.id))
+                }
+                None => {
+                    return Err(format!(
+                        "it accepts {} at a text this terminal does not find in your files",
+                        entry.id
+                    ));
+                }
+            }
+        }
+        for decision in decisions {
+            let granted = self.effects.iter().any(|effect| match effect {
+                Effect::AcceptShared { hash } | Effect::Leaves { to: hash, .. } => {
+                    hash.to_hex() == decision.hash
+                }
+                Effect::Accept { .. } => false,
+            });
+            if granted {
+                continue;
+            }
+            let place = self
+                .places
+                .shared
+                .iter()
+                .find(|(hash, _)| *hash == decision.hash);
+            match place {
+                Some((_, line)) => lines.push(line.clone()),
+                None => {
+                    return Err(
+                        "it accepts an entry of the repository's shared file that this terminal \
+                         does not find in it"
+                            .to_owned(),
+                    );
+                }
+            }
+        }
+        Ok(lines)
     }
 }

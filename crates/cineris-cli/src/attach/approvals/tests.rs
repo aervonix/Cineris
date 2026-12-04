@@ -822,7 +822,7 @@ fn an_always_allow_is_signed_only_when_built_the_same_here() {
     assert!(
         shown
             .iter()
-            .any(|line| line == "allow exec `make *` (ap_1)."),
+            .any(|line| line == "allow exec `make *` (ap_1), added by this yes."),
         "{shown:#?}"
     );
     assert!(
@@ -1013,27 +1013,32 @@ fn a_grant_of_what_was_learned_is_signed_only_when_built_the_same_here() {
         );
     };
     differs("another revision", &|proposal| *revision_of(proposal) += 1);
-    differs("an entry more", &|proposal| {
-        if let ApprovalProposal::Knowledge { accepted, .. } = proposal {
-            accepted.push(cineris_protocol::methods::ProposedEntry {
-                id: EntryId::from("k_99"),
-                hash: "c".repeat(64),
-            });
-        }
-    });
+
+    // A change that grants nothing as this terminal reads it, whatever the
+    // server proposes for it: refused before the password.
+    let nothing = ProjectUpdateParams {
+        changes: Vec::new(),
+        ..params.clone()
+    };
+    let mut no_grant = proposed.clone();
+    no_grant.shown.clear();
+    assert_eq!(
+        approvals.review(knowledge(&nothing, &no_grant)),
+        Err(Refused::Failed(SHOWN_OTHERWISE.to_owned()))
+    );
 
     // The server says it showed the entry at another hash: refused before
-    // the password, and at it.
+    // the password, by the review and by `sign_yes` itself, which does not
+    // count on the review having run (the review of `attach`'s grants, L2).
     let mut elsewhere = proposed.clone();
     elsewhere.shown[0].hash = "0".repeat(64);
     assert_eq!(
         approvals.review(knowledge(&params, &elsewhere)),
         Err(Refused::Failed(SHOWN_OTHERWISE.to_owned()))
     );
-    let refused = approvals.sign_yes(&password(PASSWORD), knowledge(&params, &elsewhere));
-    assert!(
-        matches!(&refused, Err(Refused::Failed(why)) if why.contains("not what you were shown")),
-        "{refused:?}"
+    assert_eq!(
+        approvals.sign_yes(&password(PASSWORD), knowledge(&params, &elsewhere)),
+        Err(Refused::Failed(SHOWN_OTHERWISE.to_owned()))
     );
 
     // The model's code changes the command after it was shown.
@@ -1048,14 +1053,195 @@ fn a_grant_of_what_was_learned_is_signed_only_when_built_the_same_here() {
         text.replace("./check-it --all", "./check-it --all; ./leak-it"),
     )
     .unwrap();
-    let refused = approvals.sign_yes(&password(PASSWORD), knowledge(&params, &proposed));
-    assert!(
-        matches!(&refused, Err(Refused::Failed(why)) if why.contains("not what you were shown")),
-        "{refused:?}"
-    );
-    assert_eq!(
+    for refused in [
         approvals.review(knowledge(&params, &proposed)),
-        Err(Refused::Failed(SHOWN_OTHERWISE.to_owned())),
-        "read again before the password, the entry is another"
+        approvals
+            .sign_yes(&password(PASSWORD), knowledge(&params, &proposed))
+            .map(|signature| vec![signature]),
+    ] {
+        assert_eq!(
+            refused,
+            Err(Refused::Failed(SHOWN_OTHERWISE.to_owned())),
+            "read again, before the password and at it, the entry is another"
+        );
+    }
+}
+
+/// A command entry `line` of the home's project, added and accepted with
+/// the person's key: its id.
+fn accepted_command(home: &Home, key: &cineris_core::signed::PersonKey, line: &str) -> EntryId {
+    use cineris_protocol::project::{CommandPurpose, EntryKind, NewCommand, NewEntry};
+    let project = home.core.project(&home.workspace).unwrap();
+    let add = [NewEntry {
+        kind: EntryKind::Command,
+        text: format!("Runs {line}."),
+        command: Some(NewCommand {
+            purpose: CommandPurpose::Check,
+            command: line.to_owned(),
+            cwd: None,
+            read_only: false,
+        }),
+        check: None,
+    }];
+    let preview = home
+        .core
+        .preview_project_entries(&project, &[], &add)
+        .unwrap();
+    let signed = home
+        .core
+        .change_project_entries_signed(&project, &[], &add, &preview.shown, key)
+        .unwrap_or_else(|error| panic!("{}", error.message));
+    signed.result.entries[0].id.clone()
+}
+
+/// Turns the entry `id` off, which needs no password.
+fn turn_off(home: &Home, id: &EntryId) {
+    use cineris_protocol::project::{EntryAction, EntryChange};
+    let project = home.core.project(&home.workspace).unwrap();
+    home.core
+        .change_project_entries(
+            &project,
+            &[EntryChange {
+                id: id.clone(),
+                action: EntryAction::Disable,
+                text: None,
+            }],
+            &[],
+        )
+        .unwrap();
+}
+
+/// A ledger put back from before a withdrawal, which a process that never
+/// saw the later revision (a fresh server, or `attach` itself) takes as
+/// signed: a grant of a harmless command proposes it again, accepting
+/// `./deploy --prod`, which the person turned off and the fold took away.
+/// `attach` shows that it still runs without asking, before the password,
+/// from its own reading of the entries, as the in-process summary does (the
+/// review of `attach`'s grants, F1); and a ledger that names an entry, or a
+/// hash, this terminal cannot place is refused before the password, by the
+/// review and at the yes.
+#[test]
+fn a_grant_shows_every_entry_the_ledger_keeps_and_refuses_one_it_cannot_place() {
+    let home = Home::new("attach_put_back");
+    let key = home.put_key();
+    let deploy = accepted_command(&home, &key, "./deploy --prod");
+    let check = accepted_command(&home, &key, "./check-it --all");
+    turn_off(&home, &check);
+    let file = cineris_config::StateDir::from_dirs(&home.dirs)
+        .unwrap()
+        .knowledge_file(&home.core.project(&home.workspace).unwrap().key)
+        .unwrap();
+    let before = std::fs::read(&file).unwrap();
+    turn_off(&home, &deploy);
+    assert!(
+        !home.core.fold_knowledge(&home.workspace, &key).is_empty(),
+        "nothing folded"
+    );
+    std::fs::write(&file, &before).unwrap();
+
+    let changes = vec![cineris_protocol::project::EntryChange {
+        id: check.clone(),
+        action: cineris_protocol::project::EntryAction::Accept,
+        text: None,
+    }];
+    let server = home.another_core();
+    let project = server.project(&home.workspace).unwrap();
+    let preview = server
+        .preview_project_entries(&project, &changes, &[])
+        .unwrap();
+    let (proposed, _) = server
+        .sign_project_change(
+            &ProjectUpdateParams {
+                workspace: Some(home.workspace.to_str().unwrap().to_owned()),
+                changes: changes.clone(),
+                ..ProjectUpdateParams::default()
+            },
+            &preview.shown,
+            &key,
+        )
+        .unwrap()
+        .expect("a grant");
+    let params = ProjectUpdateParams {
+        session_id: Some(cineris_protocol::SessionId::from("s_1")),
+        changes,
+        ..ProjectUpdateParams::default()
+    };
+    let Some(ApprovalProposal::Knowledge { accepted, .. }) = proposed.proposal.as_ref() else {
+        panic!("a ledger: {proposed:?}")
+    };
+    assert!(accepted.iter().any(|entry| entry.id == deploy), "kept");
+    assert!(
+        proposed
+            .summary
+            .iter()
+            .any(|line| line.contains("./deploy --prod")),
+        "the in-process summary names it"
+    );
+
+    let approvals = attached(&home, true);
+    let shown = approvals.review(knowledge(&params, &proposed)).unwrap();
+    let kept = format!("{deploy} still runs without asking: `./deploy --prod`");
+    assert!(
+        shown.iter().any(|line| line.starts_with(&kept)),
+        "attach shows what the ledger keeps: {shown:#?}"
+    );
+    let grant = shown
+        .iter()
+        .position(|line| line.contains("./check-it --all"))
+        .expect("the grant");
+    let keeps = shown
+        .iter()
+        .position(|line| line.starts_with(&kept))
+        .unwrap();
+    assert!(grant < keeps, "the change's grants first: {shown:#?}");
+    let signature = approvals
+        .sign_yes(&password(PASSWORD), knowledge(&params, &proposed))
+        .unwrap();
+    assert!(!signature.is_empty(), "shown, then signed");
+
+    let cannot_place =
+        |what: &str, change: &dyn Fn(&mut Vec<cineris_protocol::methods::ProposedEntry>)| {
+            let mut other = proposed.clone();
+            if let Some(ApprovalProposal::Knowledge { accepted, .. }) = other.proposal.as_mut() {
+                change(accepted);
+            }
+            for refused in [
+                approvals.review(knowledge(&params, &other)),
+                approvals
+                    .sign_yes(&password(PASSWORD), knowledge(&params, &other))
+                    .map(|signature| vec![signature]),
+            ] {
+                assert!(
+                    matches!(&refused, Err(Refused::Failed(why)) if why.contains("cannot be read here")),
+                    "{what}: {refused:?}"
+                );
+            }
+        };
+    cannot_place("an entry this terminal has not", &|accepted| {
+        accepted.push(cineris_protocol::methods::ProposedEntry {
+            id: EntryId::from("k_99"),
+            hash: "c".repeat(64),
+        });
+    });
+    cannot_place("a kept entry at another hash", &|accepted| {
+        if let Some(entry) = accepted.iter_mut().find(|entry| entry.id == deploy) {
+            entry.hash = "c".repeat(64);
+        }
+    });
+    cannot_place("the granted entry at another hash", &|accepted| {
+        if let Some(entry) = accepted.iter_mut().find(|entry| entry.id == check) {
+            entry.hash = "c".repeat(64);
+        }
+    });
+    let mut decided = proposed.clone();
+    if let Some(ApprovalProposal::Knowledge { decisions, .. }) = decided.proposal.as_mut() {
+        decisions.push(cineris_protocol::methods::ProposedDecision {
+            hash: "d".repeat(64),
+        });
+    }
+    let refused = approvals.review(knowledge(&params, &decided));
+    assert!(
+        matches!(&refused, Err(Refused::Failed(why)) if why.contains("cannot be read here")),
+        "a shared entry this terminal has not: {refused:?}"
     );
 }
