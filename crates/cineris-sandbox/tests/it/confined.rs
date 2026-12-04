@@ -1106,3 +1106,394 @@ fn sys_a_descriptor_the_launcher_inherited_never_reaches_the_command() {
     assert_eq!(said, ["closed", "got hello"]);
     assert!(child.wait().expect("it ends").success());
 }
+
+/// A pseudo-terminal of the test's own, with a line typed on it, as the
+/// person types on theirs: its leader, its follower's path, and the
+/// follower opened, so that the test process holds the terminal as the
+/// harness holds the person's.
+#[allow(
+    unsafe_code,
+    reason = "a test makes a pseudo-terminal of its own, which only the C library's calls can"
+)]
+fn typed_terminal(typed: &[u8]) -> (std::fs::File, PathBuf, std::fs::File) {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::fs::OpenOptionsExt;
+    // SAFETY: `posix_openpt` returns a new descriptor, owned at once by the
+    // file it is put in; the others take that descriptor, which the file
+    // keeps open for the calls, and a buffer of this function's that lives
+    // for the call.
+    let leader = unsafe {
+        let leader = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC);
+        assert!(leader >= 0, "{}", std::io::Error::last_os_error());
+        std::fs::File::from_raw_fd(leader)
+    };
+    let mut name = [0 as libc::c_char; 128];
+    // SAFETY: as above.
+    let path = unsafe {
+        assert_eq!(libc::grantpt(leader.as_raw_fd()), 0);
+        assert_eq!(libc::unlockpt(leader.as_raw_fd()), 0);
+        assert_eq!(
+            libc::ptsname_r(leader.as_raw_fd(), name.as_mut_ptr(), name.len()),
+            0
+        );
+        PathBuf::from(
+            std::ffi::CStr::from_ptr(name.as_ptr())
+                .to_string_lossy()
+                .into_owned(),
+        )
+    };
+    let follower = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOCTTY)
+        .open(&path)
+        .expect("open the terminal's follower");
+    (&leader).write_all(typed).expect("type on the terminal");
+    (leader, path, follower)
+}
+
+/// A script that reads five bytes of each of `paths` with `head`, and says
+/// on one line each `<path>: <what it read, or why not>`.
+fn reading_each(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .map(|path| {
+            format!(
+                "printf '%s: ' '{p}'; head -c 5 '{p}' 2>&1 </dev/null; echo",
+                p = path.display()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// No terminal can be opened from inside the sandbox, at any level and
+/// whatever the policy's roots: not a terminal of the user's that the
+/// person types on, not one reached through the harness's own descriptors
+/// in `/proc`, not `/dev/tty`, `/dev/ptmx` or the console. Each is refused
+/// by Landlock (`EACCES`), not by the device: `/dev/tty` would say "no such
+/// device" to a process with no terminal of its own (the sandbox fixes,
+/// finding 1).
+#[test]
+fn sys_no_terminal_can_be_opened_from_inside_the_sandbox() {
+    use std::os::fd::AsRawFd;
+    let Some(landlock) = enforcing() else { return };
+    let place = Place::new("terminals");
+    let (_leader, follower_path, follower) = typed_terminal(b"typed-secret\n");
+    let mut paths = vec![
+        follower_path.clone(),
+        PathBuf::from(format!(
+            "/proc/{}/fd/{}",
+            std::process::id(),
+            follower.as_raw_fd()
+        )),
+        PathBuf::from("/dev/tty"),
+        PathBuf::from("/dev/ptmx"),
+        PathBuf::from("/dev/pts/ptmx"),
+    ];
+    if Path::new("/dev/console").exists() {
+        paths.push(PathBuf::from("/dev/console"));
+    }
+    let script = reading_each(&paths);
+
+    // Every way a policy names the roots: everything read, `/` as a read
+    // root, and `/dev` and the terminal itself as write roots.
+    let everything = place.policy(Network::Off, landlock);
+    let root_named = Policy {
+        read: Reach::Only(vec![PathBuf::from("/")]),
+        ..place.policy(Network::Off, landlock)
+    };
+    let mut dev_written = place.policy(Network::Off, landlock);
+    dev_written
+        .write
+        .extend([PathBuf::from("/dev"), follower_path.clone()]);
+    for policy in [everything, root_named, dev_written] {
+        let ran = sh(&place, policy.clone(), &script);
+        assert!(!ran.output.contains("typed"), "{policy:?}: {ran:?}");
+        for path in &paths {
+            let line = ran
+                .output
+                .lines()
+                .find(|line| line.starts_with(&format!("{}: ", path.display())))
+                .unwrap_or_else(|| panic!("nothing said of {}: {ran:?}", path.display()));
+            assert!(
+                line.contains("Permission denied"),
+                "{} was not refused by the sandbox under {policy:?}: {line}",
+                path.display()
+            );
+        }
+    }
+
+    // The control: outside the sandbox the same read gets what was typed,
+    // which also shows that nothing above took it.
+    let direct = Command::new("/bin/sh")
+        .args(["-c", &reading_each(&[follower_path])])
+        .stdin(Stdio::null())
+        .output()
+        .expect("the shell runs");
+    assert!(
+        String::from_utf8_lossy(&direct.stdout).contains("typed"),
+        "{direct:?}"
+    );
+}
+
+/// The devices a build needs are there inside the sandbox when everything
+/// may be read: `/dev/null` written, `/dev/zero`, `/dev/full`,
+/// `/dev/random` and `/dev/urandom` read, `/dev/shm` listed, the command's
+/// own descriptors through `/dev/fd`, `/dev/stdin` and `/proc/self/fd`,
+/// and `/` and `/dev` listed (the sandbox fixes, finding 1).
+#[test]
+fn sys_the_devices_a_build_needs_are_there() {
+    let Some(landlock) = enforcing() else { return };
+    let place = Place::new("devices");
+    let script = "\
+        set -e; \
+        echo gone > /dev/null; \
+        for d in zero full random urandom; do \
+          [ \"$(head -c 4 /dev/$d | wc -c)\" -eq 4 ] && echo \"read $d\"; \
+        done; \
+        ls /dev/shm > /dev/null && echo 'listed shm'; \
+        [ \"$(echo own | cat /dev/stdin)\" = own ] && echo 'read stdin'; \
+        [ \"$(echo own | cat /dev/fd/0)\" = own ] && echo 'read fd'; \
+        [ \"$(echo own | cat /proc/self/fd/0)\" = own ] && echo 'read proc fd'; \
+        ls / | grep -qx usr && echo 'listed root'; \
+        ls /dev | grep -qx null && echo 'listed dev'; \
+        cat /etc/hostname > /dev/null && echo 'read etc'";
+    let ran = sh(&place, place.policy(Network::Off, landlock), script);
+    for said in [
+        "read zero",
+        "read full",
+        "read random",
+        "read urandom",
+        "listed shm",
+        "read stdin",
+        "read fd",
+        "read proc fd",
+        "listed root",
+        "listed dev",
+        "read etc",
+    ] {
+        assert!(ran.output.contains(said), "not {said}: {ran:?}");
+    }
+    assert!(ran.ok(), "{ran:?}");
+}
+
+/// Runs this binary's reaching helper (`reach::reach`) inside the sandbox
+/// under `policy`, or outside it when there is none, and returns what it
+/// printed after `reach: `.
+fn reach(place: &Place, policy: Option<Policy>, name: &str, rest: &[&str]) -> String {
+    let exe = std::env::current_exe().expect("the test binary has a path");
+    let mut arguments = vec!["--exact", ENTRY, "--nocapture", crate::REACH, name];
+    arguments.extend_from_slice(rest);
+    let ran = match policy {
+        Some(policy) => {
+            let launcher = launcher(policy);
+            let stdin = launcher.policy().encode();
+            run_with(
+                &launcher,
+                &stdin,
+                &[],
+                &place.ws(),
+                exe.to_str().expect("text"),
+                &arguments,
+            )
+        }
+        None => {
+            let output = Command::new(&exe)
+                .args(&arguments)
+                .stdin(Stdio::null())
+                .output()
+                .expect("run the helper");
+            Ran {
+                code: output.status.code(),
+                output: String::from_utf8_lossy(&output.stdout).into_owned(),
+            }
+        }
+    };
+    ran.output
+        .lines()
+        .find_map(|line| line.strip_prefix("reach: "))
+        .map(str::to_owned)
+        .unwrap_or_else(|| panic!("the helper said nothing: {ran:?}"))
+}
+
+/// The highest system call number the filter's list was reviewed against
+/// (`confine::filter::CEILING`).
+const CEILING: u32 = 471;
+
+/// The calls Linux 6.13 and 6.17 added that set what the older calls set
+/// are refused, and so is every call above the highest the filter was
+/// reviewed against, natively and in the x32 table: a newer kernel's calls
+/// fail closed (the sandbox fixes, finding 2). Outside the sandbox a number
+/// above the ceiling is no call at all (`ENOSYS`), which shows the refusal
+/// is the filter's.
+#[test]
+fn sys_the_newer_attribute_calls_and_every_call_above_the_ceiling_are_refused() {
+    let Some(landlock) = enforcing() else { return };
+    let place = Place::new("ceiling");
+    let policy = || Some(place.policy(Network::Off, landlock));
+    for name in ["setxattrat", "removexattrat", "file_setattr"] {
+        assert_eq!(reach(&place, policy(), name, &[]), "EPERM", "{name}");
+        // Outside: done, or a kernel older than the call (`ENOSYS`), or a
+        // file system without the attribute; never refused that way.
+        assert_ne!(reach(&place, None, name, &[]), "EPERM", "{name} outside");
+    }
+    let above = (CEILING + 1).to_string();
+    let far = 1000.to_string();
+    let x32_above = (0x4000_0000 | (CEILING + 1)).to_string();
+    for number in [&above, &far, &x32_above] {
+        assert_eq!(
+            reach(&place, policy(), "number", &[number]),
+            "EPERM",
+            "{number}"
+        );
+        assert_eq!(
+            reach(&place, None, "number", &[number]),
+            "ENOSYS",
+            "{number} outside: this kernel has a call above the ceiling, which wants reviewing"
+        );
+    }
+    // The ceiling itself is reviewed, and not refused by it.
+    assert_ne!(
+        reach(&place, policy(), "number", &[&CEILING.to_string()]),
+        "EPERM"
+    );
+}
+
+/// System V IPC is refused unless the policy allows it: a segment, a set of
+/// semaphores and a queue cannot be made, and a segment the user made
+/// outside the sandbox cannot be attached; with `sandbox.sysv_ipc` all of
+/// it works (the sandbox fixes, finding 3).
+#[test]
+#[allow(
+    unsafe_code,
+    reason = "a test makes a System V segment outside the sandbox, which only the C library can"
+)]
+fn sys_system_v_ipc_is_refused_unless_the_policy_allows_it() {
+    let Some(landlock) = enforcing() else { return };
+    let place = Place::new("sysv_ipc");
+    // SAFETY: the calls take integers and a null pointer where the kernel
+    // reads nothing.
+    let segment = unsafe { libc::shmget(libc::IPC_PRIVATE, 4096, libc::IPC_CREAT | 0o600) };
+    assert!(segment >= 0, "{}", std::io::Error::last_os_error());
+    let segment_id = segment.to_string();
+    let refused = place.policy(Network::Off, landlock);
+    let allowed = Policy {
+        sysv_ipc: SysvIpc::Allowed,
+        ..place.policy(Network::Off, landlock)
+    };
+    let mut seen = Vec::new();
+    for (name, rest) in [
+        ("shmget", &[][..]),
+        ("semget", &[][..]),
+        ("msgget", &[][..]),
+        ("shmat", &[segment_id.as_str()][..]),
+    ] {
+        seen.push((
+            name,
+            reach(&place, Some(refused.clone()), name, rest),
+            reach(&place, Some(allowed.clone()), name, rest),
+            reach(&place, None, name, rest),
+        ));
+    }
+    // SAFETY: as above.
+    unsafe { libc::shmctl(segment, libc::IPC_RMID, std::ptr::null_mut()) };
+    for (name, inside, with_setting, outside) in seen {
+        assert_eq!(inside, "EPERM", "{name}");
+        assert_eq!(with_setting, "ok", "{name} with the setting");
+        assert_eq!(outside, "ok", "{name} outside");
+    }
+}
+
+/// A process outside the sandbox, in a group of its own: what the tests of
+/// scheduling and limits reach for. Killed when dropped.
+struct Outsider(std::process::Child);
+
+impl Outsider {
+    fn new() -> Self {
+        use std::os::unix::process::CommandExt;
+        Self(
+            Command::new("sleep")
+                .arg("60")
+                .process_group(0)
+                .spawn()
+                .expect("a process outside the sandbox"),
+        )
+    }
+
+    fn id(&self) -> String {
+        self.0.id().to_string()
+    }
+}
+
+impl Drop for Outsider {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The priority, CPUs, scheduling, I/O priority and limits of a process
+/// outside the sandbox cannot be changed, and a whole user's priority is
+/// never named; the command's own stay its to change, and another's limits
+/// can still be read (the sandbox fixes, finding 4). Outside the sandbox
+/// each change works on a process of the user's own, which shows the
+/// refusal is the filter's.
+#[test]
+fn sys_another_processs_scheduling_and_limits_cannot_be_changed() {
+    let Some(landlock) = enforcing() else { return };
+    let place = Place::new("scheduling");
+    let outsider = Outsider::new();
+    let target = outsider.id();
+    let policy = || Some(place.policy(Network::Off, landlock));
+    for name in [
+        "nice-process",
+        "nice-group",
+        "affinity",
+        "setparam",
+        "setscheduler",
+        "setattr",
+        "ioprio",
+        "prlimit-set",
+    ] {
+        assert_eq!(
+            reach(&place, policy(), name, &[&target]),
+            "EPERM",
+            "{name}"
+        );
+        assert_eq!(reach(&place, None, name, &[&target]), "ok", "{name} outside");
+    }
+    // A whole user's, named by an id no process has: refused inside;
+    // outside, no process found (`ESRCH`), and nothing changed.
+    let nobody = "2147480001";
+    assert_eq!(reach(&place, policy(), "nice-user", &[nobody]), "EPERM");
+    assert_eq!(
+        reach(&place, None, "nice-user", &[nobody]),
+        format!("errno {}", libc::ESRCH)
+    );
+    // Its own: by 0 and by its own id.
+    assert_eq!(reach(&place, policy(), "nice-self", &[]), "ok");
+    // Reading another's limits stays allowed.
+    assert_eq!(reach(&place, policy(), "prlimit-get", &[&target]), "ok");
+}
+
+/// A lease on a file, and the `ioctl` requests that change a file's
+/// attribute flags or turn on fs-verity through a descriptor opened only to
+/// read it, are refused (the sandbox fixes, findings 5 and 6). Outside the
+/// sandbox they work on a file of the user's own, or the file system does
+/// not have them; never refused that way.
+#[test]
+fn sys_a_lease_and_the_file_attribute_requests_are_refused() {
+    let Some(landlock) = enforcing() else { return };
+    let place = Place::new("file_requests");
+    for name in ["lease", "setflags", "fssetxattr", "verity"] {
+        assert_eq!(
+            reach(&place, Some(place.policy(Network::Off, landlock)), name, &[]),
+            "EPERM",
+            "{name}"
+        );
+        let outside = reach(&place, None, name, &[]);
+        assert_ne!(outside, "EPERM", "{name} outside");
+        println!("{name} outside the sandbox: {outside}");
+    }
+}
