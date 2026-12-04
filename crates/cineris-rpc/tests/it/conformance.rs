@@ -48,16 +48,16 @@ fn transcripts(
         // The scenario's MCP server: in the user's configuration, its entry
         // pinned and its tools not, for this scenario alone.
         let config = world.dirs().user_config.unwrap();
-        let before = std::fs::read_to_string(&config).unwrap();
-        if let Some(server) = &scenario.mcp {
-            std::fs::write(&config, format!("{before}{}", server.config())).unwrap();
+        let put_back = scenario.mcp.as_ref().map(|server| {
+            let put_back = server.written(&config);
             core.core
                 .mcp_pin_entry(&workspace, server.name)
                 .expect("the server's entry is pinned");
-        }
+            put_back
+        });
         let workspace = workspace.to_str().unwrap().to_owned();
         let transcript = conformance::run(&scenario, carrier.as_mut(), &workspace, &known);
-        std::fs::write(&config, before).unwrap();
+        drop(put_back);
         out.push((scenario.name, transcript));
     }
     drop(carrier);

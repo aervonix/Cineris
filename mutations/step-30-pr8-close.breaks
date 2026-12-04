@@ -28,7 +28,7 @@ caught-by:
 [break] a-name-holding-the-separator-is-declared
 rule: A server whose name holds `__` is not declared directly, and the user is told.
 file: crates/cineris-tools/src/registry/direct.rs
-in: direct_name
+in: source_refused
 find: if source.contains(SEPARATOR) {
 replace: if source.is_empty() {
 packages: cineris-tools, cineris-core
@@ -150,3 +150,49 @@ replace: (Concurrency::Exclusive, _) | (_, Concurrency::Exclusive) => false,
 packages: cineris-tools, cineris-core
 caught-by:
     cineris-core::it mcp_sources::an_outside_tools_call_runs_alone_beside_another_call_of_its_response
+
+# ------------------------------------------ the full review of the close
+
+[break] a-name-no-provider-takes-is-declared
+rule: A declared name holds only letters, digits, `_` and `-`, as every provider requires: a tool `files.read` is not declared, or every request of its epoch would be refused (the full review, H1).
+file: crates/cineris-tools/src/registry/direct.rs
+in: direct_name
+find: if !is_declarable(&name) {
+replace: if name.is_empty() {
+caught-by:
+    cineris-tools registry::direct::tests::exposed_declares_the_approved_tools_of_exposed_sources_and_refuses_the_names_it_cannot
+
+[break] a-source-ending-in-an-underscore-is-declared
+rule: A source whose name ends in `_` is not declared directly: `a_` with `b` and `a` with `_b` would both declare `a___b`, and the first would be routed to the second (the full review, H2).
+file: crates/cineris-tools/src/registry/direct.rs
+in: source_refused
+find: } else if source.ends_with('_') {
+replace: } else if source.is_empty() {
+caught-by:
+    cineris-tools registry::direct::tests::exposed_declares_the_approved_tools_of_exposed_sources_and_refuses_the_names_it_cannot
+
+[break] a-name-no-source-declares-is-routed
+rule: A declared name is routed only when a source and a tool would declare it as it is: one that only a refused source would declare calls nothing.
+file: crates/cineris-tools/src/registry/direct.rs
+in: full_name
+find: || direct_name(source, tool).ok()? != name
+replace: || false
+caught-by:
+    cineris-tools registry::direct::tests::exposed_declares_the_approved_tools_of_exposed_sources_and_refuses_the_names_it_cannot
+
+[break] the-share-leaves-out-the-schemas
+rule: The share's warning counts each declared tool's schema, as well as its name and description.
+file: crates/cineris-agent/src/context/extensions.rs
+in: exposed_bytes
+find: + spec.parameters.to_string().len())
+replace: )
+caught-by:
+    cineris-agent context::extensions::tests::the_exposed_tools_bytes_are_their_names_descriptions_and_schemas
+
+[break] a-direct-call-does-not-stop-with-the-turn
+rule: A tool exposed directly is held to a stop of its turn, as every tool of the session is. Guarded first by its scheduling: it runs alone, so it is never already started beside the command that stops the turn, the one call `StopsWithTurn` alone refuses; a call after the stop is decided again as the stop (`Policy::decide`), and the round ends at the stopping call. Kept so that a direct tool stays wrapped as the toolbox's are.
+file: crates/cineris-core/src/exposed.rs
+in: exposed_tool
+find: Some(Arc::new(StopsWithTurn::new(tool, Arc::clone(&self.policy))))
+replace: Some(tool)
+expect: survives

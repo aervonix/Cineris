@@ -1,6 +1,6 @@
 # 0039: The binary's budgets are 20 MiB on Linux and 25 on Windows
 
-- **Status:** Accepted by the owner on 2026-11-19: option A of the size step, with the owner's order of the reserves. It replaces decision 0036's "`panic = "abort"` is the reserve"; the rest of 0036 stands. Revisited on 2026-11-26, when step 28 merged: its measured size, above its range in the outlook, and the outlook to step 34 again. The owner's decision of 2026-11-26: the budgets and the reserves stand unchanged, and step 30's choice of its MCP client is the next point to decide ("Revisited when step 28 merged", below). The owner spent the first reserve, a client of our own, on 2026-11-27; step 30's close measured again and drafted the outlook ("Revisited at step 30's close", below), not yet decided.
+- **Status:** Accepted by the owner on 2026-11-19: option A of the size step, with the owner's order of the reserves. It replaces decision 0036's "`panic = "abort"` is the reserve"; the rest of 0036 stands. Revisited on 2026-11-26, when step 28 merged: its measured size, above its range in the outlook, and the outlook to step 34 again. The owner's decision of 2026-11-26: the budgets and the reserves stand unchanged, and step 30's choice of its MCP client is the next point to decide ("Revisited when step 28 merged", below). The owner spent the first reserve, a client of our own, on 2026-11-27; step 30's close measured again, and the owner decided on 2026-12-04 to spend nothing yet and to measure again after step 29 and the signed approvals merge ("Revisited at step 30's close", below).
 - **Date:** 2026-11-19
 
 ## Context
@@ -72,18 +72,18 @@ Step 30's range is mostly a library's recorded cost (`rmcp`), which the ratio fo
 
 **The owner's decision (2026-11-26).** The budgets, 20 MiB and 25 MiB, and the reserves in their order, stand unchanged, and **step 30's design, as it chooses its MCP client, is the next point to decide whether a reserve is spent.**
 
-## Revisited at step 30's close (2026-12-04), a draft for the owner
+## Revisited at step 30's close (2026-12-04), and the owner's decision
 
-Written by the maintainers from the measurements at step 30's close; **not decided**. The owner spent the first reserve on 2026-11-27, an MCP client of our own in place of `rmcp` ([steps/30/answered.md](../steps/30/answered.md), point 1).
+Written by the maintainers from the measurements at step 30's close, and decided by the owner on 2026-12-04. The owner spent the first reserve on 2026-11-27, an MCP client of our own in place of `rmcp` ([steps/30/answered.md](../steps/30/answered.md), point 1).
 
 **Measured.** The shipped `dist` binary on Linux musl, built by `cargo xtask size` on the reference machine at the close's head: **18,644,224 bytes (17.78 MiB), 2,327,296 left under 20 MiB.** The MCP client behind its feature, `mcp`, costs **819,328 bytes** on Linux (two plain `dist` builds, with and without it). Windows, and the step's own by pull request, are the runners' to give ([steps/30/parts/pr8-close.md](../steps/30/parts/pr8-close.md), "The size"); until then Windows has about 3.4 MB left, an estimate.
 
-**The outlook to step 34** (decimal MB): the signed approvals about +0.3 on Linux and +0.4 on Windows; step 29 +0.6 to +0.9 and +0.85 to +1.25; steps 32 to 34 with the fixes between, as the revisit above took them again, +0.1 to +1.4 and 0 to +2.0. In all +1.0 to +2.6 on Linux and +1.3 to +3.65 on Windows.
+**The outlook to step 34** (decimal MB): the signed approvals about +0.3 on Linux and +0.4 on Windows; step 29 +0.6 to +0.9 and +0.85 to +1.25; steps 32 to 34 with the fixes between, as the revisit above took them again, +0.1 to +1.4 and 0 to +2.0. In all +1.0 to +2.6 on Linux and +1.25 to +3.65 on Windows; Windows' figures rest on an estimate of what is left, and are good to a tenth of a MB at best. The split differs from the design note's (point 1: steps 29 and 32 to 34 together +0.5 to +2.4 on Linux and +0.6 to +3.4 on Windows): step 29's own estimate, +0.6 to +0.9, is newer than the revisit's ratio taken again (+0.4 to +1.0 and +0.56 to +1.4), and takes its place, so the two together are now +0.7 to +2.3 and +0.85 to +3.25.
 
 | | Left at step 34: low end; middle; high end | With "z" for the whole profile: the high end |
 |---|---|---|
 | Linux musl | +1.33; +0.53; −0.27 | +0.87 |
-| Windows (estimated) | +2.1; +0.9; −0.25 | +1.47 |
+| Windows (estimated) | +2.15; +0.95; −0.25 | +1.47 |
 
-The middle is within both budgets without a reserve; the high end is over both by about a quarter of a MB, and "z" alone covers it, leaving `panic = "abort"` unspent. **Recommended to the owner:** spend no reserve now, and look again when step 29 and the signed approvals have merged, spending "z" only if their measured sizes put the high end over a budget.
+The middle is within both budgets without a reserve; the high end is over both by about a quarter of a MB, and "z" alone covers it, leaving `panic = "abort"` unspent. **The owner's decision (2026-12-04).** Spend nothing yet. Measure again after step 29 and the signed approvals merge, and spend "z" then only if the high end still crosses a budget. `panic = "abort"` stays unspent either way.
 

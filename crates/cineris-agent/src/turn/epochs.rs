@@ -440,15 +440,10 @@ impl Session {
         if exposed.specs.is_empty() {
             return;
         }
-        let bytes: u64 = exposed
-            .specs
-            .iter()
-            .map(|spec| {
-                (spec.name.len() + spec.description.len() + spec.parameters.to_string().len())
-                    as u64
-            })
-            .sum();
-        let tokens = self.context.budget.tokens(bytes);
+        let tokens = self
+            .context
+            .budget
+            .tokens(crate::context::exposed_bytes(&exposed.specs));
         let share = self.env.tools.exposed_share();
         let window = self.window_of(&self.model);
         if tokens.saturating_mul(100) > window.saturating_mul(share) {

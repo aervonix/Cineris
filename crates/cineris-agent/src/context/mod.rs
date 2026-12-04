@@ -72,7 +72,8 @@ pub use prompt::{
 pub(crate) use budget::{Budget, Pressure, fraction_of, pressure, summary_room};
 pub(crate) use compact::{ARTIFACT_ROUNDS, Carried, SUMMARY_CUT, Touched, instructions_message};
 pub(crate) use extensions::{
-    exposed_share_text, index_hash, index_notice, left_out_text, replaced_text, summary_leaves_out,
+    exposed_bytes, exposed_share_text, index_hash, index_notice, left_out_text, replaced_text,
+    summary_leaves_out,
 };
 pub(crate) use history::{History, Source, message_bytes};
 pub(crate) use instructions::{

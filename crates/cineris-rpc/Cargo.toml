@@ -56,7 +56,8 @@ cineris-rpc = { path = ".", features = ["test-hooks"] }
 cineris-testkit.workspace = true
 # The tests' core has the features the binary ships with: a test of a hook
 # and an extension's program needs the script engine. With `test-hooks`, an
-# extension added by a test is checked in the test's process.
+# extension added by a test is checked in the test's process, and the
+# conformance runner pins its MCP scenario's server (`Core::mcp_pin_entry`).
 cineris-core = { workspace = true, features = ["mcp", "sandbox", "scripts", "test-hooks"] }
 # A core for the tests only, as the binary makes one: its configuration's
 # environment (`cineris-config`), and its shell and process runner on the

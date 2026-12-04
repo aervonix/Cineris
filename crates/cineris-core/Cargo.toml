@@ -25,8 +25,10 @@ scripts = ["cineris-ext/scripts"]
 sandbox = ["cineris-sandbox/backends"]
 # For tests only: a core given no program to start (`CoreOptions::launcher`)
 # runs an extension's checks in this process, in place of a child of their
-# own (step 29), so that a test of `ext add` starts no process. Only a
-# dev-dependency may turn it on, which `cargo xtask rules` checks.
+# own (step 29), so that a test of `ext add` starts no process; and
+# `Core::mcp_pin_entry` pins a server's entry with no person asked, for the
+# conformance runners (step 30). Only a dev-dependency may turn it on, which
+# `cargo xtask rules` checks.
 test-hooks = []
 
 [dependencies]

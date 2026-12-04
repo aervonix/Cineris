@@ -4,10 +4,12 @@
 //! `<source>__<tool>`, beside the built-in tools, from the next context
 //! epoch on.
 //!
-//! - **The name.** A source whose name holds [`SEPARATOR`], or a declared
-//!   name over [`MAX_DIRECT_NAME`] characters (the longest name the
-//!   providers take), cannot be declared: its tools stay reachable through
-//!   `tool_search` and `tool_call`, and [`Exposed::refused`] says so.
+//! - **The name.** A source whose name holds [`SEPARATOR`] or ends in `_`,
+//!   or a declared name that is not one every provider takes
+//!   ([`is_declarable`]: over [`MAX_DIRECT_NAME`] characters, or a character
+//!   other than a letter, a digit, `_` and `-`), cannot be declared: its
+//!   tools stay reachable through `tool_search` and `tool_call`, and
+//!   [`Exposed::refused`] says so. No two tools declare one name.
 //! - **What is declared** ([`ToolRegistry::exposed`]): each tool not held,
 //!   with its description cut at [`MAX_DESCRIPTION_BYTES`] and its schema as
 //!   a search shows it ([`shown_schema`]), asking by default and running
@@ -49,24 +51,71 @@ pub struct Exposed {
     pub refused: Vec<String>,
 }
 
+/// Whether `name` is a name every provider takes for a tool: 1 to
+/// [`MAX_DIRECT_NAME`] characters of `A`-`Z`, `a`-`z`, `0`-`9`, `_` and
+/// `-`. A request that declares any other name is refused whole by the
+/// request builders (`cineris_llm::request::is_valid_tool_name`, the
+/// providers' copy of this rule, which this crate cannot depend on), so one
+/// such name would fail every request of its epoch.
+#[must_use]
+pub fn is_declarable(name: &str) -> bool {
+    (1..=MAX_DIRECT_NAME).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+/// Why no tool of `source` can be declared directly, if none can: its name
+/// holds [`SEPARATOR`], ends in `_`, or holds a character no provider takes
+/// in a tool's name.
+///
+/// A source's name that neither holds `__` nor ends in `_` makes the
+/// declared name `source__tool` read back one way only: its first `__`
+/// begins where the source's name ends. So no two tools declare one name,
+/// and [`exposed_tool`] finds the tool by that first `__`. A source `a_`
+/// with a tool `b` and a source `a` with a tool `_b` would both be `a___b`.
+fn source_refused(source: &str) -> Option<String> {
+    let why = if source.contains(SEPARATOR) {
+        format!("its name holds `{SEPARATOR}`")
+    } else if source.ends_with('_') {
+        "its name ends in `_`, which would make its declared names read as another's".to_owned()
+    } else if !is_declarable(source) {
+        "its name holds a character a provider does not take in a tool's name (only letters, \
+         digits, `_` and `-`)"
+            .to_owned()
+    } else {
+        return None;
+    };
+    Some(format!(
+        "The tools of `{source}` cannot be declared directly: {why}. They are reached through \
+         `tool_search` and `tool_call`."
+    ))
+}
+
 /// The declared name of `source`'s tool `tool`, or why it cannot be one.
 ///
 /// # Errors
 ///
-/// When the source's name holds [`SEPARATOR`], or the name would be longer
-/// than [`MAX_DIRECT_NAME`]: the line for the person.
+/// When no tool of the source can be declared (`source_refused`), or the
+/// declared name is not one every provider takes ([`is_declarable`]: past
+/// [`MAX_DIRECT_NAME`] characters, or a character such as `.`): the line
+/// for the person.
 pub fn direct_name(source: &str, tool: &str) -> Result<String, String> {
-    if source.contains(SEPARATOR) {
-        return Err(format!(
-            "The tools of `{source}` cannot be declared directly: its name holds `{SEPARATOR}`. \
-             They are reached through `tool_search` and `tool_call`."
-        ));
+    if let Some(why) = source_refused(source) {
+        return Err(why);
     }
     let name = format!("{source}{SEPARATOR}{tool}");
     if name.len() > MAX_DIRECT_NAME {
         return Err(format!(
             "The tool `{source}/{tool}` cannot be declared directly: `{name}` is longer than \
              {MAX_DIRECT_NAME} characters. It is reached through `tool_search` and `tool_call`."
+        ));
+    }
+    if !is_declarable(&name) {
+        return Err(format!(
+            "The tool `{source}/{tool}` cannot be declared directly: its name holds a character \
+             a provider does not take in a tool's name (only letters, digits, `_` and `-`). It \
+             is reached through `tool_search` and `tool_call`."
         ));
     }
     Ok(name)
@@ -100,7 +149,7 @@ impl ToolRegistry {
                     Err(why) => {
                         exposed.refused.push(why);
                         // A source's name refuses every tool of it: once.
-                        if source_name.contains(SEPARATOR) {
+                        if source_refused(source_name).is_some() {
                             break;
                         }
                     }
@@ -128,16 +177,23 @@ fn declared(name: String, description: String, parameters: Json) -> ToolSpec {
 /// call is planned.
 #[must_use]
 pub fn exposed_tool(registry: &Arc<ToolRegistry>, name: &str) -> Option<Arc<dyn Tool>> {
-    let (source, tool) = name.split_once(SEPARATOR)?;
-    if source.is_empty() || tool.is_empty() {
-        return None;
-    }
     Some(Arc::new(ExposedTool {
+        full: full_name(name)?,
         spec: declared(name.to_owned(), String::new(), json!({"type": "object"})),
-        full: format!("{source}/{tool}"),
         registry: Arc::clone(registry),
         call: ToolCall::new(Arc::clone(registry)),
     }))
+}
+
+/// The full name, `source/tool`, of the tool a declared name calls; `None`
+/// for a name no source and tool would declare. The first `__` is where the
+/// source's name ends (`source_refused`), so it is read back one way only.
+fn full_name(name: &str) -> Option<String> {
+    let (source, tool) = name.split_once(SEPARATOR)?;
+    if source.is_empty() || tool.is_empty() || direct_name(source, tool).ok()? != name {
+        return None;
+    }
+    Some(format!("{source}/{tool}"))
 }
 
 /// A call of a tool declared directly.
@@ -226,8 +282,10 @@ mod tests {
     }
 
     /// Only approved tools of exposed sources are declared, cut as a search
-    /// shows them; a name holding `__` or past 64 characters is refused and
-    /// said; a declared name finds its tool, and none other.
+    /// shows them; a source's name holding `__` or ending in `_`, a name
+    /// past 64 characters or with a character no provider takes, are
+    /// refused and said; no name is declared twice; a declared name finds
+    /// its tool, and none other.
     #[test]
     fn exposed_declares_the_approved_tools_of_exposed_sources_and_refuses_the_names_it_cannot() {
         let registry = Arc::new(ToolRegistry::new());
@@ -252,14 +310,21 @@ mod tests {
             vec![tool("a", "", None), tool("b", "", None)],
         );
         source("quiet", false, vec![tool("find", "", None)]);
+        // A character no provider takes (the full review, H1).
+        source("files", true, vec![tool("read.all", "", None)]);
+        // A source ending in `_` would declare `a___b` as `a` with `_b`
+        // does (H2): it is refused, and `a`'s `_b` is declared once.
+        source("a_", true, vec![tool("b", "", None)]);
+        source("a", true, vec![tool("_b", "", None)]);
         let exposed = registry.exposed();
         let names: Vec<&str> = exposed
             .specs
             .iter()
             .map(|spec| spec.name.as_str())
             .collect();
-        assert_eq!(names, ["docs__find"]);
-        let spec = &exposed.specs[0];
+        assert_eq!(names, ["a___b", "docs__find"]);
+        assert!(names.iter().all(|name| is_declarable(name)));
+        let spec = &exposed.specs[1];
         assert_eq!(spec.description.len(), MAX_DESCRIPTION_BYTES);
         assert_eq!(spec.parameters, *shown_schema(&spec.parameters));
         assert!(
@@ -270,9 +335,21 @@ mod tests {
         );
         assert_eq!(spec.permission, RuleAction::Ask);
         assert_eq!(spec.concurrency, ConcurrencyClass::Exclusive);
-        assert_eq!(exposed.refused.len(), 2, "{:?}", exposed.refused);
-        assert!(exposed.refused[0].contains(&format!("longer than {MAX_DIRECT_NAME}")));
-        assert!(exposed.refused[1].contains("`my__docs`"));
+        let said = |what: &str| {
+            exposed
+                .refused
+                .iter()
+                .filter(|why| why.contains(what))
+                .count()
+        };
+        assert_eq!(exposed.refused.len(), 4, "{:?}", exposed.refused);
+        assert_eq!(said(&format!("longer than {MAX_DIRECT_NAME}")), 1);
+        assert_eq!(said("`my__docs`"), 1, "once for the source");
+        assert_eq!(said("`files/read.all`"), 1);
+        assert_eq!(
+            said("`a_` cannot be declared directly: its name ends in `_`"),
+            1
+        );
         assert!(
             exposed
                 .refused
@@ -286,5 +363,10 @@ mod tests {
         assert!(exposed_tool(&registry, "docs__").is_none());
         let found = exposed_tool(&registry, "docs__find").unwrap();
         assert_eq!(found.spec().name, "docs__find");
+        // `a___b` is `a`'s `_b`; a name only a refused source would
+        // declare is no tool's.
+        assert_eq!(full_name("a___b").as_deref(), Some("a/_b"));
+        assert!(exposed_tool(&registry, "a___b").is_some());
+        assert!(exposed_tool(&registry, "files__read.all").is_none());
     }
 }

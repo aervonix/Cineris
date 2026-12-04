@@ -48,11 +48,11 @@ The eighth and last of step 30's pull requests ([answered.md](../answered.md), p
 | The shipped binary, `cargo xtask size --target x86_64-unknown-linux-musl` | 18,644,224 bytes (17.78 MiB), 2,327,296 left under 20 MiB | RUNNER: the pull request's `pr-size-windows` |
 | With `mcp` (default features), a plain `cargo build --profile dist` | 18,652,416 | RUNNER |
 | Without it (`--no-default-features --features scripts`), the same build | 17,833,088 | RUNNER |
-| **What `mcp` costs** | **+819,328** | RUNNER |
+| **What `mcp` costs** | **+819,328** | about +1.15 MB, an estimate (Linux's at 1.4 times, the ratio of new code; the maintainers' ruling) |
 
 The two plain builds keep the build machine's folders in their paths, as `size` does not; their difference is the feature's, the same method on both sides. Behind the feature is the client, the lifecycle, the remote servers' HTTP and the management; outside it, the configuration's `[mcp]`, the launcher's live input, the registry's sources and direct exposure, the pins and the question, section 6, and the commands' refusal in a build without it. `main`'s last record is 18,648,312 bytes (run 47278482816, at `fac4212`, the lifecycle merged); this branch was cut before some of `main`'s later commits, so its difference from that record (−4,088) is not the part's own: the part's own is its pull request's size check.
 
-**On the runners** (once the branch is pushed): `gh workflow run try --ref <branch> -f command="size --check --against-main"` gives Linux musl's size against `main`, and the same with `-f os=windows` Windows'. **The build without `mcp` on Windows has no runner command:** `size` builds the default features only, and `try` runs `xtask` commands. Measuring it needs a Windows machine (the same two plain builds, `--target x86_64-pc-windows-msvc`), or a `--features` option for `size`, which is `xtask`'s and outside this step (a question below).
+**On the runners** (once the branch is pushed): `gh workflow run try --ref <branch> -f command="size --check --against-main"` gives Linux musl's size against `main`, and the same with `-f os=windows` Windows'. **The build without `mcp` on Windows has no runner command:** `size` builds the default features only, and `try` runs `xtask` commands. The maintainers settled an estimate from Linux's ratio, above, and opened [a-size-build-without-a-feature](../../../outstanding/a-size-build-without-a-feature.md) for a `--features` option.
 
 **Step 30's own, by pull request** (each against `main` just before it, from its size check):
 
@@ -69,24 +69,41 @@ The two plain builds keep the build machine's folders in their paths, as `size` 
 | **In all** | RUNNER | RUNNER |
 | The design note's price, our own client | +0.75 to +1.35 MB | +1.0 to +1.85 MB |
 
-**The outlook to step 34, both ways** (decimal MB; a draft for the maintainers and the owner: whether to spend a reserve is the owner's call, and nothing is decided here). Left now: 2.33 MB on Linux, measured; on Windows about 3.4 MB, an estimate (`main`'s 21,306,880 bytes at the note, plus the Linux growth since at 1.4 times) until the runner's number replaces it. Still to come: the signed approvals about +0.3 MB on Linux (+0.4 on Windows); step 29 +0.6 to +0.9 MB (+0.85 to +1.25); steps 32 to 34 with the fixes between, as decision 0039's revisit took them again, +0.1 to +1.4 MB (0 to +2.0). In all +1.0 to +2.6 MB on Linux and +1.3 to +3.65 on Windows.
+**The outlook to step 34, both ways** (decimal MB; Windows' figures from an estimate of what is left, so to a tenth of a MB at best). Left now: 2.33 MB on Linux, measured; on Windows about 3.4 MB, an estimate (`main`'s 21,306,880 bytes at the note, plus the Linux growth since at 1.4 times) until the runner's number replaces it. Still to come: the signed approvals about +0.3 MB on Linux (+0.4 on Windows); step 29 +0.6 to +0.9 MB (+0.85 to +1.25); steps 32 to 34 with the fixes between, as decision 0039's revisit took them again, +0.1 to +1.4 MB (0 to +2.0). In all +1.0 to +2.6 MB on Linux and +1.25 to +3.65 on Windows. The split differs from the design note's (point 1: steps 29 and 32 to 34 together +0.5 to +2.4 MB on Linux and +0.6 to +3.4 on Windows): step 29's own estimate, +0.6 to +0.9 MB, is newer than the revisit's ratio taken again (+0.4 to +1.0 and +0.56 to +1.4), and takes its place, so the two together are now +0.7 to +2.3 MB and +0.85 to +3.25.
 
 | | Left at step 34: low end; middle; high end | With "z" for the whole profile (1.14 MB on Linux, 1.72 on Windows): the high end |
 |---|---|---|
 | Linux musl | +1.33; +0.53; −0.27 MB | +0.87 MB |
-| Windows (estimated) | +2.1; +0.9; −0.25 MB | +1.47 MB |
+| Windows (estimated) | +2.15; +0.95; −0.25 MB | +1.47 MB |
 
-Without "z", the middle of the range is within both budgets and the high end over both by about a quarter of a MB; with it, the high end is within both, and `panic = "abort"` stays unspent. **Recommendation:** spend nothing now; look again when step 29 and the signed approvals have merged, the two largest of what is left, and spend "z" only if the measured sizes then put the high end over a budget.
+Without "z", the middle of the range is within both budgets and the high end over both by about a quarter of a MB; with it, the high end is within both, and `panic = "abort"` stays unspent. **The owner's decision (2026-12-04):** spend nothing yet; measure again after step 29 and the signed approvals merge, the two largest of what is left, and spend "z" then only if the high end still crosses a budget. `panic = "abort"` stays unspent either way ([decision 0039](../../../decisions/0039-the-binary-s-budgets-are-20-mib-on-linux-and-25-on-windows.md), "Revisited at step 30's close").
 
 ## Left open
 
 - **A held tool's question for a tool exposed directly** is asked with the call's own arguments (the policy's `held_arguments` reads `tool_call`'s `arguments` only for `tool_call`); no test asks it, since a direct tool held during its epoch whose definition the session's table has is the lifecycle's relisting, which the core tests reach only through a running server.
 - **A server that connects after an epoch began** is declared only at the next: a session's first epoch usually begins before its servers are ready, so a direct server's tools are reached through the pair until a compaction or a resume. Promotion at the next turn's start would change the prefix, which invariant 3 forbids.
 
-## Put to the maintainers
+## Put to the maintainers, and settled
 
-- **The running-alone item settled through MCP's tools alone.** The new test runs an outside tool from an MCP server; an extension's tool reaches the same scheduling through the same `tool_call`, and its own `Exclusive` is held by `ext::tools`' unit test. Recommendation: settled, as done; an extension's version of the test needs the script engine's runtime in the core's tests, which costs more than it shows.
-- **The conformance scenario with a server is a `sys_` test in `cineris-rpc`,** since a test of tier 2 may not start a process. Recommendation: keep it so; it takes about 0.25 s on the reference machine, in tier 3.
-- **`Core::mcp_pin_entry`** is a public method hidden from the docs, a test's seam beside `mcp_relisted`, so that each carrier's runner pins the entry as a person's yes would. Recommendation: keep it; the other way, the binary's `cineris mcp approve` with its hash, would make the in-process carriers start a process for each run.
-- **A `--features` option for `cargo xtask size`,** so that a runner measures the build without `mcp` on Windows. It is `xtask`'s, outside this step. Recommendation: a small tooling change, or the maintainers' measurement on a Windows machine.
-- **The refusal of a name that cannot be declared** is told in an `info` notice as each epoch begins, not once a session. Recommendation: keep it; a server is renamed by the person, and the notice says so each time the name is not taken, which is rare.
+The maintainers settled all five on 2026-12-04, as recommended:
+
+- **The running-alone item is settled through MCP's tools.** An extension's tool reaches the same scheduling through the same `tool_call`, and its own `Exclusive` is held by `ext::tools`' unit test.
+- **The conformance scenario with a server stays a `sys_` test in `cineris-rpc`,** since a test of tier 2 may not start a process; to be watched at `try --final`.
+- **`Core::mcp_pin_entry` stays,** behind `cineris-core`'s `test-hooks` feature (the full review's L3, below).
+- **Windows' size without `mcp` is estimated** from Linux's ratio, and [a-size-build-without-a-feature](../../../outstanding/a-size-build-without-a-feature.md) is opened for a `--features` option of `size`.
+- **Tools exposed directly are declared from the next epoch,** as [13-mcp.md](../../../architecture/13-mcp.md) says; a refused name is told as each epoch begins.
+
+## The full review
+
+Of this part at `8ed1ee64`, by reading: two highs, four lows, and two breaks no test caught.
+
+| Finding | Fix | Test | Break |
+|---|---|---|---|
+| **H1.** A tool whose name holds a `.` (which a server's names and the registry take) was declared as `docs__files.read`, which the providers' request builders refuse for the whole request (`cineris_llm::request::is_valid_tool_name`): every request of the epoch failed | A declared name must be 1 to 64 of `A`-`Z`, `a`-`z`, `0`-`9`, `_` and `-` (`cineris_tools::registry::is_declarable`, the rule written once in `cineris-tools`, which cannot depend on `cineris-llm`, with a comment naming the providers' copy); a source whose name has another character is refused once, a tool's name each time, with the notice | `registry::direct::tests::exposed_declares_the_approved_tools_of_exposed_sources_and_refuses_the_names_it_cannot` (a `files` source's `read.all`; every declared name checked) | `a-name-no-provider-takes-is-declared` |
+| **H2.** A source ending in `_` was routed wrongly (`my_` with `find` is `my___find`, split at the first `__` into `my` and `_find`), and `a` with `_b` and `a_` with `b` both declared `a___b` | A source whose name ends in `_` is refused, as one holding `__` is. Then the declared name reads back one way only: the source's name has no `__` and no `_` at its end, so the first `__` begins where it ends, and no two tools declare one name. The route is that reading, checked both ways (`full_name`: a name is routed only when the source and tool it reads as would declare it as it is). A map kept with the epoch's names was the reviewer's proposal; it would have to be built again from a resumed epoch's log, which keeps the names only, and the reading is that map | The same test: `a_` refused, `a___b` declared once and routed to `a/_b` | `a-source-ending-in-an-underscore-is-declared`, `a-name-no-source-declares-is-routed` |
+| **L1.** Windows' outlook rounded unevenly (+1.3, +2.1) | The exact figures (+1.25, +2.15, +0.95), and a word that Windows' rest on an estimate | | |
+| **L2.** The close's split of steps 29 and 32 to 34 differed from the design note's without saying why | Said: step 29's own estimate is newer and takes the place of the ratio taken again | | |
+| **L3.** `Core::mcp_pin_entry` was in every build | Behind a new `test-hooks` feature of `cineris-core`, turned on only by `cineris-rpc`'s and `cineris-cli`'s dev-dependencies, which `cargo xtask rules` holds to dev-dependencies. It cannot pass `cineris-base`'s `test-hooks` on (the rules refuse it), so the shipped check's marks do not see it; the binary never calls the method, so it is not linked either way, and the shipped check still passes | | |
+| **L4.** A panic left a scenario's server in the user's configuration; `Step::Ready` spun on `yield_now` | `McpServer::written` returns a guard (`PutBack`) that puts the file back when dropped, both runners. No event says a server is ready, so the step still asks `mcp/status`, parked between asks, 1 ms doubling to 20 ms | The conformance tests | |
+| **Break 1.** The share's warning stopped counting the schemas, and no test saw it (the test's share is 0, so any count warns) | The count is `exposed_bytes`, beside the warning's words | `cineris-agent context::extensions::tests::the_exposed_tools_bytes_are_their_names_descriptions_and_schemas` | `the-share-leaves-out-the-schemas` |
+| **Break 2.** A direct call without `StopsWithTurn` | Listed to survive, with why: `StopsWithTurn` alone refuses only a call already started beside the command that stops the turn, and a direct tool runs alone; a later call is decided again as the stop, and the round ends at the stopping call | | `a-direct-call-does-not-stop-with-the-turn`, `expect: survives` |
