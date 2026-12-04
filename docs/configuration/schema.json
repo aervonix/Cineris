@@ -1281,7 +1281,7 @@
         },
         "sysv_ipc": {
           "default": false,
-          "description": "Whether a command may use System V shared memory, semaphores and message queues. Landlock does not scope them, so a command that may use them reaches every segment, set and queue of yours, those of programs running outside the harness included. Off: the calls fail with `EPERM`. On: for a test suite that starts a PostgreSQL server, or anything else that needs them.",
+          "description": "Whether a command may use System V shared memory, semaphores and message queues. Landlock does not scope them, so a command that may use them reaches every segment, set and queue of yours, those of programs running outside the harness included. Off: the calls fail with `EPERM`. On: for a test suite that starts a PostgreSQL server, a package build under `fakeroot`, or anything else that needs them.",
           "type": "boolean",
           "x-cineris-effect": "at once",
           "x-cineris-trust": "by value: `false` is a preference, `true` widens access"

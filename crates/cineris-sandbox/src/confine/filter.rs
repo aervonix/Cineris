@@ -81,13 +81,15 @@ const NEW_USER: u64 = libc::CLONE_NEWUSER as u64;
 /// and project, the generation number, and fs-verity, which leaves a file
 /// unwritable for good. Each in its 64-bit and 32-bit size: an x32 process
 /// reaches the 32-bit one.
-const FILE_ATTRIBUTE_IOCTLS: [u32; 6] = [
+const FILE_ATTRIBUTE_IOCTLS: [u32; 8] = [
     0x4008_6602, // FS_IOC_SETFLAGS
     0x4004_6602, // FS_IOC32_SETFLAGS
     0x401c_5820, // FS_IOC_FSSETXATTR
     0x4080_6685, // FS_IOC_ENABLE_VERITY
     0x4008_7602, // FS_IOC_SETVERSION
     0x4004_7602, // FS_IOC32_SETVERSION
+    0x4008_6604, // EXT4_IOC_SETVERSION, which ext4 takes as FS_IOC_SETVERSION
+    0x4004_6604, // EXT4_IOC32_SETVERSION
 ];
 
 /// `setpriority`'s and `ioprio_set`'s ways of naming whom they change.
@@ -156,7 +158,7 @@ pub(super) fn apply(policy: &Policy, command: u32) -> Result<(), String> {
             .map_err(|error: seccompiler::BackendError| error.to_string())?;
         programs.push(program);
     }
-    programs.push(ceiling(arch, eperm));
+    programs.push(ceiling(arch, eperm)?);
     for program in &programs {
         seccompiler::apply_filter(program).map_err(|error| error.to_string())?;
     }
@@ -425,30 +427,42 @@ enum To {
 
 /// A run of statements, then tests, each of the accumulator against a
 /// value, ending in a refusal and an allowance that the tests jump to.
-fn block(first: Vec<sock_filter>, tests: &[(u16, u32, To, To)], deny: u32) -> Vec<sock_filter> {
+fn block(
+    first: Vec<sock_filter>,
+    tests: &[(u16, u32, To, To)],
+    deny: u32,
+) -> Result<Vec<sock_filter>, String> {
     let mut out = first;
     let end = out.len() + tests.len();
     let (deny_at, allow_at) = (end, end + 1);
     for (code, k, yes, no) in tests {
         let at = out.len();
-        let offset = |to: To| -> u8 {
+        let offset = |to: To| -> Result<u8, String> {
             let target = match to {
-                To::Next => return 0,
+                To::Next => return Ok(0),
                 To::Deny => deny_at,
                 To::Allow => allow_at,
             };
-            u8::try_from(target - at - 1).unwrap_or(u8::MAX)
+            jump(target - at - 1)
         };
         out.push(sock_filter {
             code: *code,
-            jt: offset(*yes),
-            jf: offset(*no),
+            jt: offset(*yes)?,
+            jf: offset(*no)?,
             k: *k,
         });
     }
     out.push(statement(BPF_RET_K, deny));
     out.push(statement(BPF_RET_K, SECCOMP_RET_ALLOW));
-    out
+    Ok(out)
+}
+
+/// A jump of `over` statements, which classic BPF holds in a byte: a
+/// longer one is an error, so that a list grown past it fails to load
+/// rather than jump somewhere else.
+fn jump(over: usize) -> Result<u8, String> {
+    u8::try_from(over)
+        .map_err(|_| format!("a jump of {over} statements does not fit the ceiling's program"))
 }
 
 /// The tests of a call's number in the shared table against the ceiling:
@@ -468,9 +482,9 @@ fn against_ceiling(above: To) -> Vec<(u16, u32, To, To)> {
 /// in [`ABOVE_CEILING`], is allowed; any other is answered `errno`. On
 /// x86-64 an x32 call is judged by its number without the x32 bit, and
 /// x32's own calls ([`X32_OWN`]) are allowed.
-pub(super) fn ceiling(arch: TargetArch, errno: u32) -> BpfProgram {
+pub(super) fn ceiling(arch: TargetArch, errno: u32) -> Result<BpfProgram, String> {
     let deny = SECCOMP_RET_ERRNO | (errno & 0xffff);
-    let native = block(Vec::new(), &against_ceiling(To::Deny), deny);
+    let native = block(Vec::new(), &against_ceiling(To::Deny), deny)?;
     let x32 = (arch == TargetArch::x86_64).then(|| {
         let mut tests = against_ceiling(To::Next);
         tests.push((BPF_JGE_K, *X32_OWN.start(), To::Next, To::Deny));
@@ -478,6 +492,7 @@ pub(super) fn ceiling(arch: TargetArch, errno: u32) -> BpfProgram {
         let bit = u32::try_from(X32).unwrap_or(0);
         block(vec![statement(BPF_AND_K, !bit)], &tests, deny)
     });
+    let x32 = x32.transpose()?;
     let rest = native.len() + x32.as_ref().map_or(0, Vec::len);
     let mut program = vec![
         statement(BPF_LD_W_ABS, DATA_ARCH),
@@ -487,7 +502,7 @@ pub(super) fn ceiling(arch: TargetArch, errno: u32) -> BpfProgram {
         sock_filter {
             code: BPF_JEQ_K,
             jt: 0,
-            jf: u8::try_from(rest + 1 + usize::from(x32.is_some())).unwrap_or(u8::MAX),
+            jf: jump(rest + 1 + usize::from(x32.is_some()))?,
             k: audit_arch(arch),
         },
         statement(BPF_LD_W_ABS, DATA_NR),
@@ -495,7 +510,7 @@ pub(super) fn ceiling(arch: TargetArch, errno: u32) -> BpfProgram {
     if x32.is_some() {
         program.push(sock_filter {
             code: BPF_JGE_K,
-            jt: u8::try_from(native.len()).unwrap_or(u8::MAX),
+            jt: jump(native.len())?,
             jf: 0,
             k: u32::try_from(X32).unwrap_or(u32::MAX),
         });
@@ -503,7 +518,7 @@ pub(super) fn ceiling(arch: TargetArch, errno: u32) -> BpfProgram {
     program.extend(native);
     program.extend(x32.unwrap_or_default());
     program.push(statement(BPF_RET_K, SECCOMP_RET_ALLOW));
-    program
+    Ok(program)
 }
 
 #[cfg(test)]
@@ -540,7 +555,7 @@ mod tests {
 
     #[test]
     fn above_the_ceiling_is_refused_and_at_it_allowed_on_x86_64() {
-        let program = ceiling(TargetArch::x86_64, 1);
+        let program = ceiling(TargetArch::x86_64, 1).unwrap();
         let arch = audit_arch(TargetArch::x86_64);
         let x32 = u32::try_from(X32).unwrap();
         for (nr, expected) in [
@@ -568,7 +583,7 @@ mod tests {
     #[test]
     fn above_the_ceiling_is_refused_on_the_other_architectures() {
         for arch in [TargetArch::aarch64, TargetArch::riscv64] {
-            let program = ceiling(arch, 1);
+            let program = ceiling(arch, 1).unwrap();
             let own = audit_arch(arch);
             assert_eq!(run(&program, own, CEILING), SECCOMP_RET_ALLOW);
             assert_eq!(run(&program, own, CEILING + 1), DENIED);
@@ -600,6 +615,45 @@ mod tests {
                 "x32 {call}"
             );
         }
+    }
+
+    #[test]
+    fn the_attribute_ioctls_are_libcs_numbers_and_refused_in_x32_too() {
+        let from_libc = |request: libc::Ioctl| u32::try_from(request).unwrap();
+        for (number, name) in [
+            (from_libc(libc::FS_IOC_SETFLAGS), "FS_IOC_SETFLAGS"),
+            (from_libc(libc::FS_IOC32_SETFLAGS), "FS_IOC32_SETFLAGS"),
+            (from_libc(libc::FS_IOC_SETVERSION), "FS_IOC_SETVERSION"),
+            (from_libc(libc::FS_IOC32_SETVERSION), "FS_IOC32_SETVERSION"),
+        ] {
+            assert!(FILE_ATTRIBUTE_IOCTLS.contains(&number), "{name}");
+        }
+        // `_IOW('X', 32, struct fsxattr)`, 28 bytes, which libc does not
+        // name; `_IOW('f', 133, struct fsverity_enable_arg)`, 128 bytes;
+        // and ext4's own `_IOW('f', 4, long)`.
+        assert_eq!(
+            FILE_ATTRIBUTE_IOCTLS[2],
+            (1 << 30) | (28 << 16) | (0x58 << 8) | 32
+        );
+        assert_eq!(
+            FILE_ATTRIBUTE_IOCTLS[3],
+            (1 << 30) | (128 << 16) | (0x66 << 8) | 133
+        );
+        assert_eq!(
+            FILE_ATTRIBUTE_IOCTLS[6],
+            (1 << 30) | (8 << 16) | (0x66 << 8) | 4
+        );
+        let refused = main(&policy(SysvIpc::Refused), 1, TargetArch::x86_64).unwrap();
+        let native = refused.get(&libc::SYS_ioctl).unwrap();
+        assert_eq!(native.len(), 2 + FILE_ATTRIBUTE_IOCTLS.len());
+        assert_eq!(refused.get(&(X32_IOCTL | X32)), Some(native));
+        assert_eq!(libc::SYS_ioctl, 16);
+    }
+
+    #[test]
+    fn a_jump_too_long_for_a_byte_is_an_error() {
+        assert_eq!(jump(255), Ok(255));
+        assert!(jump(256).is_err());
     }
 
     #[test]

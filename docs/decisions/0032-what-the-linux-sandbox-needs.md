@@ -87,7 +87,7 @@ With `sandbox.network = "full"` a command may make the internet's sockets (TCP a
 - **Python's `multiprocessing` with the `forkserver` start method,** the default on Linux from Python 3.14, talks to its server through a Unix socket, and fails in the sandbox with the network on or off; the `fork` start method works (by the second review's reading, not run here).
 - **On Landlock 3 to 5** a command can signal the user's other processes. The status says so.
 - **A 32-bit program** is killed in the sandbox.
-- **System V IPC** (a PostgreSQL server a test suite starts) fails unless the user or a trusted project sets `sandbox.sysv_ipc = true` (since the sandbox fixes).
+- **System V IPC** (a PostgreSQL server a test suite starts, `fakeroot`) fails unless the user or a trusted project sets `sandbox.sysv_ipc = true` (since the sandbox fixes).
 - **No terminal can be opened,** `/dev/tty` included: a program that asks for a password on the terminal (`ssh`, `sudo`, `gpg`'s pinentry in curses) fails, as it already did without a controlling terminal. Its way out is a run outside the sandbox with approval.
 - **A file lock** (`flock`, a POSIX record lock) can be taken on any file the command may read, and can make a program outside wait for it.
 - **A command cannot change a file's owner or its extended attributes,** inside the workspace or out, because the sandbox refuses those system calls whole (seccomp cannot check their path). A tool that preserves them in a copy (`cp -a`, `rsync -aX`, `tar --xattrs`) still copies the content, the mode and the times, but drops the owner and the attributes it may not set, and exits non-zero where it was asked to preserve one it could not — `cp -a` of a file that carries an extended attribute (a POSIX ACL among them, which a default ACL on a directory gives every file under it) reports `preserving permissions … Operation not permitted` and returns non-zero, the copy itself made all the same. A build that copies ACL-bearing files under `set -e` would stop there; the way out is a run outside the sandbox with approval.
@@ -146,7 +146,7 @@ On x86-64, an x32 call is judged by its number without the x32 bit, and x32's ow
 
 **System V IPC is refused unless the configuration allows it.** Landlock does not scope shared memory, semaphores or message queues, so a command could attach and read any segment of the user's, those of programs outside the harness included; the survey made and reached them. The calls now fail with `EPERM`. **`sandbox.sysv_ipc = true` allows them:**
 
-- **Why the setting exists.** A test suite that starts a PostgreSQL server needs them, and so do a few other programs.
+- **Why the setting exists.** A test suite that starts a PostgreSQL server needs them, and so does a Debian package build under `fakeroot`, which keeps its state in System V queues and semaphores.
 - **A project's `true` waits for trust.** It widens access, so it is held until the project is trusted. A `false` is a preference.
 - **Who follows it.** Only the session's own commands and hooks follow the setting. The harness's git, extensions' programs and MCP servers stay refused.
 - **The lease's `SandboxPolicy` carries it as `sysv_ipc`.** It is written only when true, so every lease that refuses it is written as before. A reader that does not know the field refuses only a lease that allows it, which fails closed ([11-rpc-protocol.md](../architecture/11-rpc-protocol.md), "What is a breaking change").
@@ -164,7 +164,7 @@ On x86-64, an x32 call is judged by its number without the x32 bit, and x32's ow
 
 - `FS_IOC_SETFLAGS`: immutable, append-only;
 - `FS_IOC_FSSETXATTR`: the extended flags and project;
-- `FS_IOC_SETVERSION`;
+- `FS_IOC_SETVERSION`, and ext4's own `EXT4_IOC_SETVERSION`, which ext4 takes as the same;
 - `FS_IOC_ENABLE_VERITY`: this leaves a file unwritable for good.
 
 Landlock's `ioctl` right covers devices only. On the survey's file system the flags were set from outside; fs-verity was not supported there.

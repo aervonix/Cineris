@@ -2452,6 +2452,15 @@ mod tests {
         assert!(covers(&online, &anything, &command("ninja")));
         assert!(!covers(&online, &offline, &command("ninja")));
 
+        // System V IPC narrowed off: the session's allows it, the grant's
+        // does not, so the session's launcher is not the grant's scope.
+        let mut ipc = parts.clone();
+        ipc.sandbox_policy.sysv_ipc = true;
+        let mut with_ipc = anything.clone();
+        with_ipc.grant.sandbox.sysv_ipc = true;
+        assert!(covers(&ipc, &with_ipc, &command("ninja")));
+        assert!(!covers(&ipc, &anything, &command("ninja")));
+
         // The session's commands not confined: an allow rule of the grant
         // names the program, and the command writes outside the workspace.
         for (pattern, line) in [
