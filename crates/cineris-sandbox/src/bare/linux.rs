@@ -144,7 +144,12 @@ fn close_descriptors() -> Result<(), String> {
 
 #[cfg(feature = "backends")]
 mod filter {
-    //! The filter itself, with `seccompiler`.
+    //! The filter itself, with `seccompiler`: a list of what the child may
+    //! still call, and `EPERM` for everything else. What is on it is what
+    //! the standard library, the C library (glibc or musl) and a
+    //! current-thread runtime need to run code on threads of the process,
+    //! read the standard input and write the standard output: nothing that
+    //! names a file, makes a descriptor or reaches another process.
 
     use std::collections::BTreeMap;
 
@@ -152,15 +157,6 @@ mod filter {
         BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
         SeccompRule, TargetArch, sock_filter,
     };
-
-    /// `fchmodat2` (Linux 6.6), which not every target of the C library's
-    /// declarations names. Calls added since 5.1 have one number on every
-    /// architecture.
-    const FCHMODAT2: libc::c_long = 452;
-
-    /// `renameat` on arm64.
-    #[cfg(target_arch = "aarch64")]
-    const RENAMEAT_ARM64: libc::c_long = 38;
 
     /// What x32 system calls add to a number on x86-64.
     #[cfg(target_arch = "x86_64")]
@@ -172,103 +168,54 @@ mod filter {
         error.to_string()
     }
 
-    /// Refused whatever their arguments.
+    /// Allowed whatever their arguments: none names a file or a process,
+    /// and the only descriptors they take are the three it has.
     fn always() -> Vec<libc::c_long> {
-        let mut calls = vec![
-            // Running a program.
-            libc::SYS_execve,
-            libc::SYS_execveat,
-            // Every socket call.
-            libc::SYS_socket,
-            libc::SYS_socketpair,
-            libc::SYS_connect,
-            libc::SYS_bind,
-            libc::SYS_listen,
-            libc::SYS_accept,
-            libc::SYS_accept4,
-            libc::SYS_sendto,
-            libc::SYS_sendmsg,
-            libc::SYS_sendmmsg,
-            libc::SYS_recvfrom,
-            libc::SYS_recvmsg,
-            libc::SYS_recvmmsg,
-            libc::SYS_setsockopt,
-            libc::SYS_getsockopt,
-            libc::SYS_getsockname,
-            libc::SYS_getpeername,
-            libc::SYS_shutdown,
-            // Another process.
-            libc::SYS_ptrace,
-            libc::SYS_process_vm_readv,
-            libc::SYS_process_vm_writev,
-            libc::SYS_kcmp,
-            libc::SYS_pidfd_open,
-            libc::SYS_pidfd_getfd,
-            libc::SYS_pidfd_send_signal,
-            libc::SYS_tkill,
-            // A namespace, and what reaches past the filter or the kernel's
-            // own state.
-            libc::SYS_unshare,
-            libc::SYS_setns,
-            libc::SYS_io_uring_setup,
-            libc::SYS_io_uring_enter,
-            libc::SYS_io_uring_register,
-            libc::SYS_keyctl,
-            libc::SYS_add_key,
-            libc::SYS_request_key,
-            libc::SYS_bpf,
-            libc::SYS_perf_event_open,
-            libc::SYS_userfaultfd,
-            // Writing a file, or its name, mode, owner, times or attributes.
-            libc::SYS_mkdirat,
-            libc::SYS_unlinkat,
-            libc::SYS_renameat2,
-            libc::SYS_linkat,
-            libc::SYS_symlinkat,
-            libc::SYS_mknodat,
-            libc::SYS_fchmod,
-            libc::SYS_fchmodat,
-            FCHMODAT2,
-            libc::SYS_fchown,
-            libc::SYS_fchownat,
-            libc::SYS_utimensat,
-            libc::SYS_truncate,
-            libc::SYS_setxattr,
-            libc::SYS_lsetxattr,
-            libc::SYS_fsetxattr,
-            libc::SYS_removexattr,
-            libc::SYS_lremovexattr,
-            libc::SYS_fremovexattr,
-            libc::SYS_name_to_handle_at,
-            libc::SYS_open_by_handle_at,
-        ];
-        // The calls only x86-64 still has, which the others make through
-        // the ones above.
-        #[cfg(target_arch = "x86_64")]
-        calls.extend([
-            libc::SYS_renameat,
-            libc::SYS_fork,
-            libc::SYS_vfork,
-            libc::SYS_creat,
-            libc::SYS_mkdir,
-            libc::SYS_rmdir,
-            libc::SYS_unlink,
-            libc::SYS_rename,
-            libc::SYS_link,
-            libc::SYS_symlink,
-            libc::SYS_mknod,
-            libc::SYS_chmod,
-            libc::SYS_chown,
-            libc::SYS_lchown,
-            libc::SYS_utime,
-            libc::SYS_utimes,
-            libc::SYS_futimesat,
-        ]);
-        // `renameat`, which arm64 keeps and the C library's declarations
-        // for it do not all name.
-        #[cfg(target_arch = "aarch64")]
-        calls.push(RENAMEAT_ARM64);
-        calls
+        vec![
+            // Its own memory.
+            libc::SYS_brk,
+            libc::SYS_mmap,
+            libc::SYS_munmap,
+            libc::SYS_mprotect,
+            libc::SYS_mremap,
+            libc::SYS_madvise,
+            // Waiting, and a thread's start and end.
+            libc::SYS_futex,
+            libc::SYS_set_robust_list,
+            libc::SYS_rseq,
+            libc::SYS_sigaltstack,
+            libc::SYS_sched_yield,
+            // Its own signal handlers and mask.
+            libc::SYS_rt_sigaction,
+            libc::SYS_rt_sigprocmask,
+            libc::SYS_rt_sigreturn,
+            libc::SYS_restart_syscall,
+            // Randomness, the time, and waiting for it.
+            libc::SYS_getrandom,
+            libc::SYS_clock_gettime,
+            libc::SYS_clock_getres,
+            libc::SYS_clock_nanosleep,
+            libc::SYS_nanosleep,
+            libc::SYS_gettimeofday,
+            libc::SYS_gettid,
+            libc::SYS_getpid,
+            // The descriptors it has: its three standard streams.
+            libc::SYS_read,
+            libc::SYS_readv,
+            libc::SYS_write,
+            libc::SYS_writev,
+            libc::SYS_close,
+            libc::SYS_fstat,
+            libc::SYS_lseek,
+            libc::SYS_exit,
+            libc::SYS_exit_group,
+            // Allowed here only so that the filter loaded before this one
+            // decides it: that one answers it as missing (`ENOSYS`), and
+            // the C library then makes its threads with `clone`, whose
+            // flags this one reads. An `EPERM` from here would win over
+            // that answer and fail every new thread.
+            libc::SYS_clone3,
+        ]
     }
 
     fn condition(
@@ -284,115 +231,120 @@ mod filter {
         SeccompRule::new(conditions).map_err(text)
     }
 
-    fn flag(value: libc::c_int) -> Result<u64, String> {
-        u64::try_from(value).map_err(text)
+    fn number(value: impl TryInto<u64, Error: std::fmt::Display>) -> Result<u64, String> {
+        value.try_into().map_err(text)
     }
 
-    /// An open, by its flags in argument `arg`, that writes: for writing
-    /// or for both, an access mode that is neither (3), for creating, or
-    /// for truncating. An anonymous file (`O_TMPFILE`) needs one of the
-    /// first two.
-    fn opens_to_write(arg: u8) -> Result<Vec<SeccompRule>, String> {
-        let mode = SeccompCmpOp::MaskedEq(flag(libc::O_ACCMODE)?);
-        let mut rules = Vec::new();
-        for access in [libc::O_WRONLY, libc::O_RDWR, libc::O_ACCMODE] {
-            rules.push(rule(vec![condition(
-                arg,
-                SeccompCmpArgLen::Dword,
-                mode.clone(),
-                flag(access)?,
-            )?])?);
-        }
-        for bit in [libc::O_CREAT, libc::O_TRUNC] {
-            rules.push(rule(vec![condition(
-                arg,
-                SeccompCmpArgLen::Dword,
-                SeccompCmpOp::MaskedEq(flag(bit)?),
-                flag(bit)?,
-            )?])?);
-        }
-        Ok(rules)
+    /// Allowed when the 32-bit argument `arg` is one of `values`, with
+    /// `also` holding as well.
+    fn one_of(
+        arg: u8,
+        values: &[u64],
+        also: &[SeccompCondition],
+    ) -> Result<Vec<SeccompRule>, String> {
+        values
+            .iter()
+            .map(|value| {
+                let mut conditions = vec![condition(
+                    arg,
+                    SeccompCmpArgLen::Dword,
+                    SeccompCmpOp::Eq,
+                    *value,
+                )?];
+                conditions.extend(also.iter().cloned());
+                rule(conditions)
+            })
+            .collect()
     }
 
-    /// Refused unless argument 0, a process id, is this process's, or one
-    /// of `also`.
-    fn not_this_process(own: u64, also: &[u64]) -> Result<Vec<SeccompRule>, String> {
-        let mut conditions = vec![condition(
-            0,
-            SeccompCmpArgLen::Dword,
-            SeccompCmpOp::Ne,
-            own,
-        )?];
-        for other in also {
-            conditions.push(condition(
-                0,
-                SeccompCmpArgLen::Dword,
-                SeccompCmpOp::Ne,
-                *other,
-            )?);
-        }
-        Ok(vec![rule(conditions)?])
-    }
-
-    fn refused() -> Result<Rules, String> {
+    fn allowed() -> Result<Rules, String> {
         let mut rules = Rules::new();
         for call in always() {
             rules.insert(call, Vec::new());
         }
-        rules.insert(libc::SYS_openat, opens_to_write(2)?);
-        #[cfg(target_arch = "x86_64")]
-        rules.insert(libc::SYS_open, opens_to_write(1)?);
-        // A new process: `clone` without `CLONE_THREAD`. A thread shares
-        // the process, and this filter with it.
-        let thread = u64::try_from(libc::CLONE_THREAD).map_err(text)?;
+        // A thread: `clone` with `CLONE_THREAD`. A thread shares the
+        // process, and this filter with it; a new process is refused.
+        let thread = number(libc::CLONE_THREAD)?;
         rules.insert(
             libc::SYS_clone,
             vec![rule(vec![condition(
                 0,
                 SeccompCmpArgLen::Qword,
                 SeccompCmpOp::MaskedEq(thread),
-                0,
+                thread,
             )?])?],
         );
-        // A signal, or a limit, for any process but this one. `kill`'s 0
-        // is this process's own group, which is its tree; `prlimit64`'s 0
-        // is this process.
+        // A signal to itself alone: the C library's `abort` sends one.
+        // `kill`'s 0 would be its process group, and `tkill`'s first
+        // argument is a thread's id, which is the process's own only for
+        // its first thread.
         // SAFETY: `getpid` takes no argument and cannot fail.
-        let own = u64::try_from(unsafe { libc::getpid() }).map_err(text)?;
-        rules.insert(libc::SYS_kill, not_this_process(own, &[0])?);
-        rules.insert(libc::SYS_tgkill, not_this_process(own, &[])?);
-        rules.insert(libc::SYS_rt_sigqueueinfo, not_this_process(own, &[])?);
-        rules.insert(libc::SYS_rt_tgsigqueueinfo, not_this_process(own, &[])?);
-        rules.insert(libc::SYS_prlimit64, not_this_process(own, &[0])?);
-        // Pushing characters into a terminal's input.
-        let mut terminal = Vec::new();
-        for request in [libc::TIOCSTI, libc::TIOCLINUX] {
-            terminal.push(rule(vec![condition(
-                1,
-                SeccompCmpArgLen::Dword,
-                SeccompCmpOp::Eq,
-                u64::from(u32::try_from(request).map_err(text)?),
-            )?])?);
+        let own = number(unsafe { libc::getpid() })?;
+        for call in [libc::SYS_kill, libc::SYS_tgkill, libc::SYS_tkill] {
+            rules.insert(call, one_of(0, &[own], &[])?);
         }
-        rules.insert(libc::SYS_ioctl, terminal);
+        // Its own processors, which the standard library asks for; 0 is
+        // itself.
+        rules.insert(libc::SYS_sched_getaffinity, one_of(0, &[0, own], &[])?);
+        // Its own limits, read and never set: no new limit (argument 2).
+        let read_only = condition(2, SeccompCmpArgLen::Qword, SeccompCmpOp::Eq, 0)?;
+        rules.insert(libc::SYS_prlimit64, one_of(0, &[0, own], &[read_only])?);
+        // A thread's name, and the read-backs `shed` checks with.
+        let options = [
+            libc::PR_SET_NAME,
+            libc::PR_GET_NAME,
+            libc::PR_GET_NO_NEW_PRIVS,
+            libc::PR_GET_SECCOMP,
+        ]
+        .map(number)
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?;
+        rules.insert(libc::SYS_prctl, one_of(0, &options, &[])?);
+        // A descriptor's close-on-exec mark and its status, read. Never an
+        // owner for its signals (`F_SETOWN`, `F_SETOWN_EX`), the signal
+        // (`F_SETSIG`), `O_ASYNC` (`F_SETFL`), a lease or a lock: each of
+        // those either signals another process or reaches past this one.
+        let commands = [libc::F_GETFD, libc::F_SETFD, libc::F_GETFL]
+            .map(number)
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?;
+        rules.insert(libc::SYS_fcntl, one_of(1, &commands, &[])?);
+        // Whether a stream is a terminal (glibc asks with `TCGETS`, musl
+        // with `TIOCGWINSZ`), and a descriptor's own flags. Never
+        // `FIOSETOWN`, `SIOCSPGRP` or `FIOASYNC`, which signal another
+        // process as `F_SETOWN` does, nor a file's flags or a terminal's
+        // input. The request is 32 bits wide in the kernel.
+        let requests = [
+            libc::TCGETS,
+            libc::TIOCGWINSZ,
+            libc::FIOCLEX,
+            libc::FIONCLEX,
+            libc::FIONBIO,
+        ]
+        .map(|request| u32::try_from(request).map(u64::from).map_err(text))
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?;
+        rules.insert(libc::SYS_ioctl, one_of(1, &requests, &[])?);
         Ok(rules)
     }
 
-    /// The program that refuses each of `rules` with `errno`, and allows
-    /// everything else, for this build's architecture. A call of another
-    /// architecture's table kills the process.
-    fn program(rules: Rules, errno: libc::c_int) -> Result<BpfProgram, String> {
+    /// The program that answers `matched` to each of `rules` and
+    /// `otherwise` to every other call, for this build's architecture. A
+    /// call of another architecture's table kills the process.
+    fn program(
+        rules: Rules,
+        otherwise: SeccompAction,
+        matched: SeccompAction,
+    ) -> Result<BpfProgram, String> {
         let arch = TargetArch::try_from(std::env::consts::ARCH).map_err(text)?;
-        let errno = u32::try_from(errno).map_err(text)?;
-        SeccompFilter::new(
-            rules,
-            SeccompAction::Allow,
-            SeccompAction::Errno(errno),
-            arch,
-        )
-        .map_err(text)?
-        .try_into()
-        .map_err(|error: seccompiler::BackendError| error.to_string())
+        SeccompFilter::new(rules, otherwise, matched, arch)
+            .map_err(text)?
+            .try_into()
+            .map_err(|error: seccompiler::BackendError| error.to_string())
+    }
+
+    fn refuse(errno: libc::c_int) -> Result<SeccompAction, String> {
+        Ok(SeccompAction::Errno(u32::try_from(errno).map_err(text)?))
     }
 
     /// The program that kills the process at any call of the x32 table.
@@ -438,17 +390,28 @@ mod filter {
         ]
     }
 
-    /// Loads every filter, on every thread of the process.
+    /// Loads every filter, on every thread of the process. The list of
+    /// what it may call goes last, because it refuses `seccomp` itself:
+    /// nothing can be loaded after it. Where two filters answer one call
+    /// with an error, the kernel gives the error of the one loaded last.
     pub(super) fn apply() -> Result<(), String> {
-        let mut programs = vec![program(refused()?, libc::EPERM)?];
-        // Their flags are in memory a filter cannot read: answered as
-        // missing, so that the C library falls back to `clone` and `openat`.
-        let mut missing = Rules::new();
-        missing.insert(libc::SYS_clone3, Vec::new());
-        missing.insert(libc::SYS_openat2, Vec::new());
-        programs.push(program(missing, libc::ENOSYS)?);
+        let mut programs = Vec::new();
         #[cfg(target_arch = "x86_64")]
         programs.push(no_x32());
+        // `clone3`'s flags are in memory a filter cannot read: answered as
+        // missing, so that the C library falls back to `clone`.
+        let mut missing = Rules::new();
+        missing.insert(libc::SYS_clone3, Vec::new());
+        programs.push(program(
+            missing,
+            SeccompAction::Allow,
+            refuse(libc::ENOSYS)?,
+        )?);
+        programs.push(program(
+            allowed()?,
+            refuse(libc::EPERM)?,
+            SeccompAction::Allow,
+        )?);
         for program in &programs {
             seccompiler::apply_filter_all_threads(program)
                 .map_err(|error| format!("seccomp: {error}"))?;

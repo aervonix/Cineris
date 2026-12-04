@@ -560,13 +560,25 @@ impl StopHandle {
 impl Inner {
     /// As [`Inner::spawn`], with a console of its own that has no window
     /// (`CREATE_NO_WINDOW`), never the harness's: a process on the
-    /// harness's console could read what the person types there.
+    /// harness's console could read what the person types there. Its job
+    /// also holds it to its own windows and atoms ([`BARE_UI`]).
+    ///
+    /// The handles it inherits are its three standard streams alone, by
+    /// how they are made, not by a list given at the start: the standard
+    /// library cannot pass `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` on stable
+    /// Rust (`CommandExt::raw_attribute` is unstable). It makes every
+    /// handle it opens not inheritable, and makes the three streams
+    /// inheritable only for the start, under its own lock; nothing in the
+    /// harness's code makes a handle inheritable (no `bInheritHandle` and no
+    /// `HANDLE_FLAG_INHERIT` in the workspace). A library of the harness's
+    /// that made one would have it inherited.
     pub(super) fn spawn_bare(
         mut command: Command,
         _guard: Option<&Guard>,
         limits: Limits,
     ) -> io::Result<Self> {
         let job = create_job(limits)?;
+        limit_ui(&job, BARE_UI)?;
         // Suspended, so that it cannot start a process of its own before
         // it is in the job, as in `spawn`.
         command.creation_flags(
@@ -591,4 +603,47 @@ impl Inner {
             exit: Mutex::new(None),
         })
     }
+}
+
+/// The UI limits of a bare child's job: no handle to a window or other
+/// user object of a process outside the job, no clipboard either way, no
+/// change to the system's parameters or the display's settings, an atom
+/// table of its own, no other desktop, and no logging off or shutting
+/// down. The screen it can still draw on and read is the person's
+/// desktop's: a desktop of its own is not made.
+const BARE_UI: u32 = windows_sys::Win32::System::JobObjects::JOB_OBJECT_UILIMIT_HANDLES
+    | windows_sys::Win32::System::JobObjects::JOB_OBJECT_UILIMIT_READCLIPBOARD
+    | windows_sys::Win32::System::JobObjects::JOB_OBJECT_UILIMIT_WRITECLIPBOARD
+    | windows_sys::Win32::System::JobObjects::JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS
+    | windows_sys::Win32::System::JobObjects::JOB_OBJECT_UILIMIT_DISPLAYSETTINGS
+    | windows_sys::Win32::System::JobObjects::JOB_OBJECT_UILIMIT_GLOBALATOMS
+    | windows_sys::Win32::System::JobObjects::JOB_OBJECT_UILIMIT_DESKTOP
+    | windows_sys::Win32::System::JobObjects::JOB_OBJECT_UILIMIT_EXITWINDOWS;
+
+/// Sets `limits`, the job's UI limits, before anything is in it.
+fn limit_ui(job: &OwnedHandle, limits: u32) -> io::Result<()> {
+    use windows_sys::Win32::System::JobObjects::{
+        JOBOBJECT_BASIC_UI_RESTRICTIONS, JobObjectBasicUIRestrictions,
+    };
+
+    let info = JOBOBJECT_BASIC_UI_RESTRICTIONS {
+        UIRestrictionsClass: limits,
+    };
+    let size = u32::try_from(size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>())
+        .map_err(|_| io::Error::other("the UI limits' structure is too large"))?;
+    // SAFETY: `job` is open, the class matches the structure, and the
+    // pointer and the size describe `info`, which lives for the length of
+    // the call. The call reads the structure and keeps no pointer.
+    let set = unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectBasicUIRestrictions,
+            (&raw const info).cast(),
+            size,
+        )
+    };
+    if set == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }

@@ -19,6 +19,7 @@
 //! | Handles | Its three standard streams, each a pipe. Every other descriptor is marked to close as it starts, whatever made it | Its three standard streams, each a pipe. The standard library makes every handle it opens not inheritable, and makes the three inheritable only for the start, under its own lock; nothing in the harness makes a handle inheritable |
 //! | Console | None: a session of its own, with no terminal | One of its own, with no window (`CREATE_NO_WINDOW`), never the harness's |
 //! | Processes | One: [`shed`] refuses every new process | One: the Job Object refuses a second |
+//! | Windows, clipboard, atoms | | The job's UI limits, every one: no handle to a window or other user object of a process outside the job, no clipboard either way, an atom table of its own, no change to the system's parameters or the display's settings, no other desktop, no logging off. Its desktop is the person's |
 //! | Memory | Its address space held to the cap and [`ADDRESS_SLACK`] more | The cap, for everything the job's processes commit |
 //! | Confinement | Where the sandbox enforces, the [`Launcher::bare`]: no write root, no network, reads of its own file and the system's libraries alone | None in the first release |
 //!
@@ -31,25 +32,41 @@
 //!   at most [`MAX_FILES`] at once;
 //! - it is kept from gaining privileges (`PR_SET_NO_NEW_PRIVS`), and leaves
 //!   no core file;
-//! - a seccomp filter of its own refuses, with `EPERM`:
-//!   - running a program (`execve`, `execveat`);
-//!   - every socket call (`socket`, `socketpair`, `connect`, `bind`,
-//!     `listen`, the `accept`s, the `send`s and `recv`s, the socket
-//!     options, `shutdown`);
-//!   - a new process: `fork`, `vfork`, and `clone` without `CLONE_THREAD`
-//!     (a thread is still made: the engine runs a script on one);
-//!   - reaching another process: `ptrace`, `process_vm_readv` and
-//!     `process_vm_writev`, `kcmp`, the `pidfd` calls, and a signal to any
-//!     process but itself (`kill`, `tgkill`, `tkill`, the `sigqueueinfo`s),
-//!     and another process's limits (`prlimit64`);
-//!   - writing a file: an open for writing, for creating or for truncating,
-//!     and every call that makes, removes, renames, links or changes a
-//!     file's mode, owner, times or extended attributes;
-//!   - a new namespace, `io_uring`, the keyrings, `bpf`, `perf_event_open`,
-//!     `userfaultfd`, and pushing characters into a terminal;
-//! - `clone3` and `openat2` are answered as missing (`ENOSYS`), because
-//!   their flags are in memory a filter cannot read: the C library then
-//!   falls back to `clone` and `openat`, whose flags it can;
+//! - a seccomp filter of its own allows a short list of calls and refuses
+//!   every other with `EPERM`. What it allows is what the standard library,
+//!   the C library (glibc or musl) and a current-thread runtime with a
+//!   timer need to run code on threads of the process, read the standard
+//!   input and write the standard output:
+//!   - its own memory: `brk`, `mmap`, `munmap`, `mprotect`, `mremap`,
+//!     `madvise`;
+//!   - threads and waiting: `clone` with `CLONE_THREAD` only, `futex`,
+//!     `set_robust_list`, `rseq`, `sigaltstack`, `sched_yield`, and
+//!     `sched_getaffinity` of itself;
+//!   - its own signals: `rt_sigaction`, `rt_sigprocmask`, `rt_sigreturn`,
+//!     `restart_syscall`, and `kill`, `tgkill` and `tkill` of itself
+//!     alone;
+//!   - randomness and the time: `getrandom`, `clock_gettime`,
+//!     `clock_getres`, `clock_nanosleep`, `nanosleep`, `gettimeofday`,
+//!     `getpid`, `gettid`;
+//!   - the three descriptors it has: `read`, `readv`, `write`, `writev`,
+//!     `close`, `fstat`, `lseek`; `fcntl` to read and set the close-on-exec
+//!     mark and read the status (`F_GETFD`, `F_SETFD`, `F_GETFL`), and
+//!     `ioctl` to ask whether one is a terminal (`TCGETS`, `TIOCGWINSZ`)
+//!     and set its own flags (`FIOCLEX`, `FIONCLEX`, `FIONBIO`);
+//!   - `prctl` for a thread's name and the read-backs below, `prlimit64`
+//!     to read its own limits, `exit`, `exit_group`.
+//!
+//!   So it opens nothing (no `open`, `openat`, `openat2` or `creat`), names
+//!   no file, makes no descriptor, socket or process, and runs no program;
+//!   it sends no signal to, and sets no priority, affinity or I/O class
+//!   of, any other process, and sets no owner or signal on a descriptor
+//!   (`F_SETOWN`, `F_SETOWN_EX`, `F_SETSIG`, `O_ASYNC`, `FIOSETOWN`,
+//!   `FIOASYNC`), through which the kernel would signal one for it; it
+//!   takes no lock or lease, makes no IPC object or message queue, and
+//!   changes no file's attributes or flags;
+//! - `clone3` is answered as missing (`ENOSYS`) by a filter loaded before
+//!   that one, because its flags are in memory a filter cannot read: the C
+//!   library then makes its threads with `clone`, whose flags it can;
 //! - on x86-64 every call of the x32 table kills the process, and a call
 //!   of another architecture's table does on every architecture.
 //!
@@ -59,12 +76,15 @@
 //!
 //! # What an escape from the script engine there could still reach
 //!
-//! - **Linux, where Landlock enforces:** nothing but its own report: no
-//!   file of the user's to read, no write, no network, no other process.
-//! - **Linux without Landlock:** the user's files, to read and put in the
-//!   report; no write, no network, no other process.
-//! - **Windows:** the user's files, to read, and the network; no write, and
-//!   no other process.
+//! - **Linux, with or without Landlock:** nothing but its own report: it
+//!   opens no file, so it reads none of the user's, nor anything under
+//!   `/proc` or a terminal; no write, no network, no other process. Where
+//!   Landlock enforces, the launcher's rules hold as well, as a second
+//!   wall.
+//! - **Windows:** the user's files, to read, and the network; the folders
+//!   low integrity may write (`LocalLow`, and what else carries the low
+//!   label); the person's desktop, to draw on and read. No other write, no
+//!   other process, no window or clipboard of another process's.
 //!
 //! It never reaches the harness's memory on any of them: a signal, a trace
 //! and a read of another process's memory are refused by the filter on

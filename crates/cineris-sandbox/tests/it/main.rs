@@ -79,6 +79,11 @@ const SHED: &str = "cin-shed";
 /// says what it was started with (`bare::bare_child`).
 const BARE: &str = "cin-bare";
 
+/// The argument that makes this binary a harness with a console of its own
+/// that starts a bare child, which sheds and tries to attach to that
+/// console (`bare::console_harness`).
+const CONSOLE: &str = "cin-console";
+
 /// What the test runner runs as an ordinary test, which passes at once, and
 /// what a test runs again as a child, as the guard, or as a harness.
 #[test]
@@ -90,9 +95,9 @@ fn child_entry() {
     }
     // The first of these words is this process's role: what follows it may
     // hold another, which is the role of the process it starts.
-    let role = arguments
-        .iter()
-        .position(|argument| [LAUNCH, NET, DENY, CALL, SHED, BARE].contains(&argument.as_str()));
+    let role = arguments.iter().position(|argument| {
+        [LAUNCH, NET, DENY, CALL, SHED, BARE, CONSOLE].contains(&argument.as_str())
+    });
     match role.map(|at| (at, arguments[at].as_str())) {
         Some((at, LAUNCH)) => {
             let rest = std::env::args_os().skip(at + 1).collect();
@@ -111,6 +116,8 @@ fn child_entry() {
         Some((at, DENY)) => helpers::deny(&arguments[at + 1], &arguments[at + 3..]),
         Some((_, SHED)) => bare::shed_child(),
         Some((_, BARE)) => bare::bare_child(),
+        #[cfg(windows)]
+        Some((_, CONSOLE)) => bare::console_harness(),
         _ => {}
     }
     let harness = arguments
