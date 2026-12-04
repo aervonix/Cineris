@@ -242,4 +242,22 @@ fn the_imports_hash_is_of_what_it_writes() {
         import.hash
     };
     assert_ne!(hash_of("TRACKER_A"), hash_of("TRACKER_B"));
+
+    // One name in two files is offered once, from the first, so the yes
+    // is never half done (the second round of the review).
+    std::fs::write(
+        world.home.join(".claude.json"),
+        r#"{"mcpServers": {"tracker": {"command": "other-tracker"}}}"#,
+    )
+    .unwrap();
+    let import = core.mcp_import(&project, &[]).unwrap();
+    let trackers: Vec<_> = import
+        .found
+        .iter()
+        .filter(|one| one.server.name == "tracker")
+        .collect();
+    assert_eq!(trackers.len(), 2, "{:?}", import.found);
+    assert_eq!(import.added().count(), 1, "{:?}", import.found);
+    assert_eq!(trackers[0].offered, None);
+    assert_eq!(trackers[1].offered.as_ref(), Some(&trackers[0].from));
 }

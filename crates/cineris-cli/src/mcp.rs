@@ -376,15 +376,18 @@ mod with_mcp {
     fn import_text(import: &McpImport) -> String {
         let mut text = String::new();
         for one in &import.found {
-            let why = match (one.server.refused, one.present) {
-                (Some(refusal), _) => format!(
+            let why = match (one.server.refused, one.present, &one.offered) {
+                (Some(refusal), _, _) => format!(
                     ": not imported, it {}",
                     crate::setup::refusal_words(refusal)
                 ),
-                (None, true) => {
+                (None, true, _) => {
                     ": not imported, your configuration has a server of its name".to_owned()
                 }
-                (None, false) => String::new(),
+                (None, false, Some(kept)) => {
+                    format!(": not imported, the server of its name from `{kept}` is")
+                }
+                (None, false, None) => String::new(),
             };
             let mut given: Vec<String> = one
                 .server
