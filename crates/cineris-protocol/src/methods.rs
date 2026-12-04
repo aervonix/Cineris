@@ -1889,7 +1889,18 @@ pub struct ExtensionReviewRequest {
     pub approved: Option<ReviewApproved>,
     /// What a yes writes, which the person signs: the user's pins with this
     /// extension pinned at `hash`, with what it registered.
-    pub proposal: ApprovalProposal,
+    ///
+    /// Absent, with `summary` empty, when the review was put while the
+    /// person's approvals were locked, in a core whose front end in its own
+    /// process can open them at the yes: the pins cannot be proposed
+    /// without the person's open key, so that front end opens them with
+    /// the password the yes is, has the core propose them then, checks that
+    /// what it proposes pins exactly these files and this registration, and
+    /// signs that. A yes to a review with no proposal is refused, as an
+    /// unsigned yes is. A core reached over RPC never puts one: there
+    /// nothing opens the approvals, and the tool is refused at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<ApprovalProposal>,
     /// What a yes changes, one line each, for the person to read before
     /// they sign.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1970,23 +1981,44 @@ pub struct ReviewFile {
 pub struct ReviewRegistered {
     /// Its tools.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tools: Vec<ReviewNamed>,
+    pub tools: Vec<ReviewTool>,
     /// Its commands.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub commands: Vec<ReviewNamed>,
+    pub commands: Vec<ReviewCommand>,
     /// Its hooks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hooks: Vec<ReviewHook>,
 }
 
-/// A tool or a command an extension registered.
+/// A tool an extension registered: everything of it the registration's
+/// hash covers, so that a front end can rebuild the hash the proposal pins
+/// from what it shows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct ReviewNamed {
+pub struct ReviewTool {
     /// Its name within the extension.
     pub name: String,
     /// Its author's description.
     pub description: String,
+    /// The JSON Schema of its arguments, as the script gave it: data, shown
+    /// as code.
+    pub input_schema: serde_json::Value,
+    /// What its author says: it changes nothing. It decides nothing.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub read_only: bool,
+}
+
+/// A command an extension registered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ReviewCommand {
+    /// The name typed after `/` and its extension's name.
+    pub name: String,
+    /// Its author's description.
+    pub description: String,
+    /// Its named arguments.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arguments: Vec<String>,
 }
 
 /// A hook an extension registered.
@@ -2003,6 +2035,9 @@ pub struct ReviewHook {
     /// It only observes: never waited for, its answer not read.
     #[serde(default, skip_serializing_if = "is_false")]
     pub observe: bool,
+    /// Its time, in milliseconds, when not the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
 }
 
 /// One test of a review, as the checks ran it. Every test of a proposal

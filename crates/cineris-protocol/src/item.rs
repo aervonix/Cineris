@@ -223,8 +223,9 @@ open_enum! {
     /// Whose a command is (since step 28). An extension's command is its
     /// extension's: the user's or a project's.
     pub enum CommandSource {
-        /// The user's own: a file in `<config dir>/commands/`, or a command
-        /// of one of the user's extensions.
+        /// The user's own: a file in `<config dir>/commands/`, a command
+        /// of one of the user's extensions, or the harness's `/extend`,
+        /// which the person types (since step 29).
         User => "user",
         /// A project's: a file in the workspace's `.cineris/commands/`, or a
         /// command of one of the project's extensions.

@@ -111,8 +111,19 @@ async fn review(front: &Front, n: usize) -> (RequestId, ExtensionReviewRequest) 
     reviews_in(&front.seen.borrow())[n].clone()
 }
 
-/// A yes to `request`, signed by `signer` over its proposal.
+/// A yes to a review, signed by `signer` over its proposal, which it has.
 fn yes_by(
+    signer: &cineris_policy::test_support::Person,
+    proposal: &Option<ApprovalProposal>,
+) -> ExtensionReviewResponse {
+    signed_yes(
+        signer,
+        proposal.as_ref().expect("the review has a proposal"),
+    )
+}
+
+/// A yes signed by `signer` over `proposal`.
+fn signed_yes(
     signer: &cineris_policy::test_support::Person,
     proposal: &ApprovalProposal,
 ) -> ExtensionReviewResponse {
@@ -210,7 +221,7 @@ fn a_signed_yes_hands_the_approval_exactly_what_was_shown() {
         assert_eq!(request.registered.tools[0].description, "a tool");
         assert_eq!(request.tests.len(), 1);
         assert!(request.tests[0].passed);
-        let ApprovalProposal::UserPins { pins, .. } = &request.proposal else {
+        let Some(ApprovalProposal::UserPins { pins, .. }) = &request.proposal else {
             panic!("not the user's pins: {:?}", request.proposal);
         };
         assert!(
@@ -235,7 +246,7 @@ fn a_signed_yes_hands_the_approval_exactly_what_was_shown() {
         );
         assert_eq!(given.entry.name, NAME);
         assert_eq!(given.entry.registration.tools[0].name, "t");
-        assert_eq!(given.proposal, request.proposal);
+        assert_eq!(Some(given.proposal.clone()), request.proposal);
         assert_eq!(Some(given.signature.clone()), yes.signature);
         let (outcome, text) = last_result(&front);
         assert_eq!(outcome, "success", "{text}");
@@ -429,7 +440,7 @@ fn a_yes_not_signed_over_the_proposal_asked_leaves_the_review_open() {
         };
         let by_the_model = yes_by(crate::model_key(), &request.proposal);
         let mut other = request.proposal.clone();
-        if let ApprovalProposal::UserPins { revision, .. } = &mut other {
+        if let Some(ApprovalProposal::UserPins { revision, .. }) = &mut other {
             *revision += 1;
         }
         let over_another = yes_by(crate::person(), &other);
@@ -974,5 +985,192 @@ fn a_new_command_is_named_to_the_model_as_it_is_typed() {
         assert_eq!(outcome, "success", "{text}");
         assert!(text.contains("`/probe:c`"), "{text}");
         front.close().await;
+    });
+}
+
+/// A core whose sessions declare `propose_extension`, whose front end in
+/// its own process can open the person's approvals at a review's yes (the
+/// application's: `CoreOptions::unlocks`), with the person's key set up and
+/// the approvals not open yet; the session's own approval.
+fn unlocking_core(world: &World) -> Core {
+    let core = world.closed_core_with(|options| {
+        options.reviews = true;
+        options.unlocks = true;
+    });
+    world.set_up_key(&core);
+    core
+}
+
+/// While the approvals are locked, in a core whose front end can open them
+/// (call 12), a proposal goes through its checks and is put with no
+/// proposal and no summary, writing nothing. The front end then opens them
+/// with the person's password, has the core propose the pins for that
+/// review, and signs that: the extension is written as shown, pinned by
+/// the person's key at the hash shown with the registration the checks
+/// saw, and called in the same turn.
+#[test]
+fn while_locked_a_review_with_no_proposal_is_signed_once_the_core_proposes_it() {
+    let world = World::new(
+        "propose_locked_unlocks",
+        [
+            calls(&[("c1", "propose_extension", proposal_of(ONE_TOOL))]),
+            calls(&[(
+                "c2",
+                "tool_call",
+                json!({"tool": format!("{NAME}/t"), "arguments": {}}),
+            )]),
+            says("Done."),
+        ],
+    );
+    let core = unlocking_core(&world);
+    world.run(async {
+        let front = open(&world, &core).await;
+        let before = on_disk(&world);
+        front.prompt("Write me a probe, then use it.").await;
+        let (id, request) = review(&front, 0).await;
+        assert_eq!(request.proposal, None, "a proposal was made while locked");
+        assert!(request.summary.is_empty(), "{:?}", request.summary);
+        assert_eq!(request.approved, None);
+        assert_eq!(request.registered.tools[0].name, "t");
+        assert_eq!(on_disk(&world), before, "nothing is written before the yes");
+
+        // The yes: the password opens the approvals, the core proposes.
+        core.open_approvals(crate::person().key())
+            .expect("the approvals open");
+        let proposal = core
+            .propose_review(&front.session, &request.hash)
+            .expect("the core proposes the pins");
+        let ApprovalProposal::UserPins { pins, .. } = &proposal else {
+            panic!("not the user's pins: {proposal:?}");
+        };
+        let pin = pins.iter().find(|pin| pin.name == NAME).expect("its pin");
+        assert_eq!(pin.hash, request.hash);
+        assert!(pin.registration.is_some(), "{pin:?}");
+        // Asked again, it is the same proposal.
+        assert_eq!(
+            core.propose_review(&front.session, &request.hash),
+            Ok(proposal.clone())
+        );
+        answer(&front, &id, signed_yes(crate::person(), &proposal))
+            .expect("the yes over the core's proposal is taken");
+        let (asked, question) = front.approval().await;
+        assert_eq!(question.tool, "tool_call");
+        front.answer(&asked, ApprovalChoice::AllowOnce).unwrap();
+        front.turns(1).await;
+
+        let (outcome, text) = last_result(&front);
+        assert_eq!(outcome, "success", "{text}");
+        let folder = crate::extensions_found::users(&world);
+        assert_eq!(
+            std::fs::read_to_string(folder.join("main.js")).unwrap(),
+            ONE_TOOL
+        );
+        let definition = crate::extensions_found::definition(&folder);
+        assert_eq!(definition.hash.to_hex(), request.hash);
+        let pins = PinStore::new(
+            crate::extensions_found::state(&world).pins_file(),
+            crate::extensions_found::clock(&world),
+        )
+        .pins(Some(&crate::person().verifier()))
+        .unwrap();
+        assert_eq!(pins.standing(&definition), Standing::Approved);
+        let results = front.results();
+        let (_, called, said) = results
+            .iter()
+            .find(|(tool, _, _)| tool == "tool_call")
+            .expect("a result of tool_call");
+        assert_eq!(called.to_string(), "success", "{said}");
+        front.close().await;
+    });
+}
+
+/// A yes to a review put with no proposal, before the core proposed one,
+/// is refused as an unsigned yes is, approves nothing, and the review
+/// stays open: whatever it is signed over.
+#[test]
+fn a_yes_before_the_core_proposes_is_refused() {
+    let world = World::new(
+        "propose_locked_early_yes",
+        proposing("c1", proposal_of(ONE_TOOL)),
+    );
+    let recorder = Recorder::answering([]);
+    let core = unlocking_core(&world);
+    core.approve_with(Arc::clone(&recorder));
+    world.run(async {
+        let front = open(&world, &core).await;
+        front.prompt("Write me a probe.").await;
+        let (id, request) = review(&front, 0).await;
+        assert_eq!(request.proposal, None);
+        core.open_approvals(crate::person().key()).unwrap();
+        let elsewhere = ApprovalProposal::UserPins {
+            revision: 1,
+            pins: Vec::new(),
+            held: Vec::new(),
+        };
+        let unsigned = ExtensionReviewResponse {
+            approved: true,
+            ..ExtensionReviewResponse::default()
+        };
+        for (case, response) in [
+            (
+                "signed over other pins",
+                signed_yes(crate::person(), &elsewhere),
+            ),
+            ("unsigned", unsigned),
+        ] {
+            let refused = answer(&front, &id, response).unwrap_err();
+            assert_eq!(
+                refused.code, "invalid_answer",
+                "{case}: {}",
+                refused.message
+            );
+        }
+        settle().await;
+        assert!(
+            recorder.given().is_empty(),
+            "a yes before the proposal approved"
+        );
+        assert!(front.ends().is_empty(), "the review was settled");
+        answer(&front, &id, ExtensionReviewResponse::default()).unwrap();
+        front.turns(1).await;
+        assert_eq!(last_result(&front).0, "denied");
+    });
+}
+
+/// `Core::propose_review` proposes only for the session's own pending
+/// review, with the approvals open: refused while they are locked, for a
+/// hash no review of the session has, and for another session's review.
+#[test]
+fn propose_review_is_refused_while_locked_for_another_hash_or_session() {
+    let world = World::new(
+        "propose_review_refusals",
+        proposing("c1", proposal_of(ONE_TOOL)),
+    );
+    let core = unlocking_core(&world);
+    world.run(async {
+        let front = open(&world, &core).await;
+        let other = open(&world, &core).await;
+        front.prompt("Write me a probe.").await;
+        let (id, request) = review(&front, 0).await;
+        let locked = core
+            .propose_review(&front.session, &request.hash)
+            .unwrap_err();
+        assert!(locked.contains("not open"), "{locked}");
+        core.open_approvals(crate::person().key()).unwrap();
+        let unknown = core
+            .propose_review(&front.session, &"0".repeat(64))
+            .unwrap_err();
+        assert!(unknown.contains("no review"), "{unknown}");
+        let theirs = core
+            .propose_review(&other.session, &request.hash)
+            .unwrap_err();
+        assert!(theirs.contains("no review"), "{theirs}");
+        answer(&front, &id, ExtensionReviewResponse::default()).unwrap();
+        front.turns(1).await;
+        // Settled, its review is gone.
+        let gone = core
+            .propose_review(&front.session, &request.hash)
+            .unwrap_err();
+        assert!(gone.contains("no review"), "{gone}");
     });
 }

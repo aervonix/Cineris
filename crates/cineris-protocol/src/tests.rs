@@ -323,6 +323,15 @@ fn the_golden_values_round_trip_exactly() {
                 let there = round_trip::<crate::methods::ReviewThere>(value);
                 assert!(!matches!(there, crate::methods::ReviewThere::Unknown(_)));
             }
+            Some("ExtensionReviewRequest") => {
+                // A review put while the person's approvals were locked, in
+                // a core whose front end in its own process opens them at
+                // the yes: no proposal, and no summary.
+                let request = round_trip::<crate::methods::ExtensionReviewRequest>(value);
+                assert_eq!(request.proposal, None);
+                assert!(request.summary.is_empty());
+                assert_eq!(request.registered.tools.len(), 1);
+            }
             Some("ReviewApproved") => {
                 // An approved version whose copy is not kept: no files.
                 let approved = round_trip::<crate::methods::ReviewApproved>(value);
@@ -417,8 +426,16 @@ fn the_golden_transcript_covers_every_method_event_and_variant() {
 
 /// Free-form JSON: a field added inside one of these is data, and is kept.
 /// `original` is the model's arguments beside a hook's replacement of them
-/// (step 28).
-const FREE_FORM: [&str; 5] = ["config", "arguments", "payload", "details", "original"];
+/// (step 28). `input_schema` is the JSON Schema an extension's tool gave
+/// for its arguments, in a review (step 29).
+const FREE_FORM: [&str; 6] = [
+    "config",
+    "arguments",
+    "payload",
+    "details",
+    "original",
+    "input_schema",
+];
 
 /// Enforced values: a field added inside one of these makes the value
 /// invalid. `enforced_values_fail_closed` and its neighbours cover them.
