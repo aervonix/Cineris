@@ -777,8 +777,8 @@ export interface ExtensionReviewRequest {
   hash: string;
   /** The extension's name. */
   name: string;
-  /** What a yes writes, which the person signs: the user's pins with this extension pinned at `hash`, with what it registered. */
-  proposal: ApprovalProposal;
+  /** What a yes writes, which the person signs: the user's pins with this extension pinned at `hash`, with what it registered. Absent, with `summary` empty, when the review was put while the person's approvals were locked, in a core whose front end in its own process can open them at the yes: the pins cannot be proposed without the person's open key, so that front end opens them with the password the yes is, has the core propose them then, checks that what it proposes pins exactly these files and this registration, and signs that. A yes to a review with no proposal is refused, as an unsigned yes is. A core reached over RPC never puts one: there nothing opens the approvals, and the tool is refused at once. */
+  proposal?: ApprovalProposal | null;
   /** What its script registered when the checks evaluated it. */
   registered: ReviewRegistered;
   /** The session. */
@@ -1843,6 +1843,16 @@ export interface ReviewCall {
   result?: string | null;
 }
 
+/** A command an extension registered. */
+export interface ReviewCommand {
+  /** Its named arguments. */
+  arguments?: Array<string>;
+  /** Its author's description. */
+  description: string;
+  /** The name typed after `/` and its extension's name. */
+  name: string;
+}
+
 /** One file of an [`ExtensionReviewRequest`]. */
 export interface ReviewFile {
   /** Its path in the extension's folder, `/` between names. */
@@ -1859,26 +1869,20 @@ export interface ReviewHook {
   observe?: boolean;
   /** What a hook on the event lets the extension see, in words. */
   sees: string;
+  /** Its time, in milliseconds, when not the default. */
+  timeout_ms?: number | null;
   /** For a tool event, the tools it runs on. Empty: every tool. */
   tools?: Array<string>;
-}
-
-/** A tool or a command an extension registered. */
-export interface ReviewNamed {
-  /** Its author's description. */
-  description: string;
-  /** Its name within the extension. */
-  name: string;
 }
 
 /** What an extension's script registered, as a review shows it. The descriptions are its author's words. */
 export interface ReviewRegistered {
   /** Its commands. */
-  commands?: Array<ReviewNamed>;
+  commands?: Array<ReviewCommand>;
   /** Its hooks. */
   hooks?: Array<ReviewHook>;
   /** Its tools. */
-  tools?: Array<ReviewNamed>;
+  tools?: Array<ReviewTool>;
 }
 
 /** One test of a review, as the checks ran it. Every test of a proposal that is put to the person passed. */
@@ -1920,6 +1924,18 @@ export interface ReviewThereFolder {
 export interface ReviewThereUnreadable {
   /** Why, in words. */
   why: string;
+}
+
+/** A tool an extension registered: everything of it the registration's hash covers, so that a front end can rebuild the hash the proposal pins from what it shows. */
+export interface ReviewTool {
+  /** Its author's description. */
+  description: string;
+  /** The JSON Schema of its arguments, as the script gave it: data, shown as code. */
+  input_schema: unknown;
+  /** Its name within the extension. */
+  name: string;
+  /** What its author says: it changes nothing. It decides nothing. */
+  read_only?: boolean;
 }
 
 /** One file of a rewind's plan. */

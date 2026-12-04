@@ -37,9 +37,9 @@ mod day;
 pub mod events;
 mod exposed;
 pub mod ext;
-pub use commands::A_COMMAND_IS_TAKEN;
 #[cfg(feature = "scripts")]
 pub use commands::A_SCRIPT_COMMAND_RUNS;
+pub use commands::{A_COMMAND_IS_TAKEN, EXTEND, EXTEND_LINE};
 mod instructions;
 mod knowledge;
 mod manage;
