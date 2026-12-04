@@ -281,7 +281,7 @@ A reviewer who had not seen the note's reasoning read it against the specificati
 
 # The step's report, at its close
 
-Step 30 built the MCP client the build plan gives it in eight pull requests, from 2026-11-27 to 2026-12-04, each with a record of its own in [parts/](parts/). This report gathers them: what each built, the done criteria with their evidence, what it changed of what it must not change, its budgets, and the open items it leaves. **A number only the hosted runners can give is marked RUNNER**, for the maintainers to fill once the close's pull request has run.
+Step 30 built the MCP client the build plan gives it in eight pull requests, from 2026-11-27 to 2026-12-04, each with a record of its own in [parts/](parts/). This report gathers them: what each built, the done criteria with their evidence, what it changed of what it must not change, its budgets, and the open items it leaves. The numbers only the hosted runners can give are from each pull request's own runs, and the close's from its `try` runs ("The close's runs", below).
 
 ## What step 30 built
 
@@ -289,9 +289,9 @@ Step 30 built the MCP client the build plan gives it in eight pull requests, fro
 - **#143, the registry and the tool** ([parts/pr2-registry-tool.md](parts/pr2-registry-tool.md)): kinds of source and held tools in the registry, `McpTool` (exclusive, labelled, cleaned, its results through the output policy once), section 6 in every build, the prefix's tests, and the two items of outside tools beside other calls settled.
 - **#146, hashing and approval** ([parts/pr3-approval.md](parts/pr3-approval.md)): canonical hashes, pins of servers and tools, a held tool's question to a person at every level, a project's servers in the trust question, the guards' entries, `TrustResourceKind::McpTool` and the `tool_definition` detail.
 - **#141, the client** ([parts/pr4-client.md](parts/pr4-client.md)): our own client (the owner's choice, point 1), JSON-RPC, both eras over standard I/O, the probe and its fallback, listing, calling, cancellation, changes, the allowance of messages, and the fake servers of both eras; `rmcp`'s server as the nightly interoperability check.
-- **The lifecycle** ([parts/pr5-lifecycle.md](parts/pr5-lifecycle.md)): servers started in the background once a session is open, the era kept, changes into the registry, a crash started again after its wait, servers that no longer stand stopped, `mcp/status`, and start-up measured.
-- **Remote servers** ([parts/pr6-http.md](parts/pr6-http.md)): Streamable HTTP in both eras over `cineris-llm`, static credentials, the URL rules and the lookup cap.
-- **Configuring and managing** ([parts/pr7-commands.md](parts/pr7-commands.md)): `.mcp.json` read live and proposed, what `${NAME}` means, the import widened, `cineris mcp add|list|inspect|import|approve|remove`, `/mcp`, and an MCP server of the test kit's.
+- **#151, the lifecycle** ([parts/pr5-lifecycle.md](parts/pr5-lifecycle.md)): servers started in the background once a session is open, the era kept, changes into the registry, a crash started again after its wait, servers that no longer stand stopped, `mcp/status`, and start-up measured.
+- **#152, remote servers** ([parts/pr6-http.md](parts/pr6-http.md)): Streamable HTTP in both eras over `cineris-llm`, static credentials, the URL rules and the lookup cap.
+- **#154, configuring and managing** ([parts/pr7-commands.md](parts/pr7-commands.md)): `.mcp.json` read live and proposed, what `${NAME}` means, the import widened, `cineris mcp add|list|inspect|import|approve|remove`, `/mcp`, and an MCP server of the test kit's.
 - **Direct exposure and the close** ([parts/pr8-close.md](parts/pr8-close.md)): `server__tool` declared from the next epoch and fixed for it, the share's warning, an outside tool running alone tested in the loop, the conformance scenario of a held tool's question on every carrier, the items, and the size with and without `mcp`.
 
 ## The done criteria
@@ -305,8 +305,8 @@ From the build plan ([build-plan.md](../../build-plan.md), "Step 30: MCP client"
 | A changed tool definition needs approval again | `cineris-core::it mcp_held` (part 3): a tool changed since its pin is held and asked about as `changed`, whatever the rules or the level; over RPC, the conformance scenario's question (part 8) | Met |
 | A project's `.mcp.json` yields proposed servers that run only after trust and approval | `cineris-core::it mcp_manage::servers_are_started_and_pinned_only_by_the_hashes_shown`; `cineris-config::it mcp::a_projects_mcp_json_is_read_as_its_servers` (part 7) | Met |
 | Output limits apply | `cineris-mcp::it tool::the_output_policy_is_applied_once_by_tool_call` (part 2); a tool declared directly runs as `tool_call`'s call, under the same policy (part 8) | Met |
-| The build without the `mcp` feature works and the size difference is recorded | `cargo xtask check` lints the binary without `mcp` (part 2); its size, 819,328 bytes (0.82 MB, 0.78 MiB) on Linux musl ([parts/pr8-close.md](parts/pr8-close.md), "The size"); on Windows about 1.15 MB (1.10 MiB), an estimate from Linux's ratio of new code (1.4), as the maintainers settled, until `size` can build without a feature ([a-size-build-without-a-feature](../../outstanding/a-size-build-without-a-feature.md)) | Met, Windows by estimate |
-| Identical behaviour on Windows | Every pull request's tests on both systems in its CI; the close's RUNNER | RUNNER |
+| The build without the `mcp` feature works and the size difference is recorded | `cargo xtask check` lints the binary without `mcp` (part 2); its size, 848,000 bytes (0.85 MB, 0.81 MiB) on Linux musl ([parts/pr8-close.md](parts/pr8-close.md), "The size"); on Windows about 1.19 MB (1.13 MiB), an estimate from Linux's ratio of new code (1.4), as the maintainers settled, until `size` can build without a feature ([a-size-build-without-a-feature](../../outstanding/a-size-build-without-a-feature.md)) | Met, Windows by estimate |
+| Identical behaviour on Windows | Every pull request's tests on both systems in its CI and its `try --final`; the close's in `try --final` 47298415353, its 20 breaks on both systems (47298448979), and 300 runs on both systems of `cineris-agent`, `cineris-rpc`'s MCP tests and the registry's | Met |
 
 ## What must not change
 
@@ -318,9 +318,9 @@ From the build plan ([build-plan.md](../../build-plan.md), "Step 30: MCP client"
 |---|---|---|---|
 | **Start-up:** a headless run's start to its first request, 40 ms on a Linux runner, 100 ms on a Windows runner; `--version` 15 and 50 ms | At the lifecycle's head, `dist`, on hosted runners: headless 8.06 ms on Linux and 17.96 ms on Windows; with an MCP server configured 8.28 and 16.89 ms, within the run's spread; `--version` 0.78 and 5.39 ms. No server is waited for before the first request | [parts/pr5-lifecycle.md](parts/pr5-lifecycle.md), "Measured" | Within |
 | **The application's first frame:** 50 ms on a Linux runner | 2.58 to 3.00 ms under both names, three rounds against `main` on one Linux runner, the ranges overlapping | The same | Within |
-| **A turn's start** (no budget set) | Not measured by the step. What it adds: at an epoch's start only, one pass over the registry's exposed sources; at each turn's start, the look at the servers (part 5), which reads the stores only while a server runs. RUNNER, if the maintainers want it measured | [parts/pr8-close.md](parts/pr8-close.md) | — |
-| **The binary:** 20 MiB (20.97 MB) on Linux musl, 25 MiB (26.21 MB) on Windows | At the close's head 18,644,224 bytes on Linux (18.64 MB, 17.78 MiB; 2,327,296 left, 2.33 MB, 2.22 MiB), Windows RUNNER; by pull request in [parts/pr8-close.md](parts/pr8-close.md), "The size" (#146 +143,360, 0.14 MB, 0.14 MiB, and the lifecycle +438,400, 0.44 MB, 0.42 MiB, on Linux; the rest RUNNER). The outlook to step 34 and the owner's decision of 2026-12-04, to spend nothing yet and measure again after step 29 and the signed approvals merge, in [decision 0039](../../decisions/0039-the-binary-s-budgets-are-20-mib-on-linux-and-25-on-windows.md), "Revisited at step 30's close" | [parts/pr8-close.md](parts/pr8-close.md) | Within on Linux; Windows RUNNER |
-| **Windows' tier 2:** 40 s, a failure at one and a half times | The tally in [ci.md](ci.md): #141 +2.1 s, #142 +1.3 s, #143 −0.1 s, #146 +1.1 s; the lifecycle +0.0 s ([parts/pr5-lifecycle.md](parts/pr5-lifecycle.md)); parts 6 to 8 RUNNER. Part 8's own tier-2 tests take about 0.06 s on the reference machine (the direct and the running-alone tests about 0.02 s each, the agent's and the registry's unit tests under 0.01 s); its conformance scenario with a server runs in tier 3 | [ci.md](ci.md) | +4.4 s so far, `main`'s own baseline moving between (#144); RUNNER for the rest |
+| **A turn's start** (no budget set) | Not measured by the step. What it adds: at an epoch's start only, one pass over the registry's exposed sources; at each turn's start, the look at the servers (part 5), which reads the stores only while a server runs. not measured on a runner, as no budget is set | [parts/pr8-close.md](parts/pr8-close.md) | — |
+| **The binary:** 20 MiB (20.97 MB) on Linux musl, 25 MiB (26.21 MB) on Windows | At the close's head, on hosted runners, 19,041,528 bytes on Linux (19.04 MB, 18.16 MiB; 1,929,992 left, 1.93 MB, 1.84 MiB) and 23,249,920 on Windows (23.25 MB, 22.17 MiB; 2,964,480 left, 2.96 MB, 2.83 MiB). The step's own, its pull requests' size checks added: +1,040,512 bytes on Linux (1.04 MB, 0.99 MiB) and +1,398,272 on Windows (1.40 MB, 1.33 MiB), within the design note's price for a client of our own (+0.75 to +1.35 MB and +1.0 to +1.85 MB); by pull request in [parts/pr8-close.md](parts/pr8-close.md), "The size". The outlook to step 34 and the owner's decision of 2026-12-04, to spend nothing yet and measure again after step 29 and the signed approvals merge, in [decision 0039](../../decisions/0039-the-binary-s-budgets-are-20-mib-on-linux-and-25-on-windows.md), "Revisited at step 30's close", its outlook taken again at the close's pull request (the first was taken at a head without parts 6 and 7, and left about 0.4 MB too much room) | [parts/pr8-close.md](parts/pr8-close.md) | Within on both |
+| **Windows' tier 2:** 40 s, a failure at one and a half times | The tally in [ci.md](ci.md): #141 +2.1 s, #142 +1.3 s, #143 −0.1 s, #146 +1.1 s; #151 +0.0 s, #152 −0.6 s, #154 +0.3 s, the close +2.2 s (its own about +0.2 s). Part 8's own tier-2 tests take about 0.06 s on the reference machine (the direct and the running-alone tests about 0.02 s each, the agent's and the registry's unit tests under 0.01 s); its conformance scenario with a server runs in tier 3 | [ci.md](ci.md) | +6.3 s as measured (about +4.3 s with the close's own +0.2 s in place of its run's +2.2 s) in all, the parts' changes added; `main`'s own baseline moved between (#144), so each row's change counts, not its totals |
 
 ## Tests, by section of the specification
 
@@ -339,7 +339,7 @@ By [13-mcp.md](../../architecture/13-mcp.md)'s sections; each part's record has 
 ## Untested on Windows
 
 - **By the parts' own runs** (each says so in its record): part 1's shim test, `NoDefaultCurrentDirectoryInExePath` with a planted program, the environment's Windows list in a child, and the staged end through a Job Object; everything else is written for both systems and runs on both in CI.
-- **The close:** RUNNER (its `try --final` and its pull request's CI).
+- **The close:** nothing; it ran whole on Windows runners (`try --final` 47298415353, its breaks and its stress).
 
 ## The open items
 
@@ -362,4 +362,10 @@ By [13-mcp.md](../../architecture/13-mcp.md)'s sections; each part's record has 
 
 ## The close's runs
 
-RUNNER: the close's `try --final`, its pull request's CI, and the sizes on both systems, to be written here and in [ci.md](ci.md) once they have run.
+At the close's head on `main` at 173a8874 ([parts/pr8-close.md](parts/pr8-close.md), "On the runners"):
+
+- **`try --final`** 47298415353: Windows' tiers against `main` on one 6 ms runner, tier 1 +1.1 s, tier 2 +2.2 s (its own about +0.2 s), tier 3 +0.5 s; Linux 22.04 green.
+- **The sizes:** Linux musl 19,041,528 bytes, Windows 23,249,920 (`try` 47298445001), +24,576 and +23,552 against #154's.
+- **Breaks:** 20 of 20 as listed on both systems (47298448979).
+- **Stress:** `cineris-agent`, `cineris-rpc`'s MCP tests and `cineris-tools`' registry tests, 300 runs each on both systems, every test passing every time.
+- **The pull request's own CI** is on the pull request.

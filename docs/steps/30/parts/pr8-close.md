@@ -41,42 +41,55 @@ The eighth and last of step 30's pull requests ([answered.md](../answered.md), p
 
 ## The size
 
-**Measured locally** (the reference machine, Linux musl, the `dist` profile, at this part's head, which holds parts 6 to 8 on top of the lifecycle):
+**Measured at the close's head**, on `main` with part 7 (#154) merged: the shipped binary by `cargo xtask size` on hosted runners (`try --final` 47298415353 for Linux musl, `try` 47298445001 for Windows), and the two plain builds on the reference machine (Linux musl, the `dist` profile):
 
 | Build | Linux musl | Windows |
 |---|---:|---:|
-| The shipped binary, `cargo xtask size --target x86_64-unknown-linux-musl` | 18,644,224 bytes (18.64 MB, 17.78 MiB); 2,327,296 left under 20 MiB (2.33 MB, 2.22 MiB) | RUNNER: the pull request's `pr-size-windows` |
-| With `mcp` (default features), a plain `cargo build --profile dist` | 18,652,416 (18.65 MB, 17.79 MiB) | RUNNER |
-| Without it (`--no-default-features --features scripts`), the same build | 17,833,088 (17.83 MB, 17.01 MiB) | RUNNER |
-| **What `mcp` costs** | **+819,328 (0.82 MB, 0.78 MiB)** | about +1.15 MB (1.10 MiB), an estimate (Linux's at 1.4 times, the ratio of new code; the maintainers' ruling) |
+| The shipped binary, `cargo xtask size` | 19,041,528 bytes (19.04 MB, 18.16 MiB); 1,929,992 left under 20 MiB (1.93 MB, 1.84 MiB) | 23,249,920 bytes (23.25 MB, 22.17 MiB); 2,964,480 left under 25 MiB (2.96 MB, 2.83 MiB) |
+| With `mcp` (default features), a plain `cargo build --profile dist` | 19,029,248 (19.03 MB, 18.15 MiB) | no runner command (below) |
+| Without it (`--no-default-features --features scripts`), the same build | 18,181,248 (18.18 MB, 17.34 MiB) | no runner command (below) |
+| **What `mcp` costs** | **+848,000 (0.85 MB, 0.81 MiB)** | about +1.19 MB (1.13 MiB), an estimate (Linux's at 1.4 times, the ratio of new code; the maintainers' ruling) |
 
-The two plain builds keep the build machine's folders in their paths, as `size` does not; their difference is the feature's, the same method on both sides. Behind the feature is the client, the lifecycle, the remote servers' HTTP and the management; outside it, the configuration's `[mcp]`, the launcher's live input, the registry's sources and direct exposure, the pins and the question, section 6, and the commands' refusal in a build without it. `main`'s last record is 18,648,312 bytes (18.65 MB, 17.78 MiB; run 47278482816, at `fac4212`, the lifecycle merged); this branch was cut before some of `main`'s later commits, so its difference from that record (−4,088) is not the part's own: the part's own is its pull request's size check.
+The two plain builds keep the build machine's folders in their paths, as `size` does not; their difference is the feature's, the same method on both sides. Behind the feature is the client, the lifecycle, the remote servers' HTTP and the management; outside it, the configuration's `[mcp]`, the launcher's live input, the registry's sources and direct exposure, the pins and the question, section 6, and the commands' refusal in a build without it. **A first measure was replaced.** An earlier measure of this part on the reference machine, 18,644,224 bytes with `mcp` costing 819,328, was taken at a head that did not yet hold parts 6 and 7, and the close's first outlook, on which the owner decided, was taken from it: it left about 0.4 MB more room than there is. The figures here, at the close's head on `main`, replace it, and "The outlook" below is taken again from them.
 
 **On the runners** (once the branch is pushed): `gh workflow run try --ref <branch> -f command="size --check --against-main"` gives Linux musl's size against `main`, and the same with `-f os=windows` Windows'. **The build without `mcp` on Windows has no runner command:** `size` builds the default features only, and `try` runs `xtask` commands. The maintainers settled an estimate from Linux's ratio, above, and opened [a-size-build-without-a-feature](../../../outstanding/a-size-build-without-a-feature.md) for a `--features` option.
 
-**Step 30's own, by pull request** (each against `main` just before it, from its size check):
+**Step 30's own, by pull request** (each against `main` just before it, from its own pull request's size check on hosted runners; the close's against #154's, from its `try` runs, as `main`'s record then still predated #154):
 
 | Pull request | Linux musl | Windows |
 |---|---:|---:|
-| #141, the client | RUNNER | RUNNER |
-| #142, the process and `[mcp]` | RUNNER | RUNNER |
-| #143, the registry and the tool | not recorded | not recorded |
-| #146, hashing and approval | +143,360 | RUNNER |
-| The lifecycle | +438,400 | RUNNER |
-| Remote servers (part 6) | RUNNER | RUNNER |
-| Configuring and managing (part 7) | RUNNER | RUNNER |
-| Direct exposure and the close (this part) | RUNNER | RUNNER |
-| **In all** | RUNNER | RUNNER |
+| #141, the client | +0 | +0 |
+| #142, the process and `[mcp]` | +81,920 | +91,136 |
+| #143, the registry and the tool | +16,384 | +22,016 |
+| #146, hashing and approval | +143,360 | +165,888 |
+| #151, the lifecycle | +438,400 | +599,552 |
+| #152, remote servers | +151,552 | +233,984 |
+| #154, configuring and managing | +184,320 | +262,144 |
+| The close (this part) | +24,576 | +23,552 |
+| **In all** | **+1,040,512 (1.04 MB, 0.99 MiB)** | **+1,398,272 (1.40 MB, 1.33 MiB)** |
 | The design note's price, our own client | +0.75 to +1.35 MB (0.72 to 1.29 MiB) | +1.0 to +1.85 MB (0.95 to 1.76 MiB) |
 
-**The outlook to step 34, both ways** (in MB, with MiB beside them (1 MB is 1,000,000 bytes, 1 MiB 1,048,576; the budgets are 20 MiB, 20.97 MB, on Linux and 25 MiB, 26.21 MB, on Windows); Windows' figures from an estimate of what is left, so to a tenth of a MB at best). Left now under the budgets: 2.33 MB (2.22 MiB) on Linux, measured; on Windows about 3.4 MB (3.24 MiB), an estimate (`main`'s 21,306,880 bytes at the note, plus the Linux growth since at 1.4 times) until the runner's number replaces it. Still to come: the signed approvals about +0.3 MB on Linux (+0.4 on Windows); step 29 +0.6 to +0.9 MB (+0.85 to +1.25); steps 32 to 34 with the fixes between, as decision 0039's revisit took them again, +0.1 to +1.4 MB (0 to +2.0). In all +1.0 to +2.6 MB (0.95 to 2.48 MiB) on Linux and +1.25 to +3.65 MB (1.19 to 3.48 MiB) on Windows. The split differs from the design note's (point 1: steps 29 and 32 to 34 together +0.5 to +2.4 MB on Linux and +0.6 to +3.4 on Windows): step 29's own estimate, +0.6 to +0.9 MB, is newer than the revisit's ratio taken again (+0.4 to +1.0 and +0.56 to +1.4), and takes its place, so the two together are now +0.7 to +2.3 MB and +0.85 to +3.25.
+**The outlook to step 34, both ways** (in MB, with MiB beside them (1 MB is 1,000,000 bytes, 1 MiB 1,048,576; the budgets are 20 MiB, 20.97 MB, on Linux and 25 MiB, 26.21 MB, on Windows); what is to come is estimated on both systems, and Windows' more loosely). Left now under the budgets, measured on the runners at the close's head: 1.93 MB (1.84 MiB) on Linux and 2.96 MB (2.83 MiB) on Windows. The first outlook, on which the owner decided, took 2.33 MB on Linux from the first measure above and about 3.4 MB on Windows from an estimate: about 0.4 MB too much room on each. Still to come: the signed approvals about +0.3 MB on Linux (+0.4 on Windows); step 29 +0.6 to +0.9 MB (+0.85 to +1.25); steps 32 to 34 with the fixes between, as decision 0039's revisit took them again, +0.1 to +1.4 MB (0 to +2.0). In all +1.0 to +2.6 MB (0.95 to 2.48 MiB) on Linux and +1.25 to +3.65 MB (1.19 to 3.48 MiB) on Windows. The split differs from the design note's (point 1: steps 29 and 32 to 34 together +0.5 to +2.4 MB on Linux and +0.6 to +3.4 on Windows): step 29's own estimate, +0.6 to +0.9 MB, is newer than the revisit's ratio taken again (+0.4 to +1.0 and +0.56 to +1.4), and takes its place, so the two together are now +0.7 to +2.3 MB and +0.85 to +3.25.
 
 | | Left under the budget at step 34: low end; middle; high end | With "z" for the whole profile (1.14 MB, 1.09 MiB, on Linux; 1.72 MB, 1.64 MiB, on Windows): the high end |
 |---|---|---|
-| Linux musl | +1.33; +0.53; −0.27 MB (+1.27; +0.51; −0.26 MiB) | +0.87 MB (0.83 MiB) |
-| Windows (estimated) | +2.15; +0.95; −0.25 MB (+2.05; +0.91; −0.24 MiB) | +1.47 MB (1.40 MiB) |
+| Linux musl | +0.93; +0.13; −0.67 MB (+0.89; +0.12; −0.64 MiB) | +0.47 MB (0.45 MiB) |
+| Windows | +1.71; +0.51; −0.69 MB (+1.64; +0.49; −0.65 MiB) | +1.04 MB (0.99 MiB) |
 
-Without "z", the middle of the range is within both budgets and the high end over both budgets by about a quarter of a MB (0.24 to 0.26 MiB); with it, the high end is within both, and `panic = "abort"` stays unspent. **The owner's decision (2026-12-04):** spend nothing yet; measure again after step 29 and the signed approvals merge, the two largest of what is left, and spend "z" then only if the high end still crosses a budget. `panic = "abort"` stays unspent either way ([decision 0039](../../../decisions/0039-the-binary-s-budgets-are-20-mib-on-linux-and-25-on-windows.md), "Revisited at step 30's close").
+Without "z", the middle of the range is within both budgets, Linux's by only 0.13 MB, and the high end over both by about 0.7 MB (0.64 to 0.65 MiB); with it, the high end is within both, and `panic = "abort"` stays unspent. The first outlook had the same shape with more room (the high end over by about a quarter of a MB). **The owner's decision (2026-12-04):** spend nothing yet; measure again after step 29 and the signed approvals merge, the two largest of what is left, and spend "z" then only if the high end still crosses a budget. `panic = "abort"` stays unspent either way ([decision 0039](../../../decisions/0039-the-binary-s-budgets-are-20-mib-on-linux-and-25-on-windows.md), "Revisited at step 30's close"). The owner decided on the first outlook; the corrected one is put to the owner with this pull request.
+
+## The size check's units
+
+`cargo xtask size` printed mebibytes labelled "MB" and kibibytes labelled "KB" ("19016952 bytes (18.14 MB; budget 20 MB)", where 18.14 is MiB and the budget is 20 MiB), and the step's reports mixed the two units from it. The maintainers settled it at the close: the commit "Label the size check's mebibytes MiB and its kibibytes KiB, budgets included" makes every label of `size` and the `pr-size` job's summary say MiB and KiB (the line, the table's column, the room, the budget, the over-budget failure, the growth against `main` and the crates that grew), and its tests match the new words. `corpus` keeps "MB": it divides by 1,000,000.
+
+## On the runners
+
+At the close's head on `main` at 173a8874 (#154 merged):
+
+- **`try --final`** (47298415353): Windows' tiers on one 6 ms runner, both trees in turn, the median of five rounds: tier 1 +1.1 s, tier 2 +2.2 s, tier 3 +0.5 s; Linux 22.04 green; Linux musl 19,041,528 bytes. Of tier 2's +2.2 s, the close's own is about +0.2 s: `cineris-core` alone against `main` on one runner moved +0.22 s (`try` 47303130121), its two new tests 0.07 s of it; the rest is in crates the close does not touch (`cineris-llm` +0.26 s, `cineris-ext` +0.15 s, `cineris-policy` +0.11 s), and the paired rounds ran from 0.0 to +5.0 s.
+- **Windows' size** (`try` 47298445001): 23,249,920 bytes.
+- **Breaks:** all 20 of `mutations/step-30-pr8-close.breaks` did what the list expects on both systems (47298448979): 19 caught, and `a-direct-call-does-not-stop-with-the-turn` survives, as listed.
+- **Stress**, 300 runs on both systems, every test passing every time: `cineris-agent` (47298452954), `cineris-rpc`'s MCP tests, the conformance scenarios included (47298462630), and `cineris-tools`' registry tests (47298466949).
 
 ## Left open
 

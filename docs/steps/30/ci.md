@@ -15,6 +15,10 @@ Windows' tier 2 is the tier nearest its budget (40 s), so each of the step's pul
 | Pull request | Run, and the runner's start of a process | Tier 2, the PR | Tier 2, `main` | Change | Of it, the step's own tests |
 |---|---|---|---|---|---|
 | #146, hashing and approval | `try --final` 47256993988, 7 ms | 52.6 s | 51.5 s | +1.1 s | `cineris-core` +0.87 s, the 12 held-tool tests about 0.05 s each; the paired median round by round +0.8 s |
+| #151, the lifecycle | `try --final` 47272093828, 7 ms | 53.0 s | 53.0 s | +0.0 s | |
+| #152, remote servers | `try --final` 47279540460, 6 ms | 40.2 s | 40.8 s | −0.6 s | |
+| #154, configuring and managing | `try --final` 47292763391, 6 ms | 30.0 s | 29.7 s | +0.3 s | |
+| The close | `try --final` 47298415353, 6 ms | 45.2 s | 43.0 s | +2.2 s (its own about +0.2 s) | Of tier 2's +2.2 s, the close's own is about +0.2 s: `cineris-core` alone against `main` on one runner moved +0.22 s (`try` 47303130121), its two new tests 0.07 s of it; the rest is in crates the close does not touch (`cineris-llm` +0.26 s, `cineris-ext` +0.15 s, `cineris-policy` +0.11 s), and the paired rounds ran from 0.0 to +5.0 s. |
 
 ## The first pull request: the client
 
