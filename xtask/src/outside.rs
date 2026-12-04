@@ -1252,9 +1252,7 @@ not a line of the ledger
                 .iter()
                 .any(|argument| argument == "--locked")
         );
-        assert!(
-            crate::nonblocking::ADVISORIES.contains(&Some(INTEROP_MANIFEST))
-        );
+        assert!(crate::nonblocking::ADVISORIES.contains(&Some(INTEROP_MANIFEST)));
         // Only what follows `--` reaches the tests.
         assert!(interop(&["--ignored".to_owned()]).is_err());
     }

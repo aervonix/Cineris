@@ -52,11 +52,11 @@ In `xtask`: `outside::interop(&[String])`, `outside::INTEROP_MANIFEST` and `nonb
 
 ## The cases, in both eras
 
-The legacy server is `Speaks::Legacy` and the modern one `Speaks::Modern`. The modern server is connected through the probe; the legacy one as a server known to be legacy (`connect_known(Era::Legacy, …)`), because the probe does not find it (finding 1).
+The legacy server is `Speaks::Legacy` and the modern one `Speaks::Modern`. The modern server is connected through the probe; the legacy one both through the probe (since the client's fix of finding 1) and as a server known to be legacy (`connect_known(Era::Legacy, …)`).
 
 | Case | Legacy | Modern |
 |---|---|---|
-| The probe and the connection find the era | `eras::legacy_a_server_known_to_be_legacy_is_initialized_without_the_probe`; `eras::legacy_a_legacy_server_is_found_by_the_probe_and_initialized_on_the_same_process` (**ignored: finding 1**) | `eras::modern_a_modern_server_is_found_by_the_probe_and_never_sent_initialize`, `eras::modern_a_dual_era_server_is_spoken_to_in_the_modern_era` |
+| The probe and the connection find the era | `eras::legacy_a_server_known_to_be_legacy_is_initialized_without_the_probe`; `eras::legacy_a_legacy_server_is_found_by_the_probe_and_initialized_on_the_same_process` (finding 1, fixed) | `eras::modern_a_modern_server_is_found_by_the_probe_and_never_sent_initialize`, `eras::modern_a_dual_era_server_is_spoken_to_in_the_modern_era` |
 | A listing of three pages, each tool kept as sent | `calls::legacy_a_listing_reads_every_page_and_keeps_each_tool_as_sent` | `calls::modern_a_listing_reads_every_page_and_keeps_each_tool_as_sent` |
 | A call with arguments: its text and its structured result | `calls::legacy_a_call_with_arguments_returns_its_text_and_its_structured_result` | `calls::modern_…` (the same name) |
 | The tool's own error (`isError`), and the server's error for a tool it does not have (`-32602`) | `calls::legacy_a_tools_own_error_is_a_result_and_the_servers_error_is_an_error` | `calls::modern_…` |
@@ -68,7 +68,7 @@ The legacy server is `Speaks::Legacy` and the modern one `Speaks::Modern`. The m
 | A server started again after it exits | see below | `eras::modern_a_modern_server_known_as_legacy_refuses_initialize_and_exits_and_is_started_again` |
 | What the probe meets in `rmcp`'s legacy server, on the pipes without our client | `eras::legacy_rmcp_answers_the_probe_before_initialize_and_does_not_exit` | |
 
-19 pass and 1 is ignored, on the reference machine. This part has no break list: it is a check of the client, whose own rules are broken in [pr4-client.md](pr4-client.md)'s list. A case fails when the client differs: finding 1 was found that way, and the ignored case fails with it (`cargo xtask interop -- --ignored`).
+All 20 pass on the reference machine (19, and 1 ignored, before the client's fix of finding 1). This part has no break list: it is a check of the client, whose own rules are broken in [pr4-client.md](pr4-client.md)'s list. A case fails when the client differs: finding 1 was found that way, its case ignored until the client's fix, and run again with it since.
 
 **The start again of a server that exits on the probe** is not reached with `rmcp` 3.12.0: its servers do not exit on a request before `initialize` (the TypeScript SDK's documentation, cited in [answered.md](../answered.md), point 0, says they do; that is older `rmcp`). It answers the probe and stays (`eras::legacy_rmcp_answers_the_probe_before_initialize_and_does_not_exit`). The path is shown another way: `rmcp`'s modern server refuses `initialize` with `-32022` and its revisions, and ends; the client, which knew the server as legacy, probes, finds the process gone, starts it again through `Respawn`, and finds it modern.
 
@@ -84,7 +84,7 @@ the server did not start: it speaks the modern era, and none of the 4 revisions 
 
 Every server built on `rmcp` 3.x that has not taken up `2026-07-28` and says so is affected. The client follows the letter of the standard I/O page ("a recognized modern JSON-RPC error such as `UnsupportedProtocolVersionError`: the server is modern … Use one of the versions in its advertised `supported` list. Do **not** fall back to `initialize`"), which did not foresee a list of legacy revisions alone: the only way to use one of them is `initialize`, and the versioning page asks the client to "select a mutually supported version from the `supported` list".
 
-**Proposed fix** (not made here; it changes the rule of [answered.md](../answered.md), point 1, and [13-mcp.md](../../../architecture/13-mcp.md), "Finding the era of a local server"): in `connect.rs`, `Start::agree`, a `Probe::Unsupported(supported)` whose list names **no revision of the modern era** (every entry dated before `2026-07-28`) and **one of the client's legacy revisions** is taken as a legacy server, and `initialize` follows on the same process, as after any other error:
+**Fixed in the client's pull request** (#141), as proposed here, the maintainers agreeing (it changed the rule of [answered.md](../answered.md), point 1, and [13-mcp.md](../../../architecture/13-mcp.md), "Finding the era of a local server"): in `connect.rs`, `Start::agree`, a `Probe::Unsupported(supported)` whose list names **no revision of the modern era** (every entry dated before `2026-07-28`) and **one of the client's legacy revisions** is taken as a legacy server, and `initialize` follows on the same process, as after any other error:
 
 ```rust
 Probe::Unsupported(supported) if only_legacy(&supported) => {} // on to `initialize`, as Probe::Legacy
@@ -97,7 +97,7 @@ fn only_legacy(supported: &[String]) -> bool {
 }
 ```
 
-A list that names any modern revision, even one the client does not speak, stays refused, so `probe::a_modern_server_that_speaks_no_revision_of_the_clients_is_never_sent_initialize` (which names `2027-03-30` and `2025-11-25`) is unchanged. With the fix: a probe test against a fake legacy server whose discovery answers `-32022` with legacy revisions, a break that drops the condition, and the ignore taken off `eras::legacy_a_legacy_server_is_found_by_the_probe_and_initialized_on_the_same_process`. The broader reading (fall back whenever no modern revision is shared but a legacy one is) goes against the standard I/O page's "do not fall back" for a server that does speak a modern revision, and is not recommended.
+A list that names any modern revision, even one the client does not speak, stays refused, so `probe::a_modern_server_that_speaks_no_revision_of_the_clients_is_never_sent_initialize` (which names `2027-03-30` and `2025-11-25`) is unchanged. The fix came with a probe test against a fake legacy server whose discovery answers `-32022` with legacy revisions and a break that drops the condition; this part takes the ignore off `eras::legacy_a_legacy_server_is_found_by_the_probe_and_initialized_on_the_same_process`. The broader reading (fall back whenever no modern revision is shared but a legacy one is) goes against the standard I/O page's "do not fall back" for a server that does speak a modern revision, and is not recommended.
 
 ## What `rmcp`'s server did that the specification allows and our fakes never did
 
@@ -118,7 +118,6 @@ A list that names any modern revision, even one the client does not speak, stays
 
 ## Left open
 
-- **Finding 1**, above: the maintainers' decision and the fix, in the client's part.
-- **`fuzz/`'s lockfile is still not audited,** as before this part; the same line in `advisories` would cover it. Not changed here, being outside the part.
+- **Finding 1** is fixed in the client's part, and `fuzz/`'s lockfile is audited since #139: `advisories` reads the workspace's, `fuzz/`'s and `interop/`'s.
 - **The nightly job has not run on a runner yet;** it runs with the next nightly after the merge, or by hand (`gh workflow run nightly.yml --ref <branch>`).
 - **Untested on Windows:** the job is Linux only, as `fuzz` is. Nothing in the check is the system's: the pipes are in memory and the clock is paused. `try` cannot run it yet (`interop` is not among its commands).

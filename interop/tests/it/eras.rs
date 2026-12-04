@@ -76,13 +76,10 @@ fn modern_a_dual_era_server_is_spoken_to_in_the_modern_era() {
 }
 
 /// Finding 1: `rmcp`'s server set to the legacy revisions answers the
-/// probe with `-32022`, naming only legacy revisions, and the client ends
-/// the start ("it speaks the modern era, and none of the 4 revisions it
-/// named is one this client speaks") where it should send `initialize`.
+/// probe with `-32022`, naming only legacy revisions; the client takes it
+/// as a legacy server and sends `initialize` on the same process (the
+/// client's fix, `connect.rs`'s `only_legacy`).
 #[test]
-#[ignore = "finding 1 of docs/steps/30/parts/pr4b-interop.md: the client takes a -32022 that \
-            names only legacy revisions as a modern server and ends the start. Run it with \
-            `cargo xtask interop -- --ignored`, and take the ignore off with the fix"]
 fn legacy_a_legacy_server_is_found_by_the_probe_and_initialized_on_the_same_process() {
     run(async {
         let server = RmcpServer::new(Speaks::Legacy);
