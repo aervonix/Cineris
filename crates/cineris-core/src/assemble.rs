@@ -3920,6 +3920,7 @@ pub(crate) fn assemble(
                 resolver: Arc::clone(&resolver),
                 registry: Arc::clone(&registry),
                 pins: state_dir.as_ref().map(cineris_config::StateDir::pins_file),
+                config: load.dirs.config.clone(),
                 clock: Arc::clone(&clock),
             },
             to_approve,

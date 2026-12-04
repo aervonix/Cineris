@@ -218,3 +218,19 @@ replace: if true {
 packages: cineris-core
 caught-by:
     cineris-core::it extensions_approving::approvals_opened_mid_session_load_a_pinned_extension_at_the_next_turn_with_no_gap
+
+[break] a-rewritten-registration-is-taken
+rule: A registration cache entry other than the one the person signed in the pin is not taken: the extension is registered again from its approved code.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+find: && signed.is_none_or(|signed| entry.hash() == signed)
+replace:
+caught-by:
+    cineris-core::it extensions_approving::a_rewritten_registration_is_not_taken_over_the_one_signed
+
+[break] a-new-command-is-named-bare
+rule: The model is told each new command as it is typed after `/`, `name:command`.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+find: .map(|command| format!("{name}:{}", command.name))
+replace: .map(|command| command.name.clone())
+caught-by:
+    cineris-core::it proposing::a_new_command_is_named_to_the_model_as_it_is_typed

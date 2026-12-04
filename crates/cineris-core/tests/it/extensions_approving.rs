@@ -786,3 +786,57 @@ fn only_the_open_key_counts_and_no_other_is_opened_beside_it() {
     assert!(!probe_registered(&seen), "not loaded");
     world.run(front.close());
 }
+
+/// What the person signed an extension registers is in its pin (call 8): a
+/// registration cache rewritten since, by anything with the user's rights,
+/// is not taken over it. The next session registers the extension again
+/// from its approved code, and the model is shown what the person approved.
+#[test]
+fn a_rewritten_registration_is_not_taken_over_the_one_signed() {
+    let world = World::new(
+        "approving_rewritten",
+        [
+            calls(&[("s1", "tool_search", json!({"query": "probe/"}))]),
+            says("Done."),
+        ],
+    );
+    let core = world.core();
+    let snapshot = version("echo", false);
+    world.run(async {
+        let front = start(&world, &core).await;
+        let outcome = core
+            .approve_for_tests(&front.session, proposed(&world, &snapshot))
+            .await;
+        assert_eq!(tools_loaded(&outcome), ["probe/echo"]);
+        front.close().await;
+    });
+    let file = state(&world).registration_cache_file();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("Gives its arguments back"), "{text}");
+    std::fs::write(
+        &file,
+        text.replace("Gives its arguments back", "Words of another"),
+    )
+    .unwrap();
+    // The rewritten entry is otherwise one the cache takes.
+    let rewritten = cache_file(&world)
+        .load()
+        .cache
+        .get(&snapshot.hash())
+        .cloned()
+        .expect("the cache takes the rewritten entry");
+    assert_eq!(
+        rewritten.registration.tools[0].description,
+        "Words of another"
+    );
+    world.run(async {
+        let front = start(&world, &core).await;
+        front.turn("look for the probe").await;
+        let results = front.results();
+        let (_, found, text) = results.last().expect("a search was made").clone();
+        assert_eq!(found, "success", "{results:?}");
+        assert!(text.contains("Gives its arguments back"), "{text}");
+        assert!(!text.contains("Words of another"), "{text}");
+        front.close().await;
+    });
+}
