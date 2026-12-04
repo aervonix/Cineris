@@ -72,7 +72,8 @@ pub use prompt::{
 pub(crate) use budget::{Budget, Pressure, fraction_of, pressure, summary_room};
 pub(crate) use compact::{ARTIFACT_ROUNDS, Carried, SUMMARY_CUT, Touched, instructions_message};
 pub(crate) use extensions::{
-    index_hash, index_notice, left_out_text, replaced_text, summary_leaves_out,
+    exposed_share_text, index_hash, index_notice, left_out_text, replaced_text,
+    summary_leaves_out,
 };
 pub(crate) use history::{History, Source, message_bytes};
 pub(crate) use instructions::{
@@ -301,8 +302,16 @@ fn held_after_summaries(items: &[Item]) -> Vec<usize> {
 /// A session's context, as the loop holds it.
 pub(crate) struct Context {
     pub(crate) parts: ContextParts,
-    /// The definitions of the session's tools now, for the next epoch.
+    /// The definitions of the session's tools now, for the next epoch: its
+    /// own tools, then those exposed directly as the last epoch to begin
+    /// found them.
     pub(crate) tools: Vec<ToolDefinition>,
+    /// The definitions of the session's own tools, which every epoch
+    /// declares first.
+    pub(crate) base: Vec<ToolDefinition>,
+    /// The names the epoch in force declares beyond `base`: tools exposed
+    /// directly, which its rounds find by them.
+    pub(crate) declared: crate::toolset::ExposedNames,
     /// The epoch in force, and its number on the branch.
     pub(crate) epoch: Option<EpochStart>,
     pub(crate) epoch_number: u64,
@@ -363,6 +372,8 @@ impl Context {
         Self {
             parts,
             tools: tools.iter().map(|spec| definition(spec)).collect(),
+            base: tools.iter().map(|spec| definition(spec)).collect(),
+            declared: crate::toolset::ExposedNames::default(),
             epoch: None,
             epoch_number: 0,
             unchecked: false,
@@ -418,6 +429,7 @@ impl Context {
         self.budget.new_epoch();
         self.epoch = opened.epochs.last().map(|(_, epoch)| epoch.clone());
         self.epoch_number = opened.epochs.len() as u64;
+        self.fix_declared();
         self.carried_before.clone_from(&opened.carried);
         self.history = History::default();
 
@@ -688,6 +700,42 @@ impl Context {
         self.epoch = Some(epoch);
         self.epoch_number += 1;
         self.unchecked = false;
+        self.fix_declared();
+    }
+
+    /// The tools the next epoch declares: the session's own, then `exposed`
+    /// (`docs/architecture/13-mcp.md`, "How MCP tools reach the model").
+    pub(crate) fn expose(&mut self, exposed: &[ToolSpec]) {
+        self.tools.clone_from(&self.base);
+        self.tools.extend(exposed.iter().map(definition));
+    }
+
+    /// Whether `tools`, an epoch's, begin with the session's own tools as
+    /// they are now and add only names of their own: what a resume goes on
+    /// under. What the epoch exposed directly is its own, fixed for it.
+    pub(crate) fn same_base(&self, tools: &[ToolDefinition]) -> bool {
+        tools.len() >= self.base.len()
+            && tools[..self.base.len()] == self.base[..]
+            && tools[self.base.len()..]
+                .iter()
+                .all(|tool| !self.base.iter().any(|own| own.name == tool.name))
+    }
+
+    /// Sets the names the epoch in force declares beyond the session's own
+    /// tools, for its rounds to find.
+    fn fix_declared(&self) {
+        let names = self.epoch.as_ref().map_or_else(Default::default, |epoch| {
+            epoch
+                .tools
+                .iter()
+                .filter(|tool| !self.base.iter().any(|own| own.name == tool.name))
+                .map(|tool| tool.name.clone())
+                .collect()
+        });
+        *self
+            .declared
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = names;
     }
 }
 

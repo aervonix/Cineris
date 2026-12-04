@@ -258,7 +258,8 @@ pub fn is_tool_name(name: &str) -> bool {
 }
 
 /// Registers `tools` as the server's source of tools in `registry`,
-/// replacing what it had, each with its hold. The source's description is
+/// replacing what it had, each with its hold, its approved tools declared
+/// directly from the next epoch when its entry says `expose = "direct"`. The source's description is
 /// the entry's own (`description`), never anything the server said; a
 /// name an extension holds is refused ([`RegistryError::NameTaken`]).
 pub fn register(
@@ -276,11 +277,12 @@ pub fn register(
             }
         })
         .collect();
-    registry.set_source_with_holds(
+    registry.set_source_exposed(
         &server.name,
         SourceKind::Mcp,
         server.description.as_deref().unwrap_or_default(),
         tools,
+        server.expose == crate::definition::Expose::Direct,
     )
 }
 

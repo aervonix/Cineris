@@ -3656,7 +3656,12 @@ pub(crate) fn assemble(
         info,
         models,
         speeds: speeds(settings),
-        tools: Arc::new(toolbox),
+        tools: Arc::new(crate::exposed::SessionTools {
+            toolbox,
+            registry: Arc::clone(&registry),
+            policy: Arc::clone(&policy),
+            share: settings.mcp.direct_share,
+        }),
         policy: Arc::clone(&policy) as Arc<dyn cineris_agent::Policy>,
         store: Box::new(LogStore::new(Arc::clone(&log), Arc::clone(&hooks))),
         context,

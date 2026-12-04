@@ -774,3 +774,36 @@ fn a_reload_takes_the_date_from_the_harnesss_own_notice_only() {
     });
     assert_eq!(later.date.as_deref(), Some("2026-11-13"));
 }
+
+/// A resumed epoch's tools exposed directly are its own, fixed for it: it
+/// goes on while the session's own tools are as they were, whatever is
+/// exposed now, and its rounds find the names it declared, and no other.
+#[test]
+fn an_epochs_exposed_tools_are_its_own_across_a_resume() {
+    let own = cineris_tools::ToolSpec::new("read", "Reads.", json!({"type": "object"}));
+    let mut context = Context::new(ContextParts::new(), &[&own]);
+    let declared = |name: &str| ToolDefinition {
+        name: name.to_owned(),
+        description: String::new(),
+        schema: json!({"type": "object"}),
+    };
+    let mut resumed = epoch("one");
+    resumed.tools = vec![definition(&own), declared("docs__find")];
+    context.load(&Opened {
+        epochs: vec![(0, resumed.clone())],
+        ..Opened::default()
+    });
+    assert!(context.same_base(&resumed.tools));
+    let names: Vec<String> = context.declared.read().unwrap().iter().cloned().collect();
+    assert_eq!(names, ["docs__find"]);
+    // Exposed otherwise now: for the next epoch alone.
+    let other = cineris_tools::ToolSpec::new("docs__other", "", json!({"type": "object"}));
+    context.expose(&[other]);
+    assert_eq!(context.tools.len(), 2);
+    assert_eq!(context.tools[1].name, "docs__other");
+    assert!(context.same_base(&resumed.tools));
+    // The session's own tools changed, or one of its names declared again:
+    // not the same.
+    assert!(!context.same_base(&[declared("docs__find")]));
+    assert!(!context.same_base(&[definition(&own), definition(&own)]));
+}

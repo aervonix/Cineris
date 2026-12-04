@@ -421,6 +421,51 @@ impl Session {
         }
     }
 
+    /// The tools exposed directly, as the epoch that begins now declares
+    /// them (`docs/architecture/13-mcp.md`, "How MCP tools reach the
+    /// model"): fixed for it. The user is told of each source or tool that
+    /// cannot be declared, and when the definitions declared take more than
+    /// the share of the context window `mcp.direct_share` allows.
+    fn expose(&mut self, turn: &Turn) {
+        let exposed = self.env.tools.exposed();
+        for why in &exposed.refused {
+            self.notify(
+                turn,
+                Notice::Info(InfoNotice {
+                    message: why.clone(),
+                }),
+            );
+        }
+        self.context.expose(&exposed.specs);
+        if exposed.specs.is_empty() {
+            return;
+        }
+        let bytes: u64 = exposed
+            .specs
+            .iter()
+            .map(|spec| {
+                (spec.name.len() + spec.description.len() + spec.parameters.to_string().len())
+                    as u64
+            })
+            .sum();
+        let tokens = self.context.budget.tokens(bytes);
+        let share = self.env.tools.exposed_share();
+        let window = self.window_of(&self.model);
+        if tokens.saturating_mul(100) > window.saturating_mul(share) {
+            self.notify(
+                turn,
+                Notice::Info(InfoNotice {
+                    message: crate::context::exposed_share_text(
+                        exposed.specs.len(),
+                        tokens,
+                        window,
+                        share,
+                    ),
+                }),
+            );
+        }
+    }
+
     /// Tells the user what the cap left out, or what could not be read.
     fn warn_instructions(&self, turn: &Turn, discovered: &Discovered) {
         for message in &discovered.warnings {
@@ -514,7 +559,9 @@ impl Session {
                     // prompt now holds either another section 7, or that
                     // text again, which the model was told to disregard.
                     && !self.context.withdrew
-                    && epoch.tools == self.context.tools
+                    // The session's own tools as they are; what it exposed
+                    // directly is fixed for it.
+                    && self.context.same_base(&epoch.tools)
                     // Variants the user changed since apply from a new
                     // epoch: they are fixed for one.
                     && epoch
@@ -563,6 +610,7 @@ impl Session {
                     .as_ref()
                     .map(|epoch| epoch.texts.clone())
                     .unwrap_or_default();
+                self.expose(turn);
                 let epoch = self.epoch_start(&built, &discovered, reason);
                 self.begin_epoch(turn, epoch, None).await?;
                 self.context.given_texts = built.texts.clone();
@@ -2090,6 +2138,7 @@ impl Session {
             )
             .await
             .map_err(Unfinished::Store)?;
+        self.expose(turn);
         let epoch = self.epoch_start(&built, &discovered, EpochReason::Compaction);
         self.begin_epoch(turn, epoch, Some(history))
             .await

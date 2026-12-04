@@ -172,11 +172,12 @@ pub(crate) fn register_given(
                 },
             })
             .collect();
-        if let Err(failure) = registry.set_source_with_holds(
+        if let Err(failure) = registry.set_source_exposed(
             &server.name,
             cineris_tools::SourceKind::Mcp,
             server.description.as_deref().unwrap_or_default(),
             registered,
+            server.expose == cineris_mcp::Expose::Direct,
         ) {
             held.unregistered(&server.name);
             told.push(format!(

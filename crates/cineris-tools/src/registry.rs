@@ -54,6 +54,10 @@ use crate::output::count;
 use crate::result::{ToolError, ToolResult};
 use crate::schema;
 
+mod direct;
+
+pub use direct::{Exposed, MAX_DIRECT_NAME, SEPARATOR, direct_name, exposed_tool};
+
 /// The most of one tool's description a search result shows, and of each
 /// string in its schema. Descriptions and schemas are written by third
 /// parties, and reach the model only here.
@@ -232,6 +236,9 @@ struct Source {
     kind: SourceKind,
     description: String,
     tools: BTreeMap<String, DynamicTool>,
+    /// Whether its approved tools are declared to the model directly
+    /// ([`ToolRegistry::exposed`]).
+    direct: bool,
 }
 
 /// The tools that are not declared to the model: found with `tool_search`,
@@ -285,6 +292,21 @@ impl ToolRegistry {
         description: &str,
         tools: Vec<DynamicTool>,
     ) -> Result<(), RegistryError> {
+        self.set_source_exposed(source, kind, description, tools, false)
+    }
+
+    /// [`set_source_with_holds`](Self::set_source_with_holds), and whether
+    /// the source's approved tools are declared to the model directly, from
+    /// the next epoch on ([`ToolRegistry::exposed`]): an MCP server whose
+    /// entry says `expose = "direct"`.
+    pub fn set_source_exposed(
+        &self,
+        source: &str,
+        kind: SourceKind,
+        description: &str,
+        tools: Vec<DynamicTool>,
+        direct: bool,
+    ) -> Result<(), RegistryError> {
         check_name(source)?;
         let mut named = BTreeMap::new();
         for tool in tools {
@@ -320,6 +342,7 @@ impl ToolRegistry {
                 kind,
                 description,
                 tools: named,
+                direct,
             },
         );
         Ok(())
