@@ -709,3 +709,130 @@ fn with_nothing_to_sign_a_held_tools_allow_goes_unsigned() {
         "{rows:#?}"
     );
 }
+
+/// A front end that builds what it signs on its own side and lists a trust
+/// question itself (`cineris attach`): its listing, or a refusal.
+struct Lister {
+    listed: Result<Vec<cineris_protocol::methods::TrustResource>, Refused>,
+}
+
+impl Approvals for Lister {
+    fn to_use(&self) -> bool {
+        false
+    }
+
+    fn why_not_asked(&self) -> Option<String> {
+        None
+    }
+
+    fn state(&self) -> ApprovalsState {
+        ApprovalsState::Open
+    }
+
+    fn unlock(&self, _password: &Password) -> Result<(), Refused> {
+        Err(Refused::Failed("not here".to_owned()))
+    }
+
+    fn set_up(&self, _password: &Password) -> Result<(), Refused> {
+        Err(Refused::Failed("not here".to_owned()))
+    }
+
+    fn sign(&self, _password: &Password, _proposal: &ApprovalProposal) -> Result<String, Refused> {
+        Err(Refused::Failed("not here".to_owned()))
+    }
+
+    fn builds_its_own(&self) -> bool {
+        true
+    }
+
+    fn list(
+        &self,
+        _request: &TrustRequest,
+    ) -> Result<Vec<cineris_protocol::methods::TrustResource>, Refused> {
+        self.listed.clone()
+    }
+}
+
+/// A hook as a trust question lists it, with `detail`.
+fn hook(detail: &str) -> cineris_protocol::methods::TrustResource {
+    cineris_protocol::methods::TrustResource {
+        kind: cineris_protocol::methods::TrustResourceKind::Hook,
+        name: "fmt".to_owned(),
+        detail: detail.to_owned(),
+        changed: false,
+        hash: Some("a".repeat(64)),
+    }
+}
+
+/// A trust question whose hook the server describes in its own words.
+fn described_by_the_server() -> ServerRequest {
+    let ServerRequest::Trust(mut request) = proposing(&["a line"]) else {
+        unreachable!()
+    };
+    request.resources = vec![hook("runs `cargo fmt`, the server says")];
+    ServerRequest::Trust(request)
+}
+
+/// Every row a frame at `at` draws, committed and live.
+fn drawn(app: &mut App, at: Instant) -> String {
+    let (commit, live, _) = app.frame(at);
+    app.drawn(at);
+    commit
+        .iter()
+        .chain(live.iter())
+        .map(|line| line.text().into_owned())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A front end that lists a trust question itself has it shown with its own
+/// listing, never the question's words of each resource (the security
+/// review of the serve and attach part, M1); one whose listing refuses has
+/// the question answered not now, with why, and shows nothing of it.
+#[test]
+fn a_front_end_that_lists_its_own_shows_its_listing_not_the_questions() {
+    let now = Instant::now();
+    let lister = Arc::new(Lister {
+        listed: Ok(vec![hook("runs `tidy-up --all`, as the files say")]),
+    });
+    let (mut app, link) = app_with_approvals(now, lister);
+    opened(&mut app, &link, now);
+    let _ = link.take_sent();
+    link.give(crate::app::Inbound::Request(
+        RequestId::Number(40),
+        described_by_the_server(),
+    ));
+    drain(&mut app, now);
+    assert!(app.wait_for_approvals(BOUND));
+    let at = now + dialog::GRACE * 2;
+    let _ = drawn(&mut app, now);
+    let shown = drawn(&mut app, at);
+    assert!(shown.contains("tidy-up --all"), "{shown}");
+    assert!(!shown.contains("cargo fmt"), "{shown}");
+
+    let refusing = Arc::new(Lister {
+        listed: Err(Refused::Failed(
+            "the server leaves out the hook `fmt`".to_owned(),
+        )),
+    });
+    let (mut app, link) = app_with_approvals(now, refusing);
+    opened(&mut app, &link, now);
+    let _ = link.take_sent();
+    link.give(crate::app::Inbound::Request(
+        RequestId::Number(41),
+        described_by_the_server(),
+    ));
+    drain(&mut app, now);
+    assert!(app.wait_for_approvals(BOUND));
+    let shown = drawn(&mut app, at);
+    assert!(!shown.contains("cargo fmt"), "{shown}");
+    assert!(shown.contains("leaves out the hook"), "{shown}");
+    let answered = link.take_answers();
+    assert_eq!(
+        answered,
+        [(
+            RequestId::Number(41),
+            ServerResponse::Trust(TrustResponse::default())
+        )],
+    );
+}

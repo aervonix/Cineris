@@ -73,7 +73,9 @@ pub(crate) const REGISTRATION: &str = "what the server asks you to sign names wh
 
 /// What `attach` says when the key the password makes is not the one it
 /// read the person's files with earlier: the password was reset since.
-pub(crate) const KEY_CHANGED: &str = "your approvals' key has changed since this terminal first      read your files with it (the password was reset in another terminal): nothing was signed.      Start `cineris attach` again to sign with the new one.";
+pub(crate) const KEY_CHANGED: &str = "your approvals' key has changed since this terminal first \
+     read your files with it (the password was reset in another terminal): nothing was signed. \
+     Start `cineris attach` again to sign with the new one.";
 
 /// What `attach` says when its own files ask no trust question.
 pub(crate) const NOT_ASKED_HERE: &str = "your own files, as this terminal reads them, ask no \

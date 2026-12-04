@@ -478,6 +478,14 @@ fn a_key_changed_since_is_said_and_not_asked_again() {
         ),
         Err(Refused::Failed(KEY_CHANGED.to_owned()))
     );
+    // The sentence as the person reads it, each line of its source joined
+    // by one space.
+    assert_eq!(
+        KEY_CHANGED,
+        "your approvals' key has changed since this terminal first read your files with it \
+         (the password was reset in another terminal): nothing was signed. Start `cineris \
+         attach` again to sign with the new one."
+    );
 }
 
 /// A project with a hook `fmt` whose command is `tidy-up --all`, and a
@@ -644,4 +652,70 @@ fn an_entry_signed_with_another_key_hides_nothing_from_what_is_signed() {
         approvals.sign_yes(&password(PASSWORD), Yes::Trust(&request)),
         Err(Refused::Failed(LISTED_OTHERWISE.to_owned()))
     );
+}
+
+/// A trusted project whose approved extension is gone: the trust question
+/// lists it as removed. Read with no key, the project's entry counts as if
+/// checked, and a project's pins carry no registration, so what it gated
+/// is said alike with the key and without it: the listing after the
+/// password is the one shown, and the yes is signed (the review of the
+/// part's fixes, its fourth point: no residual is left here).
+#[test]
+fn a_removed_extensions_question_is_listed_alike_and_signed() {
+    let home = Home::new("attach_removed_extension");
+    let folder = home.workspace.join(".cineris/extensions/tracker");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("extension.toml"),
+        "api = 1\nname = \"tracker\"\nversion = \"0.1.0\"\ndescription = \"Finds things.\"\n\
+         main = \"main.js\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        folder.join("main.js"),
+        "cineris.tool({ name: \"find\", description: \"Finds.\", input: { type: \"object\" }, \
+         async run() { return {}; } });\n",
+    )
+    .unwrap();
+    let key = home.put_key();
+    home.core.open_approvals(&key).unwrap();
+    let project = home.core.project(&home.workspace).unwrap();
+    let approving = cineris_core::Approving {
+        extensions: home.core.project_extensions(&project).unwrap(),
+        ..cineris_core::Approving::default()
+    };
+    assert!(!approving.extensions.is_empty(), "no extension to approve");
+    let reading = home.core.trust_reading(&project).unwrap();
+    home.core
+        .trust_project_with(&project, &reading, &approving, &key)
+        .unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
+
+    let listed = home
+        .another_core()
+        .own_trust_resources(&home.workspace)
+        .unwrap()
+        .expect("a question to list");
+    assert!(
+        listed
+            .iter()
+            .any(|resource| resource.kind == TrustResourceKind::Extension
+                && resource.name == "tracker"),
+        "the removed extension is not listed: {listed:#?}"
+    );
+    let proposal = home
+        .another_core()
+        .own_trust_question(&home.workspace, &key)
+        .unwrap()
+        .expect("a question to put")
+        .proposal;
+    let mut request = trust_request(proposal.clone());
+    request.resources = listed;
+    let approvals = attached(&home, true);
+    request.resources = approvals.list(&request).unwrap();
+    let signature = approvals
+        .sign_yes(&password(PASSWORD), Yes::Trust(&request))
+        .unwrap();
+    let statement = cineris_core::signed::statement_of(&proposal).unwrap();
+    assert_eq!(signature, key.sign(&statement).to_string());
 }
