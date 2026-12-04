@@ -19,6 +19,19 @@ The design is the step's ([../answered.md](../answered.md), sections 3, 4 and 6,
 - **`/extend <request>`** is a built-in command the core expands, as a custom command is: the harness's line asking for an extension proposed with `propose_extension`, then the request as the person typed it. `/extend <name> <request>`, which marks an extension for the `source` read, is part 4's, with the read.
 - **`/extensions`** lists the session's extensions with their standings (`extensions/status`). Reviewing a held one is part 4's.
 
+## What was built
+
+- **In the application.** `cineris-tui` answers `extension/review` with a dialog of its own, `Asks::Review`, drawn from what the program's `Reviews` worded and never from the request's own words.
+  - `Reviews::shown` runs on a thread of its own, which wakes the loop.
+  - The dialog then opens in the viewer, with its search: the flags first as warnings, what a yes replaces, then the sections in the program's order.
+  - A file's and a diff's lines keep a numbered row, and a line too long for the width goes on below with its number blank. A diff's line is coloured by its first character, and a section whose unseen characters are written as escapes is flagged with their count.
+  - Approving is offered only once every row has been on screen, in the dialog or the viewer, at the window's width; a change of width starts the reading again. It is offered only where the program gave `Approvals`.
+  - A yes asks `Approvals::why_not_asked`, then the password with the review's own lines (*sign*, or *choose* with no key set up), and calls `Reviews::sign` with it on a thread of its own. The signature answers the yes; a password that is not the person's asks again; a failure is said and answers a rejection with no note; `Esc` at the password goes back to the review.
+  - A rejection takes a note (`e`) that goes to the model as the person's words; `n` and `Esc` reject with none.
+  - Without a `Reviews` (`cineris attach`) a review is rejected at once, as is one the program refuses to show, with why said. A review the core withdraws closes its dialog, and one withdrawn while being worded is never shown.
+  - `/extend <request>` goes as the command `extend`, the request as its arguments and no input, for the core to expand; with nothing after it, it says how to use it. `/extensions` lists `extensions/status`: each extension with its standing, then what could not be read.
+  - **How it is tested:** with a fake `Reviews` and a fake `Approvals`, in `app::state::review::tests` and two tests in `app::tests::commands`, with app-frame snapshots at 60 and 120 columns and of the viewer. Nineteen breaks in `mutations/step-29-dialog.breaks` are each caught.
+
 ## Measured
 
 - **Where the second part's bytes went,** from the symbols of the Linux `dist` build (unstripped, `x86_64-unknown-linux-musl`), `main` against the second part's head: of `serde_json`'s +45.4 KiB, almost all is a `Vec` of each new type read from a JSON value, one inlined copy per type (`checks::Test` 8.6 KiB, `ReviewTest` 8.6 KiB, `ReviewCall` 5.0 KiB, `ReviewHook` 4.5 KiB, `ReviewNamed` 4.1 KiB, `checks::Answer` 3.9 KiB, `ReviewFile` 3.7 KiB). It is the cost of each type the method and the tool's input carry, and the tool's tests and the review's tests differ in shape, so neither cut is cheap.
