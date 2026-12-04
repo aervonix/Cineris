@@ -45,6 +45,13 @@
 //! is given. A yes before is refused there, as an unsigned yes is. The
 //! approval is then step 6's, over the slot's proposal; one whose pins
 //! moved asks again, now with a proposal.
+//!
+//! **A failed answer is never the person's no** (`ExtensionReviewResponse`'s
+//! `failed`): the front end could not show the review or sign the yes. When
+//! the front end marked the review to be put again (`Core::review_again`),
+//! it is, within the same count of asks as pins that moved; otherwise the
+//! call ends with the front end's words, and nothing is recorded as
+//! rejected. A plain no is the person's, and takes and ignores any mark.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -218,8 +225,10 @@ pub(crate) struct ProposeParts {
     pub(crate) slot: Arc<ReviewSlot>,
 }
 
-/// The session's review put with no proposal while the person's approvals
-/// were locked (call 12), and the proposal made for it once they opened.
+/// The session's review waiting for its answer: the mark to put it again
+/// at a failed answer, and, for one put with no proposal while the
+/// person's approvals were locked (call 12), the proposal made for it once
+/// they opened.
 ///
 /// It lives with the session's tool, not in the policy's open question,
 /// because what is committed is the store's own [`PinProposal`] (its base
@@ -227,26 +236,31 @@ pub(crate) struct ProposeParts {
 /// the open question is given the view, for the answer's check. The tool
 /// runs alone, so a session has at most one review open.
 #[derive(Default)]
-pub(crate) struct ReviewSlot(Mutex<Option<Locked>>);
+pub(crate) struct ReviewSlot(Mutex<Option<Waiting>>);
 
-/// A review waiting for its proposal.
-struct Locked {
+/// A review waiting for its answer.
+struct Waiting {
     hash: ContentHash,
     change: Vec<PinChange>,
     pins: PathBuf,
     clock: SharedClock,
+    /// Put with no proposal, while the approvals were locked: the core
+    /// proposes the pins for it at the yes ([`ReviewSlot::propose`]).
+    locked: bool,
+    /// The proposal made for a locked review, once there is one.
     proposal: Option<PinProposal>,
-    /// Set by `Core::review_again`: the front end refused to sign the yes,
-    /// since the approval would also change what the person was not shown
-    /// (pins carried as held), and the rejection it answers with puts the
-    /// review to them again, now with what it changes, rather than
-    /// rejecting it.
+    /// Set by `Core::review_again`: the front end could not sign the yes
+    /// over what it showed (the approval would also change what it did not
+    /// show, the pins moved since, or a change was proposed while the
+    /// approvals were locked, with no diff), and the failed answer it gives
+    /// puts the review to the person again rather than ending the call. A
+    /// plain no takes the mark and ignores it: it is the person's.
     again: bool,
 }
 
 impl ReviewSlot {
-    fn put(&self, locked: Locked) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(locked);
+    fn put(&self, waiting: Waiting) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(waiting);
     }
 
     fn clear(&self) {
@@ -254,7 +268,7 @@ impl ReviewSlot {
     }
 
     /// Marks the review of `hash` waiting here to be put again at its
-    /// answer, which will be a rejection: said whether it waits.
+    /// answer, if that answer is a failed one: said whether it waits.
     pub(crate) fn ask_again(&self, hash: &str) -> bool {
         let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         match slot.as_mut().filter(|locked| locked.hash.to_hex() == hash) {
@@ -299,7 +313,10 @@ impl ReviewSlot {
         give: impl FnOnce(cineris_protocol::methods::ApprovalProposal) -> bool,
     ) -> Result<cineris_protocol::methods::ApprovalProposal, String> {
         let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(locked) = slot.as_mut().filter(|locked| locked.hash.to_hex() == hash) else {
+        let Some(locked) = slot
+            .as_mut()
+            .filter(|locked| locked.locked && locked.hash.to_hex() == hash)
+        else {
             return Err(
                 "no review of those files waits for its proposal in this session".to_owned(),
             );
@@ -466,6 +483,32 @@ impl Tool for ProposeTool {
 /// Nothing was written: the end of every result that is not an approval.
 const NOTHING_WRITTEN: &str = "Nothing was written, pinned or loaded.";
 
+/// Why a review cannot be kept while the person's approvals are locked, in
+/// a core whose front ends cannot open them at the yes.
+pub(crate) const LOCKED_HERE: &str = "The person's approvals are not open in this session, so \
+                                      nothing they approved could be kept.";
+
+/// Why a review cannot be put to the person in a session of `policy` now,
+/// before any check: its level is `read-only`, or no front end of it can
+/// review and sign one. The tool's refusal, and `/extend`'s.
+pub(crate) fn cannot_be_reviewed(policy: &EnginePolicy) -> Option<String> {
+    if *policy.engine().level() == Level::ReadOnly {
+        return Some(format!(
+            "`{NAME}` is refused at the `read-only` level: an approval writes files, which that \
+             level promises not to do. The person can change the level, or add an extension \
+             with `cineris ext add`."
+        ));
+    }
+    if policy.reviewers().is_empty() {
+        return Some(
+            "No front end of this session can review and sign an extension, so the person \
+             cannot be asked to approve one here."
+                .to_owned(),
+        );
+    }
+    None
+}
+
 /// What is so once the store refused the person's yes: the approved copy
 /// and the registration were kept by their hash, which load nothing and
 /// are pruned when no pin names them, and nothing else was touched.
@@ -573,7 +616,8 @@ impl ProposeTool {
             registration: Some(passed.registration),
         })];
         // 4 to 6, again while the user's pins moved under a signed yes.
-        let mut moved: Vec<String> = Vec::new();
+        // Why each ask before the last could not be kept.
+        let mut asked: Vec<String> = Vec::new();
         let _cleared = Cleared(&self.parts.slot);
         for _ in 0..ASKED_AT_MOST {
             let store = PinStore::new(&pins_file, Arc::clone(&self.parts.clock));
@@ -583,10 +627,7 @@ impl ProposeTool {
             // approvals opened at a yes has its proposal.
             let verifier = person.verifier();
             if verifier.is_none() && !self.parts.unlocks {
-                return ToolResult::denied(format!(
-                    "The person's approvals are not open in this session, so nothing they \
-                     approved could be kept. {NOTHING_WRITTEN}"
-                ));
+                return ToolResult::denied(format!("{LOCKED_HERE} {NOTHING_WRITTEN}"));
             }
             // What a yes replaces and what the pins approve now, read
             // afresh at each ask, beside the proposal. While the approvals
@@ -618,18 +659,17 @@ impl ProposeTool {
                 }
                 Err(_) => return interrupted(),
             };
-            if pin.is_none() {
-                self.parts.slot.put(Locked {
-                    hash,
-                    change: change.to_vec(),
-                    pins: pins_file.clone(),
-                    clock: Arc::clone(&self.parts.clock),
-                    proposal: None,
-                    again: false,
-                });
-            } else {
-                self.parts.slot.clear();
-            }
+            // Each ask is a review of its own: no mark of an earlier one
+            // carries over.
+            self.parts.slot.put(Waiting {
+                hash,
+                change: change.to_vec(),
+                pins: pins_file.clone(),
+                clock: Arc::clone(&self.parts.clock),
+                locked: pin.is_none(),
+                proposal: None,
+                again: false,
+            });
             let request = review_request(
                 &call,
                 &proposal.name,
@@ -650,17 +690,28 @@ impl ProposeTool {
                 ));
             };
             if !answer.approved {
-                // Not the person's no: the front end found, once the
-                // approvals opened, that the yes would also change what the
-                // review did not show, and it is put to them again with
-                // that, as a yes over pins that moved is.
-                if self.parts.slot.take_again(&hash) {
-                    moved.push(
-                        "the approval would also change what the review put while the \
-                         approvals were locked did not show"
-                            .to_owned(),
-                    );
-                    continue;
+                // The mark is taken whatever the answer: a plain no is the
+                // person's, even one given as the front end set it.
+                let again = self.parts.slot.take_again(&hash);
+                if let Some(failed) = &answer.failed {
+                    // Not the person's no: the front end could not show the
+                    // review or sign their yes. Marked, it is put to them
+                    // again, as a yes over pins that moved is; otherwise the
+                    // call ends, and nothing is recorded as their answer.
+                    if again {
+                        asked.push(format!(
+                            "their interface put it to them again: {}",
+                            super::found::quoted_shown(failed)
+                        ));
+                        continue;
+                    }
+                    return ToolResult::error(format!(
+                        "The person's interface could not complete the review of `{}`, in its \
+                         own words: {}. This is not the person's answer, and nothing is \
+                         recorded as one. {NOTHING_WRITTEN}",
+                        in_code(&proposal.name),
+                        super::found::quoted_shown(failed)
+                    ));
                 }
                 self.rejected
                     .lock()
@@ -695,7 +746,9 @@ impl ProposeTool {
             };
             match self.approve.approve(approval).await {
                 Ok(approved) => return approved_result(&proposal.name, &approved),
-                Err(NotApproved::Moved(why)) => moved.push(why),
+                Err(NotApproved::Moved(why)) => {
+                    asked.push(format!("their pins changed under their yes: {why}"));
+                }
                 Err(NotApproved::NotSigned(why)) => {
                     return ToolResult::error(format!(
                         "The person's signature was refused by their pins' store: {why}. \
@@ -711,9 +764,10 @@ impl ProposeTool {
             }
         }
         ToolResult::error(format!(
-            "The person's pins changed under each of their {ASKED_AT_MOST} yeses ({}), which is \
-             something else's doing. {NOTHING_PINNED}",
-            moved.join("; ")
+            "The review of `{}` was put to the person {ASKED_AT_MOST} times, and each time it \
+             could not be kept ({}). {NOTHING_PINNED}",
+            in_code(&proposal.name),
+            asked.join("; ")
         ))
     }
 
@@ -721,18 +775,8 @@ impl ProposeTool {
     /// refusal, before any check: at `read-only`, and where no client of
     /// the session can sign.
     fn may_ask(&self) -> Result<Arc<Inner>, ToolResult> {
-        if *self.parts.policy.engine().level() == Level::ReadOnly {
-            return Err(ToolResult::denied(format!(
-                "`{NAME}` is refused at the `read-only` level: an approval writes files, which \
-                 that level promises not to do. The person can change the level, or add an \
-                 extension with `cineris ext add`. {NOTHING_WRITTEN}"
-            )));
-        }
-        if self.parts.policy.reviewers().is_empty() {
-            return Err(ToolResult::denied(format!(
-                "No front end of this session can review and sign an extension, so the person \
-                 cannot be asked to approve one here. {NOTHING_WRITTEN}"
-            )));
+        if let Some(why) = cannot_be_reviewed(&self.parts.policy) {
+            return Err(ToolResult::denied(format!("{why} {NOTHING_WRITTEN}")));
         }
         self.parts
             .core

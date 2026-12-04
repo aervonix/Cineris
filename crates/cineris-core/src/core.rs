@@ -842,12 +842,14 @@ impl Core {
         })
     }
 
-    /// Has the review of `hash` in `session`, put while the approvals were
-    /// locked, put to the person again at its answer rather than rejected:
-    /// for a front end in this process whose yes found, once the password
-    /// opened the approvals, that the approval would also change what the
-    /// review did not show. Its answer is then a rejection, which is not
-    /// counted as the person's. Says whether such a review waits.
+    /// Has the review of `hash` waiting in `session` put to the person
+    /// again at its answer: for a front end in this process that could not
+    /// sign their yes over what it showed (the approval would also change
+    /// what it did not show, the pins moved since it was shown, or a change
+    /// was proposed while the approvals were locked, with no diff). Its
+    /// answer is then a failed one (`ExtensionReviewResponse::failed`),
+    /// which is never the person's no; a plain no ignores the mark. Says
+    /// whether such a review waits.
     #[cfg(feature = "scripts")]
     pub fn review_again(&self, session: &SessionId, hash: &str) -> bool {
         let Some(live) = lock(&self.inner.sessions).get(session).cloned() else {

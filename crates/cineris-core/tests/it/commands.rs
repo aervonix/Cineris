@@ -961,11 +961,12 @@ fn extend_asks_for_an_extension_where_the_tool_is_declared() {
     std::fs::write(user.join("extend.md"), "Not the harness's.").unwrap();
     let core = world.core_with(|options| options.reviews = true);
     world.run(async {
-        let front = start(&world, &core).await;
+        let front = reviewing(&world, &core).await;
         let refused = send(&front, "extend", "  ").await.unwrap_err();
         assert!(refused.starts_with(code::COMMAND_ARGUMENTS), "{refused}");
         let asked = "a tool that counts  \"lines\" in `src/`";
-        send(&front, "extend", asked).await.unwrap();
+        // In any case, as the application matches it.
+        send(&front, "Extend", asked).await.unwrap();
         front.turns(1).await;
         let (text, command) = last_prompt(&front);
         assert_eq!(text, format!("{}\n\n{asked}", cineris_core::EXTEND_LINE));
@@ -1008,11 +1009,83 @@ fn extend_is_not_available_where_the_tool_is_not() {
         assert!(refused.contains("not available"), "{refused}");
         assert!(refused.contains("propose_extension"), "{refused}");
         assert!(
+            refused.contains("only a session where a person can review it declares"),
+            "{refused}"
+        );
+        assert!(
             front
                 .items()
                 .iter()
                 .all(|item| !matches!(item, Item::UserMessage(_))),
             "a prompt was sent"
         );
+    });
+}
+
+/// A front end that can review and sign an extension: the session's
+/// reviewer.
+async fn reviewing(world: &World, core: &cineris_core::Core) -> Front {
+    let mut info = cineris_core::ClientInfo::user();
+    info.capabilities.reviews = true;
+    crate::extensions_found::open_as(
+        world,
+        core,
+        info,
+        cineris_protocol::methods::TrustResponse::default(),
+    )
+    .await
+    .0
+}
+
+/// `/extend` is available only where the tool's own checks before any
+/// other would put a review: where no front end can sign one, at
+/// `read-only`, and while the approvals are locked in a core that cannot
+/// open them at the yes, it says why in the tool's words, and no turn
+/// starts. Where the core can open them (the application's), it is.
+#[test]
+fn extend_is_available_only_where_a_review_could_be_put() {
+    let world = World::new("commands_extend_where", [says("Done.")]);
+    let core = world.core_with(|options| options.reviews = true);
+    let locked = world.closed_core_with(|options| options.reviews = true);
+    let unlocking = world.closed_core_with(|options| {
+        options.reviews = true;
+        options.unlocks = true;
+    });
+    world.run(async {
+        let no_reviewer = start(&world, &core).await;
+        let refused = send(&no_reviewer, "extend", "a tool").await.unwrap_err();
+        assert!(refused.starts_with(code::COMMAND_REFUSED), "{refused}");
+        assert!(
+            refused.contains("No front end of this session can review"),
+            "{refused}"
+        );
+
+        let mut info = cineris_core::ClientInfo::user();
+        info.capabilities.reviews = true;
+        let settings = cineris_protocol::session::SessionSettings {
+            level: Some(cineris_protocol::lease::Level::ReadOnly),
+            ..cineris_protocol::session::SessionSettings::default()
+        };
+        let front = Front::start_as(&world, &core, info, settings)
+            .await
+            .expect("the session starts");
+        let refused = send(&front, "extend", "a tool").await.unwrap_err();
+        assert!(refused.contains("`read-only`"), "{refused}");
+
+        let front = reviewing(&world, &locked).await;
+        let refused = send(&front, "EXTEND", "a tool").await.unwrap_err();
+        assert!(refused.contains("approvals are not open"), "{refused}");
+        for front in [&no_reviewer, &front] {
+            assert!(
+                front
+                    .items()
+                    .iter()
+                    .all(|item| !matches!(item, Item::UserMessage(_))),
+                "a prompt was sent"
+            );
+        }
+
+        let front = reviewing(&world, &unlocking).await;
+        send(&front, "extend", "a tool").await.unwrap();
     });
 }

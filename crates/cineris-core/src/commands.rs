@@ -73,17 +73,15 @@ their own words. Write it, give it tests, and propose it with `propose_extension
 to them for review: nothing is written or loaded unless they approve it with their password.";
 
 /// `/extend <request>`: the harness's line, then the request as it was
-/// typed, in a session that declares `propose_extension`; refused
-/// elsewhere, and with nothing asked for.
-fn extend(declared: bool, call: CommandCall) -> Result<(Vec<Part>, PromptCommand), OpError> {
-    if !declared {
-        return Err(error(
-            ErrorKind::Usage,
-            code::COMMAND_REFUSED,
-            "`/extend` is not available in this session: it asks the model for an extension \
-             proposed with `propose_extension`, which only a session where a person can review \
-             it declares (not a headless run's, nor one of a build without the script engine).",
-        ));
+/// typed, where a review of what the model proposes could be put now
+/// ([`cannot_propose`]); refused elsewhere, saying why, and with nothing
+/// asked for.
+fn extend(
+    refused: Option<String>,
+    call: CommandCall,
+) -> Result<(Vec<Part>, PromptCommand), OpError> {
+    if let Some(why) = refused {
+        return Err(error(ErrorKind::Usage, code::COMMAND_REFUSED, why));
     }
     if call.args.trim().is_empty() {
         return Err(error(
@@ -105,17 +103,38 @@ fn extend(declared: bool, call: CommandCall) -> Result<(Vec<Part>, PromptCommand
     ))
 }
 
-/// Whether `live` declares `propose_extension`, which `/extend` asks for.
+/// Why `/extend` is not available in `live` now: its sessions do not
+/// declare `propose_extension`, or the tool's own checks before any other
+/// would refuse a review now (the level, no front end that can sign one,
+/// the approvals locked in a core whose front ends cannot open them), in
+/// the tool's words. `None` where a review could be put.
 #[cfg(feature = "scripts")]
-fn proposes(live: &Live) -> bool {
-    live.reviews.is_some()
+fn cannot_propose(core: &Core, live: &Live) -> Option<String> {
+    if live.reviews.is_none() {
+        return Some(NOT_DECLARED.to_owned());
+    }
+    let why = crate::ext::propose::cannot_be_reviewed(&live.policy).or_else(|| {
+        (core.inner.person.verifier().is_none() && !core.inner.options.unlocks)
+            .then(|| crate::ext::propose::LOCKED_HERE.to_owned())
+    })?;
+    Some(format!(
+        "`/extend` is not available now: it asks the model for an extension proposed with \
+         `propose_extension`, which would be refused. {why}"
+    ))
 }
 
 /// Without the script engine no session declares `propose_extension`.
 #[cfg(not(feature = "scripts"))]
-fn proposes(_live: &Live) -> bool {
-    false
+fn cannot_propose(_core: &Core, _live: &Live) -> Option<String> {
+    Some(NOT_DECLARED.to_owned())
 }
+
+/// Why `/extend` is not available in a session that does not declare
+/// `propose_extension`.
+const NOT_DECLARED: &str = "`/extend` is not available in this session: it asks the model for an \
+                            extension proposed with `propose_extension`, which only a session \
+                            where a person can review it declares (not a headless run's, nor \
+                            one of a build without the script engine).";
 
 /// What a session's commands are, found now.
 struct Found {
@@ -148,7 +167,7 @@ pub(crate) async fn list(
     for command in &found.files.commands {
         let source = source(command.owner);
         // The harness's own `/extend` takes its name ([`expand`]).
-        let taken = (command.name == EXTEND).then(|| {
+        let taken = command.name.eq_ignore_ascii_case(EXTEND).then(|| {
             "The name is the harness's own command, `/extend`, which this file does not replace."
                 .to_owned()
         });
@@ -237,8 +256,9 @@ pub(crate) async fn expand(
     )]
     run: &Run<'_>,
 ) -> Result<(Vec<Part>, PromptCommand), OpError> {
-    if call.name == EXTEND {
-        return extend(proposes(live), call);
+    // As the application matches it: in any case.
+    if call.name.eq_ignore_ascii_case(EXTEND) {
+        return extend(cannot_propose(core, live), call);
     }
     let found = find(core, live).await?;
     let shown = cineris_base::in_code(&format!("/{}", call.name)).into_owned();

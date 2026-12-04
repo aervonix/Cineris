@@ -8,7 +8,7 @@
 [break] the-files-hash-is-not-checked
 rule: A review whose files do not hash to its hash is refused: what would be approved is not what is shown.
 file: crates/cineris-cli/src/review.rs
-in: checked
+in: checked_against
 find: if read.hash != request.hash {
 replace: if false {
 caught-by:
@@ -80,16 +80,16 @@ caught-by:
 rule: The core proposes the pins only for the review of the hash the application asks about, the one waiting in that session.
 file: crates/cineris-core/src/ext/propose.rs
 in: ReviewSlot::propose
-find: slot.as_mut().filter(|locked| locked.hash.to_hex() == hash)
-replace: slot.as_mut()
+find: .filter(|locked| locked.locked && locked.hash.to_hex() == hash)
+replace: .filter(|locked| locked.locked)
 caught-by:
     cineris-core::it proposing::propose_review_is_refused_while_locked_for_another_hash_or_session
 
 [break] extend-is-available-where-the-tool-is-not
 rule: `/extend` is available only in a session that declares `propose_extension`.
 file: crates/cineris-core/src/commands.rs
-find: return extend(proposes(live), call);
-replace: return extend(true, call);
+find: if live.reviews.is_none() {
+replace: if false {
 caught-by:
     cineris-core::it commands::extend_is_not_available_where_the_tool_is_not
 
@@ -158,7 +158,7 @@ caught-by:
 [break] the-diff-base-is-not-held-to-the-pins
 rule: The approved version a change is diffed against is the one the person's pins approve now.
 file: crates/cineris-cli/src/review.rs
-in: checked
+in: held_to_now
 find: if named != now.approved.as_ref() {
 replace: if false {
 caught-by:
@@ -183,13 +183,14 @@ caught-by:
     cineris-cli::bin/cineris review::tests::a_tab_after_the_indentation_is_an_escape
 
 [break] a-review-marked-again-is-rejected
-rule: The rejection that answers a review marked to be put again is not the person's: the review is put again, and no rejection is recorded.
+rule: The failed answer to a review marked to be put again puts it again, and no rejection is recorded.
 file: crates/cineris-core/src/ext/propose.rs
 in: ProposeTool::propose
-find: if self.parts.slot.take_again(&hash) {
+find: if again {
 replace: if false {
 caught-by:
     cineris-core::it proposing::a_locked_review_that_would_change_more_than_shown_is_put_again
+    cineris-core::it proposing::a_marked_open_review_is_put_again_at_its_failed_answer
 
 [break] the-mark-outlives-its-review
 rule: The mark to put a review again is for the one answer it was made for: the review put again is marked by nothing.
@@ -220,3 +221,82 @@ packages: cineris-cli
 caught-by:
     cineris-cli::bin/cineris review::tests::a_locked_review_is_not_signed_over_what_it_did_not_show
     cineris-cli::bin/cineris review::tests::what_else_a_yes_changes_is_shown_in_the_stores_words
+
+[break] a-failed-answer-is-the-persons-no
+rule: A failed answer (`failed`) is never the person's no: unmarked, it ends the call with the front end's words, and nothing is recorded as rejected.
+file: crates/cineris-core/src/ext/propose.rs
+in: ProposeTool::propose
+find: if let Some(failed) = &answer.failed {
+replace: if let Some(failed) = answer.failed.as_ref().filter(|_| false) {
+caught-by:
+    cineris-core::it proposing::a_failed_answer_is_not_the_persons_no
+
+[break] a-plain-no-is-put-again-when-marked
+rule: A plain no is the person's even when the front end marked the review to be put again: the mark is taken and ignored.
+file: crates/cineris-core/src/ext/propose.rs
+in: ProposeTool::propose
+find: if let Some(failed) = &answer.failed {
+replace: if again && answer.failed.is_none() { continue; } if let Some(failed) = &answer.failed {
+caught-by:
+    cineris-core::it proposing::a_plain_no_ignores_a_mark
+
+[break] only-a-locked-review-can-be-marked
+rule: Any review waiting for its answer can be marked to be put again, an open one whose pins moved since it was shown among them.
+file: crates/cineris-core/src/ext/propose.rs
+in: ReviewSlot::ask_again
+find: .filter(|locked| locked.hash.to_hex() == hash)
+replace: .filter(|locked| locked.locked && locked.hash.to_hex() == hash)
+caught-by:
+    cineris-core::it proposing::a_marked_open_review_is_put_again_at_its_failed_answer
+
+[break] a-re-ask-is-counted-as-a-yes
+rule: The last refusal of a call that was put again as many times as it may be says how many times it was put, and why each could not be kept, a re-ask as a re-ask.
+file: crates/cineris-core/src/ext/propose.rs
+in: ProposeTool::propose
+in-string: their interface put it to them again
+replace: their pins changed under their yes
+caught-by:
+    cineris-core::it proposing::the_last_refusal_counts_the_asks_and_says_why_each
+
+[break] pins-that-moved-are-not-put-again
+rule: A yes over pins that moved since the review was shown signs nothing, and the review is put to the person again, as the pins stand now.
+file: crates/cineris-cli/src/review.rs
+in: moved
+find: then_again(again, "as they stand now")
+replace: then_again(false, "as they stand now")
+caught-by:
+    cineris-cli::bin/cineris review::tests::a_yes_over_pins_that_moved_since_shown_is_put_again
+
+[break] a-change-proposed-while-locked-is-signed-with-no-diff
+rule: A change of a version the person approved, proposed while their approvals were locked, is not signed with no diff: it is put again with its diff.
+file: crates/cineris-cli/src/review.rs
+in: sign_with
+find: if let Some(approved) = &now.approved {
+replace: if let Some(approved) = now.approved.as_ref().filter(|_| false) {
+caught-by:
+    cineris-cli::bin/cineris review::tests::a_change_proposed_while_locked_is_put_again_with_its_diff
+
+[break] extend-ignores-the-tools-pre-check
+rule: `/extend` is refused where the tool's checks before any other would refuse a review: the level, and no front end that can sign one.
+file: crates/cineris-core/src/commands.rs
+find: let why = crate::ext::propose::cannot_be_reviewed(&live.policy).or_else(|| {
+replace: let why = None.or_else(|| {
+caught-by:
+    cineris-core::it commands::extend_is_available_only_where_a_review_could_be_put
+
+[break] extend-ignores-the-locked-approvals
+rule: `/extend` is refused while the approvals are locked in a core whose front ends cannot open them at the yes.
+file: crates/cineris-core/src/commands.rs
+find: (core.inner.person.verifier().is_none() && !core.inner.options.unlocks)
+replace: (false)
+caught-by:
+    cineris-core::it commands::extend_is_available_only_where_a_review_could_be_put
+
+[break] extend-is-matched-in-one-case
+rule: `/extend` is the harness's in any case, as the application matches it.
+file: crates/cineris-core/src/commands.rs
+in: expand
+find: if call.name.eq_ignore_ascii_case(EXTEND) {
+replace: if call.name == EXTEND {
+caught-by:
+    cineris-core::it commands::extend_asks_for_an_extension_where_the_tool_is_declared

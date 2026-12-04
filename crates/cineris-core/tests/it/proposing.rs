@@ -136,6 +136,15 @@ fn signed_yes(
     }
 }
 
+/// A front end's answer without the person's: it could not complete the
+/// review, for `why`.
+fn failed(why: &str) -> ExtensionReviewResponse {
+    ExtensionReviewResponse {
+        failed: Some(why.to_owned()),
+        ..ExtensionReviewResponse::default()
+    }
+}
+
 fn answer(front: &Front, id: &RequestId, response: ExtensionReviewResponse) -> Result<(), OpError> {
     front.core.respond(
         front.client.id,
@@ -1219,7 +1228,12 @@ fn a_locked_review_that_would_change_more_than_shown_is_put_again() {
         );
         core.open_approvals(crate::person().key()).unwrap();
         assert!(core.review_again(&front.session, &request.hash));
-        answer(&front, &id, ExtensionReviewResponse::default()).unwrap();
+        answer(
+            &front,
+            &id,
+            failed("it would also change what it did not show"),
+        )
+        .unwrap();
 
         let (again, asked_again) = review(&front, 1).await;
         assert_ne!(again, id);
@@ -1279,34 +1293,169 @@ fn a_locked_reviews_plain_rejection_is_recorded() {
 
 /// The mark to put a review again is for the one answer it was made for:
 /// the review put again, here still while the approvals are locked, is
-/// marked by nothing, and a plain no to it is the person's, rejected and
-/// recorded.
+/// marked by nothing, so a failed answer to it ends the call as the front
+/// end's failure and is not put a third time.
 #[test]
 fn the_mark_to_put_a_review_again_is_for_one_answer() {
-    let mut script: Vec<Response> = proposing("c1", proposal_of(ONE_TOOL)).into();
-    script.extend(proposing("c2", proposal_of(ONE_TOOL)));
-    let world = World::new("propose_locked_again_once", script);
+    let world = World::new(
+        "propose_locked_again_once",
+        proposing("c1", proposal_of(ONE_TOOL)),
+    );
     let core = unlocking_core(&world);
     world.run(async {
         let front = open(&world, &core).await;
         front.prompt("Write me a probe.").await;
         let (id, request) = review(&front, 0).await;
         assert!(core.review_again(&front.session, &request.hash));
-        answer(&front, &id, ExtensionReviewResponse::default()).unwrap();
+        answer(
+            &front,
+            &id,
+            failed("it would also change what it did not show"),
+        )
+        .unwrap();
         let (again, asked_again) = review(&front, 1).await;
         assert_eq!(asked_again.proposal, None, "the approvals are still locked");
+        answer(&front, &again, failed("the password could not be asked")).unwrap();
+        front.turns(1).await;
+        let (outcome, text) = last_result(&front);
+        assert_eq!(outcome, "error", "{text}");
+        assert!(text.contains("could not complete the review"), "{text}");
+        assert_eq!(reviews_in(&front.seen.borrow()).len(), 2);
+    });
+}
+
+/// A failed answer the front end did not mark to be put again ends the
+/// call with the front end's words, as its and not the person's: nothing
+/// is written, and nothing is recorded as rejected, so the same proposal is
+/// put to them again when the model makes it again.
+#[test]
+fn a_failed_answer_is_not_the_persons_no() {
+    let mut script: Vec<Response> = proposing("c1", proposal_of(ONE_TOOL)).into();
+    script.extend(proposing("c2", proposal_of(ONE_TOOL)));
+    let world = World::new("propose_failed", script);
+    let recorder = Recorder::answering([]);
+    let core = reviewing_core(&world, &recorder);
+    world.run(async {
+        let front = open(&world, &core).await;
+        let before = on_disk(&world);
+        front.prompt("Write me a probe.").await;
+        let (id, _) = review(&front, 0).await;
+        answer(&front, &id, failed("the password could not be asked")).unwrap();
+        front.turns(1).await;
+        let (outcome, text) = last_result(&front);
+        assert_eq!(outcome, "error", "{text}");
+        assert!(text.contains("could not complete the review"), "{text}");
+        assert!(
+            text.contains("\"the password could not be asked\""),
+            "{text}"
+        );
+        assert!(text.contains("not the person's answer"), "{text}");
+        assert!(!text.contains("rejected"), "{text}");
+        assert_eq!(on_disk(&world), before);
+
+        front.prompt("Try again.").await;
+        let (again, _) = review(&front, 1).await;
         answer(&front, &again, ExtensionReviewResponse::default()).unwrap();
+        front.turns(2).await;
+        assert!(recorder.given().is_empty());
+    });
+}
+
+/// A review the front end marked, open with its proposal (the person's pins
+/// moved after it was shown), is put again at the failed answer, with the
+/// proposal as the pins stand; a yes to that is kept.
+#[test]
+fn a_marked_open_review_is_put_again_at_its_failed_answer() {
+    let world = World::new("propose_open_again", proposing("c1", proposal_of(ONE_TOOL)));
+    let recorder = Recorder::answering([Then::Approved {
+        destination: "there".to_owned(),
+        tools: vec!["probe/t".to_owned()],
+    }]);
+    let core = reviewing_core(&world, &recorder);
+    world.run(async {
+        let front = open(&world, &core).await;
+        front.prompt("Write me a probe.").await;
+        let (id, request) = review(&front, 0).await;
+        assert!(request.proposal.is_some());
+        assert!(core.review_again(&front.session, &request.hash));
+        answer(
+            &front,
+            &id,
+            failed("your approvals changed since the review was shown"),
+        )
+        .unwrap();
+        let (again, asked_again) = review(&front, 1).await;
+        assert_ne!(again, id);
+        answer(
+            &front,
+            &again,
+            yes_by(crate::person(), &asked_again.proposal),
+        )
+        .unwrap();
+        front.turns(1).await;
+        let (outcome, text) = last_result(&front);
+        assert_eq!(outcome, "success", "{text}");
+        assert_eq!(recorder.given().len(), 1);
+    });
+}
+
+/// A plain no is the person's even when the front end marked the review to
+/// be put again (they rejected it as it was being signed): it is rejected
+/// and recorded, and the mark goes with it.
+#[test]
+fn a_plain_no_ignores_a_mark() {
+    let mut script: Vec<Response> = proposing("c1", proposal_of(ONE_TOOL)).into();
+    script.extend(proposing("c2", proposal_of(ONE_TOOL)));
+    let world = World::new("propose_no_over_mark", script);
+    let recorder = Recorder::answering([]);
+    let core = reviewing_core(&world, &recorder);
+    world.run(async {
+        let front = open(&world, &core).await;
+        front.prompt("Write me a probe.").await;
+        let (id, request) = review(&front, 0).await;
+        assert!(core.review_again(&front.session, &request.hash));
+        answer(&front, &id, ExtensionReviewResponse::default()).unwrap();
         front.turns(1).await;
         let (outcome, text) = last_result(&front);
         assert_eq!(outcome, "denied", "{text}");
-        assert_eq!(reviews_in(&front.seen.borrow()).len(), 2);
-
+        assert_eq!(reviews_in(&front.seen.borrow()).len(), 1, "put again");
         front.prompt("Try again.").await;
         front.turns(2).await;
+        let (_, text) = last_result(&front);
+        assert!(text.contains("rejected this same proposal"), "{text}");
+    });
+}
+
+/// Put again as many times as a call asks at most, the call ends saying how
+/// many times it was put and why each could not be kept, a re-ask among
+/// them, not as yeses.
+#[test]
+fn the_last_refusal_counts_the_asks_and_says_why_each() {
+    let world = World::new("propose_asked_out", proposing("c1", proposal_of(ONE_TOOL)));
+    let recorder = Recorder::answering([Then::Moved, Then::Moved]);
+    let core = reviewing_core(&world, &recorder);
+    world.run(async {
+        let front = open(&world, &core).await;
+        front.prompt("Write me a probe.").await;
+        let (id, request) = review(&front, 0).await;
+        assert!(core.review_again(&front.session, &request.hash));
+        answer(&front, &id, failed("the pins moved since it was shown")).unwrap();
+        for n in 1..3 {
+            let (id, request) = review(&front, n).await;
+            answer(&front, &id, yes_by(crate::person(), &request.proposal)).unwrap();
+        }
+        front.turns(1).await;
         let (outcome, text) = last_result(&front);
+        assert_eq!(outcome, "error", "{text}");
+        assert!(text.contains("was put to the person 3 times"), "{text}");
         assert!(
-            text.contains("rejected this same proposal"),
-            "{outcome}: {text}"
+            text.contains("their interface put it to them again"),
+            "{text}"
         );
+        assert!(
+            text.contains("their pins changed under their yes"),
+            "{text}"
+        );
+        assert!(!text.contains("yeses"), "{text}");
     });
 }
