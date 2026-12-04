@@ -33,9 +33,11 @@
 //!   started, and that stands approved as it is now (the stores read then,
 //!   through [`PinsSource`]), is started as at the open: one `cineris mcp
 //!   approve` approved beside the session, a project's whose entry a trust
-//!   yes or `approve` pinned mid-session in a project the session trusts,
-//!   one new in the configuration. One that left the session is not
-//!   started again in it, and a session that opened untrusted stays so.
+//!   yes or `approve` pinned mid-session in a project the session trusts.
+//!   The entries are those the session opened with (an entry added
+//!   mid-session takes effect at the next session, as the configuration's
+//!   reference says). One that left the session is not started again in
+//!   it, and a session that opened untrusted stays so.
 //! - **A server's own words** (its errors, why it stopped) are masked by
 //!   the session's filter before `mcp/status` or a notice holds them.
 //! - **The end:** every client shut down together, its input closed, its
@@ -583,7 +585,6 @@ impl Servers {
         }
         let mut now = now;
         now.extend(shared.parts.given.iter().cloned());
-        let pins = shared.read_pins().await;
         let running: Vec<Running> = shared
             .all()
             .iter()
@@ -595,14 +596,27 @@ impl Servers {
                 )
             })
             .collect();
-        if !running.is_empty() {
+        // The stores are read only when there is something to judge: a
+        // server running, or one the session has not started (the
+        // late-path review of part 7, L2).
+        let unstarted = {
+            let servers = shared
+                .servers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            now.iter().any(|server| !servers.contains_key(&server.name))
+        };
+        if !running.is_empty() || unstarted {
+            let pins = shared.read_pins().await;
             for (name, leaving) in standing::no_longer_standing(&running, &now, &pins.pins()) {
                 if let Some(server) = shared.get(&name) {
                     server.leave(shared, leaving);
                 }
             }
+            if unstarted {
+                self.start_newly_standing(&now, &pins);
+            }
         }
-        self.start_newly_standing(&now, &pins);
         for server in &shared.all() {
             let phase = server.phase.borrow().clone();
             match phase {

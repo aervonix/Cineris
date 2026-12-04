@@ -3803,8 +3803,11 @@ fn mcp_servers(session: McpSession<'_>) -> Option<Arc<crate::mcp::lifecycle::Ser
     let now = pins.read();
     // The names the session's extensions take, the project's only while it
     // is trusted, those turned off left out.
+    // Gathered whenever the session keeps servers, its only ones refused
+    // included: a server that newly stands at a look keeps its name by
+    // them (the late-path review of part 7, L1).
     let mut names = crate::mcp::names::ExtensionNames::default();
-    if !servers.is_empty() {
+    {
         let mut roots = Vec::new();
         if let Some(config) = session.config_dir {
             roots.push(cineris_ext::discover::Root::user(config));

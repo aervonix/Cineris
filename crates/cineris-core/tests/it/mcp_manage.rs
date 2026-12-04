@@ -278,7 +278,13 @@ fn what_newly_stands_starts_at_the_next_look() {
     );
     let docs = FakeServer::legacy("2025-06-18").tools(vec![tool("find")]);
     let mine = FakeServer::legacy("2025-06-18").tools(vec![tool("look")]);
-    let spawned = Spawned::with(&[("docs", &[&docs]), ("mine", &[&mine])]);
+    let spawned = Spawned::with(&[("docs", &[&docs]), ("mine", &[&mine]), ("probe", &[&mine])]);
+    // A user's extension whose name a server of the user's has.
+    crate::extensions_found::write_extension(
+        &crate::extensions_found::users(&world),
+        "",
+        "one of mine",
+    );
     let core = {
         let spawned = Arc::clone(&spawned);
         world.core_with(move |options| {
@@ -296,6 +302,15 @@ fn what_newly_stands_starts_at_the_next_look() {
         "mine",
         &McpEntry {
             command: vec!["mine-mcp".to_owned()],
+            ..McpEntry::default()
+        },
+    )
+    .unwrap();
+    core.add_mcp(
+        &project,
+        "probe",
+        &McpEntry {
+            command: vec!["probe-mcp".to_owned()],
             ..McpEntry::default()
         },
     )
@@ -322,9 +337,23 @@ fn what_newly_stands_starts_at_the_next_look() {
             .await
             .unwrap();
         core.approve_mcp(&project, &probed).unwrap();
+        // One newly standing whose name the user's extension has is kept
+        // out at the look, as at the open.
+        let probed = core
+            .mcp_probe(&project, "probe", &hash_of("probe"))
+            .await
+            .unwrap();
+        core.approve_mcp(&project, &probed).unwrap();
         front.turn("one").await;
         let ready = until(&front, "mine", ComponentState::Ready).await;
         assert_eq!(ready.tools, 1, "{ready:?}");
+        let out = until(&front, "probe", ComponentState::Disabled).await;
+        assert!(
+            out.error
+                .as_deref()
+                .is_some_and(|why| why.contains("extension of the same name")),
+            "{out:?}"
+        );
         // The project's, pinned with its trust mid-session.
         let probed = core
             .mcp_probe(&project, "docs", &hash_of("docs"))
