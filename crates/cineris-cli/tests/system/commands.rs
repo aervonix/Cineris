@@ -759,13 +759,16 @@ fn sys_ext_add_disable_and_remove_act_only_on_what_is_shown() {
         added.screen
     );
 
-    // Its gate is named, and it is not turned off without the hash.
+    // That it may hold gates is said, and it is not turned off without the
+    // hash. Which gates is not said: with no password typed, the pin's
+    // signed registration is not checked, so the registration cache is not
+    // taken for it (`cineris-core`'s `signed` tests have the open key's case).
     let config = machine.dirs().user_config.unwrap();
     let before = std::fs::read_to_string(&config).unwrap_or_default();
     let asked = machine.run(&["ext", "disable", "guard"]);
     asked.expect_code(2);
     assert!(
-        asked.stdout.contains("holds gates") && asked.stdout.contains("tool.before on shell"),
+        asked.stdout.contains("may hold gates") && !asked.stdout.contains("tool.before on shell"),
         "{}",
         shown(&asked)
     );
