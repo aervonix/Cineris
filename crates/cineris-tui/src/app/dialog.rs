@@ -141,7 +141,7 @@ pub(crate) enum Asks {
     /// May this extension the model wrote be approved (step 29)? Drawn from
     /// what the program worded of it, never from the request's own words.
     Review {
-        request: Box<ExtensionReviewRequest>,
+        request: std::sync::Arc<ExtensionReviewRequest>,
         shown: Box<ShownReview>,
         /// Why a yes cannot be signed here, when it cannot (the program
         /// gave no approvals): approving is not offered.
@@ -310,14 +310,14 @@ impl Dialog {
     /// it cannot.
     pub(crate) fn review(
         id: RequestId,
-        request: ExtensionReviewRequest,
+        request: std::sync::Arc<ExtensionReviewRequest>,
         shown: ShownReview,
         cannot_sign: Option<String>,
     ) -> Self {
         Self::new(
             DialogId::Request(id),
             Asks::Review {
-                request: Box::new(request),
+                request,
                 shown: Box::new(shown),
                 cannot_sign,
                 signing: false,
