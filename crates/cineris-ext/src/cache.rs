@@ -183,12 +183,30 @@ impl Entry {
         }
     }
 
+    /// The entry's hash, which the signed pin of an extension carries beside
+    /// its folder's (`docs/steps/29/answered.md`, call 8): SHA-256 through
+    /// [`ContentHasher`](cineris_base::ContentHasher), with no label of its
+    /// own, over the entry as its JSON value as it serializes (`name`,
+    /// `api`, `tools`, `commands`, `hooks`, and `prompt` when there is one),
+    /// written compact with every object's keys sorted by their UTF-8 bytes
+    /// at every level, the tools' `input` schemas included. The sort is this
+    /// function's own, not the JSON library's map order. It is not the bytes
+    /// of `registered.json`.
+    #[must_use]
+    pub fn hash(&self) -> ContentHash {
+        let value =
+            serde_json::to_value(RawEntry::from(self.clone())).unwrap_or(serde_json::Value::Null);
+        let mut text = String::new();
+        write_sorted(&value, &mut text);
+        ContentHash::of(text.as_bytes())
+    }
+
     /// Whether the entry is one the cache keeps: what a live runtime could
     /// have registered, checked by the same code a live registration meets
     /// ([`Registration::check`]: every name, description, schema, filter
     /// and time, and the caps), an extension's name, and a prompt of at
     /// most 4 KiB. Said as why it is not.
-    fn check(&self) -> Result<(), String> {
+    pub(crate) fn check(&self) -> Result<(), String> {
         if !manifest::is_name(&self.name) {
             return Err(format!(
                 "`{}` is not an extension's name: 1 to 64 of ASCII letters, digits, `_`, `-` and \
@@ -248,6 +266,42 @@ impl Entry {
             );
         }
         Ok(())
+    }
+}
+
+/// `value` written as compact JSON into `out`, every object's keys in the
+/// order of their UTF-8 bytes, at every level: [`Entry::hash`]'s input.
+/// Strings and numbers are written as `serde_json` writes them alone.
+fn write_sorted(value: &serde_json::Value, out: &mut String) {
+    use serde_json::Value;
+    match value {
+        Value::Object(fields) => {
+            let mut keys: Vec<&String> = fields.keys().collect();
+            keys.sort_by(|first, second| first.as_bytes().cmp(second.as_bytes()));
+            out.push('{');
+            for (index, key) in keys.into_iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                out.push_str(&Value::String(key.clone()).to_string());
+                out.push(':');
+                if let Some(field) = fields.get(key) {
+                    write_sorted(field, out);
+                }
+            }
+            out.push('}');
+        }
+        Value::Array(items) => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                write_sorted(item, out);
+            }
+            out.push(']');
+        }
+        scalar => out.push_str(&scalar.to_string()),
     }
 }
 
@@ -813,6 +867,98 @@ mod tests {
         assert!(entry("Find issues.").check().is_ok());
         let error = entry("Find\u{fe0f} issues.").check().unwrap_err();
         assert!(error.contains("variation selector"), "{error}");
+    }
+
+    fn fixed_entry() -> Entry {
+        Entry {
+            name: "tracker".to_owned(),
+            api: 1,
+            registration: Registration {
+                tools: vec![ToolDef {
+                    name: "find".to_owned(),
+                    description: "Find an issue.".to_owned(),
+                    input: serde_json::json!({
+                        "type": "object",
+                        "properties": {"query": {"type": "string"}, "Limit": {"type": "integer"}},
+                        "required": ["query"],
+                    }),
+                    read_only: true,
+                }],
+                commands: vec![CommandDef {
+                    name: "issues".to_owned(),
+                    description: "List issues.".to_owned(),
+                    arguments: vec!["state".to_owned()],
+                }],
+                hooks: vec![HookDef {
+                    event: "tool.before".to_owned(),
+                    tools: vec!["edit".to_owned()],
+                    observe: false,
+                    timeout_ms: Some(500),
+                }],
+            },
+            prompt: Some("Use `find` for issues.\n".to_owned()),
+        }
+    }
+
+    /// The input of an entry's hash is its JSON, compact, every object's
+    /// keys sorted by their bytes at every level (an upper-case key before
+    /// a lower-case one), and its hash is fixed: the signed pins carry it
+    /// (step 29, call 8), so a change here is a change of every pin.
+    #[test]
+    fn an_entrys_hash_is_of_its_sorted_compact_json_and_fixed() {
+        let entry = fixed_entry();
+        let value = serde_json::to_value(RawEntry::from(entry.clone())).unwrap();
+        let mut text = String::new();
+        write_sorted(&value, &mut text);
+        assert_eq!(
+            text,
+            concat!(
+                r#"{"api":1,"commands":[{"arguments":["state"],"description":"List issues.","name":"issues"}],"#,
+                r#""hooks":[{"event":"tool.before","observe":false,"timeout_ms":500,"tools":["edit"]}],"#,
+                r#""name":"tracker","prompt":"Use `find` for issues.\n","#,
+                r#""tools":[{"description":"Find an issue.","input":{"properties":{"Limit":{"type":"integer"},"#,
+                r#""query":{"type":"string"}},"required":["query"],"type":"object"},"name":"find","read_only":true}]}"#
+            )
+        );
+        assert_eq!(entry.hash(), ContentHash::of(text.as_bytes()));
+        assert_eq!(
+            entry.hash().to_hex(),
+            "2cb444fbf21017080d5709a0b043c5c65f5ba8440506bf9911edec8a015d326c"
+        );
+        // Any field changed changes it; no prompt is no `prompt` key.
+        let mut changed = entry.clone();
+        changed.registration.hooks[0].observe = true;
+        assert_ne!(changed.hash(), entry.hash());
+        let mut no_prompt = entry.clone();
+        no_prompt.prompt = None;
+        assert_ne!(no_prompt.hash(), entry.hash());
+    }
+
+    /// Key order in the input changes nothing: a schema written in another
+    /// order, and an object read from text in another order, hash alike;
+    /// and the writer sorts an object whatever order it is given in.
+    #[test]
+    fn key_order_in_an_entry_does_not_change_its_hash() {
+        let entry = fixed_entry();
+        let mut reordered = entry.clone();
+        reordered.registration.tools[0].input = serde_json::from_str(
+            r#"{"required":["query"],"type":"object","properties":{"Limit":{"type":"integer"},"query":{"type":"string"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(reordered.hash(), entry.hash());
+        let mut text = String::new();
+        let mut object = serde_json::Map::new();
+        object.insert("b".to_owned(), serde_json::json!(1));
+        object.insert(
+            "B".to_owned(),
+            serde_json::json!({"z": [1, {"y": 2, "x": 3}]}),
+        );
+        object.insert("a".to_owned(), serde_json::json!(null));
+        write_sorted(&serde_json::Value::Object(object), &mut text);
+        assert_eq!(text, r#"{"B":{"z":[1,{"x":3,"y":2}]},"a":null,"b":1}"#);
+        // Not the bytes of the cache's file, whose entry is not sorted.
+        let written = serde_json::to_string(&RawEntry::from(entry.clone())).unwrap();
+        assert_ne!(ContentHash::of(written.as_bytes()), entry.hash());
     }
 
     /// One entry within every cap is far below 16 MiB, so the write's cap

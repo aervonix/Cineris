@@ -66,6 +66,13 @@ type Builtins = (
 
 const PRELUDE: &str = include_str!("prelude.js");
 
+/// A context of `runtime` with the built-in objects a script's has, and
+/// nothing else: no host functions, no prelude. What a module is parsed in
+/// ([`super::parse_modules`]).
+pub(crate) fn parsing_context(runtime: &Runtime) -> Option<Context> {
+    Context::builder().with::<Builtins>().build(runtime).ok()
+}
+
 /// What a runtime is made from.
 pub(crate) enum Source {
     /// The extension's folder, read on the thread, and the hash it must
@@ -361,7 +368,11 @@ impl Work<'_> {
                         .map(|result| result.catch(&ctx))
                         .and_then(Result::err)
                         .map_or_else(|| "the main module failed".to_owned(), |error| describe(&error));
-                    Err(LoadError::Evaluation(error))
+                    // A module's evaluation is a promise, so a limit that
+                    // stopped it (the interrupt at its time) rejects the
+                    // promise: said as the limit, as a call's is (step 29:
+                    // a top-level loop stopped at its time read as a throw).
+                    Err(failure_to_load(self.classify_text(&error)))
                 }
                 PromiseState::Pending => Err(LoadError::Evaluation(
                     "the main module waits for something that never comes: a host function cannot be \
