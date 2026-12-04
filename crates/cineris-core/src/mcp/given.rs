@@ -115,6 +115,7 @@ impl crate::Core {
     /// When the configuration defines no server of the user's of that
     /// name, or the user's pins cannot be written.
     #[doc(hidden)]
+    #[cfg(feature = "test-hooks")]
     pub fn mcp_pin_entry(
         &self,
         directory: &std::path::Path,

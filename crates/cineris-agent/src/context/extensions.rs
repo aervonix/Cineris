@@ -231,6 +231,18 @@ pub(crate) fn withdrawn_name(notice: &str) -> Option<&str> {
 /// epoch declares take `tokens`, more than `share` percent of the model's
 /// context window of `window` tokens (`mcp.direct_share`). They are
 /// declared all the same: the warning is the person's to act on.
+/// The bytes of what an epoch declares of the tools exposed directly, which
+/// the share's warning counts: each one's name, description and schema, as
+/// they are sent.
+pub(crate) fn exposed_bytes(specs: &[cineris_tools::ToolSpec]) -> u64 {
+    specs
+        .iter()
+        .map(|spec| {
+            (spec.name.len() + spec.description.len() + spec.parameters.to_string().len()) as u64
+        })
+        .sum()
+}
+
 pub(crate) fn exposed_share_text(count: usize, tokens: u64, window: u64, share: u64) -> String {
     format!(
         "The {count} tools exposed directly take about {tokens} tokens of every request, more \
@@ -328,6 +340,19 @@ pub(crate) fn told(notice: &str) -> Told {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The share's warning counts each declared tool's name, description
+    /// and schema (the full review of step 30's close).
+    #[test]
+    fn the_exposed_tools_bytes_are_their_names_descriptions_and_schemas() {
+        let schema = serde_json::json!({"type": "object", "description": "s".repeat(100)});
+        let spec = cineris_tools::ToolSpec::new("docs__find", "Finds.", schema.clone());
+        assert_eq!(
+            exposed_bytes(&[spec.clone(), spec]),
+            2 * ("docs__find".len() + "Finds.".len() + schema.to_string().len()) as u64
+        );
+        assert_eq!(exposed_bytes(&[]), 0);
+    }
 
     #[test]
     fn a_notice_read_back_says_what_the_model_has() {

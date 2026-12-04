@@ -59,7 +59,7 @@ use crate::schema;
 
 mod direct;
 
-pub use direct::{Exposed, MAX_DIRECT_NAME, SEPARATOR, direct_name, exposed_tool};
+pub use direct::{Exposed, MAX_DIRECT_NAME, SEPARATOR, direct_name, exposed_tool, is_declarable};
 
 /// The most of one tool's description a search result shows, and of each
 /// string in its schema. Descriptions and schemas are written by third

@@ -47,7 +47,9 @@ scripts = ["cineris-core/scripts"]
 [dev-dependencies]
 cineris-testkit.workspace = true
 # The unit tests of `ext add` check an extension in the test's process: the
-# core they make is given no program to start the checks' child with.
+# core they make is given no program to start the checks' child with. The
+# conformance runner pins its MCP scenario's server with no person asked
+# (`Core::mcp_pin_entry`), as `cineris-rpc`'s tests do.
 cineris-core = { workspace = true, features = ["test-hooks"] }
 
 # The system test of `__ext-check` reads the integrity level of the child's

@@ -272,20 +272,19 @@ fn transcripts(
             // entry pinned and its tools not, for this scenario alone. A
             // core of the test's pins it, as a person's yes would.
             let config = machine.dirs().user_config.unwrap();
-            let before = std::fs::read_to_string(&config).unwrap();
-            if let Some(server) = &scenario.mcp {
-                std::fs::write(&config, format!("{before}{}", server.config())).unwrap();
+            let _put_back = scenario.mcp.as_ref().map(|server| {
+                let put_back = server.written(&config);
                 InProcess::start(&machine)
                     .core
                     .mcp_pin_entry(&workspace, server.name)
                     .expect("the server's entry is pinned");
-            }
+                put_back
+            });
             let workspace = workspace.to_str().unwrap().to_owned();
             out.push((
                 scenario.name,
                 conformance::run(&scenario, carrier, &workspace, &known),
             ));
-            std::fs::write(&config, before).unwrap();
         }
         out
     };

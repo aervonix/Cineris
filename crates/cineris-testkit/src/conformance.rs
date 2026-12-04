@@ -310,6 +310,29 @@ pub struct McpServer {
 }
 
 impl McpServer {
+    /// Adds [`config`](Self::config) to the user's configuration file
+    /// `file`, which the guard puts back as it was when it is dropped, a
+    /// panic's unwinding included, so that a failed scenario leaves no
+    /// server behind for the next.
+    ///
+    /// # Panics
+    ///
+    /// When the file cannot be read or written.
+    #[must_use = "the file is put back when the guard is dropped"]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "test support: the test's own configuration file, on the test's own thread"
+    )]
+    pub fn written(&self, file: &std::path::Path) -> PutBack {
+        let before = std::fs::read_to_string(file).expect("the user's configuration is read");
+        std::fs::write(file, format!("{before}{}", self.config()))
+            .expect("the server's entry is written");
+        PutBack {
+            file: file.to_path_buf(),
+            before,
+        }
+    }
+
     /// Its table for the user's configuration file: this binary, with the
     /// arguments of the role.
     #[must_use]
@@ -326,6 +349,24 @@ impl McpServer {
             quoted(&crate::role::this_binary()),
             args.join(", ")
         )
+    }
+}
+
+/// A configuration file as it was before [`McpServer::written`], put back
+/// when this is dropped.
+#[derive(Debug)]
+pub struct PutBack {
+    file: std::path::PathBuf,
+    before: String,
+}
+
+impl Drop for PutBack {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "test support: the test's own configuration file, on the test's own thread"
+    )]
+    fn drop(&mut self) {
+        let _ = std::fs::write(&self.file, &self.before);
     }
 }
 
@@ -1161,6 +1202,7 @@ pub fn run(
             ),
             Step::Ready(server) => {
                 let began = std::time::Instant::now();
+                let mut pause = std::time::Duration::from_millis(1);
                 loop {
                     let status =
                         carrier.call(Op::McpStatus(cineris_protocol::methods::McpStatusParams {
@@ -1180,7 +1222,11 @@ pub fn run(
                         "{}: the MCP server `{server}` never became ready: {value:?}",
                         scenario.name
                     );
-                    std::thread::yield_now();
+                    // No event says a server is ready, so it is asked
+                    // again, parked between asks so as not to load a busy
+                    // machine: 1 ms, doubling to 20 ms.
+                    std::thread::park_timeout(pause);
+                    pause = (pause * 2).min(std::time::Duration::from_millis(20));
                 }
             }
             Step::Answer(make) => loop {
