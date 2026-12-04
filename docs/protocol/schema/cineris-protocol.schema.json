@@ -2866,6 +2866,13 @@
           "description": "Whether the person approved it.",
           "type": "boolean"
         },
+        "failed": {
+          "description": "Without `approved`: why the front end answered without the person's\nanswer, in its own words. It could not show the review, or could not\nsign the person's yes (their password could not be asked, or what\nit would sign was not what it showed). Such an answer is not the\nperson's no: the core neither records it as one nor tells the model\nthat they rejected it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "note": {
           "description": "Without `approved`: the person's note, which reaches the model as\ntheir words.",
           "type": [

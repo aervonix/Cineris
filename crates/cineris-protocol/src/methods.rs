@@ -2101,6 +2101,14 @@ pub struct ExtensionReviewResponse {
     /// their words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Without `approved`: why the front end answered without the person's
+    /// answer, in its own words. It could not show the review, or could not
+    /// sign the person's yes (their password could not be asked, or what
+    /// it would sign was not what it showed). Such an answer is not the
+    /// person's no: the core neither records it as one nor tells the model
+    /// that they rejected it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
 }
 
 // ------------------------------------------------------- the method tables
