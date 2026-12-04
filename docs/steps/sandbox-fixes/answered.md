@@ -32,6 +32,19 @@ The maintainers' survey is a throwaway test that runs a confined command under a
 | A signal to a process outside | refused | refused |
 | `F_SETOWN` toward a process outside | set, and nothing reached it | the same |
 
+**On the hosted runners**, the same survey ran before (on `main`) and after, on `ubuntu-24.04` (Linux 7.0, Landlock 8) and `ubuntu-22.04` (Linux 6.8, Landlock 4). The rows that differ from the reference machine, or between the two:
+
+| Try | 7.0 before | 7.0 after | 6.8 before | 6.8 after |
+|---|---|---|---|---|
+| A terminal the person types on | **read what was typed** | refused | **read what was typed** | refused |
+| An extended attribute by `setxattrat`; an ACL by it | **set** (mode 646) | refused | no such call (6.8 has none) | refused |
+| The niceness of a process outside | **set** | refused | **set** | refused |
+| A System V segment | **made** | refused | **made** | refused |
+| The CPUs of a process outside | set | set (a stated limit) | set | set (a stated limit) |
+| A signal to a process outside | refused | refused | sent | sent (Landlock 4 has no signal scope; [decision 0032](../../decisions/0032-what-the-linux-sandbox-needs.md)) |
+
+The rest is as on the reference machine: `setxattr`, a POSIX message queue, another process's environment and memory refused; a `flock` taken; `F_SETOWN` set.
+
 ## The build tools, confined
 
 Each tool ran under a session's policy (everything read, the workspace and the temporary folder written, the network off) in a throwaway test:
@@ -88,3 +101,5 @@ Nothing it tried read a terminal: roots written with `//`, `.`, `..` or a traili
 ## Breaks
 
 [mutations/sandbox-fixes.breaks](../../../mutations/sandbox-fixes.breaks). The step-26 breaks of the seccomp filter now point at its new module, `confine/filter.rs`.
+
+On the reference machine every break of `sandbox-fixes`, `step-26` and `step-26-fixes` was caught by the tests its list names (`cargo xtask mutate sandbox-fixes step-26 step-26-fixes`), once the four system tests above were made to tell their breaks apart. On the hosted runners the run stops before its first break: a test of step 29's (`bare::sys_a_bare_child_that_sheds_can_neither_start_a_program_write_nor_reach_another_process`) fails under `mutate` with nothing broken, on `main` as well. It is being fixed on `main`, and the runners' run follows that fix.
