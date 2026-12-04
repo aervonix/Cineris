@@ -236,6 +236,12 @@ struct Locked {
     pins: PathBuf,
     clock: SharedClock,
     proposal: Option<PinProposal>,
+    /// Set by `Core::review_again`: the front end refused to sign the yes,
+    /// since the approval would also change what the person was not shown
+    /// (pins carried as held), and the rejection it answers with puts the
+    /// review to them again, now with what it changes, rather than
+    /// rejecting it.
+    again: bool,
 }
 
 impl ReviewSlot {
@@ -245,6 +251,28 @@ impl ReviewSlot {
 
     fn clear(&self) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// Marks the review of `hash` waiting here to be put again at its
+    /// answer, which will be a rejection: said whether it waits.
+    pub(crate) fn ask_again(&self, hash: &str) -> bool {
+        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match slot.as_mut().filter(|locked| locked.hash.to_hex() == hash) {
+            Some(locked) => {
+                locked.again = true;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether the review of `hash` was marked to be put again, which takes
+    /// the mark.
+    fn take_again(&self, hash: &ContentHash) -> bool {
+        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        slot.as_mut()
+            .filter(|locked| locked.hash == *hash)
+            .is_some_and(|locked| std::mem::take(&mut locked.again))
     }
 
     /// The proposal made for the review, once there is one.
@@ -597,6 +625,7 @@ impl ProposeTool {
                     pins: pins_file.clone(),
                     clock: Arc::clone(&self.parts.clock),
                     proposal: None,
+                    again: false,
                 });
             } else {
                 self.parts.slot.clear();
@@ -621,6 +650,18 @@ impl ProposeTool {
                 ));
             };
             if !answer.approved {
+                // Not the person's no: the front end found, once the
+                // approvals opened, that the yes would also change what the
+                // review did not show, and it is put to them again with
+                // that, as a yes over pins that moved is.
+                if self.parts.slot.take_again(&hash) {
+                    moved.push(
+                        "the approval would also change what the review put while the \
+                         approvals were locked did not show"
+                            .to_owned(),
+                    );
+                    continue;
+                }
                 self.rejected
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
