@@ -90,6 +90,7 @@ With `sandbox.network = "full"` a command may make the internet's sockets (TCP a
 - **System V IPC** (a PostgreSQL server a test suite starts, `fakeroot`) fails unless the user or a trusted project sets `sandbox.sysv_ipc = true` (since the sandbox fixes).
 - **No terminal can be opened,** `/dev/tty` included: a program that asks for a password on the terminal (`ssh`, `sudo`, `gpg`'s pinentry in curses) fails, as it already did without a controlling terminal. Its way out is a run outside the sandbox with approval.
 - **A file lock** (`flock`, a POSIX record lock) can be taken on any file the command may read, and can make a program outside wait for it.
+- **The CPUs and the scheduling policy** of the user's other processes can be changed by a command (`sched_setaffinity` and its kin), so that a thread can set its own.
 - **A command cannot change a file's owner or its extended attributes,** inside the workspace or out, because the sandbox refuses those system calls whole (seccomp cannot check their path). A tool that preserves them in a copy (`cp -a`, `rsync -aX`, `tar --xattrs`) still copies the content, the mode and the times, but drops the owner and the attributes it may not set, and exits non-zero where it was asked to preserve one it could not — `cp -a` of a file that carries an extended attribute (a POSIX ACL among them, which a default ACL on a directory gives every file under it) reports `preserving permissions … Operation not permitted` and returns non-zero, the copy itself made all the same. A build that copies ACL-bearing files under `set -e` would stop there; the way out is a run outside the sandbox with approval.
 - **A command can change a file's mode and times anywhere the user owns, outside the write roots too,** though not its content there: the sandbox cannot refuse those calls without breaking builds that set modes and times. It is tampering, not a content write or exfiltration ([outstanding/modes-and-times-outside-the-write-roots.md](../outstanding/modes-and-times-outside-the-write-roots.md)).
 - **A repository that uses git-lfs** loses change detection and undo for a command while an LFS file is modified: the harness's confined git cannot run the `clean` filter, which must write ([outstanding/confined-git-and-lfs-filters.md](../outstanding/confined-git-and-lfs-filters.md)). It is reported, not silent.
@@ -124,7 +125,7 @@ A survey of what a confined command could still reach, made by the maintainers o
 - **The root is split.** It is divided into its children, each granted on its own, down to the tree that holds the terminal, which is left out. A split directory itself keeps only the listing of its entries (Landlock's `ReadDir`, which opens no file), so `ls /` still works.
 - **Inside `/dev`,** a root that covers it is granted only the devices a build needs: `null`, `zero`, `full`, `random`, `urandom` and `shm`. `/dev/fd` and `/dev/stdin` are links into `/proc/self/fd`, and Landlock follows them to the descriptors a command already holds.
 - **A root named inside `/dev`** (a GPU's `/dev/dri` among `sandbox.write`) is granted as named, unless it is a terminal. A terminal is known by its name (`pts`, `ptmx`, `console`, `tty*`, `vcs*`, `hvc*`) and by its device's major number.
-- **Mounts elsewhere.** Every `devpts` mount, and every other mount of `/dev`'s own file system (a `/dev` bound into a chroot), is left out at any depth.
+- **Mounts elsewhere.** Every `devpts` mount, and every other mount of `/dev`'s own file system (a `/dev` bound into a chroot), is left out at any depth. A build device is still reached through such a mount (its `null` is `/dev/null`): Landlock's rules belong to inodes, not to names, and the build devices are granted.
 - **The mount table must be read.** It comes from `/proc/self/mountinfo`, and a launcher that cannot read it refuses to run the command.
 - **Write roots too.** The same plan applies to them, so a write root of `/` or `/dev` reaches no terminal either.
 - **Reopening through `/proc`.** A terminal reached through `/proc/<pid>/fd` is refused twice over. Landlock judges an open by the path the file really has, and it keeps a confined command from looking into a process outside its sandbox at all.
@@ -137,12 +138,12 @@ A survey of what a confined command could still reach, made by the maintainers o
 - **A terminal's device node outside `/dev` and outside any mount of `devpts` or of `/dev`'s file system.** A node made with `mknod` on an ordinary file system (`debootstrap` makes `dev/tty`, `dev/console` and `dev/ptmx` in each chroot) is known by where it is, which the plan cannot see. A user cannot make one; of those `debootstrap` makes, `tty` gives a command with no terminal nothing, the console is root's alone, and `ptmx` gives a new terminal, not the person's.
 - **A command's own terminal.** A command handed a terminal on a descriptor could not reopen it through `/dev/stdin` or `/proc/self/fd`, which are judged by the terminal's path. No command is handed one: the harness gives every command pipes or nothing.
 
-**A newer kernel's calls fail closed.** Linux 6.13's `setxattrat` and `removexattrat` and 6.17's `file_setattr` set what the refused older calls set, and the deny-list let them through. They are refused now, in their x32 forms too. A filter of its own refuses every call numbered above the highest the list was reviewed against, unless the filter names it. That number is **471** (`rseq_slice_yield`), the last call in Linux 7.0's table. Every call from 424 to 471 was looked at:
+**A newer kernel's calls fail closed.** Linux 6.13's `setxattrat` and `removexattrat` and 6.17's `file_setattr` set what the refused older calls set, and the deny-list let them through. They are refused now, in their x32 forms too. A filter of its own answers every call numbered above the highest the list was reviewed against, unless the filter names it, with `ENOSYS`, as a kernel without the call would. That number is **471** (`rseq_slice_yield`), the last call in Linux 7.0's table. Every call from 424 to 471 was looked at:
 
 - the three above, which change what is outside the sandbox, are refused;
 - the rest need a capability a command does not have, act only on the caller, or reach another process only as tracing would, which Landlock keeps inside the sandbox.
 
-On x86-64, an x32 call is judged by its number without the x32 bit, and x32's own calls (512 to 547) are allowed, as their x86-64 forms are. When a kernel adds calls, they are reviewed, refused where they must be, and the number raised (`confine::filter::CEILING`).
+On x86-64, an x32 call is judged by its number without the x32 bit, and x32's own calls (512 to 547) are allowed, as their x86-64 forms are. When a kernel adds calls, they are reviewed, refused where they must be, and the number raised (`confine::filter::CEILING`). **`ENOSYS`, not `EPERM`** (the maintainers, after the full review; the brief asked for `EPERM`): a C library or a runtime falls back to an older call only on `ENOSYS`, and the older call is judged by the main filter, so the call above the ceiling still never runs. Docker's profile once answered `EPERM` for `clone3` and `faccessat2`, and images with glibc 2.33 and 2.34 broke under it. The three attribute calls, below the ceiling, are refused with `EPERM`.
 
 **System V IPC is refused unless the configuration allows it.** Landlock does not scope shared memory, semaphores or message queues, so a command could attach and read any segment of the user's, those of programs outside the harness included; the survey made and reached them. The calls now fail with `EPERM`. **`sandbox.sysv_ipc = true` allows them:**
 
@@ -152,13 +153,14 @@ On x86-64, an x32 call is judged by its number without the x32 bit, and x32's ow
 - **The lease's `SandboxPolicy` carries it as `sysv_ipc`.** It is written only when true, so every lease that refuses it is written as before. A reader that does not know the field refuses only a lease that allows it, which fails closed ([11-rpc-protocol.md](../architecture/11-rpc-protocol.md), "What is a breaking change").
 - **What the model is told.** A refused call's message names the setting ([06-permissions-and-sandbox.md](../architecture/06-permissions-and-sandbox.md)).
 
-**Another process's scheduling and limits cannot be changed.** These calls now change only the command's own process:
+**Another process's priority and limits cannot be changed.** These calls now change only the command's own process:
 
-- **Covered:** `setpriority`, `sched_setaffinity`, `sched_setparam`, `sched_setscheduler`, `sched_setattr`, `ioprio_set`, and `prlimit64` with a new limit. A same-user `prlimit` could kill a process outside through its CPU limit.
+- **Covered:** `setpriority`, `ioprio_set`, and `prlimit64` with a new limit. A same-user `prlimit` could kill a process outside through its CPU limit.
 - **Allowed:** `0`, or the command's own process id, which is the launcher's, since the launcher becomes the command.
 - **Refused:** a whole user's (`PRIO_USER`), and a process group other than the caller's own (`0`).
 - **Still allowed:** reading another's limits.
-- **Cost:** a child that names its own id is refused, where `0` works; `nice` and the C library's own use `0`.
+- **Cost:** a process or thread that names its own id, other than the command's first, is refused, where `0` works. `nice` uses `0`; Chromium, Electron and libuv name a thread by its id to set its niceness, and carry on when refused.
+- **The CPUs and the policy stay allowed** (the maintainers, after the full review): `sched_setaffinity`, `sched_setparam`, `sched_setscheduler` and `sched_setattr`. glibc names a thread by its own id for them (`pthread_setaffinity_np`, `pthread_setschedparam`, and `pthread_create` with an affinity or a policy, which OpenMP's `OMP_PROC_BIND` and `OMP_PLACES` use), and a filter cannot tell a thread of the command's from another process. **A stated limit:** a command can change the CPUs and the policy of the user's other processes. It is disruption, not escape: an unprivileged user cannot raise a priority with them.
 
 **A lease, and the attribute ioctls, are refused.** `fcntl(F_SETLEASE)` would let a command learn when a process outside opens a file, and hold that open back. The `ioctl` requests that change a file's attributes through a descriptor opened only to read it are refused by number, in their 32-bit forms too:
 
@@ -167,7 +169,13 @@ On x86-64, an x32 call is judged by its number without the x32 bit, and x32's ow
 - `FS_IOC_SETVERSION`, and ext4's own `EXT4_IOC_SETVERSION`, which ext4 takes as the same;
 - `FS_IOC_ENABLE_VERITY`: this leaves a file unwritable for good.
 
-Landlock's `ioctl` right covers devices only. On the survey's file system the flags were set from outside; fs-verity was not supported there.
+Landlock's `ioctl` right covers devices only. On the survey's file system the flags were set from outside; fs-verity was not supported there. **So are the requests that make a directory entry or change a directory's encryption through a descriptor opened only to read it** (found by the full review, reasoned from the kernel's source and not yet seen on a btrfs volume, [outstanding/btrfs-subvolumes-made-from-the-sandbox.md](../outstanding/btrfs-subvolumes-made-from-the-sandbox.md)):
+
+- btrfs's subvolume and snapshot requests: create, snapshot, destroy (each in both forms), set the flags, and set as received (in its 64-bit and 32-bit sizes). btrfs makes a subvolume with a check of the user's rights alone, outside the hook Landlock judges a new entry by, so a confined command could put one outside the write roots: a package in `~/.local/lib/python3/site-packages` that runs later, outside the sandbox.
+- `FS_IOC_SET_ENCRYPTION_POLICY`, which encrypts an empty directory of the user's.
+- `EXT4_IOC_MIGRATE`, which changes a file's mapping to extents for good.
+
+The rest of the class was looked at in the kernel's source: the other requests that write go through a descriptor opened for writing, which Landlock judged when it was opened, or need a capability the command does not have.
 
 **Locks are a stated limit.** `flock` and POSIX record locks on a file the command may read are not refused. Seccomp cannot see a path, and cargo, git and npm lock files inside the workspace. A lock is advisory: it stops nothing that does not ask for it. At worst it makes a program outside wait.
 

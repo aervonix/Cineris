@@ -6,12 +6,17 @@
 //! - **The main filter** refuses, with `EPERM`, the calls and the uses of a
 //!   call listed in [`main`]: a deny-list of the calls whose numbers are at
 //!   most [`CEILING`].
-//! - **The ceiling** refuses, with `EPERM`, every call whose number is
-//!   above [`CEILING`], the highest the list was reviewed against, unless
-//!   [`ABOVE_CEILING`] names it: a call a newer kernel adds fails closed
-//!   until it is reviewed, where a deny-list alone would let it through
-//!   (the sandbox fixes, finding 2: `setxattrat` and its kin went round
-//!   the refusal of the older calls).
+//! - **The ceiling** answers every call whose number is above [`CEILING`],
+//!   the highest the list was reviewed against, unless [`ABOVE_CEILING`]
+//!   names it, with `ENOSYS`, as a kernel without the call would: a call a
+//!   newer kernel adds fails closed until it is reviewed, where a deny-list
+//!   alone would let it through (the sandbox fixes, finding 2: `setxattrat`
+//!   and its kin went round the refusal of the older calls). `ENOSYS`, not
+//!   `EPERM`, because a C library or a runtime falls back to an older call
+//!   only on `ENOSYS`, and that call the main filter judges: Docker's
+//!   profile answered `EPERM` for `clone3` and `faccessat2`, and images
+//!   with glibc 2.33 and 2.34 broke under it (the full review of the
+//!   sandbox fixes).
 //! - **`clone3`** is answered with `ENOSYS`, because its flags are in memory
 //!   a filter cannot read: the C library then falls back to `clone`, whose
 //!   flags the main filter can.
@@ -81,7 +86,7 @@ const NEW_USER: u64 = libc::CLONE_NEWUSER as u64;
 /// and project, the generation number, and fs-verity, which leaves a file
 /// unwritable for good. Each in its 64-bit and 32-bit size: an x32 process
 /// reaches the 32-bit one.
-const FILE_ATTRIBUTE_IOCTLS: [u32; 8] = [
+const FILE_ATTRIBUTE_IOCTLS: [u32; 9] = [
     0x4008_6602, // FS_IOC_SETFLAGS
     0x4004_6602, // FS_IOC32_SETFLAGS
     0x401c_5820, // FS_IOC_FSSETXATTR
@@ -90,6 +95,29 @@ const FILE_ATTRIBUTE_IOCTLS: [u32; 8] = [
     0x4004_7602, // FS_IOC32_SETVERSION
     0x4008_6604, // EXT4_IOC_SETVERSION, which ext4 takes as FS_IOC_SETVERSION
     0x4004_6604, // EXT4_IOC32_SETVERSION
+    0x0000_6609, // EXT4_IOC_MIGRATE, a file's mapping changed to extents for good
+];
+
+/// `ioctl` requests that make or remove a directory entry, or change a
+/// subvolume or a directory's encryption, through a descriptor opened only
+/// to read the directory, outside the hooks Landlock judges a new entry
+/// by: btrfs makes a subvolume or a snapshot with a check of the user's
+/// rights alone (`btrfs_mksubvol`), so a confined command could put one
+/// outside the write roots on btrfs. Reasoned from the kernel's source in
+/// the full review of the sandbox fixes, not yet seen on a btrfs volume
+/// (`docs/outstanding/btrfs-subvolumes-made-from-the-sandbox.md`). The 4096-byte
+/// arguments are the same in 32 and 64 bits; set-received's is not.
+const ENTRY_IOCTLS: [u32; 10] = [
+    0x5000_9401, // BTRFS_IOC_SNAP_CREATE
+    0x5000_940e, // BTRFS_IOC_SUBVOL_CREATE
+    0x5000_940f, // BTRFS_IOC_SNAP_DESTROY
+    0x5000_9417, // BTRFS_IOC_SNAP_CREATE_V2
+    0x5000_9418, // BTRFS_IOC_SUBVOL_CREATE_V2
+    0x5000_943f, // BTRFS_IOC_SNAP_DESTROY_V2
+    0x4008_941a, // BTRFS_IOC_SUBVOL_SETFLAGS
+    0xc0c8_9425, // BTRFS_IOC_SET_RECEIVED_SUBVOL
+    0xc0c0_9425, // BTRFS_IOC_SET_RECEIVED_SUBVOL_32
+    0x800c_6613, // FS_IOC_SET_ENCRYPTION_POLICY
 ];
 
 /// `setpriority`'s and `ioprio_set`'s ways of naming whom they change.
@@ -158,7 +186,7 @@ pub(super) fn apply(policy: &Policy, command: u32) -> Result<(), String> {
             .map_err(|error: seccompiler::BackendError| error.to_string())?;
         programs.push(program);
     }
-    programs.push(ceiling(arch, eperm)?);
+    programs.push(ceiling(arch, enosys)?);
     for program in &programs {
         seccompiler::apply_filter(program).map_err(|error| error.to_string())?;
     }
@@ -274,6 +302,7 @@ fn main(
             .iter()
             .map(|request| u64::from(*request)),
     );
+    requests.extend(ENTRY_IOCTLS.iter().map(|request| u64::from(*request)));
     refused.insert(
         libc::SYS_ioctl,
         requests
@@ -294,9 +323,16 @@ fn main(
         )?])?],
     );
 
-    // The scheduling of a process outside the command's own: `who` must be
-    // 0 (the caller, or its group) or the command's own id; a whole user's
-    // processes are never named (the sandbox fixes, finding 4).
+    // The priority and I/O priority of a process outside the command's own:
+    // `who` must be 0 (the caller, or its group) or the command's own id; a
+    // whole user's processes are never named (the sandbox fixes, finding
+    // 4). The CPUs and the policy (`sched_setaffinity`, `sched_setparam`,
+    // `sched_setscheduler`, `sched_setattr`) stay allowed: glibc names a
+    // thread by its own id for them (`pthread_setaffinity_np`, a thread
+    // made with an affinity), which a filter cannot tell from another
+    // process's, and a user cannot raise a priority with them; that a
+    // command can change another of the user's processes' CPUs and policy
+    // is a stated limit (the full review of the sandbox fixes).
     let own = u64::from(command);
     let not_self = |arg: u8| -> Result<Vec<SeccompCondition>, String> {
         Ok(vec![
@@ -324,14 +360,6 @@ fn main(
         libc::SYS_ioprio_set,
         by_whom(IOPRIO_WHO_PROCESS, IOPRIO_WHO_PGRP, IOPRIO_WHO_USER)?,
     );
-    for call in [
-        libc::SYS_sched_setaffinity,
-        libc::SYS_sched_setattr,
-        libc::SYS_sched_setparam,
-        libc::SYS_sched_setscheduler,
-    ] {
-        refused.insert(call, vec![when(not_self(0)?)?]);
-    }
     // A limit set on another process (its CPU time to nothing kills it):
     // reading one stays allowed.
     let mut prlimit = not_self(0)?;
@@ -639,15 +667,52 @@ mod tests {
             FILE_ATTRIBUTE_IOCTLS[3],
             (1 << 30) | (128 << 16) | (0x66 << 8) | 133
         );
+        assert_eq!(FILE_ATTRIBUTE_IOCTLS[8], (0x66 << 8) | 9);
         assert_eq!(
             FILE_ATTRIBUTE_IOCTLS[6],
             (1 << 30) | (8 << 16) | (0x66 << 8) | 4
         );
         let refused = main(&policy(SysvIpc::Refused), 1, TargetArch::x86_64).unwrap();
         let native = refused.get(&libc::SYS_ioctl).unwrap();
-        assert_eq!(native.len(), 2 + FILE_ATTRIBUTE_IOCTLS.len());
+        assert_eq!(
+            native.len(),
+            2 + FILE_ATTRIBUTE_IOCTLS.len() + ENTRY_IOCTLS.len()
+        );
         assert_eq!(refused.get(&(X32_IOCTL | X32)), Some(native));
         assert_eq!(libc::SYS_ioctl, 16);
+    }
+
+    /// `_IOC(direction, type, number, size)` as the kernel builds it.
+    fn ioc(direction: u32, kind: u32, number: u32, size: u32) -> u32 {
+        (direction << 30) | (size << 16) | (kind << 8) | number
+    }
+
+    #[test]
+    fn the_entry_ioctls_are_the_kernels_numbers() {
+        const WRITE: u32 = 1;
+        const READ: u32 = 2;
+        const BTRFS: u32 = 0x94;
+        // `struct btrfs_ioctl_vol_args` and `_v2`: 4096 bytes each.
+        // `struct btrfs_ioctl_received_subvol_args`: 200 bytes, 192 in 32
+        // bits. `struct fscrypt_policy_v1`: 12 bytes, under `_IOR`.
+        let expected = [
+            ioc(WRITE, BTRFS, 1, 4096),
+            ioc(WRITE, BTRFS, 14, 4096),
+            ioc(WRITE, BTRFS, 15, 4096),
+            ioc(WRITE, BTRFS, 23, 4096),
+            ioc(WRITE, BTRFS, 24, 4096),
+            ioc(WRITE, BTRFS, 63, 4096),
+            ioc(WRITE, BTRFS, 26, 8),
+            ioc(READ | WRITE, BTRFS, 37, 200),
+            ioc(READ | WRITE, BTRFS, 37, 192),
+            ioc(READ, 0x66, 19, 12),
+        ];
+        assert_eq!(ENTRY_IOCTLS, expected);
+        let refused = main(&policy(SysvIpc::Refused), 1, TargetArch::x86_64).unwrap();
+        assert_eq!(
+            refused.get(&libc::SYS_ioctl).map(Vec::len),
+            Some(2 + FILE_ATTRIBUTE_IOCTLS.len() + ENTRY_IOCTLS.len())
+        );
     }
 
     #[test]
