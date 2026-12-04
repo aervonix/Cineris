@@ -538,6 +538,7 @@ fn first_run_app_opening(
         export: None,
         setup: Some(setup),
         approvals: None,
+        reviews: None,
     };
     let app = App::new(
         Box::new(link.clone()),
@@ -607,6 +608,7 @@ fn app_built_full(
         export: None,
         setup: None,
         approvals,
+        reviews: None,
     };
     let app = App::new(Box::new(link.clone()), start, &caps(), 99, 40, now);
     (app, link)
