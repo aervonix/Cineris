@@ -196,10 +196,12 @@ pub(crate) fn chosen_jobs<'a>(status: &'a Status, os: Option<&str>) -> Result<Ve
             status.workflow
         ));
     }
+    // A job the run skipped is one its inputs did not call for: an unshared
+    // run's gathering of shares, or a shared-out run's single job.
     let tried: Vec<&Job> = status
         .jobs
         .iter()
-        .filter(|job| runner(job).is_some())
+        .filter(|job| runner(job).is_some() && job.conclusion.as_deref() != Some("skipped"))
         .collect();
     if tried.is_empty() {
         return Err(format!(
@@ -429,6 +431,9 @@ struct Kept {
     walls: Option<PathBuf>,
     /// A job A/B's record of each phase (`ab/job-ab.json`).
     job_ab: Option<PathBuf>,
+    /// The reports a `mutate` run kept of its runs with nothing broken in
+    /// which a test failed (`mutate/logs/baseline-*.junit.xml`).
+    baselines: Vec<PathBuf>,
 }
 
 fn sort_files(files: &[PathBuf]) -> Kept {
@@ -470,6 +475,21 @@ fn sort_files(files: &[PathBuf]) -> Kept {
             .iter()
             .find(|file| runs::ends_with_names(file, &["ab", crate::job_ab::RECORD_FILE]))
             .cloned(),
+        baselines: files
+            .iter()
+            .filter(|file| {
+                let name = file
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or_default();
+                name.starts_with(crate::mutate::BASELINE_REPORT)
+                    && name.ends_with(".junit.xml")
+                    && file
+                        .parent()
+                        .is_some_and(|logs| runs::ends_with_names(logs, &["mutate", "logs"]))
+            })
+            .cloned()
+            .collect(),
     }
 }
 
@@ -667,6 +687,15 @@ pub(crate) fn job_result(
             );
         }
         failures_in(&xml, "the performance tests", &mut failed);
+    }
+    // A `mutate` run whose tests failed with nothing broken stopped there,
+    // and kept their report: the tests and what they said.
+    for path in &kept.baselines {
+        failures_in(
+            &read_text(path)?,
+            "with nothing broken, in a mutate run",
+            &mut failed,
+        );
     }
     if !reported && directory.is_some() {
         let _ = writeln!(
@@ -954,6 +983,75 @@ mod tests {
         )
         .unwrap();
         assert!(!every_job_ended(&queued), "no job yet");
+    }
+
+    #[test]
+    fn a_job_the_run_skipped_is_not_read() {
+        // An unshared run: the gathering of shares was skipped, its name
+        // left unexpanded. A run shared out: the shares are not `try-`.
+        let status = parse_status(
+            r#"{"workflowName":"try","status":"completed","conclusion":"success","headSha":"0","jobs":[
+                {"databaseId":1,"name":"try-linux","conclusion":"success"},
+                {"databaseId":2,"name":"try-${{ matrix.runner.name }}","conclusion":"skipped"},
+                {"databaseId":3,"name":"shard-linux-1","conclusion":"failure"}]}"#,
+        )
+        .unwrap();
+        let chosen = chosen_jobs(&status, None).unwrap();
+        let names: Vec<&str> = chosen.iter().map(|job| job.name.as_str()).collect();
+        assert_eq!(names, ["try-linux"]);
+    }
+
+    #[test]
+    fn a_mutate_runs_tests_that_failed_with_nothing_broken_are_printed_from_its_kept_report() {
+        let dir = scratch("mutate-baseline");
+        let failing = BRANCH.replace(
+            "<testcase name=\"replay::quick\" classname=\"cineris-llm::it\" time=\"0.520\"/>",
+            "<testcase name=\"replay::quick\" classname=\"cineris-llm::it\" time=\"0.510\"><failure message=\"boom\" type=\"test failure with exit code 101\">assertion failed: the fixture</failure></testcase>",
+        );
+        assert_ne!(failing, BRANCH, "the fixture changed under the test");
+        keep(
+            &dir,
+            "w/target/mutate/logs/baseline-1700000000000-last-1.junit.xml",
+            &failing,
+        );
+        // Not a baseline's: a break's log, and a report elsewhere.
+        keep(&dir, "w/target/mutate/logs/1700000000000-last-2.log", "x");
+        keep(&dir, "w/target/other/baseline-1-last-1.junit.xml", &failing);
+        keep(
+            &dir,
+            "tmp/try-output.log",
+            "$ cargo xtask mutate --minutes 0 step-12\nxtask: 1 test(s) fail with nothing broken\n",
+        );
+        let result = job_result(
+            5,
+            &job("try-linux", "failure"),
+            Os::Linux,
+            Some(&dir),
+            &|| Err("not asked".to_owned()),
+            &request(),
+        )
+        .unwrap();
+        assert_eq!(
+            result.text.matches("FAILED cineris-llm::it replay::quick").count(),
+            1,
+            "{}",
+            result.text
+        );
+        assert!(
+            result.text.contains("(with nothing broken, in a mutate run)"),
+            "{}",
+            result.text
+        );
+        assert!(result.text.contains("assertion failed: the fixture"), "{}", result.text);
+        assert!(
+            result
+                .problems
+                .iter()
+                .any(|problem| problem.contains("1 test(s) failed")),
+            "{:?}",
+            result.problems
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
