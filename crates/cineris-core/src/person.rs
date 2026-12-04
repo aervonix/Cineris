@@ -574,21 +574,34 @@ impl Core {
         }
     }
 
-    /// **The fold at the person's password** (the signed approvals' second
-    /// pull request): whenever the person has typed their password, to open
-    /// their approvals or for any signed yes, the approvals withdrawn from
-    /// `project`'s stored set since its last signed write are taken out of
-    /// it for good, signed with `key`, and nothing else is signed. A
-    /// withdrawal another program deletes after that brings nothing back.
-    /// Every front end calls this one function, with the project the
-    /// password was typed in; a yes that signs the stored approvals
-    /// themselves folds in its own proposal, and does not call it.
+    /// **The fold at the person's password** (call A of the signed
+    /// approvals' second pull request): whenever the person has typed their
+    /// password, to open their approvals or for any signed yes, what they
+    /// withdrew in `project` since its last signed write is taken out for
+    /// good, signed with `key`, and nothing else is signed: the approvals
+    /// withdrawn from its stored set, and the acceptances withdrawn from
+    /// its ledger of what was learned ([`Core::fold_knowledge`]). It only
+    /// removes. A withdrawal another program deletes after that brings
+    /// nothing back.
     ///
-    /// Gives a line for each approval taken away for good, which the
-    /// project's open sessions are told, or, with none open, its next
-    /// session says. A fold that cannot be written gives a line that says
-    /// so: the withdrawals still count.
-    pub fn fold_at_password(&self, key: &PersonKey, project: &Project) -> Vec<String> {
+    /// Every place the person types the password calls this one function,
+    /// with the project the password was typed in. `own` is the unit the
+    /// yes signs itself, when it signs one of the two: that one folds in its
+    /// own proposal, which a fold here first would move, and is left out,
+    /// so that nothing is folded twice.
+    ///
+    /// Gives a line for each approval and acceptance taken away for good,
+    /// which the project's open sessions are told, or, with none open, its
+    /// next session in this core says. A fold of the stored approvals that
+    /// cannot be written gives a line that says so: the withdrawals still
+    /// count.
+    pub fn fold_at_password(
+        &self,
+        key: &PersonKey,
+        project: &Project,
+        own: Option<crate::signed::Unit>,
+    ) -> Vec<String> {
+        use crate::signed::Unit;
         let sessions: Vec<Arc<crate::core::Live>> = self
             .live_sessions()
             .into_iter()
@@ -599,29 +612,40 @@ impl Core {
                     .is_some_and(|store| *store.key() == project.key)
             })
             .collect();
-        let folded = match sessions.first() {
-            Some(live) => live.policy.engine().fold_stored(key),
-            None => match self
-                .state_dir()
-                .and_then(|state| state.approvals_file(&project.key))
-            {
-                Some(file) => cineris_policy::ApprovalStore::new(
-                    file,
-                    project.key.clone(),
-                    Arc::clone(&self.inner.options.clock),
-                )
-                .fold(key),
-                None => Ok(Vec::new()),
-            },
-        };
-        let lines = match folded {
-            Ok(lines) => lines,
-            Err(failure) => vec![format!(
-                "The approvals you took back in this project could not be taken out of its \
-                 signed approvals for good, so they stay withdrawn until your next password: \
-                 {failure}"
-            )],
-        };
+        let mut lines = Vec::new();
+        if own != Some(Unit::StoredApprovals) {
+            let folded = match sessions.first() {
+                Some(live) => live.policy.engine().fold_stored(key),
+                None => match self
+                    .state_dir()
+                    .and_then(|state| state.approvals_file(&project.key))
+                {
+                    Some(file) => cineris_policy::ApprovalStore::new(
+                        file,
+                        project.key.clone(),
+                        Arc::clone(&self.inner.options.clock),
+                    )
+                    .fold(key),
+                    None => Ok(Vec::new()),
+                },
+            };
+            match folded {
+                Ok(folded) => lines.extend(folded),
+                Err(failure) => lines.push(format!(
+                    "The approvals you took back in this project could not be taken out of its \
+                     signed approvals for good, so they stay withdrawn until your next password: \
+                     {failure}"
+                )),
+            }
+            // Each reads the folded set: nothing it holds widens.
+            for live in &sessions {
+                live.policy.engine().read_stored_again();
+            }
+        }
+        if own != Some(Unit::Knowledge) {
+            // Every session of the project takes the folded ledger.
+            lines.extend(self.fold_knowledge(&project.root, key));
+        }
         if lines.is_empty() {
             return lines;
         }
@@ -629,8 +653,6 @@ impl Core {
             self.inner.person.keep_folded(&project.key, &lines);
         }
         for live in &sessions {
-            // Each reads the folded set: nothing it holds widens.
-            live.policy.engine().read_stored_again();
             for line in &lines {
                 live.hooks.tell(format!(
                     "Your password folded this project's withdrawals: {line}"

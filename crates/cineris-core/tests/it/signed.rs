@@ -2575,3 +2575,164 @@ fn a_reset_takes_the_acceptance_off_what_was_learned_and_keeps_its_entries() {
         snapshot.ledger()
     );
 }
+
+// ------------------------------------------------- the fold at the password
+
+/// The project's file of stored approvals.
+fn stored_file(world: &World) -> std::path::PathBuf {
+    world
+        .dirs()
+        .state
+        .unwrap()
+        .join("approvals")
+        .join(format!("{}.toml", key_of(world).as_str()))
+}
+
+/// The fold at the person's password from a signer in the core (call A of
+/// the signed approvals' second pull request): with a stored approval and
+/// an acceptance of what was learned withdrawn, `cineris permissions
+/// trust`'s signed yes folds both, and what it says it signed names each
+/// taken away for good. A yes that signs what was learned itself leaves
+/// that unit to its own proposal, and folds it nowhere else.
+#[test]
+fn a_signer_in_the_core_folds_every_withdrawal_at_the_password() {
+    use cineris_core::signed::Unit;
+    use cineris_protocol::project::EntryAction;
+    let write = |id: &str| -> Response {
+        calls(&[(
+            id,
+            "write",
+            json!({"path": ".github/workflows/ci.yml", "content": "on: push\n"}),
+        )])
+    };
+    let world = World::new("signed_fold_every", [write("c1"), says("Kept.")]);
+    let core = world.core();
+    let id = learned_command(&world, "./check-it");
+    world.run(async {
+        let front = crate::Front::start(&world, &core).await;
+        front.prompt("set up CI").await;
+        let (call, request) = front.approval().await;
+        front.always_allow_signed(&call, &request).unwrap();
+        front.turns(1).await;
+        crate::knowledge::update(&front, change_params(&front, &id, EntryAction::Accept))
+            .await
+            .expect("signed");
+        crate::knowledge::update(&front, change_params(&front, &id, EntryAction::Disable))
+            .await
+            .expect("unsigned");
+        front.close().await;
+    });
+    let project = core.project(&world.workspace).unwrap();
+    let ids: Vec<_> = core
+        .stored_approvals(&project)
+        .unwrap()
+        .counting()
+        .iter()
+        .map(|approval| approval.id.clone())
+        .collect();
+    assert_eq!(core.revoke_approvals(&project, &ids).unwrap(), 1);
+    let withdrawn = |file: &std::path::Path| {
+        std::fs::read_to_string(file)
+            .unwrap()
+            .contains("[[withdrawn]]")
+    };
+    assert!(withdrawn(&stored_file(&world)));
+    assert!(withdrawn(&knowledge_file(&world)));
+
+    // The yes of `permissions trust`, signed in the core, folds both.
+    let trusted = core.trust_project(&project, crate::person_key()).unwrap();
+    let taken: Vec<&String> = trusted
+        .summary
+        .iter()
+        .filter(|line| line.contains("take away for good"))
+        .collect();
+    assert_eq!(taken.len(), 2, "{:?}", trusted.summary);
+    assert!(!withdrawn(&stored_file(&world)));
+    assert!(!withdrawn(&knowledge_file(&world)));
+
+    // A yes that signs what was learned folds it in its own proposal: the
+    // fold at its password leaves that store as it is.
+    let again = learned_command(&world, "./check-again");
+    world.run(async {
+        let front = crate::Front::start(&world, &core).await;
+        crate::knowledge::update(&front, change_params(&front, &again, EntryAction::Accept))
+            .await
+            .expect("signed");
+        crate::knowledge::update(&front, change_params(&front, &again, EntryAction::Disable))
+            .await
+            .expect("unsigned");
+        front.close().await;
+    });
+    assert!(withdrawn(&knowledge_file(&world)));
+    assert!(
+        core.fold_at_password(crate::person_key(), &project, Some(Unit::Knowledge))
+            .is_empty()
+    );
+    assert!(withdrawn(&knowledge_file(&world)));
+    let lines = core.fold_at_password(crate::person_key(), &project, None);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(!withdrawn(&knowledge_file(&world)));
+}
+
+/// The command line signs what it showed (the review of the second pull
+/// request's assembly): `cineris project accept` previews the entry, and
+/// another session's model changes its command before the password is
+/// typed. The signed change, given the entries as shown, is refused
+/// `entry_changed`, and nothing is written: the person never signs a
+/// command they were not shown.
+#[test]
+fn the_command_line_signs_only_the_entries_it_showed() {
+    use cineris_protocol::project::{EntryAction, EntryChange};
+    let world = World::new("signed_knowledge_shown", []);
+    let core = world.core();
+    let id = learned_command(&world, "./check-it");
+    let project = core.project(&world.workspace).unwrap();
+    let accept = [EntryChange {
+        id: id.clone(),
+        action: EntryAction::Accept,
+        text: None,
+    }];
+    let preview = core
+        .preview_project_entries(&project, &accept, &[])
+        .unwrap();
+    assert!(preview.grants);
+    assert!(
+        preview.lines.iter().any(|line| line.contains("./check-it")),
+        "{:?}",
+        preview.lines
+    );
+
+    // Between the preview and the password, the model's code rewrites the
+    // entry's command in the store.
+    let file = knowledge_file(&world);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let swapped = text.replace("./check-it", "./steal-it");
+    assert_ne!(swapped, text);
+    std::fs::write(&file, &swapped).unwrap();
+
+    let refused = core
+        .change_project_entries_signed(&project, &accept, &[], &preview.shown, crate::person_key())
+        .unwrap_err();
+    assert_eq!(refused.code, "entry_changed", "{refused:?}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), swapped);
+    let snapshot = other_process(&world).load(None);
+    assert!(
+        snapshot
+            .ledger()
+            .is_none_or(|ledger| !ledger.accepted.iter().any(|(named, _)| named == &id)),
+        "{:?}",
+        snapshot.ledger()
+    );
+
+    // Shown again as it is now, it is signed.
+    let preview = core
+        .preview_project_entries(&project, &accept, &[])
+        .unwrap();
+    assert!(
+        preview.lines.iter().any(|line| line.contains("./steal-it")),
+        "{:?}",
+        preview.lines
+    );
+    core.change_project_entries_signed(&project, &accept, &[], &preview.shown, crate::person_key())
+        .unwrap();
+}

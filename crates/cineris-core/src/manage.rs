@@ -46,7 +46,7 @@ pub struct ProviderCredential {
 }
 
 /// A workspace as a session would see it: its root and its key.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Project {
     /// The workspace root, resolved through any link.
     pub root: PathBuf,
@@ -1029,6 +1029,9 @@ impl Core {
                 refusal.to_string(),
             )
         })?;
+        // The fold at the person's password: what they withdrew in the
+        // project is taken out for good, and said with what was signed.
+        summary.extend(self.fold_at_password(key, project, None));
         Ok((
             Trusted {
                 rules: reading.rules.clone(),

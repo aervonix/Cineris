@@ -575,9 +575,12 @@ mod with_mcp {
                     )?;
                     None
                 };
-                core.remove_mcp(&project, &removal, key.as_ref())
+                let folded = core
+                    .remove_mcp(&project, &removal, key.as_ref())
                     .map_err(fail)?;
                 out(&format!("`{}` was removed.\n", in_code(&wanted)));
+                // What the fold at the password took away for good.
+                out(&crate::approvals::signed_text(&folded));
                 Ok(exit::COMPLETED)
             }
             McpCommand::Add {

@@ -742,13 +742,13 @@ fn the_persons_next_password_folds_what_they_took_back() {
 
     // Withdrawn again, and the person's next password folds it.
     std::fs::write(&file, &withdrawn).unwrap();
-    let lines = core.fold_at_password(crate::person_key(), &project);
+    let lines = core.fold_at_password(crate::person_key(), &project, None);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("take away for good"), "{lines:?}");
     let folded = std::fs::read_to_string(&file).unwrap();
     assert!(!folded.contains("[[withdrawn]]"), "{folded}");
     assert!(
-        core.fold_at_password(crate::person_key(), &project)
+        core.fold_at_password(crate::person_key(), &project, None)
             .is_empty()
     );
 

@@ -586,7 +586,7 @@ fn unlock_with(
                     // back in this project is taken out for good, and its
                     // session, opening next, says so.
                     if let Some(project) = project {
-                        core.fold_at_password(&key, project);
+                        core.fold_at_password(&key, project, None);
                     }
                     return Ok(());
                 }
