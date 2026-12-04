@@ -405,6 +405,17 @@ Settled by the maintainers on 2026-12-03, each as recommended above, with the re
 
 Also agreed: `propose_extension` is refused at `read-only`, and is not declared in a headless run.
 
+## Settled while building
+
+Settled by the maintainers on 2026-12-04, each as recommended:
+
+| # | Call | Answered |
+|---|---|---|
+| 10 | The person's key, in a session that opened before the approvals were | **Read at each look, never once at the session's start.** In the application the approvals open at the person's first signature, in the middle of a session. Only the open key counts, and no other is opened beside it. An extension that starts counting loads as one approved in another process: its held gates are kept until its hooks come in, its tools are callable at once, and its prompt text waits for the next epoch. A project's trust given again, and a build without the script engine, stay as the session opened (12-extensions, "The user's own pins, signed") |
+| 11 | The MCP held tools' key | **Read at each look too, by the same means.** The signed approvals add the stores' key in that shape when they take step 30's stores; failing that, this step does it once their first pull request has merged |
+| 12 | `propose_extension` while the approvals are locked | **Refused at once in the second pull request,** with nothing written, because `PinStore::propose` needs the open key. **The third pull request's dialog unlocks first:** the whole review is shown, the password is asked once, the approvals open in the process, the core proposes, and the front end signs the fresh proposal, refusing if its hash or files differ from what was shown. Over `serve` and `attach` nothing unlocks, so the refusal stands unless the core's approvals are already open |
+| 13 | The tool's definition, measured at 2,079 bytes (about 693 tokens by the harness's estimate of 3 bytes a token) against the 400 tokens estimated | **Kept as it is.** Most of it is the description, which teaches the manifest and the tests the checks hold a proposal to. It is in the prefix only of the sessions that declare the tool, and it does not change there |
+
 ## The review of the design
 
 An independent reviewer read the first draft against the pages, the code on `main` at `9abe433e`, the signed approvals' branch and step 30's registry branch: 3 high, 6 medium and 5 low findings. Each is folded into the note above.
