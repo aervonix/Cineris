@@ -11,6 +11,7 @@ file: crates/cineris-tools/src/registry/direct.rs
 in: exposed
 find: if entry.hold.is_some() {
 replace: if entry.hold.is_some() && false {
+packages: cineris-tools, cineris-core
 caught-by:
     cineris-tools registry::direct::tests::exposed_declares_the_approved_tools_of_exposed_sources_and_refuses_the_names_it_cannot
     cineris-core::it mcp_sources::a_direct_servers_tools_are_declared_at_an_epochs_start_and_fixed_for_it
@@ -30,6 +31,7 @@ file: crates/cineris-tools/src/registry/direct.rs
 in: direct_name
 find: if source.contains(SEPARATOR) {
 replace: if source.is_empty() {
+packages: cineris-tools, cineris-core
 caught-by:
     cineris-tools registry::direct::tests::exposed_declares_the_approved_tools_of_exposed_sources_and_refuses_the_names_it_cannot
     cineris-core::it mcp_sources::a_direct_servers_tools_are_declared_at_an_epochs_start_and_fixed_for_it
@@ -58,6 +60,7 @@ file: crates/cineris-mcp/src/tool.rs
 in: register
 find: server.expose == crate::definition::Expose::Direct
 replace: server.expose != server.expose
+packages: cineris-mcp, cineris-core
 caught-by:
     cineris-core::it mcp_sources::a_direct_servers_tools_are_declared_at_an_epochs_start_and_fixed_for_it
 
@@ -69,6 +72,7 @@ file: crates/cineris-agent/src/context/mod.rs
 in: expose
 find: self.tools.extend(exposed.iter().map(definition));
 replace: let _ = exposed;
+packages: cineris-agent, cineris-core
 caught-by:
     cineris-core::it mcp_sources::a_direct_servers_tools_are_declared_at_an_epochs_start_and_fixed_for_it
     cineris-agent context::tests::an_epochs_exposed_tools_are_its_own_across_a_resume
@@ -78,7 +82,8 @@ rule: A round finds a tool exposed directly only by a name its epoch declared: o
 file: crates/cineris-agent/src/toolset.rs
 in: EpochTools::get
 find: .contains(name)
-replace: .contains(name) || true
+replace: .iter().next().is_some()
+packages: cineris-agent, cineris-core
 caught-by:
     cineris-core::it mcp_sources::a_direct_servers_tools_are_declared_at_an_epochs_start_and_fixed_for_it
 
@@ -88,6 +93,7 @@ file: crates/cineris-tools/src/registry/direct.rs
 in: ExposedTool::plan
 find: if self.registry.entry(&self.full).is_none() {
 replace: if self.full.is_empty() {
+packages: cineris-tools, cineris-core
 caught-by:
     cineris-core::it mcp_sources::a_direct_servers_tools_are_declared_at_an_epochs_start_and_fixed_for_it
 
@@ -119,6 +125,7 @@ file: crates/cineris-agent/src/turn/epochs.rs
 in: expose
 find: if tokens.saturating_mul(100) > window.saturating_mul(share) {
 replace: if tokens.saturating_mul(100) > window.saturating_mul(share.max(100)) {
+packages: cineris-agent, cineris-core
 caught-by:
     cineris-core::it mcp_sources::a_direct_servers_tools_are_declared_at_an_epochs_start_and_fixed_for_it
 
@@ -128,6 +135,7 @@ file: crates/cineris-agent/src/turn/epochs.rs
 in: expose
 find: for why in &exposed.refused {
 replace: for why in exposed.refused.iter().take(0) {
+packages: cineris-agent, cineris-core
 caught-by:
     cineris-core::it mcp_sources::a_direct_servers_tools_are_declared_at_an_epochs_start_and_fixed_for_it
 
@@ -139,5 +147,6 @@ file: crates/cineris-tools/src/contract.rs
 in: conflicts_with
 find: (Concurrency::Exclusive, _) | (_, Concurrency::Exclusive) => true,
 replace: (Concurrency::Exclusive, _) | (_, Concurrency::Exclusive) => false,
+packages: cineris-tools, cineris-core
 caught-by:
     cineris-core::it mcp_sources::an_outside_tools_call_runs_alone_beside_another_call_of_its_response

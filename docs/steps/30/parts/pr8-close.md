@@ -29,7 +29,7 @@ The eighth and last of step 30's pull requests ([answered.md](../answered.md), p
 | An outside tool's call runs alone beside another call of its response | `cineris-core::it mcp_sources::an_outside_tools_call_runs_alone_beside_another_call_of_its_response` |
 | A held tool's question over RPC, the same through every carrier | `cineris-rpc::it conformance::sys_every_mcp_scenario_is_the_same_in_process_and_over_the_wire`, `cineris-cli::system serve::sys_serve_stdio_conforms_to_the_core_in_process` |
 
-Breaks: [mutations/step-30-pr8-close.breaks](../../../../mutations/step-30-pr8-close.breaks).
+**Breaks:** [mutations/step-30-pr8-close.breaks](../../../../mutations/step-30-pr8-close.breaks), 14 of them, every one caught by the tests its list names, on the reference machine. The running-alone test first let its break survive: the second call waited for its own question while the first ran, which hid the scheduling; its server's tools are now allowed by a rule, so only the scheduling holds the second call back, and the break is caught (by nine of the core's other tests too).
 
 ## The open items
 
