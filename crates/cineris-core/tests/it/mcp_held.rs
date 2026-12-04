@@ -260,10 +260,14 @@ fn a_yes_the_store_cannot_keep_runs_nothing_and_is_asked_again() {
         front.turns(1).await;
         let results = front.results();
         assert_eq!(results[0].1, "denied", "{results:?}");
+        // The harness's refusal, in its own words, not the person's.
         assert!(
             results[0]
                 .2
-                .contains("could not be kept, so the call was not run"),
+                .starts_with("This call was not allowed to run. Reason: ")
+                && results[0]
+                    .2
+                    .contains("could not be kept, so the call was not run"),
             "{}",
             results[0].2
         );
@@ -286,6 +290,62 @@ fn a_yes_the_store_cannot_keep_runs_nothing_and_is_asked_again() {
             .get(&TrustResourceKind::McpTool, "docs/search")
             .is_none()
     );
+}
+
+/// Two calls of one held tool in one response: the person's yes to the
+/// first approves the tool, and the second, planned while it was held, is
+/// the engine's ordinary question, never a refusal of the plan's stale hold
+/// put in the person's mouth (the second round of the review of step 30's
+/// third part).
+#[test]
+fn a_second_call_of_a_tool_just_approved_is_the_engines_question() {
+    let world = World::new(
+        "mcp_held_twice",
+        [
+            calls(&[
+                (
+                    "c1",
+                    "tool_call",
+                    json!({"tool": "docs/search", "arguments": {"q": "a"}}),
+                ),
+                (
+                    "c2",
+                    "tool_call",
+                    json!({"tool": "docs/search", "arguments": {"q": "b"}}),
+                ),
+            ]),
+            says("Done."),
+        ],
+    );
+    let docs = server("docs", Origin::User);
+    pins(&world).pin(&server_pin(&docs)).unwrap();
+    let core = world.core_with(|options| options.mcp = given(&docs, FIRST));
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        front.prompt("look it up twice").await;
+        let (id, request) = front.approval().await;
+        assert!(
+            matches!(request.detail, ApprovalDetail::ToolDefinition(_)),
+            "{:?}",
+            request.detail
+        );
+        front.answer(&id, ApprovalChoice::AllowOnce).unwrap();
+        let (id, request) = front.approval().await;
+        assert!(
+            matches!(request.detail, ApprovalDetail::Tool(_)),
+            "the second call is the engine's question: {:?}",
+            request.detail
+        );
+        front.answer(&id, ApprovalChoice::AllowOnce).unwrap();
+        front.turns(1).await;
+        let results = front.results();
+        front.close().await;
+        assert_eq!(results.len(), 2, "{results:?}");
+        assert!(
+            results.iter().all(|result| result.1 == "success"),
+            "{results:?}"
+        );
+    });
 }
 
 /// No rule and no level answers a held tool: an allow of the server's
@@ -423,7 +483,10 @@ fn a_tool_changed_while_it_is_asked_about_is_not_pinned() {
         let results = front.results();
         assert_eq!(results[0].1, "denied", "{results:?}");
         assert!(
-            results[0].2.contains("changed while you were asked"),
+            results[0]
+                .2
+                .starts_with("This call was not allowed to run. Reason: ")
+                && results[0].2.contains("changed while the person was asked"),
             "{}",
             results[0].2
         );
@@ -749,8 +812,12 @@ fn a_held_tool_stays_held_while_it_is_registered() {
             "{test}: nothing to show, so nothing asked: {asked:?}"
         );
         assert_eq!(results[1].1, "denied", "{test}: {results:?}");
+        // The harness's refusal, in its own words, not the person's.
         assert!(
-            results[1].2.contains("`cineris mcp approve docs`"),
+            results[1]
+                .2
+                .starts_with("This call was not allowed to run. Reason: ")
+                && results[1].2.contains("`cineris mcp approve docs`"),
             "{}",
             results[1].2
         );

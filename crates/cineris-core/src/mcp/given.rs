@@ -83,7 +83,7 @@ impl crate::Core {
             project: None,
             for_the_run: &[],
         };
-        live.policy.held_tools().judged(
+        let _ = live.policy.held_tools().judged(
             &server.name,
             server.origin,
             &standing::tools(server, tools, &pins),
@@ -145,15 +145,17 @@ pub(crate) fn register_given(
         let definitions: Vec<ToolDefinition> =
             tools.iter().map(|tool| tool.definition.clone()).collect();
         let judged = standing::tools(server, &definitions, pins);
-        held.judged(&server.name, server.origin, &judged);
+        // As the session's table took each: one a person approved since
+        // `pins` was read is not held.
+        let standings = held.judged(&server.name, server.origin, &judged);
         // Every tool is registered, a held one shown by its name alone
         // (`Hold::line`) until it is approved.
         let registered = tools
             .iter()
-            .zip(&judged)
-            .map(|(tool, judged)| cineris_tools::DynamicTool {
+            .zip(standings)
+            .map(|(tool, standing)| cineris_tools::DynamicTool {
                 tool: Arc::clone(&tool.tool),
-                hold: match judged.standing {
+                hold: match standing {
                     standing::ToolStanding::Held(hold) => Some(hold),
                     standing::ToolStanding::Approved => None,
                 },
@@ -172,4 +174,72 @@ pub(crate) fn register_given(
         }
     }
     told
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use cineris_base::{FakeClock, SharedClock};
+    use cineris_mcp::Origin;
+    use cineris_policy::PinStore;
+
+    use super::*;
+    use crate::mcp::stores::{Stores, user_pins};
+
+    /// A tool a person approved in this session, listed again against a
+    /// reading of the stores from before the yes, is registered as the
+    /// session's table took it: not held (the second round of the review
+    /// of step 30's third part).
+    #[test]
+    fn a_tool_approved_in_the_session_is_not_held_again_by_an_older_reading() {
+        let scratch = cineris_testkit::Scratch::outside("cineris-core-unit", "mcp_given_stale");
+        let clock: SharedClock = Arc::new(FakeClock::starting_at("2026-12-04T10:00:00Z").unwrap());
+        let pins = PinStore::new(scratch.path().join("pins.toml"), clock);
+        let server = standing::tests::server("docs", Origin::User, "docs-mcp");
+        // The stores as read before the yes: the server approved, the tool
+        // not yet.
+        pins.pin(&standing::server_definition(&server)).unwrap();
+        let older = user_pins(&pins).unwrap();
+        let registry = Arc::new(cineris_tools::ToolRegistry::new());
+        let held = held::HeldTools::new(
+            &registry,
+            Stores {
+                user: Some(pins),
+                project: None,
+            },
+        );
+        // Named as the registered tool's spec is: `tool_search`.
+        let definition = standing::tests::tool("tool_search", "Find a page");
+        let given = Given {
+            servers: Vec::new(),
+            tools: vec![GivenTool {
+                server: "docs".to_owned(),
+                definition: definition.clone(),
+                tool: Arc::new(cineris_tools::ToolSearch::new(Arc::new(
+                    cineris_tools::ToolRegistry::new(),
+                ))),
+            }],
+        };
+        let reading = standing::Pins {
+            user: Some(&older),
+            trusted: false,
+            project: None,
+            for_the_run: &[],
+        };
+        let servers = [server];
+        assert!(register_given(&given, &servers, &registry, &held, &reading).is_empty());
+        assert!(
+            registry.held("docs/tool_search").is_some(),
+            "the sanity case"
+        );
+        let shown = held.held("docs/tool_search").expect("held");
+        assert_eq!(
+            held.approve(&shown, &held.propose(&shown)),
+            held::Approval::Pinned
+        );
+        register_given(&given, &servers, &registry, &held, &reading);
+        assert_eq!(registry.held("docs/tool_search"), None);
+        assert!(held.held("docs/tool_search").is_none());
+    }
 }

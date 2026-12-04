@@ -1120,6 +1120,10 @@ impl Round {
                 }
                 self.deny(position, text);
             }
+            Verdict::Refused { reason } => self.deny(
+                position,
+                format!("This call was not allowed to run. Reason: {reason}"),
+            ),
             Verdict::Stop { reason } => self.stop(position, reason),
         }
     }

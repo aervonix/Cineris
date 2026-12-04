@@ -175,19 +175,120 @@ pub fn url_problem(url: &str) -> Option<&'static str> {
              `xn--` form",
         );
     }
-    let host = if authority.starts_with('[') {
-        authority
-            .split_once(']')
-            .map_or("", |(host, _)| host.trim_start_matches('['))
+    if authority.contains('%') {
+        return Some(
+            "has `%` in its host, which a reader decodes into another name than the one shown",
+        );
+    }
+    let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
+        let Some((literal, after)) = bracketed.split_once(']') else {
+            return Some("has an IPv6 address with no closing `]`");
+        };
+        if literal.parse::<std::net::Ipv6Addr>().is_err() {
+            return Some("has a host in brackets that is not an IPv6 address");
+        }
+        let port = match after.strip_prefix(':') {
+            Some(port) => Some(port),
+            None if after.is_empty() => None,
+            None => return Some("has something after its IPv6 address that is not a port"),
+        };
+        (Host::Ipv6(literal), port)
     } else {
-        authority
-            .rsplit_once(':')
-            .map_or(authority, |(host, _)| host)
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        };
+        (Host::Named(host), port)
     };
-    if host.is_empty() {
-        return Some("has no host");
+    if port.is_some_and(|port| port.is_empty() || !port.bytes().all(|byte| byte.is_ascii_digit())) {
+        return Some("has a port that is not a number");
+    }
+    let loopback = match host {
+        Host::Ipv6(literal) => literal
+            .parse::<std::net::Ipv6Addr>()
+            .is_ok_and(|ip| ip.is_loopback()),
+        Host::Named(host) => {
+            if host.is_empty() {
+                return Some("has no host");
+            }
+            if let Some(why) = named_host_problem(host) {
+                return Some(why);
+            }
+            host.eq_ignore_ascii_case("localhost")
+                || dotted_decimal(host).is_some_and(|ip| ip.is_loopback())
+        }
+    };
+    if scheme == "http" && !loopback {
+        return Some(
+            "is plain `http` to a host that is not this machine: write `https://`, or `http://` \
+             only to `localhost`, `127.0.0.1` or `[::1]`",
+        );
     }
     None
+}
+
+/// A server address's host, as [`url_problem`] reads it.
+enum Host<'a> {
+    /// Between `[` and `]`.
+    Ipv6(&'a str),
+    /// Anything else: a name, or an IPv4 address.
+    Named(&'a str),
+}
+
+/// Why a host that is not in brackets is read by a WHATWG reader (the one
+/// under the client) as another address than it shows, when it is: one of
+/// four decimal parts is an IPv4 address as written; any other whose last
+/// label is a number (`2130706433`, `0x7f.1`, `0xa.0x1`) is read as one,
+/// in forms a person does not read as an address; and a name is letters,
+/// digits and `-` in labels joined by dots, nothing else.
+fn named_host_problem(host: &str) -> Option<&'static str> {
+    if dotted_decimal(host).is_some() {
+        return None;
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.iter().any(|label| label.is_empty()) {
+        return Some("has an empty label in its host (`..`, or a dot at its start or end)");
+    }
+    if !labels.iter().all(|label| {
+        label
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    }) {
+        return Some("has a character in its host that is not a letter, a digit, `-` or `.`");
+    }
+    let number = |label: &str| {
+        let hex = label
+            .strip_prefix("0x")
+            .or_else(|| label.strip_prefix("0X"));
+        match hex {
+            Some(digits) => digits.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            None => label.bytes().all(|byte| byte.is_ascii_digit()),
+        }
+    };
+    if labels.last().is_some_and(|label| number(label)) {
+        return Some(
+            "has a host that ends in a number and is not an IPv4 address of four decimal parts, \
+             which a reader takes as another address than the one shown",
+        );
+    }
+    None
+}
+
+/// `host` as an IPv4 address of four decimal parts, each from 0 to 255
+/// with no leading zero (which a reader takes as octal).
+fn dotted_decimal(host: &str) -> Option<std::net::Ipv4Addr> {
+    let parts: Vec<&str> = host.split('.').collect();
+    let plain = parts.len() == 4
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && part.len() <= 3
+                && part.bytes().all(|byte| byte.is_ascii_digit())
+                && (part.len() == 1 || !part.starts_with('0'))
+        });
+    if !plain {
+        return None;
+    }
+    host.parse().ok()
 }
 
 /// Whether `path`, as an entry writes it, is under `/proc`, whose links a
@@ -637,6 +738,24 @@ mod tests {
             ("good.example/mcp", "`https://`"),
             ("https:///mcp", "no host"),
             ("https://:8443/mcp", "no host"),
+            // The second round of the review of step 30's third part: a
+            // host a WHATWG reader takes as another address than it shows.
+            ("https://0x7f.1/mcp", "ends in a number"),
+            ("https://2130706433/mcp", "ends in a number"),
+            ("https://0xa.0x1/mcp", "ends in a number"),
+            ("https://127.1/mcp", "ends in a number"),
+            ("https://010.0.0.1/mcp", "ends in a number"),
+            ("https://%31%32%37.0.0.1/mcp", "`%`"),
+            ("https://%67ood.example/mcp", "`%`"),
+            ("https://good_name.example/mcp", "not a letter"),
+            ("https://good..example/mcp", "empty label"),
+            ("https://good.example./mcp", "empty label"),
+            ("https://[evil.example]/mcp", "not an IPv6"),
+            ("https://[::1/mcp", "no closing"),
+            ("https://good.example:http/mcp", "port"),
+            ("http://evil.example/mcp", "plain `http`"),
+            ("http://10.0.0.1/mcp", "plain `http`"),
+            ("http://[::2]/mcp", "plain `http`"),
         ] {
             let text = format!("url = {}", toml::Value::String(url.to_owned()));
             let said = problem("a", &text, false).unwrap_or_default();
@@ -648,6 +767,13 @@ mod tests {
             "http://localhost:8080/mcp",
             "https://[::1]:8443/mcp?x=1#y",
             "https://xn--gd-fka.example/mcp",
+            "https://10.0.0.1:8443/mcp",
+            "https://cafe.de/mcp",
+            "https://0x7f.example/mcp",
+            "http://127.0.0.1:3000/mcp",
+            "http://127.3.2.1/mcp",
+            "http://[::1]:3000/mcp",
+            "http://LOCALHOST/mcp",
         ] {
             let text = format!("url = {}", toml::Value::String(url.to_owned()));
             assert_eq!(problem("a", &text, false), None, "{url}");
