@@ -2,6 +2,8 @@
 
 Step 29 lets the model write its own extensions, which the person approves before they run. It covers the `propose_extension` tool, the checks a proposal passes before the person sees it, the review dialog, loading at once in the same session, the diff flow for changes, `/extend`, and hot-reload of extensions end to end ([build-plan.md](../../build-plan.md), "Step 29"; [12-extensions.md](../../architecture/12-extensions.md), "Self-written extensions"). It builds on step 28's runtime, pins and guards ([../28/answered.md](../28/answered.md), [../step-28-fixes/answered.md](../step-28-fixes/answered.md)). It also builds on the signed approvals, through whose stores every approval here is made; their record is on their own branch until it merges.
 
+Each pull request of the step has a record of its own in [parts/](parts/).
+
 ## The design, before building
 
 Written before any code. An independent reviewer, who had not seen the reasoning, read it against the code and the pages, and the note below has their findings folded in: [The review of the design](#the-review-of-the-design) lists each and what changed. The maintainers' answers are in [The answers](#the-answers).
