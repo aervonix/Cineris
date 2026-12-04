@@ -289,7 +289,13 @@ mod launched {
         let Some(landlock) = enforcing() else { return };
         let place = Place::new("launched");
         let listener = listener();
-        let launcher = Launcher::bare(exe(), ["--exact", ENTRY, "--nocapture", LAUNCH], landlock);
+        // The role after a `--` of the test runner's own, so that the runner
+        // does not read the launcher's `--policy-bytes` as one of its.
+        let launcher = Launcher::bare(
+            exe(),
+            ["--exact", ENTRY, "--nocapture", "--", LAUNCH],
+            landlock,
+        );
         let policy = launcher.policy();
         assert!(policy.write.is_empty(), "{policy:?}");
         assert_eq!(policy.network, Network::Off);
