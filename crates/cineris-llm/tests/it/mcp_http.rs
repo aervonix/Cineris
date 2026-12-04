@@ -152,6 +152,16 @@ fn a_servers_address_is_refused_by_its_kind_and_loopback_only_by_its_name() {
         for (url, reach) in allowed {
             assert!(http.open("server", url, reach).await.is_ok(), "{url}");
         }
+        // `localhost` that resolves off this machine: plain `http` reaches
+        // only loopback, whatever the reach allows.
+        let elsewhere = self::http(&Names::new(&[("localhost", &["10.0.0.1"])], true), 8);
+        match elsewhere
+            .open("server", "http://localhost:9/mcp", McpReach::User)
+            .await
+        {
+            Err(McpHttpError::Refused(said)) => assert!(said.contains("plain `http`"), "{said}"),
+            other => panic!("{other:?}"),
+        }
     });
 }
 
@@ -219,7 +229,7 @@ fn a_response_is_read_by_its_type_with_its_caps_and_a_redirect_is_refused() {
         server.push(
             ServerReply::status(500)
                 .header("content-type", "text/plain")
-                .send("e".repeat(3000)),
+                .send("e".repeat(70_000)),
         );
         server.push(ServerReply::status(307).header("location", "https://elsewhere.example/x"));
         server.push(ServerReply::sse().send(format!("data: {big}\n\n")));
@@ -251,7 +261,7 @@ fn a_response_is_read_by_its_type_with_its_caps_and_a_redirect_is_refused() {
         let McpBody::Other(text) = response.body else {
             panic!("other")
         };
-        assert_eq!(text.len(), 2048);
+        assert_eq!(text.len(), 66 * 1024);
         let redirect = send("{}").await.unwrap_err();
         assert!(
             matches!(&redirect, McpHttpError::Refused(words) if words.contains("elsewhere.example")),
@@ -262,9 +272,9 @@ fn a_response_is_read_by_its_type_with_its_caps_and_a_redirect_is_refused() {
         };
         assert!(matches!(
             events.next().await,
-            Some(Err(McpHttpError::Broken(_)))
+            Some(Err(McpHttpError::TooLarge(_)))
         ));
-        assert!(matches!(send("{}").await, Err(McpHttpError::Broken(_))));
+        assert!(matches!(send("{}").await, Err(McpHttpError::TooLarge(_))));
 
         let received = server.requests();
         assert_eq!(received.len(), 6);

@@ -60,6 +60,9 @@ const SENDS_AT_ONCE: usize = 8;
 /// The longest session id kept.
 const SESSION_ID_CAP: usize = 1024;
 
+/// How long a notification's or an answer's POST may take.
+const POST_LIMIT: Duration = Duration::from_secs(5);
+
 /// Why an exchange gave no answer.
 #[derive(Debug)]
 pub(crate) enum Failure {
@@ -159,13 +162,35 @@ impl HttpTransport {
     /// A text the server sent, as it may be shown: cut, and without any
     /// credential.
     pub(crate) fn shown(&self, text: &str) -> String {
-        let mut text = cineris_base::text::truncate_bytes(text, ERROR_BODY_CAP).to_owned();
-        for (_, value) in &self.credentials {
-            if !value.expose().is_empty() {
-                text = text.replace(value.expose(), "[redacted]");
-            }
+        // Masked whole first, then cut: a value across the cut would no
+        // longer match.
+        let mut parts: Vec<String> = self
+            .credentials
+            .iter()
+            .flat_map(|(_, value)| super::secret_parts(value.expose()))
+            .collect();
+        parts.sort_by_key(|part| std::cmp::Reverse(part.len()));
+        let mut text = text.to_owned();
+        for part in &parts {
+            text = text.replace(part.as_str(), "[redacted]");
         }
-        (self.redact)(&text)
+        let text = (self.redact)(&text);
+        let mut cut = cineris_base::text::truncate_bytes(&text, ERROR_BODY_CAP).to_owned();
+        if cut.len() < text.len() {
+            // A value's start left at the end of the cut is taken off.
+            let tail = parts
+                .iter()
+                .filter_map(|part| {
+                    (1..part.len())
+                        .rev()
+                        .filter(|end| part.is_char_boundary(*end))
+                        .find(|end| cut.ends_with(&part[..*end]))
+                })
+                .max()
+                .unwrap_or(0);
+            cut.truncate(cut.len() - tail);
+        }
+        cut
     }
 
     /// Ends the connection with `why`: every request waiting fails.
@@ -275,6 +300,13 @@ impl HttpTransport {
                 headers: self.headers(Some(message), ACCEPT_BOTH),
                 body: body.clone(),
             };
+            if attempt == 0
+                && message.get("method").and_then(Json::as_str) == Some("subscriptions/listen")
+            {
+                // Each change stream opened is counted, so that a server
+                // that ends it at once cannot be listened to for nothing.
+                self.spend(0)?;
+            }
             let response = self
                 .link
                 .send(request)
@@ -325,7 +357,19 @@ impl HttpTransport {
             HttpError::Refused(words) => Failure::Refused(self.shown(&words)),
             HttpError::Connect(words) => Failure::Unreachable(self.shown(&words)),
             HttpError::Broken(words) => Failure::Broken(self.shown(&words)),
+            HttpError::TooLarge(words) => self.too_large(&words),
         }
+    }
+
+    /// A body or an event over its cap: the connection ends as
+    /// misbehaving.
+    fn too_large(&self, words: &str) -> Failure {
+        let why = ClientError::Protocol(format!(
+            "{}, and was stopped as misbehaving",
+            self.shown(words)
+        ));
+        self.end(why.clone());
+        Failure::Ended(why)
     }
 
     /// A response that is not success, read.
@@ -338,7 +382,10 @@ impl HttpTransport {
             Decoded::One(Message::Response {
                 answer: Err(error), ..
             })
-            | Decoded::One(Message::Unaddressed(error)) => Some(error),
+            | Decoded::One(Message::Unaddressed(error)) => Some(RpcError {
+                message: self.shown(&error.message),
+                ..error
+            }),
             _ => None,
         };
         let text = String::from_utf8_lossy(&bytes);
@@ -372,6 +419,8 @@ impl HttpTransport {
                 match events.next().await {
                     Some(Ok(data)) => {
                         if data.trim().is_empty() {
+                            // An empty event (a priming one) is counted.
+                            self.spend(data.len())?;
                             continue;
                         }
                         let bytes = data.len();
@@ -381,6 +430,7 @@ impl HttpTransport {
                             }
                         }
                     }
+                    Some(Err(HttpError::TooLarge(words))) => return Err(self.too_large(&words)),
                     Some(Err(error)) => {
                         return Err(Failure::Broken(format!(
                             "the stream of its answer broke: {}",
@@ -523,7 +573,15 @@ impl HttpTransport {
             headers: self.headers(Some(message), ACCEPT_BOTH),
             body: message.to_string().into_bytes(),
         };
-        let _taken = self.link.send(request).await;
+        let mut taken = pin!(self.link.send(request));
+        let mut limit = self.timer.sleep(POST_LIMIT);
+        poll_fn(|context| {
+            if taken.as_mut().poll(context).is_ready() {
+                return Poll::Ready(());
+            }
+            limit.as_mut().poll(context)
+        })
+        .await;
     }
 
     /// A legacy server's GET stream, kept open for as long as the
@@ -579,6 +637,11 @@ impl HttpTransport {
                 return;
             }
             if again {
+                // Each reopening is counted: a server that drops its
+                // stream at once is not listed again for nothing.
+                if self.spend(0).is_err() {
+                    return;
+                }
                 // Changes made while no stream was open were missed.
                 let missed = Message::Notification {
                     method: "notifications/tools/list_changed".to_owned(),
@@ -586,8 +649,19 @@ impl HttpTransport {
                 };
                 self.inbound.handle(missed);
             }
-            while let Some(Ok(data)) = events.next().await {
+            loop {
+                let data = match events.next().await {
+                    Some(Ok(data)) => data,
+                    Some(Err(HttpError::TooLarge(words))) => {
+                        self.too_large(&words);
+                        return;
+                    }
+                    Some(Err(_)) | None => break,
+                };
                 if data.trim().is_empty() {
+                    if self.spend(data.len()).is_err() {
+                        return;
+                    }
                     continue;
                 }
                 let Ok(messages) = self.decode(data.as_bytes()) else {

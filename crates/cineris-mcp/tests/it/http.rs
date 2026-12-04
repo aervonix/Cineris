@@ -381,3 +381,151 @@ fn a_modern_call_is_cancelled_by_its_stream_and_a_broken_stream_is_sent_again_on
         client.shutdown().await;
     });
 }
+
+/// Why the connection ended, once it has, given the other tasks many
+/// turns first; `None` when it is still open.
+async fn ended(client: &HttpClient) -> Option<ClientError> {
+    let mut closed = client.closed();
+    for _ in 0..10_000 {
+        let waker = std::task::Waker::noop();
+        let mut context = std::task::Context::from_waker(waker);
+        if let std::task::Poll::Ready(why) = closed.as_mut().poll(&mut context) {
+            return Some(why);
+        }
+        tokio::task::yield_now().await;
+    }
+    None
+}
+
+/// A server that echoes the credential without its scheme word, or across
+/// the 2 KiB an error body is cut to, has none of it shown (the full
+/// review's first two findings).
+#[test]
+fn an_echoed_credential_is_masked_bare_and_across_the_cut() {
+    const VALUE: &str = "Bearer opaque0123456789abcdefXYZ";
+    const BARE: &str = "opaque0123456789abcdefXYZ";
+    async fn refused(body: String) -> String {
+        let timer = timer();
+        let fake = FakeHttp::modern(false);
+        fake.once("server/discover", move |_| FakeReply::Status(401, body));
+        let server = HttpServer {
+            connector: Arc::new(fake.clone()),
+            headers: vec![("Authorization".to_owned(), Secret::new(VALUE))],
+            redact: Arc::new(|text: &str| text.to_owned()),
+        };
+        let error = HttpClient::connect(
+            &remote(Origin::User),
+            server,
+            shared(&timer),
+            ClientOptions::default(),
+            None,
+        )
+        .await
+        .unwrap_err();
+        match error {
+            ClientError::NotStarted(words) => words,
+            other => panic!("{other:?}"),
+        }
+    }
+    run(async {
+        let shown = refused(format!("invalid token {BARE}")).await;
+        assert!(!shown.contains(BARE), "{shown}");
+        assert!(shown.contains("invalid token [redacted]"), "{shown}");
+        let pad = 2048 - (VALUE.len() - 1);
+        let shown = refused(format!("{}{VALUE}", "x".repeat(pad))).await;
+        assert!(!shown.contains(&VALUE[..12]), "{shown}");
+        assert!(!shown.contains(&BARE[..6]), "{shown}");
+    });
+}
+
+/// After the start, credentials refused or a refusal by the rules end the
+/// connection; an `open` refused says why through the session's filter;
+/// and a session id that is not visible ASCII is not kept.
+#[test]
+fn a_refusal_after_the_start_ends_the_connection_and_a_bad_session_id_is_not_kept() {
+    run(async {
+        let timer = timer();
+        let cancel = CancelToken::new();
+        for reply in [
+            FakeReply::Status(401, "expired".to_owned()),
+            FakeReply::Refused("it redirected to https://elsewhere.example".to_owned()),
+        ] {
+            let fake = FakeHttp::modern(false);
+            let client = connect_http(&fake, &timer, None).await.unwrap();
+            assert!(ended(&client).await.is_none());
+            fake.once("tools/list", move |_| reply);
+            assert!(client.list_tools(&cancel).await.is_err());
+            assert!(
+                matches!(ended(&client).await, Some(ClientError::Stopped(_))),
+                "ended"
+            );
+        }
+
+        let fake = FakeHttp::modern(false);
+        fake.refuse("`hidden-host` is at 169.254.169.254");
+        let masked = HttpServer {
+            connector: Arc::new(fake.clone()),
+            headers: Vec::new(),
+            redact: Arc::new(|text: &str| text.replace("hidden-host", "[redacted]")),
+        };
+        let refused = HttpClient::connect(
+            &remote(Origin::User),
+            masked,
+            shared(&timer),
+            ClientOptions::default(),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(!refused.to_string().contains("hidden-host"), "{refused}");
+
+        let fake = FakeHttp::legacy("2025-06-18", false);
+        fake.next_session("bad id");
+        let client = connect_http(&fake, &timer, None).await.unwrap();
+        assert!(client.list_tools(&cancel).await.is_err());
+        let listed = fake.of("tools/list");
+        assert_eq!(listed[0].header("mcp-session-id"), None);
+    });
+}
+
+/// Over HTTP as over standard I/O: messages that answer nothing, read or
+/// not, are counted, and past the budget the connection ends as
+/// misbehaving; an event over 4 MiB ends it at once, its stream never
+/// opened again.
+#[test]
+fn a_server_that_floods_or_sends_an_event_over_its_cap_is_ended() {
+    run(async {
+        let timer = timer();
+        let fake = FakeHttp::legacy("2025-06-18", false);
+        let client = connect_http(&fake, &timer, None).await.unwrap();
+        fake.wait_for("GET", 1).await;
+        let notice = json!({"jsonrpc": "2.0", "method": "notifications/message"});
+        for _ in 0..600 {
+            fake.push("GET", &notice);
+        }
+        for _ in 0..401 {
+            fake.push_data("GET", "not a message");
+        }
+        let why = ended(&client).await;
+        assert!(
+            matches!(&why, Some(ClientError::Protocol(words)) if words.contains("1000 messages")),
+            "{why:?}"
+        );
+
+        let fake = FakeHttp::legacy("2025-06-18", false);
+        let client = connect_http(&fake, &timer, None).await.unwrap();
+        fake.wait_for("GET", 1).await;
+        fake.fail(
+            "GET",
+            cineris_mcp::http::HttpError::TooLarge("an event larger than 4 MiB".to_owned()),
+        );
+        let why = ended(&client).await;
+        assert!(
+            matches!(&why, Some(ClientError::Protocol(words)) if words.contains("misbehaving")),
+            "{why:?}"
+        );
+        timer.advance(LISTEN_AGAIN);
+        settle().await;
+        assert_eq!(fake.of("GET").len(), 1, "never opened again");
+    });
+}

@@ -183,8 +183,8 @@ caught-by:
 rule: An error body is shown without the entry's header values.
 file: crates/cineris-mcp/src/http/transport.rs
 in: HttpTransport::shown
-find: text = text.replace(value.expose(), "[redacted]");
-replace: let _ = value;
+find: text = text.replace(part.as_str(), "[redacted]");
+replace: let _ = part;
 caught-by:
     cineris-mcp::it http::a_modern_exchange_carries_its_headers_and_leaves_out_a_tool_with_a_broken_annotation
 
@@ -201,8 +201,8 @@ caught-by:
 rule: An error body is shown cut to 2 KiB.
 file: crates/cineris-mcp/src/http/transport.rs
 in: HttpTransport::shown
-find: truncate_bytes(text, ERROR_BODY_CAP)
-replace: truncate_bytes(text, usize::MAX)
+find: truncate_bytes(&text, ERROR_BODY_CAP)
+replace: truncate_bytes(&text, usize::MAX)
 caught-by:
     cineris-mcp::it http::a_modern_exchange_carries_its_headers_and_leaves_out_a_tool_with_a_broken_annotation
 
@@ -210,8 +210,8 @@ caught-by:
 rule: Every header value resolved is given to the session's secret filter.
 file: crates/cineris-core/src/mcp/remote.rs
 in: connect
-find: filter.add_value(value);
-replace: let _ = value;
+find: filter.add_value(&Secret::new(part));
+replace: let _ = part;
 caught-by:
     cineris-core mcp::remote::tests::the_harnesss_http_carries_a_modern_exchange_and_its_credential_is_masked
     cineris-core::it mcp_lifecycle::a_remote_server_starts_over_http_and_a_credential_it_echoes_is_masked
@@ -307,3 +307,106 @@ find: read(&mut response, BODY_CAP, true)
 replace: read(&mut response, usize::MAX, true)
 caught-by:
     cineris-llm::it mcp_http::a_response_is_read_by_its_type_with_its_caps_and_a_redirect_is_refused
+
+# ----------------------------------------- from the full review
+
+[break] a-bare-credential-is-shown
+rule: The credential after a header value's scheme word is masked in what a server's text shows, as the whole value is.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::shown
+find: .flat_map(|(_, value)| super::secret_parts(value.expose()))
+replace: .map(|(_, value)| value.expose().to_owned())
+caught-by:
+    cineris-mcp::it http::an_echoed_credential_is_masked_bare_and_across_the_cut
+
+[break] the-filter-misses-a-bare-credential
+rule: The session's filter is given the credential after a header value's scheme word, as well as the whole value.
+file: crates/cineris-core/src/mcp/remote.rs
+in: connect
+find: for part in cineris_mcp::http::secret_parts(value.expose()) {
+replace: for part in [value.expose().to_owned()] {
+caught-by:
+    cineris-core mcp::remote::tests::the_harnesss_http_carries_a_modern_exchange_and_its_credential_is_masked
+
+[break] an-event-over-its-cap-leaves-the-connection-open
+rule: A JSON body or an event over 4 MiB ends the connection as misbehaving, and its stream is not opened again.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::too_large
+find: self.end(why.clone());
+replace: let _ = &why;
+caught-by:
+    cineris-mcp::it http::a_server_that_floods_or_sends_an_event_over_its_cap_is_ended
+
+[break] messages-on-an-http-stream-cost-nothing
+rule: Every message on an HTTP stream that answers nothing is counted against the server's budget.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::route
+find: self.spend(bytes)?;
+replace: let _ = bytes;
+caught-by:
+    cineris-mcp::it http::a_server_that_floods_or_sends_an_event_over_its_cap_is_ended
+
+[break] what-is-not-a-message-costs-nothing-over-http
+rule: Data on an HTTP stream that is not a message is counted against the server's budget.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::decode
+find: self.spend(bytes.len())?;
+replace: let _ = bytes;
+caught-by:
+    cineris-mcp::it http::a_server_that_floods_or_sends_an_event_over_its_cap_is_ended
+
+[break] credentials-refused-after-the-start-leave-it-open
+rule: A 401 or 403 after the start ends the connection.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::failed
+find: self.end(why.clone());
+occurrence: 1
+replace: let _ = &why;
+caught-by:
+    cineris-mcp::it http::a_refusal_after_the_start_ends_the_connection_and_a_bad_session_id_is_not_kept
+
+[break] a-refusal-by-the-rules-leaves-it-open
+rule: A refusal by the rules (a redirect) ends the connection.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::failed
+find: self.end(why.clone());
+occurrence: 2
+replace: let _ = &why;
+caught-by:
+    cineris-mcp::it http::a_refusal_after_the_start_ends_the_connection_and_a_bad_session_id_is_not_kept
+
+[break] an-open-refused-skips-the-filter
+rule: Why a server's URL was refused is put through the session's filter.
+file: crates/cineris-mcp/src/http/connect.rs
+in: HttpClient::connect
+find: ClientError::NotStarted((server.redact)(&error.to_string()))
+replace: ClientError::NotStarted(error.to_string())
+caught-by:
+    cineris-mcp::it http::a_refusal_after_the_start_ends_the_connection_and_a_bad_session_id_is_not_kept
+
+[break] a-session-id-of-any-text-is-kept
+rule: A session id is kept only when it is visible ASCII of at most 1 KiB.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::note_session
+find: && id.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+replace: && true
+caught-by:
+    cineris-mcp::it http::a_refusal_after_the_start_ends_the_connection_and_a_bad_session_id_is_not_kept
+
+[break] plain-http-reaches-off-this-machine
+rule: Plain `http` reaches only loopback, even when a name allowed by the URL resolves elsewhere.
+file: crates/cineris-llm/src/mcp_http.rs
+in: McpHttp::open
+find: if !target.https && !address.to_canonical().is_loopback() {
+replace: if false {
+caught-by:
+    cineris-llm::it mcp_http::a_servers_address_is_refused_by_its_kind_and_loopback_only_by_its_name
+
+[break] the-peer-is-not-checked
+rule: A response whose connection's peer is not a checked address is refused.
+file: crates/cineris-llm/src/mcp_http.rs
+in: McpLink::send
+find: check_peer(response.remote_addr(), &self.checked)
+replace: Ok::<(), crate::fetch::Refusal>(())
+caught-by:
+    cineris-llm mcp_http::tests::a_response_from_a_peer_that_was_not_checked_is_refused

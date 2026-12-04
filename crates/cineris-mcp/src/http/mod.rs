@@ -72,7 +72,9 @@ pub enum Body {
     Json(Vec<u8>),
     /// `text/event-stream`, an event at a time.
     Events(Box<dyn Events>),
-    /// Anything else, or nothing: its first [`ERROR_BODY_CAP`] bytes.
+    /// Anything else, or nothing: its start, at least [`ERROR_BODY_CAP`]
+    /// bytes and the longest header value besides, so that a value the
+    /// server echoes across the shown part's end is still whole to mask.
     Other(Vec<u8>),
 }
 
@@ -127,10 +129,30 @@ pub enum HttpError {
     /// No connection was made: the request was not sent.
     #[error("{0}")]
     Connect(String),
-    /// It broke after it was sent, or a body was over its cap: the server
-    /// may have acted on it.
+    /// It broke after it was sent: the server may have acted on it.
     #[error("{0}")]
     Broken(String),
+    /// A JSON body or an event was over [`BODY_CAP`]: the server is
+    /// misbehaving, and the connection ends.
+    #[error("{0}")]
+    TooLarge(String),
+}
+
+/// The texts of a header's value that are masked wherever a server's text
+/// is shown: the value, and the credential after a scheme word (`Bearer`,
+/// `Basic`, any first word and a space), which a server may echo alone.
+#[must_use]
+pub fn secret_parts(value: &str) -> Vec<String> {
+    let value = value.trim();
+    let mut parts = vec![value.to_owned()];
+    if let Some((_, credential)) = value.split_once(' ') {
+        let credential = credential.trim();
+        if !credential.is_empty() {
+            parts.push(credential.to_owned());
+        }
+    }
+    parts.retain(|part| !part.is_empty());
+    parts
 }
 
 /// Whose entry a server's is, which decides the private addresses it may

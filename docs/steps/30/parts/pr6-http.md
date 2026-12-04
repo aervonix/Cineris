@@ -104,9 +104,9 @@ pub struct mcp::Given { …, pub http: Option<Arc<dyn cineris_mcp::http::Connect
 | The harness's HTTP end to end on the loopback interface; a literal's value masked by the filter | `cineris-core mcp::remote::tests::the_harnesss_http_carries_a_modern_exchange_and_its_credential_is_masked` |
 | The lifecycle starts a remote server; a refused address fails its start with why; an echoed credential masked in the log | `cineris-core::it mcp_lifecycle::a_remote_server_starts_over_http_and_a_credential_it_echoes_is_masked` |
 
-**Time:** the new tests take about 0.15 s together in a debug build on the reference machine (`cineris-mcp`'s five integration tests 0.005 to 0.010 s each, the two unit tests under 0.05 s; `cineris-llm`'s three 0.003 to 0.023 s; `cineris-core`'s three 0.008 to 0.066 s). All but the two that open a socket are in memory with the fake timer. Windows' tier 2 should take well under the +1 s the step allows; nothing needs folding.
+**Time:** the new tests (with the full review's four more) take about 0.15 s together in a debug build on the reference machine (`cineris-mcp`'s five integration tests 0.005 to 0.010 s each, the two unit tests under 0.05 s; `cineris-llm`'s three 0.003 to 0.023 s; `cineris-core`'s three 0.008 to 0.066 s). All but the two that open a socket are in memory with the fake timer. Windows' tier 2 should take well under the +1 s the step allows; nothing needs folding.
 
-The breaks are in [mutations/step-30-pr6-http.breaks](../../../../mutations/step-30-pr6-http.breaks), one a rule (31). Part 5's break `the-era-is-not-kept` follows its line to `Server::keep_era`.
+The breaks are in [mutations/step-30-pr6-http.breaks](../../../../mutations/step-30-pr6-http.breaks), one a rule (42, eleven of them from the full review). Part 5's break `the-era-is-not-kept` follows its line to `Server::keep_era`.
 
 ## Left open, and decided here
 
@@ -117,3 +117,19 @@ The breaks are in [mutations/step-30-pr6-http.breaks](../../../../mutations/step
 - **A 401 or 403 after the start ends the connection** (the lifecycle starts it again after its wait, reading the headers afresh), rather than failing only that request.
 - **A legacy server that keeps closing its GET stream** is opened again once a second for as long as it does; each reopening counts one change.
 - **Untested on Windows by this part's own runs:** nothing here is written for one system; the socket tests use `127.0.0.1` by literal, and the runners run them on both.
+
+## The full review
+
+A reviewer read the part against the design and the specification: 3 medium and 3 low findings, and 7 breaks no test caught. The address rules, the pinning and the lookup cap were found sound, and the six decisions above were accepted, the notification's POST given a time limit. Each is fixed here:
+
+| Finding | What changed | Test |
+|---|---|---|
+| **Medium:** a credential echoed without its scheme word (`Bearer x` echoed as `x`) was shown | `http::secret_parts` gives the value and the text after its first word; both are masked in what a server's text shows, and both go to the session's filter | `cineris-mcp::it http::an_echoed_credential_is_masked_bare_and_across_the_cut` (the reviewer's, turned round); `cineris-core mcp::remote::tests::the_harnesss_http_carries_a_modern_exchange_and_its_credential_is_masked` |
+| **Medium:** a credential across the 2 KiB cut was shown but for its last byte | The harness reads 66 KiB of another body (2 KiB and the longest header block), and `shown` masks first, then cuts, then takes off a tail that begins a known value | the first above |
+| **Medium:** an event over 4 MiB broke the stream, which was opened again, so a server could send about 240 MiB a minute | Its own error (`HttpError::TooLarge`, `McpHttpError::TooLarge`), which ends the connection as misbehaving; each reopening of a stream and each empty event is counted against the budget | `cineris-mcp::it http::a_server_that_floods_or_sends_an_event_over_its_cap_is_ended`, which also floods the GET stream past 1,000 messages, read and not |
+| **Low:** a notification's or an answer's POST had no time limit | 5 s on the session's timer (`POST_LIMIT`), its slot freed then | none of its own (the review asked for none) |
+| **Low:** a JSON-RPC error in a non-2xx body skipped `shown` | Its message is put through `shown` | none of its own |
+| **Low:** each reopening of the GET stream forced a listing for nothing | Counted, as above | the flood test |
+| **Breaks no test caught:** plain `http` after the lookup, the peer check, a 401 or a refusal after the start ending the connection, `spend` over HTTP, the redaction of `open`'s error, the session id's check | A test for each: `localhost` resolving to `10.0.0.1` in the address test; `cineris-llm mcp_http::tests::a_response_from_a_peer_that_was_not_checked_is_refused`; `cineris-mcp::it http::a_refusal_after_the_start_ends_the_connection_and_a_bad_session_id_is_not_kept`; the flood test | and a break for each |
+
+Two defences of the cut overlap: masking before the cut and taking off a value's start at its end each hold alone, so neither has a break a test would catch.

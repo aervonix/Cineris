@@ -40,6 +40,8 @@ pub enum FakeReply {
     Unreachable,
     /// Sent, and broken before a response.
     Broken,
+    /// Refused by the rules (a redirect).
+    Refused(String),
 }
 
 impl FakeReply {
@@ -123,6 +125,7 @@ struct Inner {
     requests_on_list: bool,
     opens: Mutex<Vec<(String, String, Reach)>>,
     refuse: Mutex<Option<String>>,
+    next_session: Mutex<Option<String>>,
 }
 
 /// A fake remote server. Clones are one server.
@@ -156,6 +159,7 @@ impl FakeHttp {
                 requests_on_list: requests,
                 opens: Mutex::new(Vec::new()),
                 refuse: Mutex::new(None),
+                next_session: Mutex::new(None),
             }),
         }
     }
@@ -249,6 +253,34 @@ impl FakeHttp {
         }
     }
 
+    /// Sends `error` on the last stream of `rpc` held open.
+    pub fn fail(&self, rpc: &str, error: HttpError) {
+        if let Some((_, sender)) = lock(&self.inner.streams)
+            .iter()
+            .rev()
+            .find(|(of, _)| of == rpc)
+        {
+            let _sent = sender.send(Err(error));
+        }
+    }
+
+    /// Sends `data` as it is, an event's data, on the last stream of `rpc`
+    /// held open.
+    pub fn push_data(&self, rpc: &str, data: &str) {
+        if let Some((_, sender)) = lock(&self.inner.streams)
+            .iter()
+            .rev()
+            .find(|(of, _)| of == rpc)
+        {
+            let _sent = sender.send(Ok(data.to_owned()));
+        }
+    }
+
+    /// Names the next legacy session `id`.
+    pub fn next_session(&self, id: &str) {
+        *lock(&self.inner.next_session) = Some(id.to_owned());
+    }
+
     /// Ends the last stream of `rpc` held open, or breaks it.
     pub fn end(&self, rpc: &str, broken: bool) {
         let mut streams = lock(&self.inner.streams);
@@ -337,7 +369,9 @@ impl FakeHttp {
     ) -> (FakeReply, Vec<(String, String)>) {
         if rpc == "initialize" {
             let number = self.inner.sessions.fetch_add(1, Ordering::SeqCst) + 1;
-            let session = format!("session-{number}");
+            let session = lock(&self.inner.next_session)
+                .take()
+                .unwrap_or_else(|| format!("session-{number}"));
             *lock(&self.inner.live) = Some(session.clone());
             let reply = FakeReply::answer(
                 seen,
@@ -417,6 +451,7 @@ impl FakeHttp {
                 return Err(HttpError::Connect("it could not be reached".to_owned()));
             }
             FakeReply::Broken => return Err(HttpError::Broken("the connection broke".to_owned())),
+            FakeReply::Refused(words) => return Err(HttpError::Refused(words)),
             FakeReply::Json(status, body) => (status, Body::Json(body.to_string().into_bytes())),
             FakeReply::Status(status, text) => (status, Body::Other(text.into_bytes())),
             FakeReply::Events(messages, end) => {
