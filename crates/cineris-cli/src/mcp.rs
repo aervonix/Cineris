@@ -32,18 +32,79 @@ fn say(name: &str, text: &str) {
 
 /// `cineris mcp …`
 pub(crate) fn mcp(command: McpCommand, name: &'static str) -> Done {
-    let guarded = match &command {
-        McpCommand::List => Ok(()),
-        McpCommand::Inspect { .. } => crate::not_under_a_session(name, "mcp inspect"),
-        McpCommand::Approve { .. } => crate::not_under_a_session(name, "mcp approve"),
-        McpCommand::Remove { .. } => crate::not_under_a_session(name, "mcp remove"),
-        McpCommand::Add { .. } => crate::not_under_a_session(name, "mcp add"),
-        McpCommand::Import { .. } => crate::not_under_a_session(name, "mcp import"),
-    };
-    if let Err(code) = guarded {
+    if let Some(what) = refused_under_a_session(&command)
+        && let Err(code) = crate::not_under_a_session(name, what)
+    {
         return code;
     }
     run(command, name)
+}
+
+/// The words a subcommand is refused by under a session's command; `None`
+/// for one that runs there.
+fn refused_under_a_session(command: &McpCommand) -> Option<&'static str> {
+    match command {
+        McpCommand::List => None,
+        McpCommand::Inspect { .. } => Some("mcp inspect"),
+        McpCommand::Approve { .. } => Some("mcp approve"),
+        McpCommand::Remove { .. } => Some("mcp remove"),
+        McpCommand::Add { .. } => Some("mcp add"),
+        McpCommand::Import { .. } => Some("mcp import"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every subcommand but `list` is refused under a session's command:
+    /// `inspect` starts a server, and the rest approve or write (the full
+    /// review of part 7, its break b2).
+    #[test]
+    fn every_subcommand_but_list_is_refused_under_a_session() {
+        let add = McpCommand::Add {
+            name: "x".to_owned(),
+            command: Vec::new(),
+            url: None,
+            headers: Vec::new(),
+            env: Vec::new(),
+            network: false,
+            hashes: Vec::new(),
+        };
+        for (command, refused) in [
+            (McpCommand::List, None),
+            (
+                McpCommand::Inspect {
+                    name: "x".to_owned(),
+                },
+                Some("mcp inspect"),
+            ),
+            (
+                McpCommand::Approve {
+                    name: "x".to_owned(),
+                    hashes: Vec::new(),
+                },
+                Some("mcp approve"),
+            ),
+            (
+                McpCommand::Remove {
+                    name: "x".to_owned(),
+                    hash: None,
+                },
+                Some("mcp remove"),
+            ),
+            (add, Some("mcp add")),
+            (
+                McpCommand::Import {
+                    names: Vec::new(),
+                    hash: None,
+                },
+                Some("mcp import"),
+            ),
+        ] {
+            assert_eq!(refused_under_a_session(&command), refused, "{command:?}");
+        }
+    }
 }
 
 #[cfg(not(feature = "mcp"))]
@@ -325,8 +386,31 @@ mod with_mcp {
                 }
                 (None, false) => String::new(),
             };
+            let mut given: Vec<String> = one
+                .server
+                .env
+                .iter()
+                .map(|variable| format!("the variable `{}`", in_code(variable)))
+                .collect();
+            given.extend(one.server.headers.iter().map(|header| {
+                format!(
+                    "the header `{}` from your variable `{}`",
+                    in_code(&header.name),
+                    in_code(&header.variable)
+                )
+            }));
+            let given = if given.is_empty() {
+                String::new()
+            } else {
+                format!("; given {}", given.join(", "))
+            };
+            let folder = one
+                .folder
+                .as_ref()
+                .map(|folder| format!(", its entry for `{folder}`"))
+                .unwrap_or_default();
             text.push_str(&format!(
-                "  `{}` from `{}`: {}{why}\n",
+                "  `{}` from `{}`{folder}: {}{given}{why}\n",
                 in_code(&one.server.name),
                 one.from,
                 one.server.shown()
@@ -334,6 +418,18 @@ mod with_mcp {
         }
         for unread in &import.unread {
             text.push_str(&format!("  {unread}\n"));
+        }
+        for (from, count) in &import.elsewhere {
+            text.push_str(&format!(
+                "  `{from}` has {count} server{} of other folders: {}, as they were added for \
+                 those folders alone\n",
+                if *count == 1 { "" } else { "s" },
+                if *count == 1 {
+                    "it is not offered here"
+                } else {
+                    "they are not offered here"
+                }
+            ));
         }
         if text.is_empty() {
             return "No other client's MCP servers were found in your own files.\n".to_owned();
@@ -367,7 +463,7 @@ mod with_mcp {
                     return Ok(exit::COMPLETED);
                 };
                 let probed = runtime(name)?
-                    .block_on(core.mcp_probe(&project, &wanted, &entry))
+                    .block_on(core.mcp_inspect(&project, &wanted, &entry))
                     .map_err(fail)?;
                 out(&tools_text(&probed));
                 Ok(exit::COMPLETED)
@@ -409,7 +505,7 @@ mod with_mcp {
                     env,
                     network,
                 };
-                let file = core.add_mcp(&wanted, &entry).map_err(fail)?;
+                let file = core.add_mcp(&project, &wanted, &entry).map_err(fail)?;
                 out(&format!(
                     "`{}` was added to `{file}`, not approved: a session does not start it until \
                      it is.\n",

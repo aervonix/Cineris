@@ -51,11 +51,11 @@ caught-by:
     cineris-config import::tests::a_reference_is_refused_as_one_and_a_fields_value_never_leaves
 
 [break] claude-codes-project-entries-are-not-read
-rule: The import reads Claude Code's per-project entries in the user's own `~/.claude.json`.
+rule: The import reads Claude Code's per-project entries of the project's folder in the user's own `~/.claude.json`.
 file: crates/cineris-config/src/import.rs
 in: json_servers
-find: take(project.get("mcpServers"))?;
-replace: let _ = project;
+find: take(entry.get("mcpServers"), Some(folder))?;
+replace: let _ = (entry, folder);
 caught-by:
     cineris-config import::tests::values_are_dropped_and_names_kept
 
@@ -63,8 +63,8 @@ caught-by:
 rule: `mcp remove` takes out the server's own tables, and nothing else.
 file: crates/cineris-config/src/write/mcp_server.rs
 in: removed_text
-find: inside = ours(&path);
-replace: inside = inside || ours(&path);
+find: inside = ours_now;
+replace: inside = inside || ours_now;
 caught-by:
     cineris-config write::mcp_server::tests::an_entry_is_added_at_the_end_and_taken_out_whole
 
@@ -73,7 +73,7 @@ caught-by:
 [break] a-server-is-started-by-any-hash
 rule: `approve`'s probe starts a server only by the hash of its entry as shown.
 file: crates/cineris-core/src/mcp/manage.rs
-in: Core::mcp_probe
+in: Core::probe
 find: if standing::server_definition(&server).hash != *entry {
 replace: if false {
 caught-by:
@@ -82,7 +82,7 @@ caught-by:
 [break] a-projects-server-is-started-untrusted
 rule: A project's server is started or approved only in a trusted project.
 file: crates/cineris-core/src/mcp/manage.rs
-in: Core::mcp_probe
+in: Core::probe
 find: if server.origin.is_project() && !trusted {
 replace: if false {
 caught-by:
@@ -116,3 +116,85 @@ find: McpCommand::Approve { .. } => approves("mcp approve"),
 replace: McpCommand::Approve { .. } => Standing::Safe,
 caught-by:
     cineris-cli::bin/cineris nested::tests::each_command_is_refused_by_the_engine_exactly_when_its_standing_says
+
+# ------------------------------------------------------------ the full review
+
+[break] inspect-starts-an-unapproved-server-from-the-cli
+rule: `cineris mcp inspect` of a server not approved shows it, says how to approve it, and starts nothing.
+file: crates/cineris-cli/src/mcp.rs
+find: let Some(entry) = one.hash.filter(|_| one.approved) else {
+replace: let Some(entry) = one.hash else {
+caught-by:
+    cineris-cli::system mcp::sys_mcp_adds_approves_inspects_and_removes_by_the_hashes_shown
+
+[break] inspect-starts-an-unapproved-server
+rule: The core's `mcp_inspect` starts only a server approved as it is.
+file: crates/cineris-core/src/mcp/manage.rs
+in: Core::probe
+find: if approved_only
+replace: if false
+caught-by:
+    cineris-core::it mcp_manage::servers_are_started_and_pinned_only_by_the_hashes_shown
+
+[break] an-untrusted-projects-settings-start-a-server
+rule: A server is started, and judged confined, by the project's configuration as its own trust has it: an untrusted project's held-back settings never.
+file: crates/cineris-core/src/mcp/manage.rs
+in: Core::mcp_loaded
+find: let held = if trusted {
+replace: let held = if true {
+caught-by:
+    cineris-core mcp::manage::tests::an_untrusted_projects_held_back_settings_never_start_a_server
+
+[break] approve-runs-under-a-session
+rule: Every `cineris mcp` subcommand but `list` is refused under a session's command.
+file: crates/cineris-cli/src/mcp.rs
+in: refused_under_a_session
+find: McpCommand::Approve { .. } => Some("mcp approve"),
+replace: McpCommand::Approve { .. } => None,
+caught-by:
+    cineris-cli::bin/cineris mcp::tests::every_subcommand_but_list_is_refused_under_a_session
+
+[break] remove-takes-every-servers-tool-pins
+rule: `mcp remove` takes away the pins of the server's own tools, and no other server's.
+file: crates/cineris-core/src/mcp/manage.rs
+in: Core::mcp_removal
+find: TrustResourceKind::McpTool => pinned.starts_with(&tool_prefix),
+replace: TrustResourceKind::McpTool => true,
+caught-by:
+    cineris-core::it mcp_manage::servers_are_started_and_pinned_only_by_the_hashes_shown
+
+[break] the-imports-hash-is-of-what-is-shown
+rule: The import's hash is of every entry it writes, whole.
+file: crates/cineris-core/src/mcp/manage.rs
+in: Core::mcp_import
+find: hasher.update(toml::Value::Table(entry).to_string().as_bytes());
+replace: hasher.update(one.server.shown().as_bytes()); let _ = entry;
+caught-by:
+    cineris-core::it mcp_manage::the_imports_hash_is_of_what_it_writes
+
+[break] a-comment-above-the-next-header-is-taken-out
+rule: `mcp remove` keeps the comments and blank lines above the next table's header.
+file: crates/cineris-config/src/write/mcp_server.rs
+in: removed_text
+find: text.push_str(&pending);
+replace: let _ = &pending;
+caught-by:
+    cineris-config write::mcp_server::tests::an_entry_is_added_at_the_end_and_taken_out_whole
+
+[break] another-folders-servers-are-imported
+rule: The import takes Claude Code's per-project servers of the project's own folder alone.
+file: crates/cineris-config/src/import.rs
+in: json_servers
+find: .is_some_and(|project| cineris_base::same_location(Path::new(folder), project));
+replace: .is_none_or(|_| true);
+caught-by:
+    cineris-config import::tests::values_are_dropped_and_names_kept
+
+[break] add-writes-an-entry-a-session-refuses
+rule: `cineris mcp add` writes no entry a session would refuse.
+file: crates/cineris-core/src/mcp/manage.rs
+in: Core::add_mcp
+find: if let Some(why) = problem {
+replace: if let Some(why) = problem.filter(|_| false) {
+caught-by:
+    cineris-core::it mcp_manage::servers_are_started_and_pinned_only_by_the_hashes_shown

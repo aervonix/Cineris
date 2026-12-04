@@ -153,6 +153,9 @@ pub struct McpImportable {
     /// Whether the user's configuration has a server of its name already:
     /// then it is not imported.
     pub present: bool,
+    /// For one of Claude Code's per-project servers, the project's folder,
+    /// as a person reads it: it is offered only there.
+    pub folder: Option<String>,
 }
 
 /// What `cineris mcp import` found, before the person's yes.
@@ -162,6 +165,9 @@ pub struct McpImport {
     pub found: Vec<McpImportable>,
     /// The files that could not be read, with why.
     pub unread: Vec<String>,
+    /// The files that hold other folders' servers, each with how many:
+    /// those are not offered here (`~/.claude.json`'s per-project entries).
+    pub elsewhere: Vec<(String, usize)>,
     /// The hash of the servers the yes adds, as shown.
     pub hash: ContentHash,
 }
@@ -250,18 +256,47 @@ fn standing_words(standing: ServerStanding) -> &'static str {
     }
 }
 
+/// The project's configuration twice over: as listed, and as a session
+/// of the project would run with it.
+pub(crate) struct McpLoads {
+    /// Loaded trusted, so that an untrusted project's servers are listed
+    /// from its files as they are; nothing of it starts a server or judges
+    /// one's confinement.
+    pub(crate) listed: Loaded,
+    /// Loaded with the project's own trust, when it is not trusted: what
+    /// starts a server and judges its confinement, so that a project's
+    /// held-back settings (its `sandbox.write`) never reach the user's
+    /// server (the full review of part 7, M1). `None` when the project is
+    /// trusted: [`listed`](Self::listed) is that load.
+    held: Option<Loaded>,
+    /// Whether the project is trusted.
+    pub(crate) trusted: bool,
+}
+
+impl McpLoads {
+    /// The configuration a session of the project would run with.
+    pub(crate) fn run(&self) -> &Loaded {
+        self.held.as_ref().unwrap_or(&self.listed)
+    }
+}
+
 impl Core {
-    /// The project's configuration, trusted as a session of it would be,
-    /// and whether the project is trusted.
-    fn mcp_loaded(&self, project: &Project) -> Result<(Loaded, bool), OpError> {
+    /// The project's configuration, as listed and as run
+    /// ([`McpLoads`]), and whether the project is trusted.
+    pub(crate) fn mcp_loaded(&self, project: &Project) -> Result<McpLoads, OpError> {
         let trusted =
             self.inner.options.trust_project || self.project_trust(project)?.rules_trusted();
-        // An untrusted project's servers are listed from its files as they
-        // are: nothing of them is used.
-        Ok((
-            self.load(project, cineris_config::ProjectTrust::Trusted)?,
+        let listed = self.load(project, cineris_config::ProjectTrust::Trusted)?;
+        let held = if trusted {
+            None
+        } else {
+            Some(self.load(project, cineris_config::ProjectTrust::Untrusted)?)
+        };
+        Ok(McpLoads {
+            listed,
+            held,
             trusted,
-        ))
+        })
     }
 
     fn mcp_pins(&self, project: &Project, trusted: bool) -> super::lifecycle::PinsNow {
@@ -294,18 +329,19 @@ impl Core {
     ///
     /// When the configuration cannot be loaded or the trust store read.
     pub fn mcp_servers(&self, project: &Project) -> Result<Vec<McpListed>, OpError> {
-        let (loaded, trusted) = self.mcp_loaded(project)?;
-        let found = super::definitions(&loaded);
+        let loads = self.mcp_loaded(project)?;
+        let (loaded, trusted) = (&loads.listed, loads.trusted);
+        let found = super::definitions(loaded);
         let now = self.mcp_pins(project, trusted);
         let pins = now.pins();
         let root = self.resolver(&project.root)?.root().clone();
         let confined = crate::assemble::programs_confined(
             &self.inner,
-            &loaded,
+            loads.run(),
             &root,
             self.state_dir().as_ref(),
         );
-        let proposed = super::trust::proposed(&loaded);
+        let proposed = super::trust::proposed(loaded);
         let mut listed: Vec<McpListed> = found
             .servers
             .iter()
@@ -363,8 +399,36 @@ impl Core {
         name: &str,
         entry: &ContentHash,
     ) -> Result<McpProbed, OpError> {
-        let (loaded, trusted) = self.mcp_loaded(project)?;
-        let server = super::definitions(&loaded)
+        self.probe(project, name, entry, false).await
+    }
+
+    /// [`mcp_probe`](Self::mcp_probe) of a server approved as it is, and of
+    /// no other: what `cineris mcp inspect` starts, with no question (the
+    /// full review of part 7, M2: the rule was the command line's alone).
+    ///
+    /// # Errors
+    ///
+    /// As [`mcp_probe`](Self::mcp_probe)'s, and when the server is not
+    /// approved as it is: then nothing is started.
+    pub async fn mcp_inspect(
+        &self,
+        project: &Project,
+        name: &str,
+        entry: &ContentHash,
+    ) -> Result<McpProbed, OpError> {
+        self.probe(project, name, entry, true).await
+    }
+
+    async fn probe(
+        &self,
+        project: &Project,
+        name: &str,
+        entry: &ContentHash,
+        approved_only: bool,
+    ) -> Result<McpProbed, OpError> {
+        let loads = self.mcp_loaded(project)?;
+        let trusted = loads.trusted;
+        let server = super::definitions(&loads.listed)
             .servers
             .into_iter()
             .find(|server| server.name == name)
@@ -393,6 +457,40 @@ impl Core {
                  permissions trust` trusts it",
             ));
         }
+        if approved_only
+            && standing::server_standing(&server, &self.mcp_pins(project, trusted).pins())
+                != ServerStanding::Approved
+        {
+            return Err(failed(
+                "server_not_approved",
+                format!(
+                    "`{}` is not approved, and is not started until it is: `cineris mcp approve \
+                     {}`",
+                    in_code(name),
+                    in_code(name)
+                ),
+            ));
+        }
+        // A user's server is started as the project's own trust has it: in
+        // an untrusted project, by the load that holds its settings back.
+        let server = if trusted {
+            server
+        } else {
+            super::definitions(loads.run())
+                .servers
+                .into_iter()
+                .find(|run| run.name == name && standing::server_definition(run).hash == *entry)
+                .ok_or_else(|| {
+                    failed(
+                        "server_changed",
+                        format!(
+                            "`{}` is not the same with this project's settings held back: \
+                             nothing was started",
+                            in_code(name)
+                        ),
+                    )
+                })?
+        };
         if !server.enabled {
             return Err(failed(
                 "server_turned_off",
@@ -403,7 +501,7 @@ impl Core {
             ));
         }
         let listed = self
-            .mcp_list_tools(&loaded, project, &server, trusted)
+            .mcp_list_tools(loads.run(), project, &server, trusted)
             .await?;
         let now = self.mcp_pins(project, trusted);
         let caller: Arc<dyn ToolCaller> = Arc::new(Unreached);
@@ -576,8 +674,9 @@ impl Core {
     /// configuration cannot be read.
     pub fn mcp_removal(&self, project: &Project, name: &str) -> Result<McpRemoval, OpError> {
         let stores = self.mcp_stores(project)?;
-        let (loaded, trusted) = self.mcp_loaded(project)?;
-        let found = super::definitions(&loaded);
+        let loads = self.mcp_loaded(project)?;
+        let trusted = loads.trusted;
+        let found = super::definitions(&loads.listed);
         let whose = found
             .servers
             .iter()
@@ -693,10 +792,34 @@ impl Core {
     ///
     /// # Errors
     ///
-    /// When the user's file is not known, has a server of that name, or
-    /// cannot be written as only this change.
-    pub fn add_mcp(&self, name: &str, entry: &McpEntry) -> Result<String, OpError> {
-        self.add_mcp_table(name, &entry.table())
+    /// When the entry would be refused once read (nothing is written:
+    /// the full review of part 7, L4), or the user's file is not known,
+    /// has a server of that name, or cannot be written as only this change.
+    pub fn add_mcp(
+        &self,
+        project: &Project,
+        name: &str,
+        entry: &McpEntry,
+    ) -> Result<String, OpError> {
+        let table = entry.table();
+        let loads = self.mcp_loaded(project)?;
+        let settings = &loads.run().settings;
+        let problem = cineris_config::mcp::user_entry_problem(
+            name,
+            &table,
+            &crate::provider::key_variables(settings),
+            &settings.shell.env_remove,
+        );
+        if let Some(why) = problem {
+            return Err(failed(
+                "server_refused",
+                format!(
+                    "`{}` was not added, and nothing was written: {why}",
+                    in_code(name)
+                ),
+            ));
+        }
+        self.add_mcp_table(name, &table)
     }
 
     fn add_mcp_table(&self, name: &str, entry: &toml::Table) -> Result<String, OpError> {
@@ -721,7 +844,7 @@ impl Core {
     /// When the user's configuration cannot be loaded, or a name given is
     /// of no server found.
     pub fn mcp_import(&self, project: &Project, names: &[String]) -> Result<McpImport, OpError> {
-        let (loaded, _) = self.mcp_loaded(project)?;
+        let loaded = self.mcp_loaded(project)?.listed;
         let env = &self.inner.options.env;
         let present = |name: &str| {
             loaded
@@ -730,6 +853,7 @@ impl Core {
         };
         let mut found = Vec::new();
         let mut unread = Vec::new();
+        let mut elsewhere = Vec::new();
         let mut compat = loaded.settings.compat.clone();
         compat.mcp = true;
         for file in cineris_config::discover::discover(env, None, &compat) {
@@ -739,12 +863,20 @@ impl Core {
                 continue;
             }
             let from = self.shown(&file.path);
-            match cineris_config::import::read_servers(&file.path) {
-                Ok(servers) => found.extend(servers.into_iter().map(|server| McpImportable {
-                    present: present(&server.name),
-                    server,
-                    from: from.clone(),
-                })),
+            // Claude Code's per-project servers of this project's folder
+            // alone (the full review of part 7, L3).
+            match cineris_config::import::read_servers_for(&file.path, Some(&project.root)) {
+                Ok(read) => {
+                    if read.elsewhere > 0 {
+                        elsewhere.push((from.clone(), read.elsewhere));
+                    }
+                    found.extend(read.servers.into_iter().map(|server| McpImportable {
+                        present: present(&server.name),
+                        folder: server.folder.as_ref().map(|_| project.shown.clone()),
+                        server,
+                        from: from.clone(),
+                    }));
+                }
                 Err(failure) => unread.push(format!("`{from}`: {failure}")),
             }
         }
@@ -767,13 +899,19 @@ impl Core {
         let mut import = McpImport {
             found,
             unread,
+            elsewhere,
             hash: ContentHash::of(b""),
         };
+        // Of what is written, whole: the entry the yes writes, its
+        // variables' and headers' names and every argument included (the
+        // full review of part 7, L1: a hash of what was shown alone left a
+        // masked argument out of it).
         let mut hasher = ContentHasher::new();
         for one in import.added() {
             hasher.update(one.server.name.as_bytes());
             hasher.update(&[0]);
-            hasher.update(one.server.shown().as_bytes());
+            let entry = cineris_config::write::imported_entry(&one.server);
+            hasher.update(toml::Value::Table(entry).to_string().as_bytes());
             hasher.update(&[0]);
         }
         import.hash = hasher.finish();
@@ -832,3 +970,6 @@ impl ToolCaller for Unreached {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

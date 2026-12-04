@@ -132,7 +132,9 @@
 //! Claude Desktop's file (`mcpServers`, each server a `command` with
 //! `args` and `env`, or a `url` with `headers`; and since step 30 Claude
 //! Code's per-project entries in the user's own file,
-//! `projects.<folder>.mcpServers`), VS Code's user `mcp.json` (`servers`,
+//! `projects.<folder>.mcpServers`, only the folder's that is the project
+//! asked about: the others' are counted and left, since such a server was
+//! meant for its folder alone), VS Code's user `mcp.json` (`servers`,
 //! since step 30), and Codex's `~/.codex/config.toml`
 //! (`[mcp_servers.<name>]` tables of the same keys). Only the user's own
 //! files: a project's are its own servers, never imported into the user's
@@ -630,6 +632,19 @@ pub struct ImportedServer {
     pub headers: Vec<Header>,
     /// Why it cannot be imported, if it cannot.
     pub refused: Option<Refusal>,
+    /// The folder whose own server it is, as its file names it, for one of
+    /// Claude Code's per-project entries (`projects.<folder>.mcpServers`).
+    pub folder: Option<String>,
+}
+
+/// What [`read_servers_for`] read of a file.
+#[derive(Debug, Default)]
+pub struct ServersRead {
+    /// The servers it offers.
+    pub servers: Vec<ImportedServer>,
+    /// How many of Claude Code's per-project servers it left, each another
+    /// folder's than the project asked about.
+    pub elsewhere: usize,
 }
 
 /// As the first run shows it, never what it hides: the command line or
@@ -644,6 +659,7 @@ impl std::fmt::Debug for ImportedServer {
             .field("env", &self.env)
             .field("headers", &self.headers)
             .field("refused", &self.refused)
+            .field("folder", &self.folder)
             .finish()
     }
 }
@@ -1238,7 +1254,19 @@ pub enum ImportError {
 ///
 /// [`ImportError`] when it cannot be read or is not understood.
 pub fn read_servers(path: &Path) -> Result<Vec<ImportedServer>, ImportError> {
-    read_servers_within(path, MAX_FILE)
+    read_servers_within(path, MAX_FILE, None).map(|read| read.servers)
+}
+
+/// [`read_servers`], with Claude Code's per-project servers of the folder
+/// `project` (compared by place, `cineris_base::same_location`), and the
+/// count of the other folders' left (since the full review of step 30's
+/// seventh part). [`read_servers`] takes none of them.
+///
+/// # Errors
+///
+/// As [`read_servers`]'.
+pub fn read_servers_for(path: &Path, project: Option<&Path>) -> Result<ServersRead, ImportError> {
+    read_servers_within(path, MAX_FILE, project)
 }
 
 /// [`read_servers`] with `limit` in [`MAX_FILE`]'s place, for its test.
@@ -1248,7 +1276,11 @@ pub fn read_servers(path: &Path) -> Result<Vec<ImportedServer>, ImportError> {
               call of the file system in this module, so that clippy refuses any other, such as \
               a question about a value (the short read of B, L5)"
 )]
-fn read_servers_within(path: &Path, limit: u64) -> Result<Vec<ImportedServer>, ImportError> {
+fn read_servers_within(
+    path: &Path,
+    limit: u64,
+    project: Option<&Path>,
+) -> Result<ServersRead, ImportError> {
     let file =
         std::fs::File::open(path).map_err(|error| ImportError::Unreadable(error.to_string()))?;
     let mut text = String::new();
@@ -1261,7 +1293,7 @@ fn read_servers_within(path: &Path, limit: u64) -> Result<Vec<ImportedServer>, I
     let toml = path
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("toml"));
-    servers_in(&text, toml)
+    servers_in_for(&text, toml, project)
 }
 
 /// The servers of a file's `text`: TOML (`[mcp_servers.<name>]`) or JSON
@@ -1271,7 +1303,23 @@ fn read_servers_within(path: &Path, limit: u64) -> Result<Vec<ImportedServer>, I
 ///
 /// [`ImportError::NotUnderstood`] when it is neither.
 pub fn servers_in(text: &str, toml: bool) -> Result<Vec<ImportedServer>, ImportError> {
+    servers_in_for(text, toml, None).map(|read| read.servers)
+}
+
+/// [`servers_in`], with Claude Code's per-project servers of the folder
+/// `project` ([`read_servers_for`]).
+///
+/// # Errors
+///
+/// As [`servers_in`]'.
+pub fn servers_in_for(
+    text: &str,
+    toml: bool,
+    project: Option<&Path>,
+) -> Result<ServersRead, ImportError> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut folders = std::collections::BTreeMap::new();
+    let mut elsewhere = 0;
     let value: serde_json::Value = if toml {
         let table: toml::Table = text.parse().map_err(|error: toml::de::Error| {
             ImportError::NotUnderstood(error.message().to_owned())
@@ -1285,7 +1333,10 @@ pub fn servers_in(text: &str, toml: bool) -> Result<Vec<ImportedServer>, ImportE
     } else {
         let value: serde_json::Value = serde_json::from_str(text)
             .map_err(|error| ImportError::NotUnderstood(format!("line {}", error.line())))?;
-        json_servers(&value)?
+        let (servers, of_folders, left) = json_servers(&value, project)?;
+        folders = of_folders;
+        elsewhere = left;
+        servers
     };
     let serde_json::Value::Object(servers) = value else {
         return Err(ImportError::NotUnderstood(
@@ -1302,7 +1353,10 @@ pub fn servers_in(text: &str, toml: bool) -> Result<Vec<ImportedServer>, ImportE
     // of the harness's; the first run names them again among every file it
     // read, with the providers' keys the configuration knows.
     HeaderVariables::default().name(&mut servers);
-    Ok(servers)
+    for server in &mut servers {
+        server.folder = folders.get(&server.name).cloned();
+    }
+    Ok(ServersRead { servers, elsewhere })
 }
 
 /// The servers of another client's JSON file, as one table of names:
@@ -1310,17 +1364,34 @@ pub fn servers_in(text: &str, toml: bool) -> Result<Vec<ImportedServer>, ImportE
 /// Code's per-project entries in the user's own `~/.claude.json`
 /// (`projects.<folder>.mcpServers`), then VS Code's `servers` (its
 /// `mcp.json`) or `mcp.servers` (its `settings.json`) (since step 30). A
-/// name met twice is the first's.
-fn json_servers(value: &serde_json::Value) -> Result<serde_json::Value, ImportError> {
+/// name met twice is the first's. Of the per-project entries only the
+/// folder `project`'s are taken, each server's folder said by its name,
+/// and the others' counted.
+fn json_servers(
+    value: &serde_json::Value,
+    project: Option<&Path>,
+) -> Result<
+    (
+        serde_json::Value,
+        std::collections::BTreeMap<String, String>,
+        usize,
+    ),
+    ImportError,
+> {
     use serde_json::Value as Json;
     let mut all = serde_json::Map::new();
-    let mut take = |servers: Option<&Json>| -> Result<(), ImportError> {
+    let mut folders = std::collections::BTreeMap::new();
+    let mut elsewhere = 0;
+    let mut take = |servers: Option<&Json>, folder: Option<&str>| -> Result<(), ImportError> {
         match servers {
             None => Ok(()),
             Some(Json::Object(servers)) => {
                 for (name, entry) in servers {
                     if !all.contains_key(name) {
                         all.insert(name.clone(), entry.clone());
+                        if let Some(folder) = folder {
+                            folders.insert(name.clone(), folder.to_owned());
+                        }
                     }
                 }
                 Ok(())
@@ -1330,15 +1401,24 @@ fn json_servers(value: &serde_json::Value) -> Result<serde_json::Value, ImportEr
             )),
         }
     };
-    take(value.get("mcpServers"))?;
+    take(value.get("mcpServers"), None)?;
     if let Some(Json::Object(projects)) = value.get("projects") {
-        for project in projects.values() {
-            take(project.get("mcpServers"))?;
+        for (folder, entry) in projects {
+            let here = project
+                .is_some_and(|project| cineris_base::same_location(Path::new(folder), project));
+            if here {
+                take(entry.get("mcpServers"), Some(folder))?;
+            } else {
+                elsewhere += entry
+                    .get("mcpServers")
+                    .and_then(Json::as_object)
+                    .map_or(0, serde_json::Map::len);
+            }
         }
     }
-    take(value.get("servers"))?;
-    take(value.get("mcp").and_then(|mcp| mcp.get("servers")))?;
-    Ok(Json::Object(all))
+    take(value.get("servers"), None)?;
+    take(value.get("mcp").and_then(|mcp| mcp.get("servers")), None)?;
+    Ok((Json::Object(all), folders, elsewhere))
 }
 
 /// Whether `server`, read from `entry`, holds a `${…}` where the harness
@@ -1434,6 +1514,7 @@ fn server(filter: &SecretFilter, name: &str, entry: &serde_json::Value) -> Impor
             env,
             headers,
             refused: Some(Refusal::NotUnderstood),
+            folder: None,
         };
     };
     let mut server = ImportedServer {
@@ -1442,6 +1523,7 @@ fn server(filter: &SecretFilter, name: &str, entry: &serde_json::Value) -> Impor
         env,
         headers,
         refused: None,
+        folder: None,
     };
     let unseen = |text: &str| text.chars().any(cineris_base::acts_unseen);
     let names_unseen = server
@@ -1505,9 +1587,17 @@ mod tests {
     #[test]
     fn values_are_dropped_and_names_kept() {
         let servers = servers_in(CLAUDE, false).unwrap();
-        // Claude Code's per-project entry is the user's own, in their file.
-        assert_eq!(servers.len(), 7);
-        assert_eq!(by_name(&servers, "inner").refused, None);
+        // Claude Code's per-project entry is its folder's alone: read for
+        // that folder, named with it, and left for any other.
+        assert_eq!(servers.len(), 6);
+        let there = servers_in_for(CLAUDE, false, Some(Path::new("/work/x"))).unwrap();
+        assert_eq!((there.servers.len(), there.elsewhere), (7, 0));
+        let inner = by_name(&there.servers, "inner");
+        assert_eq!(inner.refused, None);
+        assert_eq!(inner.folder.as_deref(), Some("/work/x"));
+        assert_eq!(by_name(&there.servers, "docs").folder, None);
+        let elsewhere = servers_in_for(CLAUDE, false, Some(Path::new("/work/y"))).unwrap();
+        assert_eq!((elsewhere.servers.len(), elsewhere.elsewhere), (6, 1));
         let docs = by_name(&servers, "docs");
         assert_eq!(docs.shown(), "npx -y @example/docs-mcp --root ~/src/docs");
         assert_eq!(docs.env, ["DOCS_TOKEN"]);
@@ -2286,12 +2376,15 @@ mod tests {
         let path = scratch.file("mcp.json", &text);
         let size = text.len() as u64;
         assert_eq!(
-            read_servers_within(&path, size).unwrap().len(),
+            read_servers_within(&path, size, None)
+                .unwrap()
+                .servers
+                .len(),
             MAX_SERVERS,
             "a file of the size read is read"
         );
         assert_eq!(
-            read_servers_within(&path, size - 1),
+            read_servers_within(&path, size - 1, None).map(|read| read.servers),
             Err(ImportError::TooLarge)
         );
     }
@@ -2300,7 +2393,7 @@ mod tests {
     fn a_file_is_read_whole_or_not_at_all() {
         let scratch = cineris_testkit::Scratch::outside("cineris-config-unit", "import");
         let path = scratch.file("mcp.json", CLAUDE);
-        assert_eq!(read_servers(&path).unwrap().len(), 7);
+        assert_eq!(read_servers(&path).unwrap().len(), 6);
         assert!(matches!(
             read_servers(&scratch.join("missing.json")),
             Err(ImportError::Unreadable(_))

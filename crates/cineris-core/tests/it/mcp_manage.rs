@@ -16,9 +16,11 @@ use crate::{Front, World, says};
 /// project is trusted; the trust question proposes it, from `.mcp.json`,
 /// and its yes pins it, after which a session starts it with its tool held
 /// and `approve`'s second question pins the tool. A user's server is
-/// started only by the hash of its entry as shown, pinned with its tools
-/// on the second yes, and removed with its entry; a project's removed
-/// loses its approvals and keeps its entry.
+/// started only by the hash of its entry as shown, never by `inspect`
+/// before it is approved, pinned with its tools on the second yes, and
+/// removed with its entry, another's pins kept; an entry its sessions
+/// would refuse is not added. A project's removed loses its approvals and
+/// keeps its entry.
 #[test]
 fn servers_are_started_and_pinned_only_by_the_hashes_shown() {
     let world = World::new("mcp_manage", [says("Done.")]);
@@ -30,7 +32,8 @@ fn servers_are_started_and_pinned_only_by_the_hashes_shown() {
     let mine = FakeServer::legacy("2025-06-18")
         .tools(vec![tool("look")])
         .stderr("mine: ready\n");
-    let spawned = Spawned::with(&[("docs", &[&docs]), ("mine", &[&mine])]);
+    let other = FakeServer::legacy("2025-06-18").tools(vec![tool("seek")]);
+    let spawned = Spawned::with(&[("docs", &[&docs]), ("mine", &[&mine]), ("other", &[&other])]);
     let core = {
         let spawned = Arc::clone(&spawned);
         world.core_with(move |options| {
@@ -108,6 +111,7 @@ fn servers_are_started_and_pinned_only_by_the_hashes_shown() {
     // A user's server, added: started only by its own entry's hash.
     let file = core
         .add_mcp(
+            &project,
             "mine",
             &McpEntry {
                 command: vec!["mine-mcp".to_owned()],
@@ -130,6 +134,17 @@ fn servers_are_started_and_pinned_only_by_the_hashes_shown() {
         "{}",
         wrong.message
     );
+    // `inspect` starts only a server approved as it is.
+    let before = spawned.asked().len();
+    let refused = world
+        .run(core.mcp_inspect(&project, "mine", &listed.hash.unwrap()))
+        .unwrap_err();
+    assert!(
+        refused.message.contains("is not approved"),
+        "{}",
+        refused.message
+    );
+    assert_eq!(spawned.asked().len(), before, "nothing started");
     let probed = world
         .run(core.mcp_probe(&project, "mine", &listed.hash.unwrap()))
         .unwrap();
@@ -138,11 +153,59 @@ fn servers_are_started_and_pinned_only_by_the_hashes_shown() {
     assert_eq!(written.len(), 2, "the server and its tool: {written:?}");
     assert!(find("mine").unwrap().approved);
 
-    // Removed: its pins and its entry go on one yes.
+    let inspected = world
+        .run(core.mcp_inspect(&project, "mine", &listed.hash.unwrap()))
+        .unwrap();
+    assert!(inspected.approved, "{inspected:?}");
+
+    // An entry a session would refuse is not written: a provider's key
+    // given to a server.
+    let refused = core
+        .add_mcp(
+            &project,
+            "keyed",
+            &McpEntry {
+                command: vec!["keyed-mcp".to_owned()],
+                env: vec![("K".to_owned(), "ANTHROPIC_API_KEY".to_owned())],
+                ..McpEntry::default()
+            },
+        )
+        .unwrap_err();
+    assert!(
+        refused.message.contains("nothing was written"),
+        "{}",
+        refused.message
+    );
+    assert!(find("keyed").is_none());
+
+    // Another of the user's, approved with its tool.
+    core.add_mcp(
+        &project,
+        "other",
+        &McpEntry {
+            command: vec!["other-mcp".to_owned()],
+            ..McpEntry::default()
+        },
+    )
+    .unwrap();
+    let probed = world
+        .run(core.mcp_probe(&project, "other", &find("other").unwrap().hash.unwrap()))
+        .unwrap();
+    core.approve_mcp(&project, &probed).unwrap();
+
+    // Removed: its pins and its entry go on one yes; the other's pins
+    // stay.
     let removal = core.mcp_removal(&project, "mine").unwrap();
     assert_eq!(removal.summary.len(), 3, "{:?}", removal.summary);
     core.remove_mcp(&project, &removal).unwrap();
     assert!(find("mine").is_none());
+    let kept = world
+        .run(core.mcp_probe(&project, "other", &find("other").unwrap().hash.unwrap()))
+        .unwrap();
+    assert!(
+        kept.approved,
+        "its server and its tool still pinned: {kept:?}"
+    );
 
     // A project's: its approvals go, its entry stays.
     let removal = core.mcp_removal(&project, "docs").unwrap();
@@ -153,4 +216,30 @@ fn servers_are_started_and_pinned_only_by_the_hashes_shown() {
     );
     core.remove_mcp(&project, &removal).unwrap();
     assert_eq!(find("docs").unwrap().standing, "not approved");
+}
+
+/// The import's hash is of what its yes writes, whole: two files that show
+/// the same command line, one giving the server a variable and one another,
+/// have hashes of their own (the full review of part 7, L1: the hash was of
+/// the command line shown alone).
+#[test]
+fn the_imports_hash_is_of_what_it_writes() {
+    let world = World::new("mcp_import_hash", []);
+    let core = world.core();
+    let project = core.project(&world.workspace).unwrap();
+    let cursor = world.home.join(".cursor");
+    std::fs::create_dir_all(&cursor).unwrap();
+    let hash_of = |variable: &str| {
+        std::fs::write(
+            cursor.join("mcp.json"),
+            format!(
+                r#"{{"mcpServers": {{"tracker": {{"command": "tracker-mcp", "env": {{"{variable}": "${{{variable}}}"}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+        let import = core.mcp_import(&project, &[]).unwrap();
+        assert_eq!(import.added().count(), 1, "{:?}", import.found);
+        import.hash
+    };
+    assert_ne!(hash_of("TRACKER_A"), hash_of("TRACKER_B"));
 }

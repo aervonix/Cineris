@@ -493,6 +493,24 @@ pub fn server_problem(
     None
 }
 
+/// [`server_problem`] of an entry of the user's, as the table that would
+/// be written: what it would be refused for once read, so that `cineris
+/// mcp add` refuses it before writing it (since the full review of step
+/// 30's seventh part).
+#[must_use]
+pub fn user_entry_problem(
+    name: &str,
+    entry: &toml::Table,
+    keys: &[String],
+    env_remove: &[String],
+) -> Option<String> {
+    use crate::schema::Setting;
+    match McpServerSettings::read(&Value::Table(entry.clone())) {
+        Ok(settings) => server_problem(name, &settings, false, keys, env_remove),
+        Err(why) => Some(why),
+    }
+}
+
 /// The variables `entry`'s server takes from the environment, in capitals:
 /// what a project's derived header variable may not be.
 #[must_use]
