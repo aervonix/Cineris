@@ -88,6 +88,8 @@ The second of step 29's four pull requests ([../answered.md](../answered.md), "T
   - **A registration at a cache miss waited for its hash alone,** not for an older version's thread being stopped (design section 5). It waits by where the extension was found and its name, as a start to load it does (`cineris_ext::engine::register_found`).
   - **Left as it is: two approvals of one name close together can leave the folder at the first and the pin at the second,** since the folder is written after the store's lock is let go. The extension is then held, its gates failing, until it is approved again: it fails closed, as the design accepts. `destination` outside the home folder is written as the system writes paths; its documentation now says so.
 
+- **From the signed approvals' review: `Entry::hash` mapped an entry that failed to serialize to `null`,** so every such entry would have shared one hash. Nothing in an entry can fail to serialize (strings, flags, integers, lists and JSON values), so a `Result` would have had an error path no test could reach. The value it hashes is now built field by field, with nothing that can fail. Two tests hold it: the value equals the one the entry serializes as, and every field changes the hash. The fixed hash is unchanged, and the signature too.
+
 ## Breaks
 
 Each list was run whole on a hosted Linux runner at the commit that settled the full review, `cargo xtask mutate <list>` through the `try` workflow:
