@@ -84,6 +84,10 @@ const BARE: &str = "cin-bare";
 /// console (`bare::console_harness`).
 const CONSOLE: &str = "cin-console";
 
+/// The argument that makes this binary a bare child that sheds and then
+/// makes a call of the x32 table (`bare::x32_child`).
+const X32: &str = "cin-x32";
+
 /// What the test runner runs as an ordinary test, which passes at once, and
 /// what a test runs again as a child, as the guard, or as a harness.
 #[test]
@@ -96,7 +100,7 @@ fn child_entry() {
     // The first of these words is this process's role: what follows it may
     // hold another, which is the role of the process it starts.
     let role = arguments.iter().position(|argument| {
-        [LAUNCH, NET, DENY, CALL, SHED, BARE, CONSOLE].contains(&argument.as_str())
+        [LAUNCH, NET, DENY, CALL, SHED, BARE, CONSOLE, X32].contains(&argument.as_str())
     });
     match role.map(|at| (at, arguments[at].as_str())) {
         Some((at, LAUNCH)) => {
@@ -118,6 +122,8 @@ fn child_entry() {
         Some((_, BARE)) => bare::bare_child(),
         #[cfg(windows)]
         Some((_, CONSOLE)) => bare::console_harness(),
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        Some((_, X32)) => bare::x32_child(),
         _ => {}
     }
     let harness = arguments

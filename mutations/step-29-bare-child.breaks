@@ -62,8 +62,8 @@ caught-by:
 rule: A bare child that has shed opens nothing: no file of the user's, nothing under /proc, no terminal, with or without Landlock.
 file: crates/cineris-sandbox/src/bare/linux.rs
 in: always
-find: libc::SYS_close, libc::SYS_fstat
-replace: libc::SYS_close, libc::SYS_openat, libc::SYS_fstat
+find: libc::SYS_close, libc::SYS_lseek
+replace: libc::SYS_close, libc::SYS_openat, libc::SYS_lseek
 os: linux
 packages: cineris-sandbox, cineris-core
 caught-by:
@@ -80,6 +80,16 @@ os: linux
 packages: cineris-sandbox, cineris-core
 caught-by:
     cineris-sandbox::it bare::sys_a_bare_child_that_sheds_can_neither_start_a_program_write_nor_reach_another_process
+
+[break] bare-child-may-call-the-x32-table
+rule: On x86-64 a shed child that makes a call of the x32 table is killed: the filters would otherwise see its calls under numbers of their own.
+file: crates/cineris-sandbox/src/bare/linux.rs
+find: programs.push(no_x32());
+replace:
+os: linux
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it bare::sys_a_shed_child_that_makes_a_call_of_the_x32_table_is_killed
 
 [break] bare-child-may-clone3
 rule: clone3, whose flags a filter cannot read, is answered as missing, so that a new process can only be asked for through clone, which the filter reads.
@@ -205,7 +215,7 @@ rule: On Windows a bare child lowers its token to low integrity before it runs a
 file: crates/cineris-sandbox/src/bare/windows.rs
 in: lower
 find: WinLowLabelSid
-replace: WinMediumLabelSid
+replace: windows_sys::Win32::Security::WinMediumLabelSid
 os: windows
 packages: cineris-sandbox, cineris-core
 caught-by:

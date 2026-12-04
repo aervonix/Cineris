@@ -49,7 +49,9 @@
 //!     `clock_getres`, `clock_nanosleep`, `nanosleep`, `gettimeofday`,
 //!     `getpid`, `gettid`;
 //!   - the three descriptors it has: `read`, `readv`, `write`, `writev`,
-//!     `close`, `fstat`, `lseek`; `fcntl` to read and set the close-on-exec
+//!     `close`, `lseek` (no `fstat`, `newfstatat` or `statx`: the C
+//!     libraries' `fstat` is one of the last two, which take a path);
+//!     `fcntl` to read and set the close-on-exec
 //!     mark and read the status (`F_GETFD`, `F_SETFD`, `F_GETFL`), and
 //!     `ioctl` to ask whether one is a terminal (`TCGETS`, `TIOCGWINSZ`)
 //!     and set its own flags (`FIOCLEX`, `FIONCLEX`, `FIONBIO`);
@@ -135,7 +137,10 @@ pub struct Bare {
 ///
 /// **End the tree before dropping the folder.** On Windows a folder that a
 /// running process works in cannot be removed. Dropping the whole of this
-/// does it in that order: the tree first.
+/// drops the tree first, which ends it only if no clone of `tree` is left:
+/// a [`Tree`] is a handle, and the tree ends with its last one. A caller
+/// that clones it calls [`Tree::end`], which kills what is left and waits
+/// for it, before it drops the folder.
 #[derive(Debug)]
 pub struct Started {
     /// The child, as a tree of its own that allows one process.

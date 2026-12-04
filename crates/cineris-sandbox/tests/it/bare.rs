@@ -540,6 +540,45 @@ pub(crate) fn console_harness() -> ! {
     std::process::exit(0);
 }
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64", feature = "backends"))]
+#[test]
+fn sys_a_shed_child_that_makes_a_call_of_the_x32_table_is_killed() {
+    let place = Place::new("x32");
+    let bare = Bare::new(exe(), role(crate::X32), MEMORY).within(place.children());
+    let ran = run(&bare, b"");
+
+    assert_eq!(ran.verdict("shed"), "ok", "{ran:#?}");
+    // Killed by its filter at the call, before it could say anything of it.
+    assert_eq!(ran.exit, Exit::Signal(libc::SIGSYS), "{ran:#?}");
+    assert_eq!(ran.said("x32"), None, "{ran:#?}");
+}
+
+/// What this binary does as a bare child that sheds and then makes a call
+/// of the x32 table (`getpid`'s, with the x32 bit): its filter kills it
+/// there. Without that filter the call would reach the list of what it may
+/// call under a number of its own, or the kernel, and return.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[allow(
+    unsafe_code,
+    reason = "a test of the bare child makes the call its filter kills it at"
+)]
+pub(crate) fn x32_child() -> ! {
+    /// What x32 system calls add to a number on x86-64.
+    const X32_BIT: libc::c_long = 0x4000_0000;
+
+    if let Err(error) = cineris_sandbox::bare::shed() {
+        say("shed", &format!("failed {error}"));
+        #[expect(clippy::exit, reason = "a child that cannot shed runs nothing")]
+        std::process::exit(COULD_NOT_SHED);
+    }
+    say("shed", "ok");
+    // SAFETY: `getpid` takes no argument and touches no memory.
+    let got = unsafe { libc::syscall(X32_BIT | libc::SYS_getpid) };
+    say("x32", &returned(got));
+    #[expect(clippy::exit, reason = "a child ends with what it found")]
+    std::process::exit(0);
+}
+
 #[cfg(all(target_os = "linux", feature = "backends"))]
 mod launched {
     //! The bare child started through its own launcher, where Landlock
