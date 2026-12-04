@@ -352,6 +352,7 @@ fn approving_signs_with_the_password_and_chooses_one_when_none_is_set_up() {
                     approved: true,
                     signature: Some(SIGNATURE.repeat(32)),
                     note: None,
+                    failed: None,
                 })
             )]
         );
@@ -442,6 +443,7 @@ fn a_rejection_carries_the_note_and_esc_rejects_with_none() {
                 approved: false,
                 signature: None,
                 note: Some("no bash, please".to_owned()),
+                failed: None,
             })
         )]
     );

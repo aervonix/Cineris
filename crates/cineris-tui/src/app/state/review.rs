@@ -340,6 +340,7 @@ impl App {
                     approved: true,
                     signature: Some(signature),
                     note: None,
+                    failed: None,
                 }),
             ),
             Answer::Signed {
