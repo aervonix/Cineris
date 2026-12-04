@@ -23,6 +23,7 @@
 //! read\0 all\0              or one   read\0 <path>\0   for each root
 //! write\0 <path>\0          for each root, possibly none
 //! network\0 off|full\0      once
+//! sysv_ipc\0 refused|allowed\0  once
 //! landlock\0 <version>\0    once
 //! temp\0 <path>\0           at most once, and under a write root
 //! input\0 <length>\0        at most once: the command's input follows `end`
@@ -86,6 +87,19 @@ pub enum Network {
     Full,
 }
 
+/// Whether a command may use System V shared memory, semaphores and
+/// message queues (`sandbox.sysv_ipc`). Landlock does not scope them, so a
+/// confined command that may use them reaches every segment, set and queue
+/// of the user's that their modes allow, made by any process of theirs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SysvIpc {
+    /// Refused: the default. The calls fail with `EPERM`.
+    Refused,
+    /// Allowed, for the test suites that need them (a PostgreSQL server
+    /// started by its tests).
+    Allowed,
+}
+
 /// What one command may touch, as the launcher applies it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Policy {
@@ -96,6 +110,8 @@ pub struct Policy {
     pub write: Vec<PathBuf>,
     /// Whether the network may be used.
     pub network: Network,
+    /// Whether System V IPC may be used.
+    pub sysv_ipc: SysvIpc,
     /// The session's private temporary directory, which the command is
     /// given as `TMPDIR`. It is one of the write roots or under one.
     pub temp: Option<PathBuf>,
@@ -170,6 +186,13 @@ impl Policy {
                 Network::Full => b"full",
             },
         );
+        field(
+            b"sysv_ipc",
+            match self.sysv_ipc {
+                SysvIpc::Refused => b"refused",
+                SysvIpc::Allowed => b"allowed",
+            },
+        );
         field(b"landlock", self.landlock.to_string().as_bytes());
         if let Some(temp) = &self.temp {
             field(b"temp", &path_bytes(temp));
@@ -226,6 +249,7 @@ impl Policy {
         let mut read_roots = Vec::new();
         let mut write = Vec::new();
         let mut network = None;
+        let mut sysv_ipc = None;
         let mut landlock = None;
         let mut temp = None;
         let mut input: Option<usize> = None;
@@ -263,6 +287,19 @@ impl Policy {
                         }
                     };
                     once(&mut network, value, "network")?;
+                }
+                b"sysv_ipc" => {
+                    let value = match value {
+                        b"refused" => SysvIpc::Refused,
+                        b"allowed" => SysvIpc::Allowed,
+                        other => {
+                            return Err(PolicyError::new(format!(
+                                "the System V IPC setting `{}` is not one this build knows",
+                                String::from_utf8_lossy(other)
+                            )));
+                        }
+                    };
+                    once(&mut sysv_ipc, value, "sysv_ipc")?;
                 }
                 b"landlock" => {
                     let version = std::str::from_utf8(value)
@@ -313,6 +350,7 @@ impl Policy {
             }
         };
         let network = network.ok_or_else(|| PolicyError::new("`network` is missing"))?;
+        let sysv_ipc = sysv_ipc.ok_or_else(|| PolicyError::new("`sysv_ipc` is missing"))?;
         let landlock = landlock.ok_or_else(|| PolicyError::new("`landlock` is missing"))?;
         if let Some(temp) = &temp
             && !write.iter().any(|root| temp.starts_with(root))
@@ -326,6 +364,7 @@ impl Policy {
                 read,
                 write,
                 network,
+                sysv_ipc,
                 temp,
                 landlock,
             },
@@ -453,6 +492,7 @@ mod tests {
             read: Reach::All,
             write: vec![root("work"), root("tmp")],
             network: Network::Off,
+            sysv_ipc: SysvIpc::Refused,
             temp: Some(root("tmp").join("cineris-s1")),
             landlock: 6,
         }
@@ -466,10 +506,16 @@ mod tests {
             read: Reach::Only(vec![root("usr"), root("work")]),
             write: Vec::new(),
             network: Network::Full,
+            sysv_ipc: SysvIpc::Refused,
             temp: None,
             landlock: 3,
         };
         assert_eq!(Policy::decode(&narrow.encode()).unwrap(), narrow);
+        let ipc = Policy {
+            sysv_ipc: SysvIpc::Allowed,
+            ..sample()
+        };
+        assert_eq!(Policy::decode(&ipc.encode()).unwrap(), ipc);
     }
 
     #[cfg(unix)]
@@ -510,6 +556,10 @@ mod tests {
             "not absolute",
         );
         refused(|text| text.replacen("\x001\0", "\x002\0", 1), "version `2`");
+        refused(
+            |text| text.replace("sysv_ipc\0refused", "sysv_ipc\0yes"),
+            "`yes`",
+        );
     }
 
     #[test]
@@ -529,6 +579,16 @@ mod tests {
         refused(
             |text| text.replace("landlock\x006\0", ""),
             "`landlock` is missing",
+        );
+        // An older harness's policy, with no word on System V IPC, is
+        // refused rather than read as either.
+        refused(
+            |text| text.replace("sysv_ipc\0refused\0", ""),
+            "`sysv_ipc` is missing",
+        );
+        refused(
+            |text| text.replace("end\0", "sysv_ipc\0allowed\0end\0"),
+            "`sysv_ipc` is given twice",
         );
         refused(
             |text| text.replace("end\0", &format!("read\0{}\0end\0", root("usr").display())),

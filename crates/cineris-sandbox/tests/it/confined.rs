@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use cineris_sandbox::launch::{FAILED, Launcher, MARK, POLICY_BYTES};
-use cineris_sandbox::policy::{Network, Policy, Reach};
+use cineris_sandbox::policy::{Network, Policy, Reach, SysvIpc};
 use cineris_sandbox::support::{Assessment, detect};
 use cineris_testkit::scratch::Scratch;
 
@@ -112,6 +112,7 @@ impl Place {
             read: Reach::All,
             write: vec![resolved(&self.ws()), resolved(&self.tmp())],
             network,
+            sysv_ipc: SysvIpc::Refused,
             temp: Some(resolved(&self.tmp())),
             landlock,
         }
@@ -778,6 +779,7 @@ fn sys_a_write_root_swapped_for_a_link_refuses_the_next_command() {
         // command may rename it: its parent is writable.
         write: vec![ws.clone(), temp.clone(), shared.clone()],
         network: Network::Off,
+        sysv_ipc: SysvIpc::Refused,
         temp: Some(temp.clone()),
         landlock,
     };
@@ -1017,6 +1019,7 @@ fn sys_a_policy_written_after_the_live_policy_is_only_input() {
         read: Reach::All,
         write: vec![PathBuf::from("/")],
         network: Network::Full,
+        sysv_ipc: SysvIpc::Refused,
         temp: None,
         landlock,
     }

@@ -447,6 +447,7 @@ impl ServerSpawner {
                         } else {
                             Network::Off
                         },
+                        sysv_ipc: cineris_sandbox::policy::SysvIpc::Refused,
                         temp: Some(own.temp.clone()),
                         landlock: confine.landlock,
                     },
