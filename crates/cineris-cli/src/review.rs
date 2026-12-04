@@ -167,7 +167,9 @@ pub(crate) fn sign_with(
     signing: Signing<'_>,
 ) -> Result<String, Refused> {
     may_ask().map_err(Refused::Failed)?;
-    let read = checked(core, request).map_err(Refused::Failed)?.read;
+    let read = checked_against(core, request, false)
+        .map_err(Refused::Failed)?
+        .read;
     let key = if set_up {
         core.set_up_approvals(password.expose_bytes())
     } else {
@@ -183,10 +185,23 @@ pub(crate) fn sign_with(
         .map_err(Refused::Failed)?
         .ok_or_else(|| Refused::Failed("your approvals did not open".to_owned()))?;
     let proposal = match &request.proposal {
-        Some(proposal) => proposal.clone(),
+        Some(proposal) => {
+            // The pins moved since the review was shown (another session
+            // of the person's approved something): it is put again, as it
+            // stands now.
+            if let Err(why) = held_to_now(request, proposal, &now) {
+                return Err(Refused::Failed(moved(&why, (signing.again)())));
+            }
+            proposal.clone()
+        }
         None => {
-            // Put while the approvals were locked: what else the approval
-            // changes was shown only if they were open as it was shown.
+            // Put while the approvals were locked, it showed no diff: a
+            // change of a version they approve is put again, with its diff.
+            if let Some(approved) = &now.approved {
+                return Err(Refused::Failed(a_change(approved, (signing.again)())));
+            }
+            // What else the approval changes was shown only if they were
+            // open as it was shown.
             if !now.also().is_empty() && signing.shown_changes.as_ref() != Some(&now.changes) {
                 return Err(Refused::Failed(not_shown(&now, (signing.again)())));
             }
@@ -198,10 +213,45 @@ pub(crate) fn sign_with(
     // What the core proposed is checked as the request's is: exactly the
     // files shown, and what they registered, and what the store proposes.
     pins_exactly(request, &read, &proposal).map_err(Refused::Failed)?;
-    same_as_now(&proposal, &now).map_err(Refused::Failed)?;
+    if let Err(why) = same_as_now(&proposal, &now) {
+        return Err(Refused::Failed(moved(&why, (signing.again)())));
+    }
     let statement = cineris_core::signed::statement_of(&proposal)
         .map_err(|why| Refused::Failed(format!("what the review proposes does not read: {why}")))?;
     Ok(key.sign(&statement).to_string())
+}
+
+/// What a refusal that puts the review again ends with, or, where it no
+/// longer waits (`again` false), that nothing was signed.
+fn then_again(again: bool, with: &str) -> String {
+    if again {
+        format!(
+            "It is put to you again, {with}, and you will be asked for your password once more."
+        )
+    } else {
+        "It is no longer waiting, so nothing was signed or written.".to_owned()
+    }
+}
+
+/// Why a yes signs nothing when the person's pins moved since the review
+/// was shown (`why`), and whether it is put again.
+fn moved(why: &str, again: bool) -> String {
+    format!(
+        "your approvals changed since the review was shown ({why}). {}",
+        then_again(again, "as they stand now")
+    )
+}
+
+/// Why a yes to a review put while the approvals were locked signs nothing
+/// when it is a change of the version they approve (`approved`), which it
+/// showed no diff of; and whether it is put again.
+fn a_change(approved: &str, again: bool) -> String {
+    format!(
+        "it is a change of the version {} you approved, and your approvals were locked when it \
+         was proposed, so the review could not show its diff. {}",
+        short(approved),
+        then_again(again, "with its diff")
+    )
 }
 
 /// Why a yes to a review put while the approvals were locked signs
@@ -240,6 +290,17 @@ pub(crate) struct Checked {
 /// pins approve. A proposal can be checked only with the approvals open,
 /// as the core that put it had them.
 fn checked(core: &Core, request: &ExtensionReviewRequest) -> Result<Checked, String> {
+    checked_against(core, request, true)
+}
+
+/// [`checked`], held to the pins now ([`held_to_now`]) only where
+/// `against_now` says: `sign` holds it to them once the key is open, and
+/// has a review whose pins moved since it was shown put again.
+fn checked_against(
+    core: &Core,
+    request: &ExtensionReviewRequest,
+    against_now: bool,
+) -> Result<Checked, String> {
     let read = core
         .review_read(request)
         .map_err(|why| format!("the proposal does not read: {why}"))?;
@@ -252,19 +313,8 @@ fn checked(core: &Core, request: &ExtensionReviewRequest) -> Result<Checked, Str
     let now = core.pins_now(request, &read)?;
     match (&now, &request.proposal) {
         (Some(now), Some(proposal)) => {
-            same_as_now(proposal, now)?;
-            let named = request.approved.as_ref().map(|approved| &approved.hash);
-            if named != now.approved.as_ref() {
-                return Err(match named {
-                    Some(named) => format!(
-                        "it is shown as a change of the version {}, and your pins approve {}",
-                        short(named),
-                        now.approved
-                            .as_deref()
-                            .map_or_else(|| "none of it".to_owned(), short)
-                    ),
-                    None => "it is shown as new, and your pins approve a version of it".to_owned(),
-                });
+            if against_now {
+                held_to_now(request, proposal, now)?;
             }
         }
         (None, Some(_)) => {
@@ -284,6 +334,35 @@ fn checked(core: &Core, request: &ExtensionReviewRequest) -> Result<Checked, Str
         (_, None) => {}
     }
     Ok(Checked { read, now })
+}
+
+/// Holds a review that carries `proposal` to the pins now: the proposal is
+/// what the store proposes ([`same_as_now`]), and the version it is diffed
+/// against is the one the pins approve.
+///
+/// # Errors
+///
+/// What differs, as a sentence.
+fn held_to_now(
+    request: &ExtensionReviewRequest,
+    proposal: &ApprovalProposal,
+    now: &PinsNow,
+) -> Result<(), String> {
+    same_as_now(proposal, now)?;
+    let named = request.approved.as_ref().map(|approved| &approved.hash);
+    if named != now.approved.as_ref() {
+        return Err(match named {
+            Some(named) => format!(
+                "it is shown as a change of the version {}, and your pins approve {}",
+                short(named),
+                now.approved
+                    .as_deref()
+                    .map_or_else(|| "none of it".to_owned(), short)
+            ),
+            None => "it is shown as new, and your pins approve a version of it".to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// Holds `proposal` to what the person's pins' store proposes now for the

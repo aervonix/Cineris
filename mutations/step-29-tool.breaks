@@ -64,16 +64,18 @@ caught-by:
 [break] read-only-is-not-refused
 rule: `propose_extension` is refused at the `read-only` level, before any check.
 file: crates/cineris-core/src/ext/propose.rs
-find: if *self.parts.policy.engine().level() == Level::ReadOnly {
-replace: if *self.parts.policy.engine().level() == Level::Unrestricted {
+in: cannot_be_reviewed
+find: if *policy.engine().level() == Level::ReadOnly {
+replace: if *policy.engine().level() == Level::Unrestricted {
 caught-by:
     cineris-core::it proposing::at_read_only_it_is_refused_before_any_check
 
 [break] no-reviewer-is-not-refused-at-once
 rule: Where no client of the session can sign, the tool is refused at once, before any check.
 file: crates/cineris-core/src/ext/propose.rs
-find: if self.parts.policy.reviewers().is_empty() {
-replace: if false && self.parts.policy.reviewers().is_empty() {
+in: cannot_be_reviewed
+find: if policy.reviewers().is_empty() {
+replace: if false && policy.reviewers().is_empty() {
 caught-by:
     cineris-core::it proposing::with_no_client_that_can_sign_it_is_refused_before_any_check
 
@@ -129,8 +131,8 @@ caught-by:
 [break] moved-does-not-ask-again
 rule: A store that moved under a signed yes is proposed and asked again, afresh.
 file: crates/cineris-core/src/ext/propose.rs
-find: Err(NotApproved::Moved(why)) => moved.push(why),
-replace: Err(NotApproved::Moved(why)) => return ToolResult::error(why),
+find: asked.push(format!("their pins changed under their yes: {why}"));
+replace: return ToolResult::error(why);
 caught-by:
     cineris-core::it proposing::pins_that_moved_under_a_yes_ask_again
 
