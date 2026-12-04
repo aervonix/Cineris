@@ -92,6 +92,33 @@ fn source_refused(source: &str) -> Option<String> {
     ))
 }
 
+/// How many of a source's refused tools one line names.
+const REFUSED_NAMED: usize = 3;
+
+/// One line for the tools of `source` that cannot be declared, more than
+/// one: how many, the first [`REFUSED_NAMED`] of them, and how many more.
+fn refused_tools(source: &str, refused: &[(&str, String)]) -> String {
+    let named: Vec<String> = refused
+        .iter()
+        .take(REFUSED_NAMED)
+        .map(|(tool, _)| format!("`{tool}`"))
+        .collect();
+    let more = refused.len().saturating_sub(REFUSED_NAMED);
+    let more = if more > 0 {
+        format!(", … (+{more})")
+    } else {
+        String::new()
+    };
+    format!(
+        "{} tools of `{source}` cannot be declared directly: their declared names are longer \
+         than {MAX_DIRECT_NAME} characters or hold a character a provider does not take in a \
+         tool's name (only letters, digits, `_` and `-`): {}{more}. They are reached through \
+         `tool_search` and `tool_call`.",
+        refused.len(),
+        named.join(", ")
+    )
+}
+
 /// The declared name of `source`'s tool `tool`, or why it cannot be one.
 ///
 /// # Errors
@@ -131,6 +158,12 @@ impl ToolRegistry {
             if !source.direct {
                 continue;
             }
+            // A source's name refuses every tool of it: one line.
+            if let Some(why) = source_refused(source_name) {
+                exposed.refused.push(why);
+                continue;
+            }
+            let mut refused = Vec::new();
             for (tool_name, entry) in &source.tools {
                 if entry.hold.is_some() {
                     continue;
@@ -146,14 +179,15 @@ impl ToolRegistry {
                             shown_schema(&spec.parameters).into_owned(),
                         ));
                     }
-                    Err(why) => {
-                        exposed.refused.push(why);
-                        // A source's name refuses every tool of it: once.
-                        if source_refused(source_name).is_some() {
-                            break;
-                        }
-                    }
+                    Err(why) => refused.push((tool_name.as_str(), why)),
                 }
+            }
+            // One line a source, however many of its tools (a server may
+            // list 512), told as each epoch begins.
+            match refused.as_slice() {
+                [] => {}
+                [(_, why)] => exposed.refused.push(why.clone()),
+                many => exposed.refused.push(refused_tools(source_name, many)),
             }
         }
         exposed
@@ -316,6 +350,15 @@ mod tests {
         // does (H2): it is refused, and `a`'s `_b` is declared once.
         source("a_", true, vec![tool("b", "", None)]);
         source("a", true, vec![tool("_b", "", None)]);
+        // Many names no provider takes are one line, not one each (the
+        // second round of the full review, M1).
+        source(
+            "ns",
+            true,
+            (0..512)
+                .map(|at| tool(&format!("t.{at:03}"), "", None))
+                .collect(),
+        );
         let exposed = registry.exposed();
         let names: Vec<&str> = exposed
             .specs
@@ -342,8 +385,10 @@ mod tests {
                 .filter(|why| why.contains(what))
                 .count()
         };
-        assert_eq!(exposed.refused.len(), 4, "{:?}", exposed.refused);
-        assert_eq!(said(&format!("longer than {MAX_DIRECT_NAME}")), 1);
+        assert_eq!(exposed.refused.len(), 5, "{:?}", exposed.refused);
+        assert_eq!(said("512 tools of `ns`"), 1, "{:?}", exposed.refused);
+        assert_eq!(said("`t.000`, `t.001`, `t.002`, … (+509)"), 1);
+        assert_eq!(said(&format!("is longer than {MAX_DIRECT_NAME}")), 1);
         assert_eq!(said("`my__docs`"), 1, "once for the source");
         assert_eq!(said("`files/read.all`"), 1);
         assert_eq!(
