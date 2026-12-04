@@ -1,0 +1,453 @@
+//! The person's approvals in `cineris attach` (the signed approvals step's
+//! second pull request, call B; `docs/architecture/09-tui.md`, "The
+//! approvals password").
+//!
+//! `attach` answers a server's questions over a socket, and a server
+//! answering at a taken-over socket could show harmless text and have other
+//! bytes signed, or another project's key under this one's root (the review
+//! of the calls, findings H2 and H3). So `attach` never signs a proposal it
+//! did not build:
+//!
+//! - **Before the password** it shows lines its own code derives from the
+//!   proposal's content ([`summary_of`]): the root and the key, the
+//!   revision, git, each pin by its kind, name and hash, and the held list.
+//!   Never the server's summary or its words of a resource. It cannot build
+//!   its own proposal yet: the stores are read with the key only a typed
+//!   password makes (the review of the design, finding 10).
+//! - **After the password** it makes the key against the key file
+//!   (`Core::person_key`, which refuses a password that does not open it),
+//!   starts a core of its own on the user's configuration, as the approving
+//!   commands start one, and builds the same proposal there with that key
+//!   (`Core::own_trust_question`, `Core::own_held_tool`: for a held tool,
+//!   the definition's hash computed again from the definition shown, and
+//!   required to be the hash the question names). It signs only when the
+//!   statement of its own proposal is the statement of the server's, byte
+//!   for byte ([`same_statement`]): what was shown is then exactly what is
+//!   signed. Any difference refuses, and nothing is signed.
+//! - **A proposal with a registration** is refused before the password: the
+//!   trust question and a held tool's pin carry none (the calls' call 7).
+//! - **A server whose approvals are not open** (`approvals_open` false at
+//!   `initialize`) is said to be so, and no password is asked.
+//! - **Only what it knows:** the trust question and a held MCP tool's
+//!   definition. Any other kind is refused, with the person's own terminal
+//!   named. It never sets a key up and opens nothing at the start.
+
+use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
+
+use cineris_base::Password;
+use cineris_core::signed::{PersonKey, Statement, statement_of};
+use cineris_core::{Core, KeyRefusal, OwnProposal};
+use cineris_protocol::methods::{ApprovalProposal, ProposedPin};
+use cineris_tui::app::approvals::Refused;
+use cineris_tui::app::{self, Yes};
+
+/// What `attach` says of a yes when the server's approvals are not open.
+pub(crate) const CLOSED: &str = "this server's approvals are not open, so it cannot keep a signed \
+     yes, and no password was asked. Answer in your own terminal (`cineris permissions trust` \
+     trusts the project, `cineris mcp approve` approves a server's tools), or start `cineris serve \
+     --socket` in your own terminal, where it asks for your password.";
+
+/// What `attach` says of a kind of yes it does not build.
+pub(crate) const UNKNOWN_KIND: &str = "`cineris attach` signs only the trust question and a held \
+     tool's definition, which it builds again itself: answer this one in your own terminal.";
+
+/// What `attach` says when the server's proposal carries a registration.
+pub(crate) const REGISTRATION: &str = "what the server asks you to sign names what an extension \
+     registered, which neither the trust question nor a tool's pin does: nothing was signed. \
+     Answer in your own terminal.";
+
+/// What `attach` says when it has no key to sign with.
+pub(crate) const NO_KEY: &str = "no password is set for your approvals here: `cineris approvals \
+     setup`, in your own terminal, sets one. `cineris attach` never sets one up.";
+
+/// The line above what `attach` shows of a proposal.
+pub(crate) const SHOWN: &str = "What your password signs, read by this terminal from what the \
+     server asks: it is signed only if your own files, read here with your key, make exactly \
+     the same.";
+
+/// The person's approvals as `cineris attach` uses them: see the [module
+/// documentation](self).
+pub(crate) struct AttachApprovals {
+    /// Whether the server said at `initialize` that its approvals are open.
+    server_open: bool,
+    /// The workspace `attach` opened its session for: what its own build
+    /// reads.
+    workspace: PathBuf,
+    /// Makes the core of `attach`'s own, at the first yes that needs it.
+    start: Box<dyn Fn() -> Result<Core, String> + Send + Sync>,
+    core: Mutex<Option<Core>>,
+    /// Whether the password may be asked now.
+    may_ask: crate::approvals::MayAsk,
+}
+
+impl AttachApprovals {
+    /// For a server that said `server_open`, a session in `workspace`, a
+    /// core made by `start` when one is first needed.
+    pub(crate) fn new(
+        server_open: bool,
+        workspace: PathBuf,
+        start: Box<dyn Fn() -> Result<Core, String> + Send + Sync>,
+        may_ask: crate::approvals::MayAsk,
+    ) -> Self {
+        Self {
+            server_open,
+            workspace,
+            start,
+            core: Mutex::new(None),
+            may_ask,
+        }
+    }
+
+    /// The core of its own, started once.
+    fn core(&self) -> Result<Core, Refused> {
+        let mut core = self.core.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(core) = core.as_ref() {
+            return Ok(core.clone());
+        }
+        let started = (self.start)().map_err(|why| {
+            Refused::Failed(format!(
+                "your own approvals could not be read here: {why}. Nothing was signed."
+            ))
+        })?;
+        *core = Some(started.clone());
+        Ok(started)
+    }
+
+    /// What it builds of `yes` itself, with `key`.
+    fn own(&self, core: &Core, key: &PersonKey, yes: Yes<'_>) -> Result<OwnProposal, Refused> {
+        let failed = |why: String| {
+            Refused::Failed(format!(
+                "this terminal could not build what the yes signs from your own files: {why}. \
+                 Nothing was signed."
+            ))
+        };
+        let own = match yes {
+            Yes::Trust(_) => core
+                .own_trust_question(&self.workspace, key)
+                .map_err(|error| failed(error.message.clone()))?,
+            Yes::HeldTool(detail) => {
+                let in_project = matches!(detail.proposal, Some(ApprovalProposal::Project { .. }));
+                let (hash, own) = core
+                    .own_held_tool(
+                        &self.workspace,
+                        &detail.tool,
+                        &detail.definition,
+                        in_project,
+                        key,
+                    )
+                    .map_err(|error| failed(error.message.clone()))?;
+                rehashed(&hash, &detail.hash)?;
+                own
+            }
+            _ => return Err(Refused::Failed(UNKNOWN_KIND.to_owned())),
+        };
+        own.ok_or_else(|| {
+            failed("your own files ask no such question, as this terminal reads them".to_owned())
+        })
+    }
+}
+
+impl app::Approvals for AttachApprovals {
+    // Nothing is opened at the start: the server's approvals are its own.
+    fn to_use(&self) -> bool {
+        false
+    }
+
+    // `Open`, so that the application asks nothing at the start and offers
+    // no set-up at a yes: `attach` opens nothing and sets nothing up.
+    fn state(&self) -> app::ApprovalsState {
+        app::ApprovalsState::Open
+    }
+
+    fn why_not_asked(&self) -> Option<String> {
+        (self.may_ask)().err()
+    }
+
+    fn unlock(&self, _password: &Password) -> Result<(), Refused> {
+        Err(Refused::Failed(
+            "`cineris attach` opens no approvals: the server asks for them at its own terminal"
+                .to_owned(),
+        ))
+    }
+
+    fn set_up(&self, _password: &Password) -> Result<(), Refused> {
+        Err(Refused::Failed(NO_KEY.to_owned()))
+    }
+
+    fn sign(&self, _password: &Password, _proposal: &ApprovalProposal) -> Result<String, Refused> {
+        Err(Refused::Failed(UNKNOWN_KIND.to_owned()))
+    }
+
+    fn builds_its_own(&self) -> bool {
+        true
+    }
+
+    fn review(&self, yes: Yes<'_>) -> Result<Vec<String>, Refused> {
+        if !self.server_open {
+            return Err(Refused::Failed(CLOSED.to_owned()));
+        }
+        let proposal = known(yes)?;
+        let core = self.core()?;
+        match core.approval_key() {
+            Ok(Some(_)) => {}
+            Ok(None) => return Err(Refused::Failed(NO_KEY.to_owned())),
+            Err(why) => return Err(Refused::Failed(format!("{why}. Nothing was signed."))),
+        }
+        let mut lines = vec![SHOWN.to_owned()];
+        lines.extend(summary_of(proposal));
+        Ok(lines)
+    }
+
+    fn sign_yes(&self, password: &Password, yes: Yes<'_>) -> Result<String, Refused> {
+        (self.may_ask)().map_err(Refused::Failed)?;
+        if !self.server_open {
+            return Err(Refused::Failed(CLOSED.to_owned()));
+        }
+        let theirs = known(yes)?;
+        let core = self.core()?;
+        // The key may sign: the password opens the key file, and this
+        // core's approvals are not open with another key.
+        let key = core.person_key(password.expose_bytes()).map_err(refused)?;
+        let own = self.own(&core, &key, yes)?;
+        let statement = same_statement(theirs, &own.proposal)?;
+        Ok(key.sign(&statement).to_string())
+    }
+}
+
+/// The proposal of a yes `attach` knows how to build, with no
+/// registration in it.
+fn known<'a>(yes: Yes<'a>) -> Result<&'a ApprovalProposal, Refused> {
+    match yes {
+        Yes::Trust(_) | Yes::HeldTool(_) => {}
+        _ => return Err(Refused::Failed(UNKNOWN_KIND.to_owned())),
+    }
+    let proposal = yes
+        .proposal()
+        .ok_or_else(|| Refused::Failed("the question proposes nothing to sign.".to_owned()))?;
+    let (pins, held) = parts(proposal);
+    if pins
+        .iter()
+        .chain(held)
+        .any(|pin| pin.registration.is_some())
+    {
+        return Err(Refused::Failed(REGISTRATION.to_owned()));
+    }
+    Ok(proposal)
+}
+
+/// A refusal of the key, as the application takes it: a password that is
+/// not the person's asks again.
+fn refused(refusal: KeyRefusal) -> Refused {
+    match refusal {
+        KeyRefusal::NotThePassword { .. } | KeyRefusal::NotTheOpenKey => {
+            Refused::NotThePassword(refusal.to_string())
+        }
+        other => Refused::Failed(format!("{other}. Nothing was signed.")),
+    }
+}
+
+/// The held tool's hash computed here from the definition shown is the
+/// hash the question names.
+fn rehashed(computed: &str, named: &str) -> Result<(), Refused> {
+    if computed == named {
+        Ok(())
+    } else {
+        Err(Refused::Failed(format!(
+            "the tool's definition shown hashes to {computed}, and the question names {named}: \
+             nothing was signed. Answer in your own terminal."
+        )))
+    }
+}
+
+/// The statement of `own`, when it is the statement of `theirs`, byte for
+/// byte; otherwise what differs, refused.
+pub(crate) fn same_statement(
+    theirs: &ApprovalProposal,
+    own: &ApprovalProposal,
+) -> Result<Statement, Refused> {
+    let unreadable = |why: String| {
+        Refused::Failed(format!(
+            "what the server asks you to sign does not read: {why}. Nothing was signed."
+        ))
+    };
+    let their_statement = statement_of(theirs).map_err(unreadable)?;
+    let own_statement = statement_of(own).map_err(|why| {
+        Refused::Failed(format!("what this terminal built does not read: {why}."))
+    })?;
+    if their_statement.bytes() == own_statement.bytes() {
+        return Ok(own_statement);
+    }
+    Err(Refused::Failed(format!(
+        "what the server asks you to sign is not what your own files make, read here with your \
+         key ({}): nothing was signed. Answer in your own terminal.",
+        difference(theirs, own)
+    )))
+}
+
+/// The pins and the held list of a proposal.
+fn parts(proposal: &ApprovalProposal) -> (&[ProposedPin], &[ProposedPin]) {
+    match proposal {
+        ApprovalProposal::Project { pins, held, .. }
+        | ApprovalProposal::UserPins { pins, held, .. } => (pins, held),
+    }
+}
+
+/// What differs between two proposals, in words: the first difference.
+fn difference(theirs: &ApprovalProposal, own: &ApprovalProposal) -> String {
+    use ApprovalProposal::{Project, UserPins};
+    let pins_differ = |theirs: &[ProposedPin], own: &[ProposedPin], what: &str| {
+        for pin in theirs {
+            match own
+                .iter()
+                .find(|other| other.kind == pin.kind && other.name == pin.name)
+            {
+                None => {
+                    return Some(format!(
+                        "the server's {what} has the {} `{}`, which yours does not",
+                        pin.kind,
+                        cineris_base::in_code(&pin.name)
+                    ));
+                }
+                Some(other) if other != pin => {
+                    return Some(format!(
+                        "the {} `{}` is at another hash in the server's {what}",
+                        pin.kind,
+                        cineris_base::in_code(&pin.name)
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        own.iter()
+            .find(|pin| {
+                !theirs
+                    .iter()
+                    .any(|other| other.kind == pin.kind && other.name == pin.name)
+            })
+            .map(|pin| {
+                format!(
+                    "the server's {what} leaves out the {} `{}`",
+                    pin.kind,
+                    cineris_base::in_code(&pin.name)
+                )
+            })
+    };
+    match (theirs, own) {
+        (
+            Project {
+                key,
+                revision,
+                root,
+                git_trusted,
+                pins,
+                held,
+            },
+            Project {
+                key: own_key,
+                revision: own_revision,
+                root: own_root,
+                git_trusted: own_git,
+                pins: own_pins,
+                held: own_held,
+            },
+        ) => {
+            if key != own_key {
+                "another project's key".to_owned()
+            } else if root != own_root {
+                "another root".to_owned()
+            } else if revision != own_revision {
+                "another revision".to_owned()
+            } else if git_trusted != own_git {
+                "git trusted otherwise".to_owned()
+            } else {
+                pins_differ(pins, own_pins, "pins")
+                    .or_else(|| pins_differ(held, own_held, "held list"))
+                    .unwrap_or_else(|| "the order of its pins".to_owned())
+            }
+        }
+        (
+            UserPins {
+                revision,
+                pins,
+                held,
+            },
+            UserPins {
+                revision: own_revision,
+                pins: own_pins,
+                held: own_held,
+            },
+        ) => {
+            if revision != own_revision {
+                "another revision".to_owned()
+            } else {
+                pins_differ(pins, own_pins, "pins")
+                    .or_else(|| pins_differ(held, own_held, "held list"))
+                    .unwrap_or_else(|| "the order of its pins".to_owned())
+            }
+        }
+        _ => "another store".to_owned(),
+    }
+}
+
+/// What `attach` shows of `proposal` before the password, a line each,
+/// derived from its content alone: never the server's words.
+pub(crate) fn summary_of(proposal: &ApprovalProposal) -> Vec<String> {
+    let pin_line = |verb: &str, pin: &ProposedPin| {
+        format!(
+            "{verb} the {} `{}`, by the hash {}.",
+            pin.kind,
+            cineris_base::in_code(&pin.name),
+            pin.hash
+        )
+    };
+    let mut lines = Vec::new();
+    let (pins, held) = match proposal {
+        ApprovalProposal::Project {
+            key,
+            revision,
+            root,
+            git_trusted,
+            pins,
+            held,
+        } => {
+            lines.push(format!(
+                "Trust the project at {} (its key {}), as revision {revision} of its entry.",
+                cineris_base::visible(root),
+                key.as_str()
+            ));
+            lines.push(if *git_trusted {
+                "Git may read the repository's own configuration.".to_owned()
+            } else {
+                "Git does not read the repository's own configuration.".to_owned()
+            });
+            (pins, held)
+        }
+        ApprovalProposal::UserPins {
+            revision,
+            pins,
+            held,
+        } => {
+            lines.push(format!("Your own pins, as revision {revision} of them."));
+            (pins, held)
+        }
+    };
+    if pins.is_empty() {
+        lines.push("Nothing pinned.".to_owned());
+    }
+    for pin in pins {
+        lines.push(pin_line("Approve", pin));
+    }
+    for pin in held {
+        lines.push(format!(
+            "Keep the {} `{}` held: {}.",
+            pin.kind,
+            cineris_base::in_code(&pin.name),
+            cineris_core::HELD
+        ));
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests;

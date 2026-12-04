@@ -768,6 +768,7 @@ pub(crate) fn removed(
             name: visible(&name).into_owned(),
             detail,
             changed: true,
+            hash: Some(hash.to_string()),
         });
         asked.removed.push(Definition {
             kind: TrustResourceKind::Extension,
@@ -807,6 +808,7 @@ pub(crate) fn asked(
             name: visible(&found.manifest.name).into_owned(),
             detail: detail(found, changed, confined),
             changed,
+            hash: Some(definition.hash.to_string()),
         });
         asked.pins.push(definition);
     }

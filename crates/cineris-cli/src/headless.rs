@@ -263,7 +263,7 @@ pub(crate) fn run(run: Run, name: &'static str, started: Instant) -> u8 {
     // anything slow: from here a password typed early is not echoed. Its
     // signals are left to this run's own watch, which starts once it is
     // put back.
-    let (asking, left) = match taken_for_the_password(&env) {
+    let (asking, left) = match crate::approvals::taken_for_the_password(&env) {
         Some(terminal) => {
             let (left, put_back) = tokio::sync::oneshot::channel::<()>();
             (Some(Asking { terminal, left }), Some(put_back))
@@ -542,28 +542,6 @@ async fn drive(
     let code = in_core(&core, &mut front).await;
     core.shutdown().await;
     code
-}
-
-/// Takes the terminal for the approvals' password, when standard input and
-/// standard output are both terminals: `None` otherwise, or when it cannot
-/// be taken (the run then asks nothing). The configuration is read for its
-/// `[terminal]` settings, as `auth login` reads it.
-fn taken_for_the_password(env: &Env) -> Option<cineris_tui::secret::PasswordTerminal> {
-    if !crate::approvals::at_terminal() {
-        return None;
-    }
-    // With no key file there are no approvals to use: the terminal is left
-    // as it is, and the run costs nothing more. Only whether it is there is
-    // asked; it is read once the terminal is taken.
-    let key_file = StateDir::from_dirs(&Dirs::from_env(env))
-        .map(|state| state.root().join(cineris_core::signed::KEY_FILE))?;
-    if std::fs::symlink_metadata(&key_file).is_err() {
-        return None;
-    }
-    let overrides = cineris_config::load(&cineris_config::LoadOptions::new(env.clone()))
-        .map(|loaded| crate::interactive::overrides(&loaded.settings.terminal))
-        .unwrap_or_default();
-    cineris_tui::secret::PasswordTerminal::enter_leaving_signals(overrides).ok()
 }
 
 /// Opens the person's approvals in a run's core when it has some to use and

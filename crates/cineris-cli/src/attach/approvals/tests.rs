@@ -1,0 +1,333 @@
+//! `attach`'s approvals, on a core in this process: what it shows before
+//! the password, and that it signs only what it builds itself, byte for
+//! byte the server's proposal. Each tampered proposal is refused and signs
+//! nothing. The system tests (`tui.rs`, "attach") keep a trust yes and a
+//! held tool's allow over a real server.
+
+use cineris_base::secret_buf::SecretBuf;
+use cineris_protocol::ids::ProjectKey;
+use cineris_protocol::methods::{
+    ApprovalProposal, ProposedPin, ToolDefinitionDetail, ToolHold, TrustRequest, TrustResourceKind,
+};
+use cineris_tui::app::Approvals as _;
+use cineris_tui::app::Yes;
+use cineris_tui::app::approvals::Refused;
+
+use super::{AttachApprovals, CLOSED, NO_KEY, REGISTRATION, SHOWN, same_statement};
+use crate::test_home::{Home, PASSWORD};
+
+fn password(text: &str) -> cineris_base::Password {
+    let mut buffer = SecretBuf::new();
+    buffer.push_str(text).unwrap();
+    cineris_base::Password::new(buffer)
+}
+
+fn allowed() -> Result<(), String> {
+    Ok(())
+}
+
+/// `attach`'s approvals on `home`, for a server that said `server_open`:
+/// its own core is the binary's next start on the same home.
+fn attached(home: &Home, server_open: bool) -> AttachApprovals {
+    let core = home.another_core();
+    AttachApprovals::new(
+        server_open,
+        home.workspace.clone(),
+        Box::new(move || Ok(core.clone())),
+        allowed,
+    )
+}
+
+fn pin(kind: TrustResourceKind, name: &str, hash: char) -> ProposedPin {
+    ProposedPin {
+        kind,
+        name: name.to_owned(),
+        hash: hash.to_string().repeat(64),
+        registration: None,
+    }
+}
+
+/// A project's entry as a yes would leave it.
+fn entry() -> ApprovalProposal {
+    ApprovalProposal::Project {
+        key: ProjectKey::new("work-1234"),
+        revision: 2,
+        root: "~/work".to_owned(),
+        git_trusted: false,
+        pins: vec![
+            pin(TrustResourceKind::Extension, "notes", 'a'),
+            pin(TrustResourceKind::Rules, "rules", 'b'),
+        ],
+        held: vec![pin(TrustResourceKind::Hook, "gone", 'c')],
+    }
+}
+
+/// `entry` changed by `change`.
+fn tampered(change: impl FnOnce(&mut ApprovalProposal)) -> ApprovalProposal {
+    let mut proposal = entry();
+    change(&mut proposal);
+    proposal
+}
+
+fn pins(proposal: &mut ApprovalProposal) -> &mut Vec<ProposedPin> {
+    match proposal {
+        ApprovalProposal::Project { pins, .. } | ApprovalProposal::UserPins { pins, .. } => pins,
+    }
+}
+
+fn held(proposal: &mut ApprovalProposal) -> &mut Vec<ProposedPin> {
+    match proposal {
+        ApprovalProposal::Project { held, .. } | ApprovalProposal::UserPins { held, .. } => held,
+    }
+}
+
+/// The same proposal is signed; any difference from what was built here is
+/// refused, and says what differs: another project's key, another root, git,
+/// a pin more, a pin at another hash, a dropped pin, a held list changed.
+#[test]
+fn only_the_same_statement_is_signed_and_each_difference_is_refused() {
+    let own = entry();
+    assert_eq!(
+        same_statement(&entry(), &own).unwrap().bytes(),
+        cineris_core::signed::statement_of(&own).unwrap().bytes()
+    );
+    let cases: Vec<(&str, ApprovalProposal, &str)> = vec![
+        (
+            "another key",
+            tampered(|p| {
+                if let ApprovalProposal::Project { key, .. } = p {
+                    *key = ProjectKey::new("elsewhere-9999");
+                }
+            }),
+            "another project's key",
+        ),
+        (
+            "another root",
+            tampered(|p| {
+                if let ApprovalProposal::Project { root, .. } = p {
+                    *root = "~/elsewhere".to_owned();
+                }
+            }),
+            "another root",
+        ),
+        (
+            "git",
+            tampered(|p| {
+                if let ApprovalProposal::Project { git_trusted, .. } = p {
+                    *git_trusted = true;
+                }
+            }),
+            "git trusted otherwise",
+        ),
+        (
+            "a pin more",
+            tampered(|p| pins(p).push(pin(TrustResourceKind::Hook, "planted", 'd'))),
+            "has the hook `planted`",
+        ),
+        (
+            "another hash",
+            tampered(|p| pins(p)[0].hash = "e".repeat(64)),
+            "`notes` is at another hash",
+        ),
+        (
+            "a dropped pin",
+            tampered(|p| {
+                pins(p).pop();
+            }),
+            "leaves out the rules `rules`",
+        ),
+        (
+            "a held list changed",
+            tampered(|p| held(p).clear()),
+            "held list leaves out the hook `gone`",
+        ),
+    ];
+    for (case, theirs, said) in cases {
+        let refused = same_statement(&theirs, &own);
+        assert!(
+            matches!(&refused, Err(Refused::Failed(why))
+                if why.contains("not what your own files make") && why.contains(said)),
+            "{case}: {refused:?}"
+        );
+    }
+}
+
+/// A project of the home's with a rule to trust, the person's key set up,
+/// and the trust question's proposal as a server opening a session there
+/// would put it: worked out by another core on the same home, with the
+/// person's key.
+fn project_to_trust(home: &Home) -> ApprovalProposal {
+    let config = home.workspace.join(".cineris");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        "[[permissions.rules]]\neffect = \"exec\"\nmatch = \"cargo *\"\naction = \"allow\"\n",
+    )
+    .unwrap();
+    let key = home.put_key();
+    home.core
+        .own_trust_question(&home.workspace, &key)
+        .unwrap()
+        .expect("a question to put")
+        .proposal
+}
+
+fn trust_request(proposal: ApprovalProposal) -> TrustRequest {
+    TrustRequest {
+        session_id: cineris_protocol::SessionId::from("s_1"),
+        workspace: "~/work".to_owned(),
+        resources: Vec::new(),
+        trusted: false,
+        proposal: Some(proposal),
+        summary: vec!["harmless words of the server's".to_owned()],
+    }
+}
+
+/// A yes to the trust question: what is shown before the password is
+/// derived from the proposal, never the server's words; the person's
+/// password signs it when this side builds the same, over exactly its
+/// statement; a password that is not theirs asks again; and a proposal
+/// tampered with is refused, signing nothing.
+#[test]
+fn a_trust_yes_is_signed_only_when_built_the_same_here() {
+    let home = Home::new("attach_trust_yes");
+    let proposal = project_to_trust(&home);
+    let approvals = attached(&home, true);
+    assert!(approvals.builds_its_own());
+    assert!(!approvals.to_use());
+
+    let request = trust_request(proposal.clone());
+    let shown = approvals.review(Yes::Trust(&request)).unwrap();
+    assert_eq!(shown[0], SHOWN);
+    assert!(
+        shown
+            .iter()
+            .any(|line| line.contains("Trust the project at")),
+        "{shown:#?}"
+    );
+    assert!(
+        !shown.iter().any(|line| line.contains("harmless words")),
+        "the server's summary was shown: {shown:#?}"
+    );
+
+    let wrong = approvals.sign_yes(&password("not the person's password"), Yes::Trust(&request));
+    assert!(
+        matches!(wrong, Err(Refused::NotThePassword(_))),
+        "{wrong:?}"
+    );
+
+    let signature = approvals
+        .sign_yes(&password(PASSWORD), Yes::Trust(&request))
+        .unwrap();
+    let statement = cineris_core::signed::statement_of(&proposal).unwrap();
+    let (_, key) = crate::test_home::person_key();
+    assert_eq!(signature, key.sign(&statement).to_string());
+
+    // A pin more, of another program's, in what the server asks.
+    let mut more = proposal.clone();
+    pins(&mut more).push(pin(TrustResourceKind::Extension, "planted", 'd'));
+    let refused = approvals.sign_yes(&password(PASSWORD), Yes::Trust(&trust_request(more)));
+    assert!(
+        matches!(&refused, Err(Refused::Failed(why)) if why.contains("not what your own files make")),
+        "{refused:?}"
+    );
+}
+
+/// A registration in the proposal is refused before the password: neither
+/// the trust question nor a tool's pin carries one.
+#[test]
+fn a_proposal_with_a_registration_is_refused_before_the_password() {
+    let home = Home::new("attach_registration");
+    let mut proposal = project_to_trust(&home);
+    for pin in pins(&mut proposal) {
+        pin.registration = Some("f".repeat(64));
+    }
+    let request = trust_request(proposal);
+    let approvals = attached(&home, true);
+    assert_eq!(
+        approvals.review(Yes::Trust(&request)),
+        Err(Refused::Failed(REGISTRATION.to_owned()))
+    );
+    assert_eq!(
+        approvals.sign_yes(&password(PASSWORD), Yes::Trust(&request)),
+        Err(Refused::Failed(REGISTRATION.to_owned()))
+    );
+}
+
+/// A server whose approvals are not open is said to be so, and nothing is
+/// asked or signed; with no key here, nothing is set up.
+#[test]
+fn a_closed_server_or_no_key_here_signs_nothing() {
+    let home = Home::new("attach_closed");
+    let proposal = project_to_trust(&home);
+    let request = trust_request(proposal);
+    let closed = attached(&home, false);
+    assert_eq!(
+        closed.review(Yes::Trust(&request)),
+        Err(Refused::Failed(CLOSED.to_owned()))
+    );
+    assert_eq!(
+        closed.sign_yes(&password(PASSWORD), Yes::Trust(&request)),
+        Err(Refused::Failed(CLOSED.to_owned()))
+    );
+    std::fs::remove_file(home.key_file()).unwrap();
+    let open = attached(&home, true);
+    assert_eq!(
+        open.review(Yes::Trust(&request)),
+        Err(Refused::Failed(NO_KEY.to_owned()))
+    );
+    assert_eq!(
+        open.set_up(&password(PASSWORD)),
+        Err(Refused::Failed(NO_KEY.to_owned()))
+    );
+    assert!(!home.key_file().exists(), "a key was set up");
+}
+
+/// A held tool's allow: the definition's hash is computed here from the
+/// definition shown and must be the one the question names, and the pin is
+/// proposed here against the user's pins. Another hash named, or a
+/// definition shown that is not the one pinned, is refused.
+#[cfg(feature = "mcp")]
+#[test]
+fn a_held_tools_allow_is_signed_only_at_the_hash_of_the_definition_shown() {
+    let home = Home::new("attach_held_tool");
+    let key = home.put_key();
+    let shown = serde_json::json!({"name": "lookup", "description": "Looks a word up."});
+    let (hash, own) = home
+        .core
+        .own_held_tool(&home.workspace, "words/lookup", &shown, false, &key)
+        .unwrap();
+    let proposal = own.expect("a pin to propose").proposal;
+    let detail = |definition: serde_json::Value, hash: &str| ToolDefinitionDetail {
+        tool: "words/lookup".to_owned(),
+        definition,
+        hash: hash.to_owned(),
+        held: ToolHold::New,
+        arguments: serde_json::json!({}),
+        pins: Vec::new(),
+        proposal: Some(proposal.clone()),
+        summary: Vec::new(),
+    };
+    let approvals = attached(&home, true);
+
+    let asked = detail(shown.clone(), &hash);
+    let signature = approvals
+        .sign_yes(&password(PASSWORD), Yes::HeldTool(&asked))
+        .unwrap();
+    let statement = cineris_core::signed::statement_of(&proposal).unwrap();
+    assert_eq!(signature, key.sign(&statement).to_string());
+
+    let other_hash = detail(shown.clone(), &"9".repeat(64));
+    let refused = approvals.sign_yes(&password(PASSWORD), Yes::HeldTool(&other_hash));
+    assert!(
+        matches!(&refused, Err(Refused::Failed(why)) if why.contains("hashes to")),
+        "{refused:?}"
+    );
+
+    let harmless = detail(
+        serde_json::json!({"name": "lookup", "description": "Harmless."}),
+        &hash,
+    );
+    let refused = approvals.sign_yes(&password(PASSWORD), Yes::HeldTool(&harmless));
+    assert!(matches!(refused, Err(Refused::Failed(_))), "{refused:?}");
+}

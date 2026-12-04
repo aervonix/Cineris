@@ -29,6 +29,14 @@
 //! current-thread runtime (a named pipe's I/O is overlapped, so a blocking
 //! read and write on two threads would wait on each other), and wake the
 //! terminal's waker when something arrives.
+//!
+//! **A yes the person signs** is signed here, never by the server, and only
+//! when what this process builds itself, with a core of its own started at
+//! the first such yes, is the server's proposal byte for byte
+//! ([`approvals`], the signed approvals' call B). The server's word on
+//! whether its approvals are open is read at `initialize`.
+
+mod approvals;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -105,7 +113,7 @@ pub(crate) fn run(attach: Attach, name: &'static str) -> u8 {
             }
         },
     };
-    let link = match RpcLink::start(&place) {
+    let (link, server_open) = match RpcLink::start(&place) {
         Ok(link) => link,
         Err(said) => {
             eprintln!("{name}: {}", crate::visible(&said));
@@ -127,6 +135,21 @@ pub(crate) fn run(attach: Attach, name: &'static str) -> u8 {
     // `/export` writes in the folder the person started in, as the
     // in-process interface's does (step 25).
     let started_in = here.cwd.clone().unwrap_or_else(|| workspace.clone());
+    // A core of its own, started at the first yes the person signs: what
+    // it reads is what the yes is built from here.
+    let own_env = env.clone();
+    let own_loaded = loaded.clone();
+    let signs: Arc<dyn app::Approvals> = Arc::new(approvals::AttachApprovals::new(
+        server_open,
+        workspace.clone(),
+        Box::new(move || {
+            let mut options =
+                cineris_core::CoreOptions::new(own_env.clone(), Arc::new(cineris_core::TokioTimer));
+            options.loaded = Some(own_loaded.clone());
+            cineris_core::Core::start(options).map_err(|error| error.message.clone())
+        }),
+        crate::approvals::may_ask,
+    ));
 
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         app::interactive(overrides, move |waker, _caps| {
@@ -152,7 +175,7 @@ pub(crate) fn run(attach: Attach, name: &'static str) -> u8 {
                 restyle: Some(Box::new(interactive::restyle)),
                 export: Some(crate::export::writer(started_in)),
                 setup: None,
-                approvals: None,
+                approvals: Some(signs),
             };
             (Box::new(link) as Box<dyn Link>, start)
         })
@@ -227,9 +250,9 @@ pub(crate) struct RpcLink {
 
 impl RpcLink {
     /// Reaches the server at `place`, on a thread of its own, and says
-    /// `initialize`; returns once the server has answered, or with what
-    /// went wrong.
-    fn start(place: &Place) -> Result<Self, String> {
+    /// `initialize`; returns once the server has answered, with whether it
+    /// said its approvals are open, or with what went wrong.
+    fn start(place: &Place) -> Result<(Self, bool), String> {
         let queue = Arc::new(EventQueue::new(cineris_core::QUEUE_CAPACITY, true));
         let done: Done = Arc::default();
         let slot = Slot::default();
@@ -268,15 +291,18 @@ impl RpcLink {
             })
             .map_err(|error| format!("the connection's thread could not be started: {error}"))?;
         match starting.recv() {
-            Ok(Ok(())) => Ok(Self {
-                out,
-                queue,
-                done,
-                slot,
-                next: 0,
-                order: Order::default(),
-                gone_said: false,
-            }),
+            Ok(Ok(server_open)) => Ok((
+                Self {
+                    out,
+                    queue,
+                    done,
+                    slot,
+                    next: 0,
+                    order: Order::default(),
+                    gone_said: false,
+                },
+                server_open,
+            )),
             Ok(Err(said)) => Err(said),
             Err(_) => Err("the connection's thread ended as it started".to_owned()),
         }
@@ -354,7 +380,7 @@ async fn connection(
     place: Place,
     outgoing: mpsc::UnboundedReceiver<Out>,
     shared: Shared,
-    started: std::sync::mpsc::Sender<Result<(), String>>,
+    started: std::sync::mpsc::Sender<Result<bool, String>>,
 ) {
     let Transport { mut input, output } = match cineris_rpc::socket::connect(&place).await {
         Ok(transport) => transport,
@@ -376,13 +402,20 @@ async fn connection(
         return;
     }
     // Nothing comes before the handshake's answer.
-    loop {
+    let server_open = loop {
         match read(&mut input, &mut lines).await {
             Some(Message::Response(Response {
                 id: Some(RequestId::Number(0)),
                 result,
             })) => match result {
-                Ok(_) => break,
+                // Whether the server's approvals are open: informative,
+                // and false when it does not say.
+                Ok(result) => {
+                    break serde_json::from_value::<cineris_protocol::methods::InitializeResult>(
+                        result,
+                    )
+                    .is_ok_and(|result| result.capabilities.approvals_open);
+                }
                 Err(error) => {
                     let _ = started.send(Err(format!(
                         "the server at {place} refused the connection: {}",
@@ -400,8 +433,8 @@ async fn connection(
                 return;
             }
         }
-    }
-    let _ = started.send(Ok(()));
+    };
+    let _ = started.send(Ok(server_open));
 
     let asked: AskedMap = Arc::default();
     // The end, however the reader stops: a panic in it too, so that no

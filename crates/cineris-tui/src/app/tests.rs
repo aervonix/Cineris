@@ -2105,6 +2105,7 @@ fn resource(
         name: name.to_owned(),
         detail: detail.to_owned(),
         changed,
+        hash: None,
     }
 }
 

@@ -154,6 +154,12 @@ impl Proposal {
         }
     }
 
+    /// Why nothing can be signed, when the store could not work the change
+    /// out: for a front end that builds the proposal on its own side.
+    pub(crate) fn not_worked(&self) -> Option<&str> {
+        self.worked.as_ref().err().map(String::as_str)
+    }
+
     /// What a signed yes changes, a line each, as the store worked it out:
     /// for the person to read before they sign. Empty when nothing can be
     /// signed.

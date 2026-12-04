@@ -114,6 +114,15 @@ pub struct ServerCapabilities {
     /// the client asked for that it has.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub experimental: Vec<String>,
+    /// Whether the person's approvals are open in the server when it
+    /// answers `initialize` (since the signed approvals step): a password
+    /// typed at the server's own terminal opened them. With them closed no
+    /// yes the person signs can be kept there, and a front end that signs
+    /// on its own side (`cineris attach`) says so rather than ask for the
+    /// password. It informs and is not enforced: the server checks each
+    /// signature itself. Absent is `false`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub approvals_open: bool,
 }
 
 /// The first request on a connection.
@@ -1557,6 +1566,15 @@ pub struct TrustResource {
     /// approved at another hash, whose `detail` says so too.
     #[serde(default)]
     pub changed: bool,
+    /// The hash a yes pins it by, lowercase hexadecimal, where it is pinned
+    /// by one (since the signed approvals step): an extension's folder, a
+    /// hook's command, an MCP server's entry, or the project's rules, the
+    /// same hash on each rule listed; for an approval listed as removed,
+    /// the hash it was approved at. Absent for what is not pinned by a
+    /// hash (git, a setting held back). It informs: what a yes signs is the request's `proposal`,
+    /// and a front end that signs on its own side builds that itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
 }
 
 /// `trust/request`: may this project's executable resources be used?
@@ -1580,9 +1598,10 @@ pub struct TrustRequest {
     /// What a yes would write, which the person signs (since the signed
     /// approvals step): the project's whole entry as it would then be. A
     /// front end that answers yes rebuilds the bytes signed from it, asks
-    /// the person for their password, and answers with the signature;
-    /// checking that it holds what the front end shows is the second pull
-    /// request's work, with `attach`. The core puts no trust question
+    /// the person for their password, and answers with the signature. A
+    /// front end that reads the stores itself (`cineris attach`) builds the
+    /// proposal again on its own side and signs only when the two are the
+    /// same bytes, showing its own summary. The core puts no trust question
     /// without one; a yes to a question that had none would trust nothing,
     /// not even for the session.
     #[serde(default, skip_serializing_if = "Option::is_none")]

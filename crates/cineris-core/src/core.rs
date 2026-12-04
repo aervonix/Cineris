@@ -1588,6 +1588,9 @@ impl Core {
                         extensions: false,
                         sandbox: self.inner.sandbox.status(),
                         experimental: Vec::new(),
+                        // Informs a front end that signs on its own side:
+                        // each signature is checked here all the same.
+                        approvals_open: self.approvals_open(),
                     },
                 }))
             }

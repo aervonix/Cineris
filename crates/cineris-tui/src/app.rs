@@ -60,7 +60,7 @@ use cineris_protocol::{ErrorData, SessionId};
 pub use cineris_term::{Capabilities, ColorDepth, Overrides, Waker, signal_ended, signalled};
 use cineris_term::{Device, Event, Frame, Full, Inline, Scheduler, Screen, Terminal, Wake};
 
-pub use approvals::{Approvals, ApprovalsState};
+pub use approvals::{Approvals, ApprovalsState, Yes};
 pub use link::{Inbound, Link, Ticket};
 pub use setup::Setup;
 pub use state::{App, Drained, Effect, Restyle, Restyled, SECOND_INTERRUPT};

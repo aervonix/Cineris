@@ -18,6 +18,12 @@
 //!   signature. `Esc`, or a failure, answers the allow unsigned, which the
 //!   core keeps nothing of and runs nothing for: the application says that
 //!   the tool stays held, and is asked about again at its next call.
+//! - **A program that builds what it signs on its own side**
+//!   ([`Approvals::builds_its_own`], `cineris attach`): at a yes, before
+//!   the password, the program is asked on a thread of its own what to show
+//!   ([`Approvals::review`]); the password is then asked with its lines in
+//!   place of the question's summary, and a refusal is said and the yes not
+//!   signed. It never sets a key up.
 //! - **Each call runs on a thread of its own,** which moves the password
 //!   in and drops it there, and wakes the loop with its answer.
 
@@ -55,6 +61,9 @@ pub(super) struct Here {
     /// be thrown away, no dialog taking it (the second review of the signed
     /// approvals, finding 5): asked once by the loop.
     drop_typed: bool,
+    /// What a program that builds its own showed above the password, by the
+    /// question: shown again when the password is asked again.
+    reviewed: Vec<(RequestId, Vec<String>)>,
 }
 
 impl std::fmt::Debug for Here {
@@ -79,6 +88,7 @@ impl Here {
             answers,
             owed: 0,
             drop_typed: false,
+            reviewed: Vec::new(),
         }
     }
 }
@@ -86,6 +96,10 @@ impl Here {
 /// A call to make on its thread.
 enum Call {
     Unlock(Password),
+    Review {
+        id: RequestId,
+        signing: Signing,
+    },
     Sign {
         id: RequestId,
         signing: Signing,
@@ -194,6 +208,10 @@ impl App {
             self.trust_not_now(id);
             return;
         };
+        if here.approvals.builds_its_own() {
+            self.approvals_review(id, Signing::Trust(Box::new(request)));
+            return;
+        }
         let set_up = here.approvals.state() == ApprovalsState::NotSetUp;
         self.ask_to_sign(id, Signing::Trust(Box::new(request)), set_up, None);
     }
@@ -215,8 +233,39 @@ impl App {
             self.not_signed(id, &signing, HELD_CANNOT_SIGN);
             return;
         };
+        if here.approvals.builds_its_own() {
+            self.approvals_review(id, signing);
+            return;
+        }
         let set_up = here.approvals.state() == ApprovalsState::NotSetUp;
         self.ask_to_sign(id, signing, set_up, None);
+    }
+
+    /// Asks a program that builds its own what to show of the yes to `id`,
+    /// before the password: on a thread of its own, where no password may
+    /// be asked not at all.
+    fn approvals_review(&mut self, id: RequestId, signing: Signing) {
+        if let Some(why) = self.approvals_refused_here() {
+            self.not_signed(id, &signing, &why);
+            return;
+        }
+        self.approvals_call(Call::Review { id, signing });
+    }
+
+    /// What is shown above the password for the yes to `id`: what the
+    /// program built, when it builds its own, else the question's lines.
+    fn lines_to_sign(&self, id: &RequestId, signing: &Signing) -> Vec<String> {
+        self.approvals
+            .as_ref()
+            .and_then(|here| here.reviewed.iter().find(|(asked, _)| asked == id))
+            .map_or_else(|| signing.lines(), |(_, lines)| lines.clone())
+    }
+
+    /// The yes to `id` is settled: what was shown of it is forgotten.
+    fn forget_reviewed(&mut self, id: &RequestId) {
+        if let Some(here) = self.approvals.as_mut() {
+            here.reviewed.retain(|(asked, _)| asked != id);
+        }
     }
 
     fn ask_to_sign(
@@ -231,7 +280,7 @@ impl App {
             self.not_signed(id, &signing, &why);
             return;
         }
-        let mut lines = signing.lines();
+        let mut lines = self.lines_to_sign(&id, &signing);
         let purpose = if set_up {
             lines.push(SETS_UP.to_owned());
             Purpose::Choose
@@ -249,10 +298,13 @@ impl App {
                 password,
                 set_up,
             }),
-            None => match &signing {
-                Signing::Trust(_) => app.trust_not_now(id),
-                Signing::Held { .. } => app.not_signed(id, &signing, HELD_SKIPPED),
-            },
+            None => {
+                app.forget_reviewed(&id);
+                match &signing {
+                    Signing::Trust(_) => app.trust_not_now(id),
+                    Signing::Held { .. } => app.not_signed(id, &signing, HELD_SKIPPED),
+                }
+            }
         });
     }
 
@@ -266,6 +318,7 @@ impl App {
     /// now to the trust question; the allow unsigned to a held tool's,
     /// which the core keeps nothing of, the tool staying held.
     fn not_signed(&mut self, id: RequestId, signing: &Signing, why: &str) {
+        self.forget_reviewed(&id);
         match signing {
             Signing::Trust(_) => {
                 self.say(&format!("The project was not trusted: {why}"));
@@ -362,6 +415,21 @@ impl App {
                 self.say(WITHOUT);
                 self.approvals_release();
             }
+            Answer::Reviewed {
+                id,
+                signing,
+                result: Ok(lines),
+            } => {
+                if let Some(here) = self.approvals.as_mut() {
+                    here.reviewed.push((id.clone(), lines));
+                }
+                self.ask_to_sign(id, signing, false, None);
+            }
+            Answer::Reviewed {
+                id,
+                signing,
+                result: Err(refused),
+            } => self.not_signed(id, &signing, refused.said()),
             Answer::Signed {
                 id,
                 signing: Signing::Trust(_),
@@ -407,6 +475,11 @@ fn guarded(approvals: &dyn Approvals, call: Call) -> Answer {
     let failed = || Refused::Failed("it failed inside the program; the log says how".to_owned());
     let fallback = match &call {
         Call::Unlock(_) => Answer::Unlocked(Err(failed())),
+        Call::Review { id, signing } => Answer::Reviewed {
+            id: id.clone(),
+            signing: signing.clone(),
+            result: Err(failed()),
+        },
         Call::Sign { id, signing, .. } => Answer::Signed {
             id: id.clone(),
             signing: signing.clone(),
@@ -422,22 +495,35 @@ fn guarded(approvals: &dyn Approvals, call: Call) -> Answer {
 fn run(approvals: &dyn Approvals, call: Call) -> Answer {
     match call {
         Call::Unlock(password) => Answer::Unlocked(approvals.unlock(&password)),
+        Call::Review { id, signing } => {
+            let result = match signing.yes() {
+                Some(yes) => approvals.review(yes),
+                None => Err(Refused::Failed(
+                    "the question proposes nothing to sign".to_owned(),
+                )),
+            };
+            Answer::Reviewed {
+                id,
+                signing,
+                result,
+            }
+        }
         Call::Sign {
             id,
             signing,
             password,
             set_up,
         } => {
-            let result = match signing.proposal() {
+            let result = match signing.yes().filter(|_| signing.proposal().is_some()) {
                 None => Err(Refused::Failed(
                     "the question proposes nothing to sign".to_owned(),
                 )),
-                Some(proposal) => (if set_up {
+                Some(yes) => (if set_up {
                     approvals.set_up(&password)
                 } else {
                     Ok(())
                 })
-                .and_then(|()| approvals.sign(&password, proposal)),
+                .and_then(|()| approvals.sign_yes(&password, yes)),
             };
             Answer::Signed {
                 id,
