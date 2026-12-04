@@ -151,6 +151,7 @@ file: crates/cineris-core/src/ext/review.rs
 in: read
 find: if hash != approved.hash {
 replace: if false {
+packages: cineris-cli
 caught-by:
     cineris-cli::bin/cineris review::tests::a_diff_base_that_is_not_the_approved_version_is_refused
 
@@ -177,7 +178,7 @@ rule: Only a line's indentation has its tabs drawn as spaces; any other tab is i
 file: crates/cineris-cli/src/review.rs
 in: shown_line
 find: let (shown, count) = visible_counted(rest, &[]);
-replace: let (shown, count) = visible_counted(&rest.replace('\t', "    "), &[]);
+replace: let spaced = rest.replace('\t', "    "); let (shown, count) = visible_counted(&spaced, &[]);
 caught-by:
     cineris-cli::bin/cineris review::tests::a_tab_after_the_indentation_is_an_escape
 
