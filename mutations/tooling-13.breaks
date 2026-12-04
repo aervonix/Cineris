@@ -114,10 +114,10 @@ caught-by:
 
 [break] gathered-lines-not-in-list-order
 rule: The gathering says each break's line, and the report, as the run whole says them.
-file: xtask/src/mutate/drive.rs
-in: gathered
-find: let width = total.to_string().len();
-replace: let width = total.to_string().len() + 1;
+file: xtask/src/mutate/shard.rs
+in: gather
+find: for id in &first.chosen {
+replace: for id in first.chosen.iter().rev() {
 caught-by:
     mutate::drive::tests::a_run_cut_into_shares_and_gathered_says_and_ends_as_the_run_whole_does
 
@@ -150,6 +150,16 @@ replace: .position(|word| word == "--changed-not")
 caught-by:
     try_run::tests::a_dry_run_of_a_run_shared_out_shows_each_share_and_the_gathering_and_dispatches_the_number
 
+[break] share-runs-with-no-part
+rule: A run shared out that is not a dry run or a dispatch needs the share its job is.
+file: xtask/src/try_run.rs
+in: plan
+find: if !inputs.dry_run {
+occurrence: 2
+replace: if false {
+caught-by:
+    try_run::tests::a_dry_run_of_a_run_shared_out_shows_each_share_and_the_gathering_and_dispatches_the_number
+
 # `try-result`.
 
 [break] try-result-reads-a-skipped-job
@@ -169,3 +179,70 @@ find: for path in &kept.baselines {
 replace: for path in kept.baselines.iter().take(0) {
 caught-by:
     try_result::tests::a_mutate_runs_tests_that_failed_with_nothing_broken_are_printed_from_its_kept_report
+
+[break] try-result-misses-a-shares-baseline-report
+rule: The reports a gathering keeps of its shares' runs with nothing broken are read too.
+file: xtask/src/try_result.rs
+in: sort_files
+find: runs::ends_with_names(logs, &["logs"])
+replace: runs::ends_with_names(logs, &["mutate", "logs"])
+caught-by:
+    try_result::tests::a_mutate_runs_tests_that_failed_with_nothing_broken_are_printed_from_its_kept_report
+
+# The review's fixes.
+
+[break] baseline-report-kept-before-the-flakes-ran-again
+rule: The report of a run with nothing broken is kept only when it failed for good: a known flake that passed on its second run keeps none.
+file: xtask/src/mutate/drive.rs
+in: drive_jobs
+find: && cases.iter().any(|case| case.failed) { runner.keep_failed_baseline();
+replace: { runner.keep_failed_baseline();
+caught-by:
+    mutate::drive::tests::a_known_flake_that_fails_with_nothing_broken_is_run_again_once_and_the_run_goes_on
+
+[break] baseline-report-never-kept
+rule: The report of a run with nothing broken that failed for good is kept, for try-result.
+file: xtask/src/mutate/drive.rs
+in: drive_jobs
+find: runner.keep_failed_baseline();
+replace:
+caught-by:
+    mutate::drive::tests::a_test_that_fails_with_nothing_broken_stops_the_run
+    mutate::drive::tests::a_known_flake_that_fails_with_nothing_broken_is_run_again_once_and_the_run_goes_on
+
+[break] gather-forgets-what-a-share-said-of-nothing
+rule: When the run chose no break, the gathering says what the shares said of it, as the run does.
+file: xtask/src/mutate/shard.rs
+in: gather
+find: first.nothing.as_deref()
+replace: None::<&str>
+caught-by:
+    mutate::drive::tests::a_run_cut_into_shares_and_gathered_says_and_ends_as_the_run_whole_does
+
+[break] gather-repeats-the-other-systems-refusal
+rule: When every break chosen is the other system's, the gathering refuses once, as the run does, and not once a share.
+file: xtask/src/mutate/shard.rs
+in: gather
+find: if !no_diff && !all_elsewhere {
+replace: if !no_diff {
+caught-by:
+    mutate::drive::tests::a_run_cut_into_shares_and_gathered_says_and_ends_as_the_run_whole_does
+
+[break] share-told-another-choice
+rule: A share writes down every break the run chose, those of the other system's code with them, so that the gathering names them.
+file: xtask/src/mutate/mod.rs
+in: take_share
+find: share.choose(every_chosen, elsewhere, here)
+replace: share.choose(here, &[], here)
+caught-by:
+    mutate::drive::tests::a_run_cut_into_shares_and_gathered_says_and_ends_as_the_run_whole_does
+    mutate::drive::tests::a_share_is_told_its_part_and_one_with_none_of_several_runs_nothing
+
+[break] shard-with-budget-taken
+rule: `mutate --shard` refuses `--budget`: a share runs its part to the end.
+file: xtask/src/mutate/mod.rs
+in: Request::refuse_beside_shares
+find: (self.by_relevance.is_some(), "--budget")
+replace: (false, "--budget")
+caught-by:
+    mutate::tests::a_share_and_a_gathering_take_only_what_goes_with_them

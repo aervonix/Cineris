@@ -55,6 +55,7 @@ rule: A final run that is not a dry run or a dispatch needs the part its job is.
 file: xtask/src/try_run.rs
 in: plan
 find: if !inputs.dry_run {
+occurrence: 1
 replace: if false {
 caught-by:
     try_run::tests::a_final_runs_job_runs_the_part_it_is_given_and_nothing_else

@@ -432,7 +432,8 @@ struct Kept {
     /// A job A/B's record of each phase (`ab/job-ab.json`).
     job_ab: Option<PathBuf>,
     /// The reports a `mutate` run kept of its runs with nothing broken in
-    /// which a test failed (`mutate/logs/baseline-*.junit.xml`).
+    /// which a test failed (`mutate/logs/baseline-*.junit.xml`, or a
+    /// share's `shard-record-<os>-<k>/logs/` in a gathering's artifact).
     baselines: Vec<PathBuf>,
 }
 
@@ -484,9 +485,12 @@ fn sort_files(files: &[PathBuf]) -> Kept {
                     .unwrap_or_default();
                 name.starts_with(crate::mutate::BASELINE_REPORT)
                     && name.ends_with(".junit.xml")
+                    // `mutate/logs/` in a run's own artifact; in a run
+                    // shared out, each share's `logs/` under the folder its
+                    // record was downloaded to, kept by the gathering.
                     && file
                         .parent()
-                        .is_some_and(|logs| runs::ends_with_names(logs, &["mutate", "logs"]))
+                        .is_some_and(|logs| runs::ends_with_names(logs, &["logs"]))
             })
             .cloned()
             .collect(),
@@ -1014,6 +1018,15 @@ mod tests {
             "w/target/mutate/logs/baseline-1700000000000-last-1.junit.xml",
             &failing,
         );
+        // A share's, as the gathering keeps them, is read too.
+        let kept = super::sort_files(&[
+            PathBuf::from("tmp/shards/shard-record-linux-2/logs/baseline-1-last-1.junit.xml"),
+            PathBuf::from("tmp/shards/shard-record-linux-2/shard.json"),
+            PathBuf::from("w/target/mutate/logs/baseline-2-last-1.junit.xml"),
+            PathBuf::from("w/target/mutate/logs/baseline-3-last-1.log"),
+            PathBuf::from("w/target/other/baseline-4-last-1.junit.xml"),
+        ]);
+        assert_eq!(kept.baselines.len(), 2, "{:?}", kept.baselines);
         // Not a baseline's: a break's log, and a report elsewhere.
         keep(&dir, "w/target/mutate/logs/1700000000000-last-2.log", "x");
         keep(&dir, "w/target/other/baseline-1-last-1.junit.xml", &failing);
@@ -1032,17 +1045,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            result.text.matches("FAILED cineris-llm::it replay::quick").count(),
+            result
+                .text
+                .matches("FAILED cineris-llm::it replay::quick")
+                .count(),
             1,
             "{}",
             result.text
         );
         assert!(
-            result.text.contains("(with nothing broken, in a mutate run)"),
+            result
+                .text
+                .contains("(with nothing broken, in a mutate run)"),
             "{}",
             result.text
         );
-        assert!(result.text.contains("assertion failed: the fixture"), "{}", result.text);
+        assert!(
+            result.text.contains("assertion failed: the fixture"),
+            "{}",
+            result.text
+        );
         assert!(
             result
                 .problems

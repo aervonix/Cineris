@@ -129,7 +129,8 @@ and keeps its record, logs and kept folders as artifacts; then a job named
 --shards N`) and prints the one report, ending as one run of all the breaks
 would. A share that left no record or did not finish fails it. Not with
 --budget. --dispatch resolves `--changed REF` to its commit, as it does
---against, so that every share reads one diff.
+--against, so that every share reads one diff: name REF as GitHub knows it
+(`main`, not `origin/main`).
 
 --against REF with `perf -p CRATE...` makes it a performance A/B run: `cargo xtask
 perf-ab` builds the crates' ignored `perf_` tests of both trees once, runs them
@@ -3910,7 +3911,8 @@ mod tests {
         }
         // Each job is told its part, and only a final run's job.
         assert!(
-            workflow.contains("TRY_PART: ${{ inputs.command == 'final' && matrix.runner.part || '' }}"),
+            workflow
+                .contains("TRY_PART: ${{ inputs.command == 'final' && matrix.runner.part || '' }}"),
             "the part reaches the job"
         );
         // Only the A/B's job checks out a base; only the size job has the
@@ -4071,11 +4073,25 @@ mod tests {
     #[test]
     fn a_share_runs_its_part_and_the_gathering_reads_the_records() {
         assert_eq!(
-            try_command(&["--command", "mutate step-12 --jobs 2", "--shards", "4", "--shard", "3"]),
+            try_command(&[
+                "--command",
+                "mutate step-12 --jobs 2",
+                "--shards",
+                "4",
+                "--shard",
+                "3"
+            ]),
             Ok("mutate --minutes 0 step-12 --jobs 2 --shard 3/4".to_owned())
         );
         assert_eq!(
-            try_command(&["--command", "mutate step-12", "--shards", "4", "--gather", "/r/shards"]),
+            try_command(&[
+                "--command",
+                "mutate step-12",
+                "--shards",
+                "4",
+                "--gather",
+                "/r/shards"
+            ]),
             Ok("mutate --gather /r/shards --shards 4".to_owned())
         );
         // `--changed` names the breaks, shared out or not.
@@ -4093,13 +4109,23 @@ mod tests {
                 &["--command", "test", "--shards", "3"][..],
                 "it goes with `mutate`",
             ),
-            (&["--command", "final", "--shards", "2"], "it goes with `mutate`"),
+            (
+                &["--command", "final", "--shards", "2"],
+                "it goes with `mutate`",
+            ),
             (
                 &["--command", "mutate step-12", "--shards", "11"],
                 "a number from 1 to 10",
             ),
             (
-                &["--command", "mutate step-12", "--shards", "3", "--shard", "4"],
+                &[
+                    "--command",
+                    "mutate step-12",
+                    "--shards",
+                    "3",
+                    "--shard",
+                    "4",
+                ],
                 "a share from 1 to 3",
             ),
             (
@@ -4111,11 +4137,27 @@ mod tests {
                 "go with `--shards` above 1",
             ),
             (
-                &["--command", "mutate step-12", "--shards", "2", "--shard", "1", "--gather", "x"],
+                &[
+                    "--command",
+                    "mutate step-12",
+                    "--shards",
+                    "2",
+                    "--shard",
+                    "1",
+                    "--gather",
+                    "x",
+                ],
                 "not both",
             ),
             (
-                &["--command", "mutate step-12 --budget 30m", "--shards", "2", "--shard", "1"],
+                &[
+                    "--command",
+                    "mutate step-12 --budget 30m",
+                    "--shards",
+                    "2",
+                    "--shard",
+                    "1",
+                ],
                 "`--budget` does not go with `shards`",
             ),
             (
@@ -4134,7 +4176,15 @@ mod tests {
     fn a_dry_run_of_a_run_shared_out_shows_each_share_and_the_gathering_and_dispatches_the_number()
     {
         let planned = plan(
-            &strings(&["--command", "mutate step-12", "--shards", "3", "--os", "both", "--dry-run"]),
+            &strings(&[
+                "--command",
+                "mutate step-12",
+                "--shards",
+                "3",
+                "--os",
+                "both",
+                "--dry-run",
+            ]),
             || Ok(Vec::new()),
         )
         .unwrap();
@@ -4154,11 +4204,15 @@ mod tests {
             ]
         );
         // Not told its part, a job refuses to run.
-        let error = plan(&strings(&["--command", "mutate step-12", "--shards", "3"]), || {
-            Ok(Vec::new())
-        })
+        let error = plan(
+            &strings(&["--command", "mutate step-12", "--shards", "3"]),
+            || Ok(Vec::new()),
+        )
         .unwrap_err();
-        assert!(error.contains("`--dry-run` shows what each runs"), "{error}");
+        assert!(
+            error.contains("`--dry-run` shows what each runs"),
+            "{error}"
+        );
 
         let inputs = Inputs::parse(&strings(&[
             "--command",
@@ -4176,20 +4230,30 @@ mod tests {
         .unwrap();
         assert_eq!(
             inputs.words,
-            ["mutate", "--changed", "0123456789abcdef0123456789abcdef01234567"]
+            [
+                "mutate",
+                "--changed",
+                "0123456789abcdef0123456789abcdef01234567"
+            ]
         );
         assert_eq!(
             said.as_deref(),
             Some("--changed: main is 0123456789ab (resolved at dispatch)")
         );
         let arguments = dispatch_arguments("x", &inputs);
-        assert!(arguments.windows(2).any(|pair| pair == ["-f", "shards=5"]), "{arguments:?}");
+        assert!(
+            arguments.windows(2).any(|pair| pair == ["-f", "shards=5"]),
+            "{arguments:?}"
+        );
         let error = for_dispatch(
             Inputs::parse(&strings(&["--command", "mutate --changed gone"])).unwrap(),
             |_| Err("HTTP 422".to_owned()),
         )
         .unwrap_err();
-        assert!(error.contains("`--changed gone` names no commit"), "{error}");
+        assert!(
+            error.contains("`--changed gone` names no commit"),
+            "{error}"
+        );
     }
 
     /// The list of shares `try.yml`'s matrix gives for `shards` = `number`.
@@ -4237,9 +4301,34 @@ mod tests {
                 .map(|name| format!("{{\"name\":\"{name}\"}}"))
                 .collect();
             let gathered = format!("[{}]", listed.join(","));
+            // Each OS's list is the one its condition gives, and `both`'s
+            // is the last, which any other value falls to.
+            let chosen = if os == "both" {
+                format!("|| '{gathered}') }}}}")
+            } else {
+                format!("inputs.os == '{os}' && '{gathered}'")
+            };
             assert!(
-                workflow.contains(&gathered),
-                "the gathering's runners for os={os}: {gathered}"
+                workflow.contains(&chosen),
+                "the gathering's runners for os={os}: {chosen}"
+            );
+        }
+        // The gathering runs after every share, failed ones too, for a run
+        // shared out, and not after a cancel; a mutate run's checkout has
+        // the history `--changed` reads.
+        for exact in [
+            "    if: ${{ !cancelled() && inputs.shards != '1' && startsWith(inputs.command, 'mutate') }}\n",
+            "fetch-depth: ${{ startsWith(inputs.command, 'mutate') && '0' || '1' }}",
+            "pattern: shard-record-${{ matrix.runner.name }}-*\n          path: ${{ runner.temp }}/shards\n",
+        ] {
+            assert!(workflow.contains(exact), "{exact}");
+        }
+        // It reads this run's artifacts and no other's.
+        let gather_job = &workflow[workflow.find("\n  gather:\n").unwrap()..];
+        for never in ["run-id:", "github-token:", "repository:"] {
+            assert!(
+                !gather_job.contains(never),
+                "the gathering's download has `{never}`"
             );
         }
         // The job and the gathering both pass the number on, and each share
