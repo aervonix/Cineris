@@ -56,6 +56,8 @@ pub mod event;
 pub mod fetch;
 pub mod http;
 pub mod image;
+#[cfg(feature = "http")]
+pub mod mcp_http;
 mod json;
 pub mod openai_chat;
 pub mod protocol;
