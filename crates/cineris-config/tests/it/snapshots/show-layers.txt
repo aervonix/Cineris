@@ -42,6 +42,7 @@ rpc.stalled_client = "30s"
 sandbox.enabled = true
 sandbox.network = "off"
 sandbox.protect = []
+sandbox.sysv_ipc = false
 sandbox.write = []
 session.durability = "item"
 shell.env_remove = []

@@ -117,6 +117,7 @@ fn the_documented_classes_hold() {
     }
     // Can widen access.
     assert_eq!(class_of("sandbox.write"), Trust::WidensAccess);
+    assert_eq!(class_of("sandbox.sysv_ipc"), Trust::WidensAccess);
     assert_eq!(class_of("permissions.rules"), Trust::ByRuleAction);
     assert_eq!(class_of("sandbox.network"), Trust::ByNetwork);
     assert_eq!(class_of("permissions.mode"), Trust::ByLevel);
@@ -842,4 +843,44 @@ fn a_projects_removed_variables_wait_for_trust() {
         machine.trusted().load().settings.shell.env_remove,
         ["MINE", "*"]
     );
+}
+
+/// A project that lets its commands use System V IPC (for a test suite
+/// that starts a PostgreSQL server) widens what they reach beyond the
+/// workspace: the setting waits for trust, and is listed for the question
+/// with what it would turn on, as `sandbox.write` is.
+#[test]
+fn a_projects_sysv_ipc_waits_for_trust() {
+    let mut machine = Machine::new("trust_sysv_ipc");
+    machine.layer(LayerKind::Project, "[sandbox]\nsysv_ipc = true\n");
+    let loaded = machine.load();
+    assert_eq!(value(&loaded, "sandbox.sysv_ipc"), "false");
+    assert!(!loaded.settings.sandbox.sysv_ipc);
+    let held: Vec<(String, TrustClass, String, Option<u32>)> = loaded
+        .withheld
+        .iter()
+        .map(|held| {
+            (
+                held.key.to_string(),
+                held.class,
+                held.value.to_string(),
+                held.origin.line,
+            )
+        })
+        .collect();
+    assert_eq!(
+        held,
+        [(
+            "sandbox.sysv_ipc".to_owned(),
+            TrustClass::WidensAccess,
+            "true".to_owned(),
+            Some(2)
+        )]
+    );
+
+    let loaded = machine.trusted().load();
+    assert!(loaded.withheld.is_empty(), "{:?}", loaded.withheld);
+    assert_eq!(value(&loaded, "sandbox.sysv_ipc"), "true");
+    assert!(loaded.settings.sandbox.sysv_ipc);
+    assert_eq!(layer_of(&loaded, "sandbox.sysv_ipc"), "project");
 }

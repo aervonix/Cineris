@@ -1673,7 +1673,7 @@ pub(crate) fn left_out_notice(inner: &Inner, entry: &str, root: &AbsPath) -> Str
 
 /// What the session's sandbox grants, from `loaded`: the workspace, the
 /// session's temporary directory and `sandbox.write` to write, the
-/// protected paths, and `sandbox.network`.
+/// protected paths, `sandbox.network` and `sandbox.sysv_ipc`.
 pub(crate) fn sandbox_grant(
     inner: &Inner,
     loaded: &Loaded,
@@ -1702,6 +1702,7 @@ pub(crate) fn sandbox_grant(
     let protect: Vec<String> = settings.sandbox.protect.iter().map(place).collect();
     let mut policy = default_sandbox(root, &writable, &protect);
     policy.network = settings.sandbox.network;
+    policy.sysv_ipc = settings.sandbox.sysv_ipc;
     policy
 }
 
@@ -4218,6 +4219,7 @@ mod harness_files_tests {
             },
             protect: PathSet::default(),
             network: NetworkAccess::Off,
+            sysv_ipc: false,
         };
         let plain = if cfg!(windows) {
             r"C:\nowhere\of\the\harness"

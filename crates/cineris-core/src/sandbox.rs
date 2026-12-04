@@ -1304,6 +1304,11 @@ pub(crate) async fn tell_what_is_still_by_hand(live: &crate::core::Live) {
 
 /// The launcher's policy, from the lease's grant.
 ///
+/// System V IPC follows the grant (`sandbox.sysv_ipc`) here, for the
+/// session's own commands and hooks alone: the harness's git, an
+/// extension's program and an MCP server are refused it whatever the
+/// grant says.
+///
 /// Each root is resolved to its real path here, once, when the session's
 /// policy is made: a link the user set up on purpose (a `sandbox.write`
 /// through a symlinked home) is followed now, so that the launcher can
@@ -1341,7 +1346,11 @@ fn policy_of(grant: &SandboxPolicy, temp: &Temp, landlock: u8) -> Policy {
             NetworkAccess::Off => Network::Off,
             NetworkAccess::Full => Network::Full,
         },
-        sysv_ipc: cineris_sandbox::policy::SysvIpc::Refused,
+        sysv_ipc: if grant.sysv_ipc {
+            cineris_sandbox::policy::SysvIpc::Allowed
+        } else {
+            cineris_sandbox::policy::SysvIpc::Refused
+        },
         temp: temp.made.then_some(temp_path),
         landlock,
     }
@@ -1567,14 +1576,16 @@ mod tests {
 
     /// The harness's own git, wherever the sandbox enforces, is started by
     /// the launcher under a policy that writes nothing and reaches no
-    /// network, at `unrestricted` too (the third security fix); where the
-    /// sandbox does not enforce it is started as it is.
+    /// network, at `unrestricted` too (the third security fix), and no
+    /// System V IPC, whatever the grant allows; where the sandbox does not
+    /// enforce it is started as it is.
     #[test]
     fn the_harness_git_runs_inside_the_sandbox_reading_only() {
         let workspace = std::env::temp_dir().join("cineris-core-git-policy");
         let root = cineris_base::AbsPath::from_os(&workspace).unwrap();
         let mut grant = cineris_policy::default_sandbox(&root, &[], &[]);
         grant.network = NetworkAccess::Full;
+        grant.sysv_ipc = true;
         let core = CoreSandbox::new(
             Support::Landlock(8),
             Some((
@@ -1708,6 +1719,71 @@ mod tests {
             drop(first);
             assert!(sandbox.starts.try_lock().is_ok());
         });
+    }
+
+    /// System V IPC is the session's commands' only where the grant allows
+    /// it (`sandbox.sysv_ipc`), at the start and after a reload; an
+    /// extension's program is refused it whatever the grant says.
+    #[test]
+    fn only_the_sessions_commands_follow_the_grants_sysv_ipc() {
+        use cineris_sandbox::policy::SysvIpc;
+        let workspace = std::env::temp_dir().join("cineris-core-sysv-ipc");
+        let root = cineris_base::AbsPath::from_os(&workspace).unwrap();
+        let refusing = cineris_policy::default_sandbox(&root, &[], &[]);
+        assert!(!refusing.sysv_ipc, "refused by default");
+        let mut allowing = refusing.clone();
+        allowing.sysv_ipc = true;
+        let core = CoreSandbox::new(
+            Support::Landlock(8),
+            Some((
+                PathBuf::from("/opt/cineris"),
+                vec![OsString::from("__sandbox")],
+            )),
+        );
+        let made = |grant: &SandboxPolicy| {
+            let (state, enforcing) = core.state(true);
+            SessionSandbox::new(
+                &core,
+                state,
+                enforcing.map(|(landlock, _)| landlock),
+                &Level::Autonomous,
+                grant,
+                Temp {
+                    path: workspace.join("tmp"),
+                    made: false,
+                },
+                &workspace,
+                Limits::default(),
+            )
+        };
+        let launched = |sandbox: &SessionSandbox| {
+            sandbox
+                .launcher()
+                .expect("commands are confined")
+                .policy()
+                .sysv_ipc
+        };
+        let extension = |sandbox: &SessionSandbox| {
+            sandbox
+                .extension_launcher(&[], true)
+                .expect("the sandbox enforces")
+                .policy()
+                .sysv_ipc
+        };
+
+        let allowed = made(&allowing);
+        assert_eq!(launched(&allowed), SysvIpc::Allowed);
+        assert_eq!(extension(&allowed), SysvIpc::Refused);
+        let refused = made(&refusing);
+        assert_eq!(launched(&refused), SysvIpc::Refused);
+        assert_eq!(extension(&refused), SysvIpc::Refused);
+
+        // A reload that turns it on, or off, makes the launcher again.
+        refused.set_policy(refused.policy_for(&allowing).expect("it enforces"));
+        assert_eq!(launched(&refused), SysvIpc::Allowed);
+        assert_eq!(extension(&refused), SysvIpc::Refused);
+        allowed.set_policy(allowed.policy_for(&refusing).expect("it enforces"));
+        assert_eq!(launched(&allowed), SysvIpc::Refused);
     }
 
     /// After a command escapes its kill, the protected paths are looked at

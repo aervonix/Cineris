@@ -223,6 +223,7 @@ fn a_grant_to_read_everything(id: &str) -> Lease {
                 write: everything,
                 protect: PathSet::default(),
                 network: NetworkAccess::Off,
+                sysv_ipc: false,
             },
             models: Vec::new(),
             budget: Budget::default(),

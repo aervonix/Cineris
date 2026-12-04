@@ -2262,3 +2262,72 @@ fn sys_two_closes_that_find_changes_from_outside_and_a_compaction_read_back_as_b
         "the history read back is not the one built live"
     );
 }
+
+/// `sandbox.sysv_ipc` reaches the session's standing lease: absent from it
+/// by default (refused), set by the configuration the session starts
+/// with, and by a reload that changes it, which grants a new lease.
+#[test]
+fn the_configurations_sysv_ipc_is_in_the_sessions_lease() {
+    let world = World::new(
+        "sysv_ipc_lease",
+        [
+            crate::says("One."),
+            crate::says("Two."),
+            crate::says("Three."),
+        ],
+    );
+    let core = world.core_with(|options| {
+        options.launcher = Some(launcher());
+        options.sandbox = Some(Support::Landlock(8));
+    });
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        // A turn, so that the session's log is written.
+        front.turn("hello").await;
+        let granted = |front: &Front| -> Vec<Option<bool>> {
+            front
+                .log(&world)
+                .iter()
+                .filter(|line| line["kind"] == "lease" && line["event"] == "granted")
+                .map(|line| line["lease"]["grant"]["sandbox"]["sysv_ipc"].as_bool())
+                .collect()
+        };
+        assert_eq!(granted(&front), [None], "refused, and not written");
+
+        world.user_config("[sandbox]\nsysv_ipc = true\n");
+        let reloaded = front
+            .op(Op::ConfigReload(
+                cineris_protocol::methods::ConfigReloadParams::default(),
+            ))
+            .await
+            .expect("the reload answers");
+        let OpResult::ConfigReload(reloaded) = reloaded else {
+            panic!("not the result of config/reload");
+        };
+        assert!(reloaded.errors.is_empty(), "{reloaded:?}");
+        assert!(
+            reloaded.applied.iter().any(|key| key == "sandbox.sysv_ipc"),
+            "{reloaded:?}"
+        );
+        front.turn("again").await;
+        assert_eq!(granted(&front), [None, Some(true)]);
+        front.close().await;
+    });
+
+    // A session started with it has it from the first lease.
+    let core = world.core_with(|options| {
+        options.launcher = Some(launcher());
+        options.sandbox = Some(Support::Landlock(8));
+    });
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        front.turn("hello").await;
+        let first = front
+            .log(&world)
+            .into_iter()
+            .find(|line| line["kind"] == "lease" && line["event"] == "granted")
+            .expect("a standing lease");
+        assert_eq!(first["lease"]["grant"]["sandbox"]["sysv_ipc"], json!(true));
+        front.close().await;
+    });
+}

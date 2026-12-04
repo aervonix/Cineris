@@ -600,6 +600,14 @@ settings! {
         /// machine's socket to its host, no raw socket.
         [ByNetwork, Now]
         pub network: NetworkAccess = NetworkAccess::Off,
+        /// Whether a command may use System V shared memory, semaphores and
+        /// message queues. Landlock does not scope them, so a command that
+        /// may use them reaches every segment, set and queue of yours, those
+        /// of programs running outside the harness included. Off: the
+        /// calls fail with `EPERM`. On: for a test suite that starts a
+        /// PostgreSQL server, or anything else that needs them.
+        [WidensAccess, Now]
+        pub sysv_ipc: bool = false,
     }
 }
 
@@ -1260,6 +1268,7 @@ mod tests {
         assert_eq!(settings.config_version, 1);
         assert_eq!(settings.permissions.mode, Level::Supervised);
         assert_eq!(settings.sandbox.network, NetworkAccess::Off);
+        assert!(!settings.sandbox.sysv_ipc);
         assert!(settings.sandbox.enabled);
         assert_eq!(settings.model.speed, Speed::Standard);
         assert!(settings.model.speed_fallback);

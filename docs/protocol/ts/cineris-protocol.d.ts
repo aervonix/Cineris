@@ -1761,6 +1761,8 @@ export interface SandboxPolicy {
   protect?: PathSet;
   /** What may be read. */
   read: PathSet;
+  /** Whether System V shared memory, semaphores and message queues may be used, which the sandbox cannot scope to the workspace: absent, they may not. Written only when true, so that every policy that refuses them is written as it was before the field: a reader that does not know the field refuses only a policy that allows them, and so never grants them by not knowing it. */
+  sysv_ipc?: boolean;
   /** What may be written. */
   write: PathSet;
 }
