@@ -7,8 +7,9 @@
 # and the RPC server's decoder, the MCP client against `rmcp`'s server in
 # both eras, the sandbox's tests on
 # a kernel with the partial Landlock (ABI 4), a turn run by the
-# TypeScript client of the RPC protocol, and the core's tests in a build
-# without the script engine. Later
+# TypeScript client of the RPC protocol, the core's tests in a build
+# without the script engine, and on Windows the system tests of the
+# approvals' password prompts that the blocking job runs on Linux alone. Later
 # steps add the long-session memory test and the live smoke tests (tiers 5
 # and 6).
 #
@@ -144,7 +145,7 @@ jobs:
   # request checks (docs/testing-and-ci.md, "Property tests"). A failure
   # prints the seed of the failing case, which runs it alone locally. On
   # Linux only: the properties are of pure logic, the Windows path rules are
-  # among them on every OS, and the workflow keeps to one Windows job. It
+  # among them on every OS, and the workflow keeps Windows for what needs it. It
   # runs in nextest's `properties` profile, whose limits on one test are
   # scaled for fifty times the cases (.config/nextest.toml).
   properties:
@@ -278,6 +279,43 @@ jobs:
       - name: The sandbox's tests, with Landlock ABI 4
         run: cargo run --locked --quiet --package xtask -- partial-landlock
 
+  # The system tests of the approvals' password prompts on Windows. Each
+  # starts the binary through ConPTY, or PowerShell and the binary inside a
+  # session's command, a fifth to a third of a second of the blocking job's
+  # system tier on a hosted Windows runner, and its logic is tested
+  # in-process by blocking tests on every system: so the blocking job runs
+  # them on Linux alone. Here they run by name, in nextest's and cargo's
+  # `ci` profiles as the blocking job runs them, a process each, and the step
+  # fails unless the report says each one ran and passed
+  # (docs/testing-and-ci.md, "A system test that starts more than about 20
+  # processes"). A job of its own, not a step of the Windows release job:
+  # that job builds the `dist` profile and has no nextest. Set up as the
+  # blocking Windows test jobs are, the temporary directory included. No
+  # cache, as in the other nightly jobs.
+  prompt-tests-windows:
+    if: ${{ !inputs.force_failure }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Keep cargo's, rustup's and the temporary files off the system disk
+        run: |
+          "CARGO_HOME=$env:RUNNER_TEMP\cargo" >> $env:GITHUB_ENV
+          "RUSTUP_HOME=$env:RUNNER_TEMP\rustup" >> $env:GITHUB_ENV
+          # As in ci.yml's test jobs: the system's temporary directory is on
+          # the runner's slow disk (docs/steps/11/ci.md, "Windows CI health").
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\tmp" | Out-Null
+          "TEMP=$env:RUNNER_TEMP\tmp" >> $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP\tmp" >> $env:GITHUB_ENV
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: cargo-nextest@0.9.151
+      - name: The password prompts' system tests (Windows)
+        run: cargo run --locked --quiet --package xtask -- prompt-tests-on-windows
+
   # The core's tests in a build without the script engine
   # (`--no-default-features`, with the core's other default features on):
   # the integration binary's modules that need the engine left out and the
@@ -339,7 +377,7 @@ jobs:
   # session's own nightly run on its branch must not add to the main
   # branch's issue.
   report:
-    needs: [dependencies, release, properties, break-names, fuzz, mcp-interop, partial-landlock, ts-client, no-engine]
+    needs: [dependencies, release, properties, break-names, fuzz, mcp-interop, partial-landlock, prompt-tests-windows, ts-client, no-engine]
     if: ${{ failure() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

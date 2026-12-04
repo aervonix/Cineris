@@ -213,6 +213,12 @@ pub(crate) fn failed(xml: &str) -> Vec<Failure> {
     failures_among(xml, &["failure", "error"])
 }
 
+/// The cases of a report that were skipped (`<skipped>`): listed, and not
+/// run.
+pub(crate) fn skipped(xml: &str) -> Vec<Failure> {
+    failures_among(xml, &["skipped"])
+}
+
 /// The cases with one of the elements `wanted`, each with the first of
 /// them.
 fn failures_among(xml: &str, wanted: &[&str]) -> Vec<Failure> {

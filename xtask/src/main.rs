@@ -325,6 +325,11 @@ Not blocking (the `main` and `nightly` workflows run these)
                     which the blocking job runs on Linux alone, by name:
                     failing unless each ran and passed (the nightly, on
                     Windows).
+  prompt-tests-on-windows
+                    The system tests of the approvals' password prompts that
+                    the blocking job runs on Linux alone, by name, in nextest
+                    as that job runs them: failing unless the report says
+                    each ran and passed (the nightly, on Windows).
   fuzz [--seconds N] [TARGET...]
                     Fuzz the decoders, each target for N seconds
                     (60 when not given). Needs a nightly toolchain and
@@ -515,6 +520,7 @@ fn run(command: &str, rest: &[String]) -> Result<()> {
         "partial-landlock" => nonblocking::partial_landlock(),
         "advisories" => nonblocking::advisories(),
         "git-tests-on-windows" => nonblocking::git_tests_on_windows(),
+        "prompt-tests-on-windows" => nonblocking::prompt_tests_on_windows(),
         "alias" => alias::run(rest),
         "corpus" => corpus::run(rest),
         "stress" => stress::run(rest),

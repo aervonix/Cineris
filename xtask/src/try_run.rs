@@ -78,6 +78,9 @@ COMMAND is one of:
                                    os=linux-22.04, the one runner that has it)
   advisories                       the nightly's advisory check
   unused                           the nightly's unused-dependency check
+  prompt-tests-on-windows          the nightly's job: the password prompts'
+                                   system tests the blocking job runs on
+                                   Linux alone (os=windows to run them there)
 
 The nightly's jobs take no words, no --filter, --count, --load, --cores or
 --against, and run in the ci profile.
@@ -136,7 +139,7 @@ the workflow's other inputs, which it checks too.
 An empty value is the same as leaving the flag out.";
 
 /// The commands a `try` run may run.
-const COMMANDS: [&str; 11] = [
+const COMMANDS: [&str; 12] = [
     "test",
     "final",
     "stress",
@@ -148,11 +151,17 @@ const COMMANDS: [&str; 11] = [
     "partial-landlock",
     "advisories",
     "unused",
+    "prompt-tests-on-windows",
 ];
 
 /// The nightly workflow's jobs a `try` run may run, as they are: the job's
 /// own `cargo xtask` command, with nothing added.
-const NIGHTLY_JOBS: [&str; 3] = ["partial-landlock", "advisories", "unused"];
+const NIGHTLY_JOBS: [&str; 4] = [
+    "partial-landlock",
+    "advisories",
+    "unused",
+    "prompt-tests-on-windows",
+];
 
 /// The filter of the ignored performance tests: a test whose name, below its
 /// binary, is `perf_…` or ends a module path with one.
@@ -1984,8 +1993,9 @@ fn reads_the_corpus(command: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        FINAL_PARTS, Inputs, check_checkout, check_runner, dispatch_arguments, for_dispatch,
-        job_words, label_of, new_runs, plan, resolve_against, url_path, waiting_too_long,
+        FINAL_PARTS, Inputs, NIGHTLY_JOBS, check_checkout, check_runner, dispatch_arguments,
+        for_dispatch, job_words, label_of, new_runs, plan, resolve_against, url_path,
+        waiting_too_long,
     };
     use crate::workspace::{DepKind, Dependency, Package};
 
@@ -2654,7 +2664,7 @@ mod tests {
 
     #[test]
     fn the_nightlys_jobs_run_as_the_nightly_runs_them() {
-        for job in ["partial-landlock", "advisories", "unused"] {
+        for job in NIGHTLY_JOBS {
             assert_eq!(try_command(&["--command", job]), Ok(job.to_owned()));
             for (arguments, expected) in [
                 (&["--command", job, "--count", "3"][..], "as it does there"),
