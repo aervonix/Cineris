@@ -1,0 +1,65 @@
+# Signed approvals, part: serve's password and attach's signing
+# (docs/steps/signed-approvals/parts/serve-attach.md).
+#
+# `serve --socket` at a terminal asks for the approvals' password before it
+# serves, under the rule a headless run asks by, and says at `initialize`
+# whether its approvals are open; `attach` signs only a proposal it builds
+# itself with the person's key, byte for byte the server's, a held tool's
+# at the hash of the definition shown, and none that carries a
+# registration.
+
+[break] attach-signs-with-a-key-the-password-does-not-make
+rule: `attach` signs only with the person's key: a password that does not make the key its file is of asks again, and nothing is signed (the serve and attach part, "attach").
+file: crates/cineris-cli/src/attach/approvals.rs
+in: sign_yes
+find: core.person_key(password.expose_bytes()).map_err(refused)?
+replace: cineris_core::signed::PersonKey::derive(password.expose_bytes(), &core.approval_key().ok().flatten().unwrap()).unwrap()
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::a_trust_yes_is_signed_only_when_built_the_same_here
+
+[break] attach-signs-what-it-did-not-build
+rule: `attach` signs a server's proposal only when its statement is, byte for byte, that of the proposal `attach` built itself from the person's files (the serve and attach part, "attach").
+file: crates/cineris-cli/src/attach/approvals.rs
+in: same_statement
+find: if their_statement.bytes() == own_statement.bytes() {
+replace: if true {
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::only_the_same_statement_is_signed_and_each_difference_is_refused
+    cineris-cli::bin/cineris attach::approvals::tests::a_trust_yes_is_signed_only_when_built_the_same_here
+
+[break] attach-takes-the-held-tools-hash-as-named
+rule: At a held tool's allow, `attach` hashes the definition shown again and refuses a question that names another hash (the serve and attach part, "attach").
+file: crates/cineris-cli/src/attach/approvals.rs
+in: own
+find: rehashed(&hash, &detail.hash)?;
+replace: let _ = (&hash, rehashed);
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::a_held_tools_allow_is_signed_only_at_the_hash_of_the_definition_shown
+
+[break] attach-accepts-a-registration
+rule: `attach` refuses a proposal whose pins or held list carry a registration, before the password: it cannot build one (the serve and attach part, "attach").
+file: crates/cineris-cli/src/attach/approvals.rs
+in: known
+find: .any(|pin| pin.registration.is_some())
+replace: .any(|pin| pin.registration.is_some() && pin.name.is_empty())
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::a_proposal_with_a_registration_is_refused_before_the_password
+
+[break] serve-asks-for-no-password
+rule: `serve --socket` at a terminal asks for the approvals' password before it serves, when a key is set up and a signed approval is there to open (the serve and attach part, "serve").
+file: crates/cineris-cli/src/approvals.rs
+in: open_for_serve
+find: .is_ok_and(|held| serves_with(&held))
+replace: .is_ok_and(|held| serves_with(&held) && false)
+caught-by:
+    cineris-cli::system serve::sys_serve_socket_asks_at_its_terminal_and_the_signing_scenarios_pass_over_it
+    cineris-cli::system serve::sys_ctrl_c_at_the_servers_password_ends_it
+
+[break] the-server-says-its-approvals-are-open-always
+rule: A server says at `initialize` whether its approvals are open, and a server that runs without them says they are not (the serve and attach part, "the protocol").
+file: crates/cineris-core/src/core.rs
+find: approvals_open: self.approvals_open()
+replace: approvals_open: true
+caught-by:
+    cineris-cli::system serve::sys_serve_stdio_runs_without_approvals_and_says_so
+    cineris-cli::system serve::sys_serve_with_no_terminal_runs_without_approvals_and_refuses_a_signed_yes

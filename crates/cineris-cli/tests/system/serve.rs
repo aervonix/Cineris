@@ -976,7 +976,9 @@ fn sys_ctrl_c_at_the_servers_password_ends_it() {
 /// answer.
 #[test]
 fn sys_serve_with_no_terminal_runs_without_approvals_and_refuses_a_signed_yes() {
-    use cineris_protocol::methods::{ServerRequest, SessionNewParams, TrustResponse};
+    use cineris_protocol::methods::{
+        ServerRequest, SessionNewParams, TrustResourceKind, TrustResponse,
+    };
     let machine = Machine::with_config("serve-no-terminal", "index.map = false\n");
     with_approvals(&machine);
     let place = OwnPlace::new("no-terminal");
@@ -1005,7 +1007,8 @@ fn sys_serve_with_no_terminal_runs_without_approvals_and_refuses_a_signed_yes() 
     std::fs::create_dir_all(workspace.join(".cineris")).unwrap();
     std::fs::write(
         workspace.join(".cineris/config.toml"),
-        "[[permissions.rules]]\neffect = \"exec\"\nmatch = \"cargo *\"\naction = \"allow\"\n",
+        "[[permissions.rules]]\neffect = \"exec\"\nmatch = \"cargo *\"\naction = \"allow\"\n\n\
+         [[permissions.rules]]\neffect = \"exec\"\nmatch = \"rm *\"\naction = \"deny\"\n",
     )
     .unwrap();
     let mut params: SessionNewParams =
@@ -1020,7 +1023,28 @@ fn sys_serve_with_no_terminal_runs_without_approvals_and_refuses_a_signed_yes() 
             None => panic!("the server ended"),
         }
     };
-    let proposal = request.proposal.expect("the question proposes its trust");
+    let proposal = request
+        .proposal
+        .clone()
+        .expect("the question proposes its trust");
+    // Each rule listed names the hash a yes pins the project's rules by,
+    // which is the proposal's pin of them; a held-back setting is pinned
+    // by nothing, and names no hash.
+    let pinned = match &proposal {
+        cineris_protocol::methods::ApprovalProposal::Project { pins, .. } => {
+            pins.iter().map(|pin| pin.hash.clone()).collect::<Vec<_>>()
+        }
+        other => panic!("{other:?}"),
+    };
+    let mut hashed = 0;
+    for resource in &request.resources {
+        match (&resource.kind, &resource.hash) {
+            (TrustResourceKind::Settings | TrustResourceKind::Repository, None) => {}
+            (_, Some(hash)) if pinned.contains(hash) => hashed += 1,
+            _ => panic!("{resource:?} against the pins {pinned:?}"),
+        }
+    }
+    assert!(hashed > 0, "no resource named its hash: {request:?}");
     lines.respond(
         id.clone(),
         ServerResponse::Trust(TrustResponse {

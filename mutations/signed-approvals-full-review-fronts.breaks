@@ -95,9 +95,9 @@ caught-by:
 [break] open-at-start-asks-while-traced
 rule: A headless run asks no password while a debugger is attached: it goes on without the approvals, saying why.
 file: crates/cineris-cli/src/approvals.rs
-in: unlock_at_start
-find: may_ask().map_err(|why| {
-replace: Ok::<(), String>(()).map_err(|why: String| {
+in: unlock_with
+find: may_ask().map_err(|why| format!
+replace: Ok::<(), String>(()).map_err(|why: String| format!
 caught-by:
     cineris-cli::bin/cineris approvals::tests::no_prompt_asks_while_a_debugger_is_attached
     cineris-cli::system approvals::sys_no_password_is_asked_at_a_subcommand_or_a_run_while_a_debugger_is_attached
