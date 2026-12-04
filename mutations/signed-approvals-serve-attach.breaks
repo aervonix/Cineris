@@ -59,6 +59,7 @@ caught-by:
 rule: A server says at `initialize` whether its approvals are open, and a server that runs without them says they are not (the serve and attach part, "the protocol").
 file: crates/cineris-core/src/core.rs
 find: approvals_open: self.approvals_open()
+packages: cineris-core,cineris-cli
 replace: approvals_open: true
 caught-by:
     cineris-cli::system serve::sys_serve_stdio_runs_without_approvals_and_says_so
