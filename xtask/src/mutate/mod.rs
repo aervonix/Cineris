@@ -36,8 +36,9 @@ mod list;
 mod merge;
 mod names;
 mod readers;
+pub(crate) mod shard;
 
-pub(crate) use drive::{sync, tree_files};
+pub(crate) use drive::{BASELINE_REPORT, sync, tree_files};
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -130,6 +131,24 @@ Without one, every break.
                  checkout). Narrows names, --file and --flagged; not
                  with --check, --break or --merge. A full run, without it,
                  is what a report rests on.
+  --shard K/N    Run share K of N of the breaks chosen (N from 2 to 10), and
+                 keep a record of what it chose and found in the target
+                 directory's mutate/shard.json for --gather. Every share
+                 chooses as the whole run would (names, --file, --changed),
+                 then takes its part: the breaks in the order of the sets of
+                 crates whose tests they run, cut into N runs of nearly equal
+                 length, so that a set's breaks stay together. Each share
+                 runs its own tests with nothing broken. Not with --break,
+                 --flagged or --budget. `try -f shards=N` runs the shares on N
+                 runners and gathers them.
+  --gather DIR   With --shards N: read the records of the N shares under DIR
+                 (each in DIR or a folder of it), say how each ended, and
+                 print what one run of all the breaks prints of them (a line
+                 for each break with a result, in the lists' order, then the
+                 report), ending with its exit status. A share that left no
+                 record, did not finish, ended with an error, or ran other
+                 code or another choice than the rest is an error that names
+                 it, never a pass. Runs nothing.
   --list         Print the breaks chosen, and stop.
   --report       Print what is known so far for the tree as it is. Runs nothing.
   --minutes N    Stop starting new work after N minutes, and carry on from
@@ -220,6 +239,13 @@ struct Request {
     /// limit. `--minutes 0` (no limit of its own, as `try` and a wrapper may
     /// add) goes beside `--budget`, which is then the limit.
     minutes_given: bool,
+    /// `--shard K/N`: run share K of N of the breaks chosen, and keep a
+    /// record for `--gather`.
+    shard: Option<shard::Shard>,
+    /// `--gather DIR`: read the shares' records under DIR and report.
+    gather: Option<PathBuf>,
+    /// `--shards N`, with `--gather`: how many shares there were.
+    shards: Option<usize>,
 }
 
 /// The breaks of the lists `--file` names, each read as a list of
@@ -299,6 +325,8 @@ enum Mode {
     Report,
     /// `--merge`.
     Merge,
+    /// `--gather`.
+    Gather,
 }
 
 /// Whether `cargo xtask mutate` would take `arguments`, which it reads and
@@ -327,6 +355,9 @@ impl Request {
             dry_run: false,
             by_relevance: None,
             minutes_given: false,
+            shard: None,
+            gather: None,
+            shards: None,
         };
         let mut budget_time = None;
         let mut rest = arguments.iter();
@@ -337,7 +368,7 @@ impl Request {
                     Ok(())
                 } else {
                     Err(format!(
-                        "`{argument}`: say one of --check, --list, --report and --merge"
+                        "`{argument}`: say one of --check, --list, --report, --merge and --gather"
                     ))
                 }
             };
@@ -368,6 +399,32 @@ impl Request {
                     request.changed = Some(reference.clone());
                 }
                 "--flagged" => request.flagged = true,
+                "--shard" => {
+                    let text = rest
+                        .next()
+                        .ok_or_else(|| format!("`--shard` needs K/N\n\n{USAGE}"))?;
+                    request.shard = Some(shard::Shard::parse(text)?);
+                }
+                "--gather" => {
+                    let directory = rest.next().ok_or_else(|| {
+                        format!("`--gather` needs the folder of the shares' records\n\n{USAGE}")
+                    })?;
+                    mode(Mode::Gather)?;
+                    request.gather = Some(directory.into());
+                }
+                "--shards" => {
+                    let text = rest
+                        .next()
+                        .ok_or_else(|| format!("`--shards` needs a number\n\n{USAGE}"))?;
+                    request.shards = Some(
+                        text.parse()
+                            .ok()
+                            .filter(|shards| (2..=shard::MOST).contains(shards))
+                            .ok_or_else(|| {
+                                format!("`--shards {text}`: a number from 2 to {}", shard::MOST)
+                            })?,
+                    );
+                }
                 "--dry-run" => request.dry_run = true,
                 "--merge" => {
                     let step = rest
@@ -572,10 +629,65 @@ impl Request {
         } else if self.dry_run {
             return Err(format!("`--dry-run` is for use with `--merge`\n\n{USAGE}"));
         }
+        self.refuse_beside_shares()?;
         if self.flagged && !matches!(self.mode, Mode::Run | Mode::List | Mode::Report) {
             return Err(format!(
                 "`--flagged` is for a run, `--list` or `--report`: a check reads no results\n\n{USAGE}"
             ));
+        }
+        Ok(())
+    }
+
+    /// What does not go with `--shard` or `--gather`.
+    fn refuse_beside_shares(&self) -> Result<()> {
+        if self.mode == Mode::Gather {
+            let Some(_) = self.shards else {
+                return Err(format!(
+                    "`--gather` needs `--shards N`, the number of shares the run was cut into, \
+                     so that a share that left no record is named\n\n{USAGE}"
+                ));
+            };
+            let others = !self.only.is_empty()
+                || !self.files.is_empty()
+                || self.flagged
+                || self.again
+                || self.changed.is_some()
+                || self.one_off.is_given()
+                || self.by_relevance.is_some()
+                || self.shard.is_some();
+            if others {
+                return Err(format!(
+                    "`--gather` reads the shares' records, which say what they chose and ran: it \
+                     goes with `--shards N` and nothing else\n\n{USAGE}"
+                ));
+            }
+            return Ok(());
+        }
+        if self.shards.is_some() {
+            return Err(format!(
+                "`--shards` goes with `--gather`; a share is `--shard K/N`\n\n{USAGE}"
+            ));
+        }
+        if self.shard.is_some() {
+            if self.mode != Mode::Run {
+                return Err(format!(
+                    "`--shard` is for a run of the breaks: not with --check, --list, --report or \
+                     --merge\n\n{USAGE}"
+                ));
+            }
+            for (given, flag) in [
+                (self.one_off.is_given(), "--break"),
+                (self.flagged, "--flagged"),
+                (self.by_relevance.is_some(), "--budget"),
+            ] {
+                if given {
+                    return Err(format!(
+                        "`--shard` and `{flag}` do not go together: every share must choose the \
+                         breaks the whole run chooses, from the lists and the diff alone, and \
+                         run its share to the end\n\n{USAGE}"
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -584,7 +696,20 @@ impl Request {
 /// `cargo xtask mutate`
 pub(crate) fn main(arguments: &[String]) -> ExitCode {
     let again = arguments.iter().any(|argument| argument == "--again");
-    let (status, message) = conclusion(&run(arguments), again);
+    let mut share = None;
+    let outcome = run(arguments, &mut share);
+    let (mut status, mut message) = conclusion(&outcome, again);
+    if let Some(share) = share
+        && let Err(error) = share.finish(&outcome, status, message.as_deref())
+    {
+        // A share whose record is not written is named by its gathering as
+        // one that left none: its verdicts are lost, never read as a pass.
+        status = 1;
+        message = Some(format!(
+            "{}could not write this share's record: {error}",
+            message.map_or_else(String::new, |message| format!("{message}\n"))
+        ));
+    }
     if let Some(message) = message {
         eprintln!("xtask: {message}");
     }
@@ -627,13 +752,26 @@ fn conclusion(outcome: &Result<drive::Finished>, again: bool) -> (u8, Option<Str
     }
 }
 
-fn run(arguments: &[String]) -> Result<drive::Finished> {
+/// The run `arguments` ask for. A share's state (`--shard`) is put in
+/// `share` as soon as the arguments are read, so that its record is written
+/// whichever way the run ends.
+fn run(arguments: &[String], share: &mut Option<shard::State>) -> Result<drive::Finished> {
     let request = Request::parse(arguments)?;
     let root = workspace::root();
     let done = drive::Finished::Complete { flagged: 0 };
     if let Some(step) = &request.merge {
         merge::run(&root, step, &request.only, request.dry_run)?;
         return Ok(done);
+    }
+    if let (Some(directory), Some(shards)) = (&request.gather, request.shards) {
+        return shard::gather(directory, shards, &mut |line| println!("{line}"));
+    }
+    if let Some(shard) = request.shard {
+        *share = Some(shard::State::new(
+            shard,
+            &root,
+            &scratch_directory(&root)?,
+        )?);
     }
     // A break given with `--break` is the only break there is: no list is
     // read, and nothing of `mutations/` is checked or changed.
@@ -688,12 +826,19 @@ fn run(arguments: &[String]) -> Result<drive::Finished> {
         let known = list::load_all(&root)?;
         let selection = changed::since(&root, reference, &known, &chosen)
             .map_err(|why| format!("{NO_DIFF_MARK}{why}"))?;
-        println!("{}", selection.summary(reference));
+        let summary = selection.summary(reference);
+        println!("{summary}");
+        if let Some(share) = share.as_mut() {
+            share.note(&summary);
+        }
         reasons = selection.reasons();
         classes = selection.classes.clone();
         chosen = selection.breaks();
         if chosen.is_empty() {
             println!("Nothing to run: no break is affected by the diff.");
+            if let Some(share) = share.as_mut() {
+                share.choose(&[], &[], &[])?;
+            }
             return Ok(done);
         }
     }
@@ -752,6 +897,9 @@ fn run(arguments: &[String]) -> Result<drive::Finished> {
     }
     if chosen.is_empty() {
         println!("There are no breaks in {}/.", list::DIRECTORY);
+        if let Some(share) = share.as_mut() {
+            share.choose(&[], &[], &[])?;
+        }
         return Ok(done);
     }
     report_check(&root, &all, &Names::Not)?;
@@ -762,10 +910,27 @@ fn run(arguments: &[String]) -> Result<drive::Finished> {
 
     // A break of code that only the other system builds is applied above, as
     // on every system, and left to a run there.
-    let (chosen, elsewhere): (Vec<Break>, Vec<Break>) =
+    let every_chosen = share.is_some().then(|| chosen.clone());
+    let (mut chosen, elsewhere): (Vec<Break>, Vec<Break>) =
         chosen.into_iter().partition(Break::runs_here);
     if let Some(said) = left_elsewhere(&elsewhere) {
         println!("{said}");
+    }
+    // A share takes its part of the breaks run here, and writes what it
+    // chose before it runs anything.
+    if let (Some(share), Some(every_chosen)) = (share.as_mut(), every_chosen) {
+        let here = chosen.len();
+        chosen = share.choose(&every_chosen, &elsewhere, &chosen)?;
+        println!(
+            "Share {} of {}: {} of the {here} break(s) run on this system.",
+            share.shard.index,
+            share.shard.of,
+            chosen.len()
+        );
+        if chosen.is_empty() && here > 0 {
+            println!("This share has none: there are fewer breaks than shares.");
+            return Ok(done);
+        }
     }
     if let Some(refusal) = nothing_run_here(&chosen, &elsewhere) {
         return Err(refusal);

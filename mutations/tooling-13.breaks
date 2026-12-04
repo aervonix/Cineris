@@ -1,0 +1,171 @@
+# The thirteenth tooling step's breaks: tools that cut the time CI takes.
+
+# A `mutate` run shared out among runners: `--shard K/N` and `--gather`.
+
+[break] shard-shares-overlap
+rule: Every break is in exactly one share: the shares do not overlap.
+file: xtask/src/mutate/shard.rs
+in: share
+find: let from = (shard.index - 1) * total / shard.of;
+replace: let from = shard.index.saturating_sub(2) * total / shard.of;
+caught-by:
+    mutate::shard::tests::every_break_is_in_one_share_and_a_set_of_crates_stays_together_where_it_can
+    mutate::drive::tests::a_run_cut_into_shares_and_gathered_says_and_ends_as_the_run_whole_does
+
+[break] shard-last-share-short
+rule: The last share runs to the end of the breaks: none is left out.
+file: xtask/src/mutate/shard.rs
+in: share
+find: let to = shard.index * total / shard.of;
+replace: let to = (shard.index * total / shard.of).min(total.saturating_sub(1));
+caught-by:
+    mutate::shard::tests::every_break_is_in_one_share_and_a_set_of_crates_stays_together_where_it_can
+    mutate::drive::tests::a_run_cut_into_shares_and_gathered_says_and_ends_as_the_run_whole_does
+
+[break] shard-sets-not-kept-together
+rule: A set of crates' breaks stay together, so that a share runs few sets' tests with nothing broken.
+file: xtask/src/mutate/shard.rs
+in: share
+find: Some((_, members)) => members.push(one),
+replace: Some(_) => sets.push((set, vec![one])),
+caught-by:
+    mutate::shard::tests::every_break_is_in_one_share_and_a_set_of_crates_stays_together_where_it_can
+
+[break] shard-parse-takes-one-share
+rule: A run is shared out among two shares or more: `--shard 1/1` is refused.
+file: xtask/src/mutate/shard.rs
+in: Shard::parse
+find: if !(2..=MOST).contains(&of) || index == 0 || index > of {
+replace: if !(1..=MOST).contains(&of) || index == 0 || index > of {
+caught-by:
+    mutate::shard::tests::a_share_is_k_of_n_with_n_from_two_to_ten
+
+[break] gather-skips-a-missing-share
+rule: A share that left no record fails the gathering, with the share named: it is never read as a pass.
+file: xtask/src/mutate/shard.rs
+in: gather
+find: for index in 1..=of {
+replace: for index in records.keys().copied().collect::<Vec<_>>() {
+caught-by:
+    mutate::drive::tests::a_share_that_left_no_record_or_did_not_end_fails_the_gathering_and_is_named
+
+[break] gather-takes-a-stopped-share
+rule: A share stopped before it ended fails the gathering, with the share named.
+file: xtask/src/mutate/shard.rs
+in: gather
+find: format!("{breaks}, stopped before it ended")
+replace: return Ok(Finished::Complete { flagged: 0 })
+caught-by:
+    mutate::drive::tests::a_share_that_left_no_record_or_did_not_end_fails_the_gathering_and_is_named
+
+[break] gather-takes-a-shares-error
+rule: A share that ended with an error (its tests fail with nothing broken) fails the gathering with that error.
+file: xtask/src/mutate/shard.rs
+in: gather
+find: problems.push(format!("share {index} of {of}: {error}"));
+replace:
+caught-by:
+    mutate::drive::tests::a_share_whose_tests_fail_with_nothing_broken_fails_the_gathering_with_its_error
+
+[break] gather-takes-other-code
+rule: Shares that ran other code than each other are refused.
+file: xtask/src/mutate/shard.rs
+in: gather
+find: if plan.code != first.code {
+replace: if false {
+caught-by:
+    mutate::drive::tests::shares_of_other_code_or_another_choice_or_another_run_are_refused
+
+[break] gather-takes-another-choice
+rule: Shares that chose other breaks than each other are refused.
+file: xtask/src/mutate/shard.rs
+in: gather
+find: if plan.chosen != first.chosen {
+replace: if false {
+caught-by:
+    mutate::drive::tests::shares_of_other_code_or_another_choice_or_another_run_are_refused
+
+[break] gather-takes-another-number
+rule: A record of another number of shares is another run's, and is refused.
+file: xtask/src/mutate/shard.rs
+in: gather
+find: if record.of != of {
+replace: if false {
+caught-by:
+    mutate::drive::tests::shares_of_other_code_or_another_choice_or_another_run_are_refused
+
+[break] gather-takes-lost-results
+rule: When every share said it finished and a break has no result, the gathering fails.
+file: xtask/src/mutate/shard.rs
+in: gather
+find: && all_ended_complete
+replace: && false
+caught-by:
+    mutate::drive::tests::shares_of_other_code_or_another_choice_or_another_run_are_refused
+
+[break] gather-no-diff-not-three
+rule: Shares that all could not read the diff end with exit status 3, as the run would.
+file: xtask/src/mutate/shard.rs
+in: gather
+find: if no_diff.len() == of {
+replace: if no_diff.len() == of + 1 {
+caught-by:
+    mutate::drive::tests::shares_that_could_not_read_the_diff_end_as_the_run_would
+
+[break] gathered-lines-not-in-list-order
+rule: The gathering says each break's line, and the report, as the run whole says them.
+file: xtask/src/mutate/drive.rs
+in: gathered
+find: let width = total.to_string().len();
+replace: let width = total.to_string().len() + 1;
+caught-by:
+    mutate::drive::tests::a_run_cut_into_shares_and_gathered_says_and_ends_as_the_run_whole_does
+
+# `try`'s side of it.
+
+[break] try-shards-with-another-command
+rule: `shards` goes with `mutate` alone.
+file: xtask/src/try_run.rs
+in: Inputs::check_shares
+find: Some(_) if !mutate =>
+replace: Some(_) if false =>
+caught-by:
+    try_run::tests::a_share_runs_its_part_and_the_gathering_reads_the_records
+
+[break] try-share-not-told-its-part
+rule: Each share's job runs `mutate … --shard K/N`, its own part.
+file: xtask/src/try_run.rs
+find: command.extend(["--shard".to_owned(), format!("{shard}/{shards}")]);
+replace: let _ = shard;
+caught-by:
+    try_run::tests::a_share_runs_its_part_and_the_gathering_reads_the_records
+    try_run::tests::a_dry_run_of_a_run_shared_out_shows_each_share_and_the_gathering_and_dispatches_the_number
+
+[break] try-changed-not-resolved
+rule: `try --dispatch` sends `--changed REF` as the commit REF names then, so every share reads one diff.
+file: xtask/src/try_run.rs
+in: for_dispatch
+find: .position(|word| word == "--changed")
+replace: .position(|word| word == "--changed-not")
+caught-by:
+    try_run::tests::a_dry_run_of_a_run_shared_out_shows_each_share_and_the_gathering_and_dispatches_the_number
+
+# `try-result`.
+
+[break] try-result-reads-a-skipped-job
+rule: A job the run skipped is not read.
+file: xtask/src/try_result.rs
+in: chosen_jobs
+find: != Some("skipped")
+replace: != Some("skipped-not")
+caught-by:
+    try_result::tests::a_job_the_run_skipped_is_not_read
+
+[break] try-result-misses-a-baselines-report
+rule: The tests that failed with nothing broken in a mutate run are printed from its kept report.
+file: xtask/src/try_result.rs
+in: job_result
+find: for path in &kept.baselines {
+replace: for path in kept.baselines.iter().take(0) {
+caught-by:
+    try_result::tests::a_mutate_runs_tests_that_failed_with_nothing_broken_are_printed_from_its_kept_report

@@ -261,6 +261,11 @@ const CALLERS_SETTINGS: [&str; 6] = [
 /// `cineris_testkit::scratch::BASE`, which is no dependency of this binary.
 const TESTS_BASE: &str = "CINERIS_TEST_TMPDIR";
 
+/// How the name of a kept report of a run with nothing broken that failed
+/// begins, in the run's logs ([`CargoRunner::keep_baseline_report`]):
+/// `try-result` reads such reports by it.
+pub(crate) const BASELINE_REPORT: &str = "baseline-";
+
 /// nextest's exit status when tests failed, and when the build did.
 const NEXTEST_TESTS_FAILED: i32 = 100;
 const NEXTEST_BUILD_FAILED: i32 = 101;
@@ -476,6 +481,28 @@ impl CargoRunner {
         }
     }
 
+    /// Keeps the JUnit report of a run with nothing broken in which a test
+    /// failed, in the logs as `baseline-<time>-<job>-<n>.junit.xml`: the
+    /// failed tests' output, which the run's error names only, read where
+    /// the run's logs are kept (a runner's artifact, which `try-result`
+    /// reads). Nothing is said when it cannot be kept: the run's error
+    /// says what failed all the same.
+    fn keep_baseline_report(&mut self, report: &Path) {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis());
+        self.kept += 1;
+        let job = self
+            .log
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("last");
+        let kept = self
+            .logs
+            .join(format!("{BASELINE_REPORT}{stamp}-{job}-{}.junit.xml", self.kept));
+        let _ = fs::create_dir_all(&self.logs).and_then(|()| fs::copy(report, &kept));
+    }
+
     /// cargo, as it is started in the copy.
     fn command(&self, tree: &Path, arguments: &[String]) -> Command {
         let mut command = Command::new(workspace::cargo());
@@ -674,7 +701,7 @@ impl CargoRunner {
         unbroken: bool,
     ) -> Result<Tested> {
         self.in_base(unbroken, |runner| {
-            runner.run_tests_in_base(tree, packages, extra)
+            runner.run_tests_in_base(tree, packages, extra, unbroken)
         })
     }
 
@@ -747,6 +774,7 @@ impl CargoRunner {
         tree: &Path,
         packages: &[String],
         extra: &[String],
+        unbroken: bool,
     ) -> Result<Tested> {
         let report = workspace::nextest_report(tree, "mutate");
         // A report left by the run before must not be read as this run's.
@@ -760,6 +788,12 @@ impl CargoRunner {
         let (status, output) = self.cargo(tree, &arguments)?;
         let read = (status == Some(0) || status == Some(NEXTEST_TESTS_FAILED))
             .then(|| junit::read(&report));
+        if unbroken
+            && let Some(Ok(cases)) = &read
+            && cases.iter().any(|case| case.failed)
+        {
+            self.keep_baseline_report(&report);
+        }
         let agree =
             |cases: &[TestCase]| (status == Some(0)) != cases.iter().any(|case| case.failed);
         if let Some(Ok(cases)) = &read
@@ -1770,6 +1804,114 @@ pub(crate) fn report_only(
     let results = Results::load(&scratch.join("results.jsonl"));
     let keys = Keys::all(code, breaks)?;
     Ok(report(breaks, &keys, &results, say))
+}
+
+/// What the code of the tree at `root` is, as kept results are keyed by
+/// it: what a share of a run records, so that its gathering can tell that
+/// every share ran the same tree.
+pub(crate) fn code_of(root: &Path) -> Result<u64> {
+    let files = tree_files(root)?;
+    code_hash(root, &files)
+}
+
+/// What is kept for one break, as the lines of `results.jsonl` say it: its
+/// compile, its tests' run, and the run of its crates' tests with nothing
+/// broken. What a share of a run hands to its gathering.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct KeptLines {
+    compile: Option<Value>,
+    run: Option<Value>,
+    baseline: Option<Value>,
+}
+
+impl KeptLines {
+    /// The lines kept for the break `id`, as a share's record holds them.
+    pub(crate) fn to_json(&self, id: &str) -> Value {
+        json!({
+            "id": id,
+            "compile": self.compile,
+            "run": self.run,
+            "baseline": self.baseline,
+        })
+    }
+
+    pub(crate) fn from_json(value: &Value) -> Self {
+        let line = |key: &str| value.get(key).filter(|line| !line.is_null()).cloned();
+        Self {
+            compile: line("compile"),
+            run: line("run"),
+            baseline: line("baseline"),
+        }
+    }
+}
+
+/// What is kept for each of `breaks`, for the code `code` (the tree's, as
+/// [`code_of`] gave it when the breaks were chosen), from the results in
+/// `scratch`. Nothing is run.
+pub(crate) fn kept_lines(scratch: &Path, breaks: &[Break], code: u64) -> Result<Vec<KeptLines>> {
+    let results = Results::load(&scratch.join("results.jsonl"));
+    let keys = Keys::all(code, breaks)?;
+    Ok(keys
+        .iter()
+        .map(|keys| KeptLines {
+            compile: results.lines.get(&keys.compile).cloned(),
+            run: results.lines.get(&keys.run).cloned(),
+            baseline: results.lines.get(&keys.baseline).cloned(),
+        })
+        .collect())
+}
+
+/// What a run of `breaks` would say once it had their results, from what
+/// was kept for each by the shares that ran them (`--gather`): a line for
+/// each break with a result, in their order, as a run says it when the
+/// break's tests end, then the report. Nothing is run or written.
+pub(crate) fn gathered(breaks: &[(Break, KeptLines)], say: &mut dyn FnMut(&str)) -> Finished {
+    let mut results = Results {
+        path: PathBuf::new(),
+        lines: BTreeMap::new(),
+    };
+    let mut keys = Vec::new();
+    for (index, (_, kept)) in breaks.iter().enumerate() {
+        let each = Keys {
+            compile: format!("compile-{index}"),
+            run: format!("run-{index}"),
+            baseline: format!("baseline-{index}"),
+            packages: Vec::new(),
+        };
+        for (key, line) in [
+            (&each.compile, &kept.compile),
+            (&each.run, &kept.run),
+            (&each.baseline, &kept.baseline),
+        ] {
+            if let Some(line) = line {
+                results.lines.insert(key.clone(), line.clone());
+            }
+        }
+        keys.push(each);
+    }
+    let total = breaks.len();
+    let width = total.to_string().len();
+    for (index, ((one, _), keys)) in breaks.iter().zip(&keys).enumerate() {
+        let Some(outcome) = results.outcome(&keys.run) else {
+            continue;
+        };
+        let seconds = match &outcome {
+            Outcome::Ran { seconds, .. } => *seconds,
+            Outcome::DoesNotCompile(_) | Outcome::Broken(_) => 0.0,
+        };
+        let tests = results.baseline(&keys.baseline).unwrap_or_default();
+        let line = match judge(one, &outcome, &tests) {
+            Verdict::Good(words) => words,
+            Verdict::Flagged(label, _) => label.to_owned(),
+        };
+        say(&format!(
+            "[{:>width$}/{total}] {}  {line}  ({seconds:.1} s)",
+            index + 1,
+            one.id,
+        ));
+    }
+    let breaks: Vec<Break> = breaks.iter().map(|(one, _)| one.clone()).collect();
+    report(&breaks, &keys, &results, say)
 }
 
 /// Prints what is known of every break, and the flagged ones with what to
@@ -4186,5 +4328,295 @@ error: could not compile `demo` (lib test) due to 2 previous errors
                 assert!(!named.exists(), "{}", named.display());
             }
         }
+    }
+
+    // ------------------------------------------------------------ shares
+
+    use super::super::shard::{self, Shard};
+
+    /// A list whose verdicts are known: two breaks caught, one that no test
+    /// catches, one its list expects to survive, and one that does not
+    /// compile.
+    const KNOWN: &str = "\
+[break] over-is-strict
+rule: A tier at its budget is not over it.
+file: crates/demo/src/lib.rs
+in: over
+find: seconds > budget
+replace: seconds >= budget
+caught-by:
+    tests::at_the_budget_is_not_over
+
+[break] far-over-factor
+rule: Far over is one and a half budgets.
+file: crates/demo/src/lib.rs
+find: 1.5 * budget
+replace: 1.0 * budget
+caught-by:
+    demo tests::the_line_is_one_and_a_half
+    tests::far_*
+
+[break] label-unseen
+rule: The label of a tier inside its budget. Nothing tests it.
+file: crates/demo/src/lib.rs
+find: \"within\"
+replace: \"inside\"
+
+[break] label-flipped
+rule: The label's choice. No test reads the label.
+file: crates/demo/src/lib.rs
+find: if over
+replace: if !over
+expect: survives
+
+[break] not-rust
+rule: The label's function.
+file: crates/demo/src/lib.rs
+find: pub fn label
+replace: pub fn label /* does not compile */
+";
+
+    /// What a run said that its gathering says too: each break's line, and
+    /// the report from its count of the breaks to its end.
+    fn said_of_breaks(said: &str) -> (Vec<String>, String) {
+        let lines = said
+            .lines()
+            .filter(|line| line.starts_with('['))
+            .map(str::to_owned)
+            .collect();
+        let at = said
+            .find(" break(s): ")
+            .and_then(|at| said[..at].rfind('\n'))
+            .unwrap_or_else(|| panic!("no report in:\n{said}"));
+        (lines, said[at..].to_owned())
+    }
+
+    fn options() -> Options {
+        Options {
+            again: false,
+            compile_check: true,
+            pause: Some(|_| {}),
+            flaky: Vec::new(),
+        }
+    }
+
+    /// Runs `list` cut into `of` shares, each on a tree and a scratch
+    /// directory of its own as a runner has, and puts each share's record
+    /// in a folder of its own under `records`, as the workflow downloads
+    /// them. `skip` is the shares that leave no record; `unfinished` those
+    /// stopped before they ended.
+    fn run_shares(
+        test: &str,
+        list: &[Break],
+        of: usize,
+        records: &Path,
+        skip: &[usize],
+        unfinished: &[usize],
+    ) {
+        for index in 1..=of {
+            let mut run = Run::new(&format!("{test}-share-{index}"));
+            let mut state = shard::State::new(Shard { index, of }, &run.root, &run.scratch)
+                .unwrap();
+            let mine = state.choose(list, &[], list).unwrap();
+            if !unfinished.contains(&index) {
+                let outcome = drive(
+                    &run.root,
+                    &run.scratch,
+                    &mine,
+                    &options(),
+                    &mut run.runner,
+                    &mut || false,
+                    &mut |_| {},
+                );
+                let (status, message) = super::super::conclusion(&outcome, false);
+                state.finish(&outcome, status, message.as_deref()).unwrap();
+            }
+            if !skip.contains(&index) {
+                let folder = records.join(format!("shard-record-linux-{index}"));
+                fs::create_dir_all(&folder).unwrap();
+                fs::copy(run.scratch.join(shard::RECORD), folder.join(shard::RECORD)).unwrap();
+            }
+        }
+    }
+
+    /// A folder for a test's records, made new.
+    fn records(test: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!(
+            "cineris-xtask-shards-{test}-{}",
+            std::process::id()
+        ));
+        if folder.exists() {
+            fs::remove_dir_all(&folder).unwrap();
+        }
+        fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    fn gather(records: &Path, of: usize) -> (Result<Finished>, String) {
+        let mut said = String::new();
+        let gathered = shard::gather(records, of, &mut |line| {
+            said.push_str(line);
+            said.push('\n');
+        });
+        (gathered, said)
+    }
+
+    #[test]
+    fn a_run_cut_into_shares_and_gathered_says_and_ends_as_the_run_whole_does() {
+        let list = breaks("demo", KNOWN);
+        let mut whole = Run::new("shares-whole");
+        let finished = whole.go(&list);
+        let (status, message) = super::super::conclusion(&finished, false);
+        assert_eq!(finished, Ok(Finished::Complete { flagged: 2 }), "{}", whole.said);
+        let (lines, report) = said_of_breaks(&whole.said);
+        assert_eq!(lines.len(), 4, "the break that does not compile has no run");
+        for expected in [
+            "NOT CAUGHT: demo/label-unseen",
+            "DOES NOT COMPILE: demo/not-rust",
+            "5 break(s): 3 did what the list expects, 2 flagged.",
+        ] {
+            assert!(report.contains(expected), "`{expected}` is not in:\n{report}");
+        }
+
+        // More shares than breaks included: two shares are empty.
+        for of in [2, 3, 5, 7] {
+            let records = records(&format!("same-{of}"));
+            run_shares(&format!("same-{of}"), &list, of, &records, &[], &[]);
+            let (gathered, said) = gather(&records, of);
+            let (gathered_status, gathered_message) =
+                super::super::conclusion(&gathered, false);
+            assert_eq!(gathered, finished, "{of} shares:\n{said}");
+            assert_eq!(
+                (gathered_status, gathered_message.as_deref()),
+                (status, message.as_deref()),
+                "{of} shares"
+            );
+            assert_eq!(said_of_breaks(&said), (lines.clone(), report.clone()), "{of} shares");
+            assert_eq!(said.matches(", ended with exit status").count(), of, "{said}");
+            fs::remove_dir_all(&records).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_share_that_left_no_record_or_did_not_end_fails_the_gathering_and_is_named() {
+        let list = breaks("demo", KNOWN);
+        let records = records("missing");
+        run_shares("missing", &list, 3, &records, &[2], &[3]);
+        let (gathered, said) = gather(&records, 3);
+        let error = gathered.unwrap_err();
+        assert!(error.contains("share 2 of 3 left no record"), "{error}");
+        assert!(error.contains("share 3 of 3 did not finish"), "{error}");
+        assert_eq!(super::super::conclusion(&Err(error), false).0, 1);
+        // What the share that ended found is still said, and the rest are
+        // not run yet: none is read as a pass.
+        assert!(said.contains("not run yet"), "{said}");
+        fs::remove_dir_all(&records).unwrap();
+
+        // No record at all, and no folder.
+        let none = records.join("none");
+        let (gathered, said) = gather(&none, 2);
+        let error = gathered.unwrap_err();
+        assert!(error.contains("share 1 of 2 left no record"), "{error}\n{said}");
+    }
+
+    #[test]
+    fn shares_of_other_code_or_another_choice_or_another_run_are_refused() {
+        let list = breaks("demo", KNOWN);
+        let records = records("mixed");
+        run_shares("mixed", &list, 2, &records, &[], &[]);
+        let second = records.join("shard-record-linux-2").join(shard::RECORD);
+        let text = fs::read_to_string(&second).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+
+        value["plan"]["code"] = serde_json::json!("0000000000000000");
+        fs::write(&second, value.to_string()).unwrap();
+        let error = gather(&records, 2).0.unwrap_err();
+        assert!(error.contains("share 2 ran other code"), "{error}");
+
+        let mut chose_more = serde_json::from_str::<serde_json::Value>(&text).unwrap();
+        chose_more["plan"]["chosen"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!("demo/another"));
+        fs::write(&second, chose_more.to_string()).unwrap();
+        let error = gather(&records, 2).0.unwrap_err();
+        assert!(error.contains("share 2 chose other breaks"), "{error}");
+
+        // A share that says it finished, with a break of its own that has
+        // no result in its record.
+        let mut lost = serde_json::from_str::<serde_json::Value>(&text).unwrap();
+        let id = lost["plan"]["mine"][0]["id"].as_str().unwrap().to_owned();
+        lost["end"]["results"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|kept| kept["id"] != id.as_str());
+        fs::write(&second, lost.to_string()).unwrap();
+        let (gathered, said) = gather(&records, 2);
+        let error = gathered.unwrap_err();
+        assert!(
+            error.contains("every share said it finished, and 1 break(s) have no result"),
+            "{error}\n{said}"
+        );
+
+        fs::write(&second, &text).unwrap();
+        assert!(gather(&records, 2).0.is_ok(), "the records as written gather");
+        let error = gather(&records, 3).0.unwrap_err();
+        assert!(error.contains("not of 3"), "{error}");
+        fs::remove_dir_all(&records).unwrap();
+    }
+
+    #[test]
+    fn a_share_whose_tests_fail_with_nothing_broken_fails_the_gathering_with_its_error() {
+        let list = breaks("demo", KNOWN);
+        let records = records("baseline");
+        for index in 1..=2 {
+            let mut run = Run::new(&format!("baseline-share-{index}"));
+            if index == 2 {
+                run.runner.always_failing = Some("tests::unrelated");
+            }
+            let mut state =
+                shard::State::new(Shard { index, of: 2 }, &run.root, &run.scratch).unwrap();
+            let mine = state.choose(&list, &[], &list).unwrap();
+            let outcome = drive(
+                &run.root,
+                &run.scratch,
+                &mine,
+                &options(),
+                &mut run.runner,
+                &mut || false,
+                &mut |_| {},
+            );
+            let (status, message) = super::super::conclusion(&outcome, false);
+            state.finish(&outcome, status, message.as_deref()).unwrap();
+            let folder = records.join(format!("{index}"));
+            fs::create_dir_all(&folder).unwrap();
+            fs::copy(run.scratch.join(shard::RECORD), folder.join(shard::RECORD)).unwrap();
+        }
+        let error = gather(&records, 2).0.unwrap_err();
+        assert!(error.contains("share 2 of 2: "), "{error}");
+        assert!(error.contains("fail with nothing broken"), "{error}");
+        fs::remove_dir_all(&records).unwrap();
+    }
+
+    #[test]
+    fn shares_that_could_not_read_the_diff_end_as_the_run_would() {
+        let records = records("no-diff");
+        for index in 1..=2 {
+            let run = Run::new(&format!("no-diff-share-{index}"));
+            let state = shard::State::new(Shard { index, of: 2 }, &run.root, &run.scratch).unwrap();
+            let outcome: Result<Finished> =
+                Err(format!("{}no history here", super::super::NO_DIFF_MARK));
+            let (status, message) = super::super::conclusion(&outcome, false);
+            assert_eq!(status, super::super::NO_DIFF);
+            state.finish(&outcome, status, message.as_deref()).unwrap();
+            let folder = records.join(format!("{index}"));
+            fs::create_dir_all(&folder).unwrap();
+            fs::copy(run.scratch.join(shard::RECORD), folder.join(shard::RECORD)).unwrap();
+        }
+        let gathered = gather(&records, 2).0;
+        let (status, message) = super::super::conclusion(&gathered, false);
+        assert_eq!(status, super::super::NO_DIFF, "{message:?}");
+        assert!(message.unwrap().contains("no history here"));
+        fs::remove_dir_all(&records).unwrap();
     }
 }

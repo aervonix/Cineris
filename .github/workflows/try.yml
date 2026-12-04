@@ -103,6 +103,11 @@ on:
         type: choice
         options: [none, profile, starts]
         default: none
+      shards:
+        description: "mutate only: share the breaks out among this many runners on each system, and gather their verdicts into one report (job try-<os>). 1: one job."
+        type: choice
+        options: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]
+        default: "1"
 
 permissions:
   contents: read
@@ -120,9 +125,14 @@ jobs:
   # `build-windows` (whose rust-cache key is `test`'s, `shared-key: test`)
   # and builds only what the branch changed. It never writes
   # a cache. A release or dist build has no cache, and builds from scratch.
+  #
+  # A `mutate` run shared out (`shards` above 1) is a job of this for each
+  # share on each runner, `shard-<runner>-<k>`, each told its share, and
+  # the `gather` job below, `try-<runner>`, which reads their records and
+  # reports as an unshared run's `try-<runner>` does.
   test:
-    name: try-${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.shard == 0 && format('try-{0}', matrix.runner.name) || format('shard-{0}-{1}', matrix.runner.name, matrix.shard) }}
+    runs-on: ${{ matrix.runner.os }}
     # Not a blocking check: a dist build from scratch takes most of this on
     # Windows. A mutate run builds copies of the tree from cold and runs to
     # its end. A comparison of two trees' performance tests builds both in
@@ -144,7 +154,11 @@ jobs:
         # linux-22.04: Landlock ABI 4, the partial case no other runner has.
         # A final run's three jobs, each with its part, whatever `os` says:
         # `cargo xtask try`'s FINAL_PARTS, which a test holds this list to.
-        include: ${{ fromJSON(inputs.command == 'final' && '[{"name":"windows","os":"windows-latest","part":"ab"},{"name":"linux-22.04","os":"ubuntu-22.04","part":"tests"},{"name":"linux","os":"ubuntu-latest","part":"size"}]' || inputs.os == 'linux' && '[{"name":"linux","os":"ubuntu-latest"}]' || inputs.os == 'windows' && '[{"name":"windows","os":"windows-latest"}]' || inputs.os == 'linux-22.04' && '[{"name":"linux-22.04","os":"ubuntu-22.04"}]' || '[{"name":"linux","os":"ubuntu-latest"},{"name":"windows","os":"windows-latest"}]') }}
+        runner: ${{ fromJSON(inputs.command == 'final' && '[{"name":"windows","os":"windows-latest","part":"ab"},{"name":"linux-22.04","os":"ubuntu-22.04","part":"tests"},{"name":"linux","os":"ubuntu-latest","part":"size"}]' || inputs.os == 'linux' && '[{"name":"linux","os":"ubuntu-latest"}]' || inputs.os == 'windows' && '[{"name":"windows","os":"windows-latest"}]' || inputs.os == 'linux-22.04' && '[{"name":"linux-22.04","os":"ubuntu-22.04"}]' || '[{"name":"linux","os":"ubuntu-latest"},{"name":"windows","os":"windows-latest"}]') }}
+        # The share each job runs of a `mutate` run shared out, 1 to
+        # `shards`; 0, one job, for any other run. A test holds each list to
+        # its number.
+        shard: ${{ fromJSON(startsWith(inputs.command, 'mutate') && (inputs.shards == '2' && '[1,2]' || inputs.shards == '3' && '[1,2,3]' || inputs.shards == '4' && '[1,2,3,4]' || inputs.shards == '5' && '[1,2,3,4,5]' || inputs.shards == '6' && '[1,2,3,4,5,6]' || inputs.shards == '7' && '[1,2,3,4,5,6,7]' || inputs.shards == '8' && '[1,2,3,4,5,6,7,8]' || inputs.shards == '9' && '[1,2,3,4,5,6,7,8,9]' || inputs.shards == '10' && '[1,2,3,4,5,6,7,8,9,10]') || '[0]') }}
     steps:
       # A commit is checked before it is used, and before anything is
       # built: the shell reads it from the environment. `cargo xtask try`
@@ -161,11 +175,13 @@ jobs:
           fi
       # No token is kept in the checkout: what an A/B run builds may be any
       # ref's code, and nothing here pushes. With no `commit` the ref is
-      # empty, which is the ref the run was dispatched on.
+      # empty, which is the ref the run was dispatched on. A `mutate` run
+      # fetches the whole history, which `--changed REF` reads its diff from.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.commit }}
           persist-credentials: false
+          fetch-depth: ${{ startsWith(inputs.command, 'mutate') && '0' || '1' }}
       - name: Keep cargo's and rustup's files off the system disk (Windows)
         if: runner.os == 'Windows'
         run: |
@@ -181,7 +197,7 @@ jobs:
       # main workflow does: the target, and the musl C compiler that ring's C
       # code is built with. Fixed commands: nothing typed reaches them.
       - name: Install the static target and its C compiler (size, Linux)
-        if: runner.os == 'Linux' && (startsWith(inputs.command, 'size') || inputs.command == 'final' && matrix.part == 'size')
+        if: runner.os == 'Linux' && (startsWith(inputs.command, 'size') || inputs.command == 'final' && matrix.runner.part == 'size')
         run: |
           rustup target add x86_64-unknown-linux-musl
           sudo apt-get update
@@ -189,7 +205,7 @@ jobs:
       # Not on 22.04: the cache's key names the OS and not its version, and
       # build scripts built on the newer image do not run on the older one.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: matrix.name != 'linux-22.04'
+        if: matrix.runner.name != 'linux-22.04'
         with:
           save-if: "false"
           cache-bin: "false"
@@ -198,14 +214,14 @@ jobs:
       # is moved beside it: inside, the branch's .cargo/config.toml would
       # apply to its build too. In a final run only the A/B's job has one.
       - name: Check out the ref to compare with
-        if: inputs.against != '' && (inputs.command != 'final' || matrix.part == 'ab')
+        if: inputs.against != '' && (inputs.command != 'final' || matrix.runner.part == 'ab')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.against }}
           path: ab-base
           persist-credentials: false
       - name: Put it beside the branch's checkout
-        if: inputs.against != '' && (inputs.command != 'final' || matrix.part == 'ab')
+        if: inputs.against != '' && (inputs.command != 'final' || matrix.runner.part == 'ab')
         shell: bash
         run: mv ab-base ../ab-base
       - name: Install cargo-nextest
@@ -266,10 +282,13 @@ jobs:
           TRY_CAPTURE: ${{ inputs.capture }}
           TRY_LABEL: ${{ inputs.label }}
           # A final run's job is told its part; any other job, nothing.
-          TRY_PART: ${{ inputs.command == 'final' && matrix.part || '' }}
+          TRY_PART: ${{ inputs.command == 'final' && matrix.runner.part || '' }}
+          # A run shared out: how many shares, and which this job runs.
+          TRY_SHARDS: ${{ inputs.shards }}
+          TRY_SHARD: ${{ matrix.shard != 0 && matrix.shard || '' }}
           # Only a `size` command is given the token, to read `main`'s record,
           # and a final run's size job.
-          GH_TOKEN: ${{ (startsWith(inputs.command, 'size') || inputs.command == 'final' && matrix.part == 'size') && github.token || '' }}
+          GH_TOKEN: ${{ (startsWith(inputs.command, 'size') || inputs.command == 'final' && matrix.runner.part == 'size') && github.token || '' }}
           # The test kit's switches, from a list: each is set or left empty.
           CINERIS_TESTKIT_PROFILE: ${{ inputs.testkit == 'profile' && inputs.against == '' && '1' || '' }}
           CINERIS_TESTKIT_PROFILE_DIR: ${{ inputs.testkit == 'profile' && inputs.against == '' && format('{0}/target/testkit-profile', github.workspace) || '' }}
@@ -284,6 +303,8 @@ jobs:
           if [ "$TRY_CAPTURE" = "no" ]; then added+=(--capture no); fi
           if [ -n "$TRY_LABEL" ]; then added+=(--label "$TRY_LABEL"); fi
           if [ -n "$TRY_PART" ]; then added+=(--part "$TRY_PART"); fi
+          if [ "$TRY_SHARDS" != "1" ]; then added+=(--shards "$TRY_SHARDS"); fi
+          if [ -n "$TRY_SHARD" ]; then added+=(--shard "$TRY_SHARD"); fi
           cargo run --locked --quiet --package xtask -- try \
             --command "$TRY_COMMAND" --profile "$TRY_PROFILE" \
             --count "$TRY_COUNT" --load "$TRY_LOAD" --cores "$TRY_CORES" \
@@ -305,8 +326,10 @@ jobs:
           TRY_COMMIT: ${{ inputs.commit }}
           TRY_CAPTURE: ${{ inputs.capture }}
           TRY_LABEL: ${{ inputs.label }}
-          TRY_PART: ${{ inputs.command == 'final' && matrix.part || '' }}
-          GH_TOKEN: ${{ (startsWith(inputs.command, 'size') || inputs.command == 'final' && matrix.part == 'size') && github.token || '' }}
+          TRY_PART: ${{ inputs.command == 'final' && matrix.runner.part || '' }}
+          TRY_SHARDS: ${{ inputs.shards }}
+          TRY_SHARD: ${{ matrix.shard != 0 && matrix.shard || '' }}
+          GH_TOKEN: ${{ (startsWith(inputs.command, 'size') || inputs.command == 'final' && matrix.runner.part == 'size') && github.token || '' }}
           CINERIS_TESTKIT_PROFILE: ${{ inputs.testkit == 'profile' && inputs.against == '' && '1' || '' }}
           CINERIS_TESTKIT_PROFILE_DIR: ${{ inputs.testkit == 'profile' && inputs.against == '' && format('{0}\target\testkit-profile', github.workspace) || '' }}
           CINERIS_TESTKIT_STARTS: ${{ inputs.testkit == 'starts' && inputs.against == '' && format('{0}\target\testkit-starts', github.workspace) || '' }}
@@ -320,6 +343,8 @@ jobs:
           if ($env:TRY_CAPTURE -eq 'no') { $added += @('--capture', 'no') }
           if ($env:TRY_LABEL -ne '') { $added += @('--label', $env:TRY_LABEL) }
           if ($env:TRY_PART -ne '') { $added += @('--part', $env:TRY_PART) }
+          if ($env:TRY_SHARDS -ne '1') { $added += @('--shards', $env:TRY_SHARDS) }
+          if ($env:TRY_SHARD -ne '') { $added += @('--shard', $env:TRY_SHARD) }
           cargo run --locked --quiet --package xtask -- try `
             --command "$env:TRY_COMMAND" --profile "$env:TRY_PROFILE" `
             --count "$env:TRY_COUNT" --load "$env:TRY_LOAD" --cores "$env:TRY_CORES" `
@@ -340,11 +365,25 @@ jobs:
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
+      # A share's record goes alone in an artifact of its own, which the job
+      # that gathers the shares downloads (and not the share's logs and
+      # kept folders, which can be large).
+      - name: Keep the share's record
+        if: ${{ !cancelled() && matrix.shard != 0 }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shard-record-${{ matrix.runner.name }}-${{ matrix.shard }}
+          path: target/mutate/shard.json
+          if-no-files-found: ignore
+          retention-days: 14
+      # A mutate run's kept test folders (a run with nothing broken that
+      # failed) and its logs, the baseline's failed tests' reports among
+      # them, are kept with the rest.
       - name: Keep the reports and the log
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: try-${{ matrix.name }}
+          name: ${{ matrix.shard == 0 && format('try-{0}', matrix.runner.name) || format('shard-{0}-{1}', matrix.runner.name, matrix.shard) }}
           path: |
             ${{ runner.temp }}/try-output.log
             target/nextest/ci/junit.xml
@@ -358,6 +397,98 @@ jobs:
             target/testkit-profile/
             target/testkit-starts/
             target/mutate/results.jsonl
+            target/mutate/shard.json
             target/mutate/logs/
+            target/mutate/target*/tmp/job-*.kept*/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The shares of a `mutate` run shared out, gathered: one job for each
+  # runner the shares ran on, named `try-<runner>` as an unshared run's job
+  # is, so that `try-result` reads it the same. It downloads each share's
+  # record of this run (never another run's) and prints the one report,
+  # with the exit status one run of all the breaks would have. It runs when
+  # a share failed (a break not caught is a failed share), and a share
+  # with no record, or one stopped before it ended, fails it. It runs on
+  # Linux whatever the shares ran on: it builds `xtask` and reads JSON.
+  gather:
+    name: try-${{ matrix.runner.name }}
+    needs: test
+    if: ${{ !cancelled() && inputs.shards != '1' && startsWith(inputs.command, 'mutate') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: ${{ fromJSON(inputs.os == 'linux' && '[{"name":"linux"}]' || inputs.os == 'windows' && '[{"name":"windows"}]' || inputs.os == 'linux-22.04' && '[{"name":"linux-22.04"}]' || '[{"name":"linux"},{"name":"windows"}]') }}
+    steps:
+      - name: Check the commit's name
+        if: inputs.commit != ''
+        shell: bash
+        env:
+          TRY_COMMIT: ${{ inputs.commit }}
+        run: |
+          if ! [[ "$TRY_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "commit: the full 40 hexadecimal digits of a hash, in lower case" >&2
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+      # The blocking test job's cache, for `xtask`'s own build.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: test
+          save-if: "false"
+          cache-bin: "false"
+      # This run's shares' records, each in a folder of its own. A share
+      # that kept none is named by the gathering, not here.
+      - name: Download the shares' records
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          pattern: shard-record-${{ matrix.runner.name }}-*
+          path: ${{ runner.temp }}/shards
+      - name: Gather the shares
+        shell: bash
+        env:
+          TRY_COMMAND: ${{ inputs.command }}
+          TRY_PROFILE: ${{ inputs.profile }}
+          TRY_COMMIT: ${{ inputs.commit }}
+          TRY_SHARDS: ${{ inputs.shards }}
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/shards"
+          added=()
+          if [ -n "$TRY_COMMIT" ]; then added+=(--commit "$TRY_COMMIT"); fi
+          cargo run --locked --quiet --package xtask -- try \
+            --command "$TRY_COMMAND" --profile "$TRY_PROFILE" \
+            --shards "$TRY_SHARDS" --gather "$RUNNER_TEMP/shards" \
+            "${added[@]}" \
+            2>&1 | tee "$RUNNER_TEMP/try-output.log"
+      - name: Put the end of the output in the summary
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          if [ -f "$RUNNER_TEMP/try-output.log" ]; then
+            {
+              echo "### The last 80 lines of the output"
+              echo
+              echo '```text'
+              tail -n 80 "$RUNNER_TEMP/try-output.log" | sed 's/\x1b\[[0-9;]*m//g'
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Keep the report and the log
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: try-${{ matrix.runner.name }}
+          path: ${{ runner.temp }}/try-output.log
           if-no-files-found: ignore
           retention-days: 14

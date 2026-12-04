@@ -18,6 +18,7 @@ usage: cargo xtask try --command 'COMMAND [ARGUMENTS]' [--profile ci|release|dis
                        [--count N] [--load N] [--cores K] [--filter 'EXPR; EXPR']
                        [--against REF] [--label NAME] [--commit SHA] [--dry-run]
                        [--os OS] [--testkit none|profile|starts] [--capture yes|no]
+                       [--shards N [--shard K | --gather DIR]]
        cargo xtask try --final [--against REF] [--count N] [--commit SHA]
                        [--dry-run | --dispatch BRANCH]
                        the checks before a pull request, in one run: the
@@ -70,9 +71,12 @@ COMMAND is one of:
                                    run to its end in one job (--minutes 0);
                                    the results and logs are kept; --jobs N,
                                    --budget TIME (the nearest breaks first),
+                                   --changed REF (the breaks its diff can
+                                   affect; a name is not needed with it),
                                    --again, --no-compile-check and --file PATH
                                    pass; --count, --load, --cores, --filter
-                                   and --against are refused with it
+                                   and --against are refused with it; with
+                                   --shards N, shared out among N runners
   partial-landlock                 the nightly's job: cineris-sandbox's tests on
                                    a kernel with the partial Landlock (on
                                    os=linux-22.04, the one runner that has it)
@@ -116,6 +120,16 @@ by the workflow: `ab` on Windows (`test` against REF, main when not given,
 --count rounds), `tests` on Linux 22.04 (`test`, on the partial Landlock's
 kernel) and `size` on Linux (`size --check --against-main`). It takes
 --against, --label, --count and --commit, and refuses the other inputs.
+
+--shards N (the `shards` input, 2 to 10) shares a `mutate` run out among N
+runners on each system `os` names: each runs `mutate ... --shard K/N`, its
+part of the breaks the command chooses, with its own tests with nothing broken,
+and keeps its record, logs and kept folders as artifacts; then a job named
+`try-<os>`, as an unshared run's is, gathers the records (`mutate --gather DIR
+--shards N`) and prints the one report, ending as one run of all the breaks
+would. A share that left no record or did not finish fails it. Not with
+--budget. --dispatch resolves `--changed REF` to its commit, as it does
+--against, so that every share reads one diff.
 
 --against REF with `perf -p CRATE...` makes it a performance A/B run: `cargo xtask
 perf-ab` builds the crates' ignored `perf_` tests of both trees once, runs them
@@ -203,6 +217,15 @@ struct Inputs {
     /// Which part of a final run this job is ([`FINAL_PARTS`]): the
     /// workflow gives it from the job's matrix entry.
     part: Option<String>,
+    /// `mutate` shared out among this many runners (the `shards` input),
+    /// when more than one.
+    shards: Option<usize>,
+    /// Which share this job runs, counted from 1: the workflow gives it
+    /// from the job's matrix entry.
+    shard: Option<usize>,
+    /// The folder the shares' records were downloaded to: the job that
+    /// gathers them, which the workflow tells so.
+    gather: Option<String>,
 }
 
 /// One job of a final run (`try --final`): its part, which the workflow
@@ -248,8 +271,27 @@ const NO_PART: &str = "a final run is three jobs, each given its part by the wor
                        ab|tests|size`): `--dry-run` shows what each runs, and `--dispatch` \
                        starts them";
 
+/// What a run shared out with no part to run is told.
+const NO_SHARE: &str = "a run shared out is a job for each share and one that gathers them, each \
+                        given its part by the workflow (`--shard K`, `--gather DIR`): `--dry-run` \
+                        shows what each runs, and `--dispatch` starts them";
+
 /// The `os` inputs of the workflow.
 const OSES: [&str; 4] = ["both", "linux", "windows", "linux-22.04"];
+
+/// The runners of a run shared out (`shards` above 1) for each `os` input,
+/// by the names of their jobs (`shard-<name>-<k>`, and `try-<name>` for the
+/// gathering): `try.yml`'s matrix for the shares, which a test holds to it.
+const SHARD_OSES: [(&str, &[&str]); 4] = [
+    ("both", &["linux", "windows"]),
+    ("linux", &["linux"]),
+    ("windows", &["windows"]),
+    ("linux-22.04", &["linux-22.04"]),
+];
+
+/// Where the job that gathers a run's shares finds their records, as a dry
+/// run shows it: the workflow downloads them there.
+const GATHERED: &str = "$RUNNER_TEMP/shards";
 
 /// The `testkit` inputs of the workflow.
 const TESTKITS: [&str; 3] = ["none", "profile", "starts"];
@@ -414,6 +456,21 @@ impl Inputs {
                         inputs.label = Some(label.to_owned());
                     }
                 }
+                "--shards" => {
+                    let text = value.trim();
+                    if !text.is_empty() {
+                        let shards = number("--shards", text, crate::mutate::shard::MOST)?;
+                        // One share is the run itself.
+                        inputs.shards = shards.filter(|shards| *shards > 1);
+                    }
+                }
+                "--shard" => inputs.shard = number("--shard", value, crate::mutate::shard::MOST)?,
+                "--gather" => {
+                    let directory = value.trim();
+                    if !directory.is_empty() {
+                        inputs.gather = Some(directory.to_owned());
+                    }
+                }
                 "--part" => {
                     let part = value.trim();
                     if !FINAL_PARTS.iter().any(|each| each.part == part) {
@@ -453,6 +510,7 @@ impl Inputs {
                 "`--part` is the part of a final run a job is: it goes with `--final`".to_owned(),
             );
         }
+        inputs.check_shares()?;
         if inputs.label.is_some() && inputs.against.is_none() {
             return Err(
                 "`--label` goes with `--against`: it is what an A/B's report calls the base"
@@ -834,6 +892,84 @@ fn check_startup(arguments: &[String]) -> Result<()> {
 }
 
 impl Inputs {
+    /// Refuses `--shards`, `--shard` and `--gather` where they do not go: a
+    /// run of the breaks is what is shared out, and a job is one share, or
+    /// the gathering, of a run of so many.
+    fn check_shares(&self) -> Result<()> {
+        let mutate = self.words.first().is_some_and(|verb| verb == "mutate");
+        match self.shards {
+            Some(_) if !mutate => {
+                return Err(
+                    "`--shards` (the `shards` input) shares out a run of the breaks: it goes with \
+                     `mutate`"
+                        .to_owned(),
+                );
+            }
+            Some(shards) => {
+                if let Some(shard) = self.shard
+                    && shard > shards
+                {
+                    return Err(format!(
+                        "`--shard {shard}`: a share from 1 to {shards}, the `shards` input"
+                    ));
+                }
+            }
+            None => {
+                if self.shard.is_some() || self.gather.is_some() {
+                    return Err(
+                        "`--shard` and `--gather` are a job's part of a run shared out among \
+                         runners: they go with `--shards` above 1"
+                            .to_owned(),
+                    );
+                }
+            }
+        }
+        if self.shard.is_some() && self.gather.is_some() {
+            return Err("a job is one share or the gathering of them, not both".to_owned());
+        }
+        Ok(())
+    }
+
+    /// Whether this is a run shared out among runners whose jobs are not
+    /// told their part: a dry run's or a dispatch's.
+    fn shared_out(&self) -> bool {
+        self.shards.is_some() && self.shard.is_none() && self.gather.is_none()
+    }
+
+    /// What each job of a run shared out runs, a line each: the shares on
+    /// each system the `os` input names, then their gathering.
+    fn share_lines(&self) -> Result<Vec<String>> {
+        let Some(shards) = self.shards else {
+            return Ok(Vec::new());
+        };
+        let mut lines = Vec::new();
+        for os in SHARD_OSES
+            .iter()
+            .filter(|(input, _)| *input == self.os.as_deref().unwrap_or("both"))
+            .flat_map(|(_, names)| names.iter())
+        {
+            for shard in 1..=shards {
+                let job = Inputs {
+                    shard: Some(shard),
+                    ..self.clone()
+                };
+                lines.push(format!(
+                    "shard-{os}-{shard} (share {shard} of {shards}): $ cargo xtask {}",
+                    job.command()?.join(" ")
+                ));
+            }
+            let gather = Inputs {
+                gather: Some(GATHERED.to_owned()),
+                ..self.clone()
+            };
+            lines.push(format!(
+                "try-{os} (the {shards} shares' records gathered, on Linux): $ cargo xtask {}",
+                gather.command()?.join(" ")
+            ));
+        }
+        Ok(lines)
+    }
+
     /// Whether this is a final run (`--final`, or `--command final`).
     fn is_final(&self) -> bool {
         self.words.first().is_some_and(|verb| verb == "final")
@@ -1011,6 +1147,29 @@ impl Inputs {
         let mut words = rest.iter();
         while let Some(word) = words.next() {
             match word.as_str() {
+                "--shard" | "--gather" | "--shards" => {
+                    return Err(format!(
+                        "`{word}`: the `shards` input shares a run out among runners, and `try` \
+                         gives each job its part"
+                    ));
+                }
+                "--changed" => {
+                    let reference = words
+                        .next()
+                        .ok_or_else(|| format!("`{word}` needs a ref"))?;
+                    if !plain(reference) || reference.starts_with('-') {
+                        return Err(format!("`--changed {reference}` is not a ref"));
+                    }
+                    command.extend([word.clone(), reference.clone()]);
+                    named = true;
+                }
+                "--budget" if self.shards.is_some() => {
+                    return Err(
+                        "`--budget` does not go with `shards`: each share runs its part to the \
+                         end, which is what makes the run quick"
+                            .to_owned(),
+                    );
+                }
                 "--check" | "--list" | "--report" | "--tests" | "--fix-in" | "--write" => {
                     return Err(format!(
                         "`{word}` runs no break: it is for a local run, which reads the lists and the tree. A try run runs the breaks"
@@ -1054,9 +1213,23 @@ impl Inputs {
         }
         if !named {
             return Err(
-                "name the breaks to run (`mutate step-12`, or a break's name, or the end of one): the whole of every list is more than one job's time"
+                "name the breaks to run (`mutate step-12`, or a break's name, or the end of one, or `--changed REF`): the whole of every list is more than one job's time"
                     .to_owned(),
             );
+        }
+        if let (Some(shards), Some(directory)) = (self.shards, &self.gather) {
+            // The shares' records say what they chose and ran: the
+            // gathering is given nothing else.
+            return Ok(vec![
+                "mutate".to_owned(),
+                "--gather".to_owned(),
+                directory.clone(),
+                "--shards".to_owned(),
+                shards.to_string(),
+            ]);
+        }
+        if let (Some(shards), Some(shard)) = (self.shards, self.shard) {
+            command.extend(["--shard".to_owned(), format!("{shard}/{shards}")]);
         }
         Ok(command)
     }
@@ -1480,18 +1653,33 @@ fn resolve_against(
 /// says so.
 fn for_dispatch(
     mut inputs: Inputs,
-    resolve: impl FnOnce(&str) -> Result<String>,
+    resolve: impl Fn(&str) -> Result<String>,
 ) -> Result<(Inputs, Option<String>)> {
-    let mut said = None;
+    let mut said = Vec::new();
     if let Some(against) = inputs.against.take() {
-        let (resolved, note) = resolve_against(&against, resolve)?;
+        let (resolved, note) = resolve_against(&against, &resolve)?;
         if let Some(note) = note {
             let label = inputs.label.get_or_insert_with(|| against.clone());
-            said = Some(format!("{note}; the report calls it {label}"));
+            said.push(format!("{note}; the report calls it {label}"));
         }
         inputs.against = Some(resolved);
     }
-    Ok((inputs, said))
+    // `mutate --changed REF`: the diff is from the commit REF names at the
+    // dispatch, as GitHub has it. The runner's checkout may hold no branch
+    // of that name, and every share must choose from one diff.
+    let mutate = inputs.words.first().is_some_and(|verb| verb == "mutate");
+    if mutate
+        && let Some(at) = inputs.words.iter().position(|word| word == "--changed")
+        && let Some(reference) = inputs.words.get(at + 1).cloned()
+    {
+        let (resolved, note) = resolve_against(&reference, &resolve)
+            .map_err(|error| error.replacen("--against", "--changed", 1))?;
+        if let Some(note) = note {
+            said.push(format!("--changed: {}", note.replacen("against ", "", 1)));
+        }
+        inputs.words[at + 1] = resolved;
+    }
+    Ok((inputs, (!said.is_empty()).then(|| said.join("\n"))))
 }
 
 /// `reference` as one segment of a URL's path: the characters of a ref's
@@ -1570,6 +1758,14 @@ fn plan(arguments: &[String], packages: impl FnOnce() -> Result<Vec<Package>>) -
         notes.extend(inputs.final_lines()?);
         if !inputs.dry_run {
             return Err(NO_PART.to_owned());
+        }
+        Vec::new()
+    } else if inputs.shared_out() {
+        // A dry run or a dispatch of a run shared out: each share's job and
+        // the gathering, each checked as that job will check it.
+        notes.extend(inputs.share_lines()?);
+        if !inputs.dry_run {
+            return Err(NO_SHARE.to_owned());
         }
         Vec::new()
     } else {
@@ -1709,6 +1905,9 @@ fn dispatch_arguments(branch: &str, inputs: &Inputs) -> Vec<String> {
     }
     if let Some(commit) = &inputs.commit {
         field("commit", commit.clone());
+    }
+    if let Some(shards) = inputs.shards {
+        field("shards", shards.to_string());
     }
     if inputs.show_output {
         field("capture", "no".to_owned());
@@ -1886,7 +2085,7 @@ fn run(arguments: &[String]) -> Result<ExitCode> {
             println!("{said}");
         }
         // A final run's jobs and their commands are in the notes above.
-        if !inputs.is_final() {
+        if !inputs.is_final() && !inputs.shared_out() {
             println!("$ cargo xtask {}", inputs.command()?.join(" "));
         }
         return dispatch(&branch, &inputs).map(|()| ExitCode::SUCCESS);
@@ -3711,7 +3910,7 @@ mod tests {
         }
         // Each job is told its part, and only a final run's job.
         assert!(
-            workflow.contains("TRY_PART: ${{ inputs.command == 'final' && matrix.part || '' }}"),
+            workflow.contains("TRY_PART: ${{ inputs.command == 'final' && matrix.runner.part || '' }}"),
             "the part reaches the job"
         );
         // Only the A/B's job checks out a base; only the size job has the
@@ -3720,7 +3919,7 @@ mod tests {
         assert_eq!(
             workflow
                 .matches(
-                    "if: inputs.against != '' && (inputs.command != 'final' || matrix.part == 'ab')"
+                    "if: inputs.against != '' && (inputs.command != 'final' || matrix.runner.part == 'ab')"
                 )
                 .count(),
             2,
@@ -3729,7 +3928,7 @@ mod tests {
         assert_eq!(
             workflow
                 .matches(
-                    "GH_TOKEN: ${{ (startsWith(inputs.command, 'size') || inputs.command == 'final' && matrix.part == 'size') && github.token || '' }}"
+                    "GH_TOKEN: ${{ (startsWith(inputs.command, 'size') || inputs.command == 'final' && matrix.runner.part == 'size') && github.token || '' }}"
                 )
                 .count(),
             2
@@ -3865,5 +4064,194 @@ mod tests {
 
     fn strings(words: &[&str]) -> Vec<String> {
         words.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    // ------------------------------------------------------------ shares
+
+    #[test]
+    fn a_share_runs_its_part_and_the_gathering_reads_the_records() {
+        assert_eq!(
+            try_command(&["--command", "mutate step-12 --jobs 2", "--shards", "4", "--shard", "3"]),
+            Ok("mutate --minutes 0 step-12 --jobs 2 --shard 3/4".to_owned())
+        );
+        assert_eq!(
+            try_command(&["--command", "mutate step-12", "--shards", "4", "--gather", "/r/shards"]),
+            Ok("mutate --gather /r/shards --shards 4".to_owned())
+        );
+        // `--changed` names the breaks, shared out or not.
+        assert_eq!(
+            try_command(&["--command", "mutate --changed origin/main"]),
+            Ok("mutate --minutes 0 --changed origin/main".to_owned())
+        );
+        // One share is the run itself, and the workflow's default.
+        assert_eq!(
+            try_command(&["--command", "mutate step-12", "--shards", "1"]),
+            Ok("mutate --minutes 0 step-12".to_owned())
+        );
+        for (arguments, expected) in [
+            (
+                &["--command", "test", "--shards", "3"][..],
+                "it goes with `mutate`",
+            ),
+            (&["--command", "final", "--shards", "2"], "it goes with `mutate`"),
+            (
+                &["--command", "mutate step-12", "--shards", "11"],
+                "a number from 1 to 10",
+            ),
+            (
+                &["--command", "mutate step-12", "--shards", "3", "--shard", "4"],
+                "a share from 1 to 3",
+            ),
+            (
+                &["--command", "mutate step-12", "--shard", "1"],
+                "go with `--shards` above 1",
+            ),
+            (
+                &["--command", "mutate step-12", "--gather", "x"],
+                "go with `--shards` above 1",
+            ),
+            (
+                &["--command", "mutate step-12", "--shards", "2", "--shard", "1", "--gather", "x"],
+                "not both",
+            ),
+            (
+                &["--command", "mutate step-12 --budget 30m", "--shards", "2", "--shard", "1"],
+                "`--budget` does not go with `shards`",
+            ),
+            (
+                &["--command", "mutate step-12 --shard 1/2"],
+                "gives each job its part",
+            ),
+            (&["--command", "mutate --changed"], "needs a ref"),
+            (&["--command", "mutate --changed --jobs"], "is not a ref"),
+        ] {
+            let error = try_command(arguments).unwrap_err();
+            assert!(error.contains(expected), "{arguments:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_dry_run_of_a_run_shared_out_shows_each_share_and_the_gathering_and_dispatches_the_number()
+    {
+        let planned = plan(
+            &strings(&["--command", "mutate step-12", "--shards", "3", "--os", "both", "--dry-run"]),
+            || Ok(Vec::new()),
+        )
+        .unwrap();
+        assert!(planned.command.is_empty());
+        let lines: Vec<&str> = planned.notes.iter().map(String::as_str).collect();
+        assert_eq!(
+            lines,
+            [
+                "shard-linux-1 (share 1 of 3): $ cargo xtask mutate --minutes 0 step-12 --shard 1/3",
+                "shard-linux-2 (share 2 of 3): $ cargo xtask mutate --minutes 0 step-12 --shard 2/3",
+                "shard-linux-3 (share 3 of 3): $ cargo xtask mutate --minutes 0 step-12 --shard 3/3",
+                "try-linux (the 3 shares' records gathered, on Linux): $ cargo xtask mutate --gather $RUNNER_TEMP/shards --shards 3",
+                "shard-windows-1 (share 1 of 3): $ cargo xtask mutate --minutes 0 step-12 --shard 1/3",
+                "shard-windows-2 (share 2 of 3): $ cargo xtask mutate --minutes 0 step-12 --shard 2/3",
+                "shard-windows-3 (share 3 of 3): $ cargo xtask mutate --minutes 0 step-12 --shard 3/3",
+                "try-windows (the 3 shares' records gathered, on Linux): $ cargo xtask mutate --gather $RUNNER_TEMP/shards --shards 3",
+            ]
+        );
+        // Not told its part, a job refuses to run.
+        let error = plan(&strings(&["--command", "mutate step-12", "--shards", "3"]), || {
+            Ok(Vec::new())
+        })
+        .unwrap_err();
+        assert!(error.contains("`--dry-run` shows what each runs"), "{error}");
+
+        let inputs = Inputs::parse(&strings(&[
+            "--command",
+            "mutate --changed main",
+            "--shards",
+            "5",
+            "--os",
+            "linux",
+        ]))
+        .unwrap();
+        let (inputs, said) = for_dispatch(inputs, |reference| {
+            assert_eq!(reference, "main");
+            Ok("0123456789abcdef0123456789abcdef01234567".to_owned())
+        })
+        .unwrap();
+        assert_eq!(
+            inputs.words,
+            ["mutate", "--changed", "0123456789abcdef0123456789abcdef01234567"]
+        );
+        assert_eq!(
+            said.as_deref(),
+            Some("--changed: main is 0123456789ab (resolved at dispatch)")
+        );
+        let arguments = dispatch_arguments("x", &inputs);
+        assert!(arguments.windows(2).any(|pair| pair == ["-f", "shards=5"]), "{arguments:?}");
+        let error = for_dispatch(
+            Inputs::parse(&strings(&["--command", "mutate --changed gone"])).unwrap(),
+            |_| Err("HTTP 422".to_owned()),
+        )
+        .unwrap_err();
+        assert!(error.contains("`--changed gone` names no commit"), "{error}");
+    }
+
+    /// The list of shares `try.yml`'s matrix gives for `shards` = `number`.
+    fn shares_in_workflow(workflow: &str, number: usize) -> String {
+        let marker = format!("inputs.shards == '{number}' && '");
+        let start = workflow
+            .find(&marker)
+            .unwrap_or_else(|| panic!("try.yml has no matrix for {number} shares"))
+            + marker.len();
+        let end = start + workflow[start..].find('\'').unwrap();
+        workflow[start..end].to_owned()
+    }
+
+    #[test]
+    fn the_workflows_shares_are_the_numbers_try_takes_and_its_gathering_is_named_as_a_run_is() {
+        let workflow = include_str!("../../.github/workflows/try.yml");
+        for number in 2..=crate::mutate::shard::MOST {
+            let expected: Vec<String> = (1..=number).map(|shard| shard.to_string()).collect();
+            assert_eq!(
+                shares_in_workflow(workflow, number),
+                format!("[{}]", expected.join(",")),
+                "{number} shares"
+            );
+        }
+        let options: Vec<String> = (1..=crate::mutate::shard::MOST)
+            .map(|number| format!("\"{number}\""))
+            .collect();
+        assert!(
+            workflow.contains(&format!("options: [{}]", options.join(", "))),
+            "the `shards` input's choices"
+        );
+        // Each share's job and its artifacts are named for it, and the
+        // gathering is `try-<runner>`, as an unshared run's job is.
+        for named in [
+            "name: ${{ matrix.shard == 0 && format('try-{0}', matrix.runner.name) || format('shard-{0}-{1}', matrix.runner.name, matrix.shard) }}",
+            "name: shard-record-${{ matrix.runner.name }}-${{ matrix.shard }}",
+            "pattern: shard-record-${{ matrix.runner.name }}-*",
+            "  gather:\n    name: try-${{ matrix.runner.name }}\n    needs: test\n",
+        ] {
+            assert!(workflow.contains(named), "{named}");
+        }
+        for (os, names) in super::SHARD_OSES {
+            let listed: Vec<String> = names
+                .iter()
+                .map(|name| format!("{{\"name\":\"{name}\"}}"))
+                .collect();
+            let gathered = format!("[{}]", listed.join(","));
+            assert!(
+                workflow.contains(&gathered),
+                "the gathering's runners for os={os}: {gathered}"
+            );
+        }
+        // The job and the gathering both pass the number on, and each share
+        // its own.
+        assert_eq!(
+            workflow
+                .matches("TRY_SHARD: ${{ matrix.shard != 0 && matrix.shard || '' }}")
+                .count(),
+            2
+        );
+        assert!(workflow.contains("added+=(--shards \"$TRY_SHARDS\")"));
+        assert!(workflow.contains("$added += @('--shards', $env:TRY_SHARDS)"));
+        assert!(workflow.contains("--shards \"$TRY_SHARDS\" --gather \"$RUNNER_TEMP/shards\""));
     }
 }
