@@ -264,7 +264,7 @@ fn transcripts(
             // so it asks for no password. A scenario that signs is left out
             // on both sides here, and runs over `serve --socket` started on
             // a terminal with the password typed
-            // (`sys_serve_socket_asks_at_its_terminal_and_the_signing_scenarios_pass_over_it`),
+            // (`sys_serve_socket_asks_at_its_terminal_from_setup_on_and_the_signing_scenarios_pass_over_it`),
             // and in `cineris-rpc`'s conformance tests. The held MCP tool's
             // scenario, the one with a server, is among them.
             if scenario.signs() {
@@ -843,45 +843,53 @@ fn serving_on_a_terminal(machine: &Machine, place: &OwnPlace) -> cineris_testkit
     server
 }
 
-/// `serve --socket` at a terminal asks for the approvals' password before
-/// it serves, and every scenario whose yes the person signs passes over its
-/// socket, signed with their key: the trust question's yes is kept (the
-/// session is `trusted`, the planted entry's pin held), and the held MCP
-/// tool's allow runs the call (the signed approvals' second pull request,
-/// call 8). No test hook opens the approvals: the password typed does.
+/// `serve --socket` at a terminal, one story on one server:
+///
+/// 1. **Right after `cineris approvals setup`, with nothing signed yet,**
+///    it asks for the approvals' password all the same, before it serves,
+///    and says at `initialize` that its approvals are open: a server that
+///    asked only once something was signed could never sign the first.
+/// 2. **Every scenario whose yes the person signs passes over its socket,**
+///    signed with their key, the first of them a trust question's yes with
+///    nothing signed before it: the trust question's yes is kept (the
+///    session is `trusted`, the planted entry's pin held), and the held MCP
+///    tool's allow runs the call (its server's entry pinned by the person
+///    just before, as `cineris mcp approve` would; its tools not).
+///
+/// The signed approvals' second pull request, call 8. No test hook opens
+/// the approvals: the password typed does.
 #[test]
-fn sys_serve_socket_asks_at_its_terminal_and_the_signing_scenarios_pass_over_it() {
+fn sys_serve_socket_asks_at_its_terminal_from_setup_on_and_the_signing_scenarios_pass_over_it() {
     let machine = Machine::with_config("serve-signs", "index.map = false\n");
-    with_approvals(&machine);
+    machine.person();
     let key = super::approvals::person_key();
     let root = machine.home.parent().unwrap().to_str().unwrap().to_owned();
     let model = machine.server.base_url();
     let work = machine.home.parent().unwrap().join("work");
     let config = machine.dirs().user_config.unwrap();
-    // The scenario's MCP server's entry, pinned by the person before the
-    // server starts, as `cineris mcp approve` would; its tools are not.
-    for scenario in conformance::scenarios().iter().filter(|s| s.signs()) {
-        if let Some(server) = &scenario.mcp {
-            let _put_back = server.written(&config);
-            machine
-                .core_here()
-                .mcp_pin_entry(&machine.workspace, server.name, &key)
-                .expect("the server's entry is pinned");
-        }
-    }
     let place = OwnPlace::new("signs");
     let server = serving_on_a_terminal(&machine, &place);
     let mut lines = socket_lines(&place.socket);
     assert!(
         approvals_open(&lines.initialize(conformance::initialize())),
-        "the server's approvals are not open"
+        "the server did not open its approvals with nothing signed"
     );
     let known = [(root.as_str(), "<root>"), (model.as_str(), "<server>")];
+    // A plain trust question's first, so that its yes is the first signed.
+    let mut signing: Vec<_> = conformance::scenarios()
+        .into_iter()
+        .enumerate()
+        .filter(|(_, scenario)| scenario.signs())
+        .collect();
+    signing.sort_by_key(|(_, scenario)| {
+        scenario.mcp.is_some() || scenario.name == conformance::PLANTED
+    });
+    assert!(
+        signing[0].1.mcp.is_none() && signing[0].1.name != conformance::PLANTED,
+        "a scenario whose plain trust yes is signed first"
+    );
     let mut ran = Vec::new();
-    for (number, scenario) in conformance::scenarios().into_iter().enumerate() {
-        if !scenario.signs() {
-            continue;
-        }
+    for (number, scenario) in signing {
         let workspace = work.join(format!("s{number:02}"));
         std::fs::create_dir_all(&workspace).unwrap();
         for (path, text) in &scenario.files {
@@ -895,7 +903,14 @@ fn sys_serve_socket_asks_at_its_terminal_and_the_signing_scenarios_pass_over_it(
         for reply in scenario.model.clone() {
             machine.server.push(reply);
         }
-        let put_back = scenario.mcp.as_ref().map(|server| server.written(&config));
+        let put_back = scenario.mcp.as_ref().map(|server| {
+            let put_back = server.written(&config);
+            machine
+                .core_here()
+                .mcp_pin_entry(&machine.workspace, server.name, &key)
+                .expect("the server's entry is pinned");
+            put_back
+        });
         let transcript = conformance::run(
             &scenario,
             &mut lines,
@@ -924,59 +939,6 @@ fn sys_serve_socket_asks_at_its_terminal_and_the_signing_scenarios_pass_over_it(
     }
     // Ended with its terminal: a `Ctrl+C` there would reach the shell's
     // role too, which says how it ended.
-    drop(lines);
-    drop(server);
-}
-
-/// Right after `cineris approvals setup`, with nothing signed yet,
-/// `serve --socket` at a terminal asks for the password all the same, and
-/// the first trust question's yes signed over its socket is kept: a server
-/// that asked only once something was signed could never sign the first
-/// (the signed approvals' second pull request, call 8).
-#[test]
-fn sys_serve_socket_asks_after_setup_with_nothing_signed() {
-    let machine = Machine::with_config("serve-first", "index.map = false\n");
-    machine.person();
-    let root = machine.home.parent().unwrap().to_str().unwrap().to_owned();
-    let model = machine.server.base_url();
-    let scenario = conformance::scenarios()
-        .into_iter()
-        .find(|s| s.signs() && s.mcp.is_none() && s.name != conformance::PLANTED)
-        .expect("a scenario whose trust yes is signed");
-    let place = OwnPlace::new("first");
-    let server = serving_on_a_terminal(&machine, &place);
-    let mut lines = socket_lines(&place.socket);
-    assert!(
-        approvals_open(&lines.initialize(conformance::initialize())),
-        "the server did not open its approvals with nothing signed"
-    );
-    let workspace = machine.home.parent().unwrap().join("work").join("first");
-    std::fs::create_dir_all(&workspace).unwrap();
-    for (path, text) in &scenario.files {
-        let path = workspace.join(path);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-    }
-    for reply in scenario.model.clone() {
-        machine.server.push(reply);
-    }
-    let known = [(root.as_str(), "<root>"), (model.as_str(), "<server>")];
-    let transcript = conformance::run(
-        &scenario,
-        &mut lines,
-        workspace.to_str().unwrap(),
-        &known,
-        Some(&super::approvals::sign),
-    );
-    let opened = transcript
-        .0
-        .iter()
-        .find(|entry| entry["method"] == "session/new")
-        .unwrap_or_else(|| panic!("no session: {:#?}", transcript.0));
-    assert_eq!(
-        opened["result"]["session"]["trust"], "trusted",
-        "the first signed yes was not kept: {opened:#}"
-    );
     drop(lines);
     drop(server);
 }
@@ -1023,36 +985,18 @@ fn sys_ctrl_c_at_the_servers_password_ends_it() {
     assert!(!ended.says("serving at"), "{}", ended.screen);
 }
 
-/// With no terminal, `serve --socket` says once that it runs without the
-/// person's approvals, and a yes signed with their key is refused there:
-/// the question stays open, and the session opens untrusted at the next
-/// answer.
-#[test]
-fn sys_serve_with_no_terminal_runs_without_approvals_and_refuses_a_signed_yes() {
+/// A client of the socket `socket` of a server with no terminal, which
+/// runs without the person's approvals (`tui.rs`'s story,
+/// `sys_a_server_with_no_terminal_runs_without_approvals_and_attach_asks_no_password`):
+/// it is told at `initialize` that they are not open; the trust question
+/// names the hash each rule is pinned by; and a yes signed with the
+/// person's key is refused there: the question stays open, and the session
+/// opens untrusted at the next answer.
+pub(crate) fn a_signed_yes_is_refused_at(machine: &Machine, socket: &str) {
     use cineris_protocol::methods::{
         ServerRequest, SessionNewParams, TrustResourceKind, TrustResponse,
     };
-    let machine = Machine::with_config("serve-no-terminal", "index.map = false\n");
-    with_approvals(&machine);
-    let place = OwnPlace::new("no-terminal");
-    let mut command = machine.command(&["serve", "--socket", &place.socket]);
-    command.stdin(Stdio::null()).stdout(Stdio::null());
-    let mut child = command.spawn().expect("the server starts");
-    let mut errors = BufReader::new(child.stderr.take().unwrap());
-    let mut said = String::new();
-    while !said.contains("serving at") {
-        let mut line = String::new();
-        assert!(errors.read_line(&mut line).unwrap() > 0, "{said}");
-        said.push_str(&line);
-    }
-    assert_eq!(
-        said.matches("runs without your approvals").count(),
-        1,
-        "{said}"
-    );
-    assert!(said.contains("no terminal to ask"), "{said}");
-
-    let mut lines = socket_lines(&place.socket);
+    let mut lines = socket_lines(socket);
     assert!(!approvals_open(
         &lines.initialize(conformance::initialize())
     ));
@@ -1117,8 +1061,6 @@ fn sys_serve_with_no_terminal_runs_without_approvals_and_refuses_a_signed_yes() 
         "trusted",
         "a signed yes was kept by a server with no approvals"
     );
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 /// `serve --stdio` asks no password, its standard input and output being

@@ -2203,6 +2203,8 @@ struct SocketServer {
     /// Held so that a line the server writes to it later still goes
     /// somewhere.
     _errors: std::io::BufReader<std::process::ChildStderr>,
+    /// What it said on its standard error before it served.
+    said: String,
 }
 
 impl Drop for SocketServer {
@@ -2253,6 +2255,7 @@ impl Machine {
             socket,
             folder,
             _errors: errors,
+            said,
         }
     }
 }
@@ -2373,25 +2376,60 @@ impl Machine {
 /// the proposal (`attach::approvals::SHOWN`'s start).
 const ATTACH_SHOWN: &str = "read by this terminal";
 
-/// `attach` against a server whose approvals are open: the trust
-/// question's yes asks for the password in `attach`, above lines `attach`
-/// derived itself, and the yes is signed there, only once `attach`'s own
-/// build of the proposal is the server's (the signed approvals' call B).
-/// The server keeps it: the session runs on the project's model, and the
-/// trust store holds the signed entry.
+/// `attach` against a server whose approvals are open, one story on one
+/// server and one `attach` (each yes signed there, only once `attach`'s own
+/// build of the proposal is the server's; the signed approvals' call B):
+///
+/// 1. **The trust question's yes** asks for the password in `attach`, above
+///    lines `attach` derived itself. The server keeps it: the session runs
+///    on the project's model, and the trust store holds the signed entry.
+/// 2. **A held MCP tool's allow** asks for the password in `attach`, which
+///    computes the definition's hash again from the definition shown and
+///    signs the pin it builds itself; the server keeps it and runs the call.
+/// 3. **"Always allow here"** asks for the password in `attach`, above the
+///    approvals `attach` derived from the proposal, and signs the project's
+///    stored approvals it builds itself from the rules the question adds.
+///    The server keeps them signed and runs the call.
 #[test]
-fn sys_attach_signs_a_trust_yes_with_the_password_typed_in_it() {
-    let phases = Phases::new("sys_attach_signs_a_trust_yes_with_the_password_typed_in_it");
-    let mut machine = Machine::new("tui_attach_trust");
+fn sys_attach_signs_a_trust_yes_a_held_tools_allow_and_an_always_allow_here() {
+    let phases =
+        Phases::new("sys_attach_signs_a_trust_yes_a_held_tools_allow_and_an_always_allow_here");
+    let mut machine = Machine::new("tui_attach_signs");
     machine.quick_dialogs();
     machine.person();
     // A signed approval for the server to open: another project's trust.
     machine.trusted_at(&machine.home.join("elsewhere"), false);
     machine.project_config("[model]\nmain = \"claude-opus-5-5\"\n");
-    let server = machine.signing_server("attach-trust");
+    let echo = cineris_testkit::conformance::McpServer {
+        name: "echo",
+        tools: "echo",
+    };
+    let config = machine.dirs().user_config.unwrap();
+    let before = std::fs::read_to_string(&config).unwrap_or_default();
+    std::fs::write(&config, format!("{before}{}", echo.config())).unwrap();
+    // The server's entry pinned by the person, its tools not.
+    machine
+        .core_here()
+        .mcp_pin_entry(&machine.workspace, "echo", &super::approvals::person_key())
+        .expect("the server's entry is pinned");
+    machine.reply_tool(
+        "toolu_1",
+        "tool_call",
+        &json!({"tool": "echo/echo", "arguments": {"say": "hello"}}),
+    );
+    machine.reply_text("It said hello.");
+    let target = ".github/workflows/ci.yml";
+    machine.reply_tool(
+        "toolu_2",
+        "write",
+        &json!({"path": target, "content": "on: push\n"}),
+    );
+    machine.reply_text("Kept.");
+    let server = machine.signing_server("attach-signs");
     let mut session = machine.tui(&["attach", "--socket", &server.socket]);
     first_frame_before_trust(&mut session, &phases);
 
+    // 1. The trust question.
     phases.mark("the trust question");
     trust_asked(&mut session);
     session.answer_dialog(LIMIT, TRUST_ANSWERS, b"y", |t| t.shows(SIGN));
@@ -2410,73 +2448,8 @@ fn sys_attach_signs_a_trust_yes_with_the_password_typed_in_it() {
         core.approvals_held(Some(&project)).unwrap().project_carries,
         "the project's trust was not kept signed"
     );
-    quit(&mut session, &phases);
-    drop(server);
-}
 
-/// `attach` against a server whose approvals are not open (no terminal to
-/// ask at) says so at the trust question's yes, asks no password, and
-/// trusts nothing.
-#[test]
-fn sys_attach_says_a_servers_approvals_are_not_open_and_asks_no_password() {
-    let phases =
-        Phases::new("sys_attach_says_a_servers_approvals_are_not_open_and_asks_no_password");
-    let mut machine = Machine::new("tui_attach_closed");
-    machine.quick_dialogs();
-    machine.person();
-    machine.project_config("[model]\nmain = \"claude-opus-5-5\"\n");
-    let server = machine.socket_server("closed");
-    let mut session = machine.tui(&["attach", "--socket", &server.socket]);
-    first_frame_before_trust(&mut session, &phases);
-    trust_asked(&mut session);
-    session.answer_dialog(LIMIT, TRUST_ANSWERS, b"y", |t| {
-        shows_ever(t, "approvals are not open")
-    });
-    assert!(
-        !everything(&session).contains(SIGN),
-        "a password was asked:\n{}",
-        everything(&session)
-    );
-    let stored = std::fs::read_to_string(machine.dirs().state.unwrap().join("trust.toml"))
-        .unwrap_or_default();
-    assert!(!stored.contains("signature"), "{stored}");
-    quit(&mut session, &phases);
-    drop(server);
-}
-
-/// `attach` against a server whose approvals are open: a held MCP tool's
-/// allow asks for the password in `attach`, which computes the definition's
-/// hash again from the definition shown and signs the pin it builds itself;
-/// the server keeps it and runs the call.
-#[test]
-fn sys_attach_signs_a_held_tools_allow() {
-    let phases = Phases::new("sys_attach_signs_a_held_tools_allow");
-    let mut machine = Machine::new("tui_attach_held");
-    machine.quick_dialogs();
-    machine.person();
-    let echo = cineris_testkit::conformance::McpServer {
-        name: "echo",
-        tools: "echo",
-    };
-    let config = machine.dirs().user_config.unwrap();
-    let before = std::fs::read_to_string(&config).unwrap_or_default();
-    std::fs::write(&config, format!("{before}{}", echo.config())).unwrap();
-    // The server's entry pinned by the person, its tools not: and so a
-    // signed approval for the server to open.
-    machine
-        .core_here()
-        .mcp_pin_entry(&machine.workspace, "echo", &super::approvals::person_key())
-        .expect("the server's entry is pinned");
-    machine.reply_tool(
-        "toolu_1",
-        "tool_call",
-        &json!({"tool": "echo/echo", "arguments": {"say": "hello"}}),
-    );
-    machine.reply_text("It said hello.");
-    let server = machine.signing_server("attach-held");
-    let mut session = machine.tui(&["attach", "--socket", &server.socket]);
-    first_frame(&mut session, &phases);
-
+    // 2. The held tool.
     phases.mark("the server's tools listed");
     let deadline = std::time::Instant::now() + LIMIT;
     let listed = |t: &VTerm| {
@@ -2507,18 +2480,100 @@ fn sys_attach_signs_a_held_tools_allow() {
             everything(&session)
         );
     }
-
     phases.mark("the held tool's question");
     type_text(&mut session, "say hello through the server\r");
     session.wait_for(LIMIT, "the held tool's question", |t| {
         shows_ever(t, "Approve this definition")
     });
     session.answer_dialog(LIMIT, "Approve this definition", b"y", |t| t.shows(SIGN));
-    session.wait_for(LIMIT, "attach's own lines", |t| shows_ever(t, ATTACH_SHOWN));
+    session.wait_for(LIMIT, "attach's own lines", |t| t.shows(ATTACH_SHOWN));
     super::approvals::type_password(&mut session, super::approvals::PASSWORD);
     wait_shows(&mut session, "It said hello.");
     let pins = std::fs::read_to_string(machine.dirs().state.unwrap().join("pins.toml")).unwrap();
     assert!(pins.contains("echo/echo"), "{pins}");
+
+    // 3. "Always allow here".
+    phases.mark("always allow here");
+    type_text(&mut session, "set up CI\r");
+    session.wait_for(LIMIT, "the question", |t| shows_ever(t, "ci.yml"));
+    session.answer_dialog(LIMIT, "Always allow here", b"a", |t| t.shows(SIGN));
+    session.wait_for(LIMIT, "attach's own lines of the approvals", |t| {
+        t.shows(ATTACH_SHOWN) && shows_ever(t, "Always allow, in the project of the key")
+    });
+    super::approvals::type_password(&mut session, super::approvals::PASSWORD);
+    wait_shows(&mut session, "Kept.");
+    assert_eq!(
+        std::fs::read_to_string(machine.workspace.join(target)).unwrap(),
+        "on: push\n"
+    );
+    let stored = core.stored_approvals(&project).unwrap();
+    assert_eq!(stored.counting().len(), 1, "{stored:?}");
+    assert!(stored.not_counting().is_empty(), "{stored:?}");
+    quit(&mut session, &phases);
+    drop(server);
+}
+
+/// A server with no terminal to ask at (`serve --socket`, nothing on its
+/// standard input), one story on one server:
+///
+/// 1. **It says once that it runs without the person's approvals,** and
+///    why, before it serves.
+/// 2. **A client of its socket** is told at `initialize` that its
+///    approvals are not open, and a yes signed with the person's key is
+///    refused there: the question stays open, and the session opens
+///    untrusted at the next answer (`serve`'s
+///    [`a_signed_yes_is_refused_at`](super::serve::a_signed_yes_is_refused_at)).
+/// 3. **`attach`** says so at the trust question's yes, asks no password,
+///    and trusts nothing.
+#[test]
+fn sys_a_server_with_no_terminal_runs_without_approvals_and_attach_asks_no_password() {
+    let phases = Phases::new(
+        "sys_a_server_with_no_terminal_runs_without_approvals_and_attach_asks_no_password",
+    );
+    let mut machine = Machine::with_config("tui_serve_no_terminal", "index.map = false\n");
+    machine.quick_dialogs();
+    machine.person();
+    // A signed approval for the server to open: another project's trust.
+    machine.trusted_at(&machine.home.join("elsewhere"), false);
+    machine.project_config("[model]\nmain = \"claude-opus-5-5\"\n");
+    let server = machine.socket_server("no-terminal");
+
+    // 1. What it says.
+    assert_eq!(
+        server.said.matches("runs without your approvals").count(),
+        1,
+        "{}",
+        server.said
+    );
+    assert!(
+        server.said.contains("no terminal to ask"),
+        "{}",
+        server.said
+    );
+
+    // 2. A client of its socket.
+    super::serve::a_signed_yes_is_refused_at(&machine, &server.socket);
+
+    // 3. `attach`.
+    let mut session = machine.tui(&["attach", "--socket", &server.socket]);
+    first_frame_before_trust(&mut session, &phases);
+    trust_asked(&mut session);
+    session.answer_dialog(LIMIT, TRUST_ANSWERS, b"y", |t| {
+        shows_ever(t, "approvals are not open")
+    });
+    assert!(
+        !everything(&session).contains(SIGN),
+        "a password was asked:\n{}",
+        everything(&session)
+    );
+    let core = machine.core_here();
+    core.open_approvals(&super::approvals::person_key())
+        .unwrap();
+    let project = core.project(&machine.workspace).unwrap();
+    assert!(
+        !core.approvals_held(Some(&project)).unwrap().project_carries,
+        "the project was trusted"
+    );
     quit(&mut session, &phases);
     drop(server);
 }

@@ -1639,6 +1639,36 @@ pub(crate) fn strip_ledgers(
     (stripped, left)
 }
 
+// ------------------------------------------- built on the signer's own side
+
+/// The change `changes` and `add` of the entries of the project at
+/// `workspace`, worked out as [`Core::sign_project_change`] works it out,
+/// with `verifier`, the person's: the ledger it would leave, which the
+/// person signs, and what it grants in words. Refused `entry_changed` when
+/// an entry it grants is not at its hash in `shown`. Writes and signs
+/// nothing. `None` when, judged with the key, it grants nothing: for a front
+/// end that builds what it signs on its own side (`cineris attach`;
+/// `crate::own_proposal`). Blocks.
+pub(crate) fn own_change(
+    core: &Core,
+    workspace: &Path,
+    (changes, add): (
+        &[cineris_protocol::project::EntryChange],
+        &[cineris_protocol::project::NewEntry],
+    ),
+    shown: &[ShownEntry],
+    verifier: Verifier,
+) -> Result<Option<(ApprovalProposal, Vec<String>)>, OpError> {
+    let (project, key) = at(core, workspace)?;
+    screen(&project, &core.inner.providers.filter, None, changes, add)?;
+    let prepared = prepared(core, &project, &key, Some(verifier), (changes, add))?;
+    if !prepared.grants() {
+        return Ok(None);
+    }
+    as_shown(&prepared, shown)?;
+    Ok(Some((prepared.view(), prepared.summary().to_vec())))
+}
+
 // ------------------------------------------------------- the command line
 
 /// What a change of a project's entries would grant, for the command line

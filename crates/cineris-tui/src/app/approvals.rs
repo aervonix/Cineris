@@ -42,15 +42,19 @@
 //!   proposal of the project's stored approvals in the question, the
 //!   password is asked for with what the yes keeps and drops, and the
 //!   answer carries the signature. `Esc` goes back to the question; with no
-//!   [`Approvals`] (`cineris attach`) the choice is not offered. With no key set up, the yes sets one up
-//!   first: a password chosen, typed twice.
+//!   [`Approvals`] the choice is not offered. With no key set up, the yes
+//!   sets one up first: a password chosen, typed twice.
 //! - **A program that builds what it signs on its own side** (`cineris
 //!   attach`, which answers a server's questions over a socket) is asked,
 //!   at a yes and before the password, what to show above it
 //!   ([`Approvals::review`], on a thread of its own): the lines it built
 //!   itself, in place of the question's summary, or why the yes cannot be
 //!   signed there, which is said, and the yes is not signed. It signs with
-//!   [`Approvals::sign_yes`], given the whole question.
+//!   [`Approvals::sign_yes`], given the whole question. So are "always
+//!   allow here" ([`Yes::Stored`]) and a change of what was learned that
+//!   grants, once `project/propose` has answered ([`Yes::Knowledge`]): the
+//!   lines it built are shown above the password in place of the core's
+//!   summary.
 
 use cineris_base::Password;
 use cineris_protocol::methods::{
@@ -71,6 +75,16 @@ pub enum Yes<'a> {
     /// "Always allow here" on an approval question, which proposes the
     /// project's stored approvals as the yes would leave them.
     Stored(&'a ApprovalRequest),
+    /// A change of what was learned that grants: the change asked for, and
+    /// what `project/propose` answered of it, which proposes the project's
+    /// ledger as the change would leave it.
+    Knowledge {
+        /// The change asked for.
+        change: &'a ProjectUpdateParams,
+        /// What the core proposed it writes, with the entries it grants
+        /// as it showed them.
+        proposed: &'a ProjectProposeResult,
+    },
 }
 
 impl<'a> Yes<'a> {
@@ -81,6 +95,7 @@ impl<'a> Yes<'a> {
             Self::Trust(request) => request.proposal.as_ref(),
             Self::HeldTool(detail) => detail.proposal.as_ref(),
             Self::Stored(request) => request.proposal.as_ref(),
+            Self::Knowledge { proposed, .. } => proposed.proposal.as_ref(),
         }
     }
 }
@@ -312,6 +327,13 @@ pub(crate) enum Answer {
         signing: Signing,
         result: Result<String, Refused>,
     },
+    /// What a program that builds its own showed of a change of what was
+    /// learned, read on its own side, or why it cannot be signed
+    /// ([`Approvals::review`]).
+    ReviewedKnowledge {
+        proposing: Box<Proposing>,
+        result: Result<Vec<String>, Refused>,
+    },
     /// A change of what was learned was signed, or not.
     SignedKnowledge {
         proposing: Box<Proposing>,
@@ -353,6 +375,9 @@ pub(crate) struct Proposing {
     pub(crate) params: cineris_protocol::methods::ProjectUpdateParams,
     /// What the core proposed it writes: empty until it has.
     pub(crate) proposed: cineris_protocol::methods::ProjectProposeResult,
+    /// What a program that [builds its own](Approvals::builds_its_own)
+    /// showed of it, in place of the core's summary: `None` until it has.
+    pub(crate) reviewed: Option<Vec<String>>,
 }
 
 impl Proposing {
@@ -360,6 +385,9 @@ impl Proposing {
     /// the password: the core's summary, or a line saying what was asked
     /// when it gave none.
     pub(crate) fn lines(&self) -> Vec<String> {
+        if let Some(reviewed) = &self.reviewed {
+            return reviewed.clone();
+        }
         if self.proposed.summary.is_empty() {
             vec!["This project's accepted commands, as the change leaves them.".to_owned()]
         } else {
@@ -375,8 +403,8 @@ pub(crate) const KNOWLEDGE_CANNOT_SIGN: &str = "Nothing was changed: a command t
      ask for. `cineris project accept`, in your own terminal, accepts it.";
 
 /// Why the project panel offers no `y` for a command, when the approvals
-/// cannot be opened in this program: none to sign with (`cineris attach`),
-/// or no password may be asked for here. The hint row's words, and the
+/// cannot be opened in this program: none to sign with, or no password
+/// may be asked for here. The hint row's words, and the
 /// sentence `y` says.
 pub(crate) const KNOWLEDGE_NOT_HERE: (&str, &str) = (
     "no accept: your approvals cannot be opened here",

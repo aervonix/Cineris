@@ -23,7 +23,9 @@
 //!   the password, the program is asked on a thread of its own what to show
 //!   ([`Approvals::review`]); the password is then asked with its lines in
 //!   place of the question's summary, and a refusal is said and the yes not
-//!   signed. It never sets a key up.
+//!   signed: the trust question, a held tool's allow, "always allow here",
+//!   and a change of what was learned that grants, once proposed. It never
+//!   sets a key up.
 //! - **At a change of what was learned that grants:** proposed first; a
 //!   change that grants nothing is sent as it is. One that grants asks for
 //!   the password with [`Purpose::Sign`] (or [`Purpose::Choose`]) and the
@@ -53,7 +55,7 @@ use crate::app::approvals::{
     Answer, Approvals, ApprovalsState, CANNOT_SIGN, HELD_CANNOT_SIGN, HELD_SKIPPED,
     KNOWLEDGE_CANNOT_SIGN, KNOWLEDGE_NOT_HERE, KNOWLEDGE_NOT_SET_UP, KNOWLEDGE_SKIPPED, ProposedBy,
     Proposing, Refused, SETS_UP, STORED_CANNOT_SIGN, Signing, UNLOCKS, UNLOCKS_TO_CHANGE, WITHOUT,
-    held_not_signed, stored_not_signed,
+    Yes, held_not_signed, stored_not_signed,
 };
 use crate::secret::{PasswordAsk, Purpose};
 
@@ -152,6 +154,9 @@ enum Call {
         password: Password,
         set_up: bool,
     },
+    /// What a program that builds its own shows of a change of what was
+    /// learned that grants, before the password.
+    ReviewKnowledge(Box<Proposing>),
     /// What a change of what was learned grants, worked out with the
     /// approvals not open.
     Preview(Box<Proposing>),
@@ -447,6 +452,10 @@ impl App {
             self.not_signed(id, &signing, STORED_CANNOT_SIGN);
             return;
         };
+        if here.approvals.builds_its_own() {
+            self.approvals_review(id, signing);
+            return;
+        }
         let set_up = here.approvals.state() == ApprovalsState::NotSetUp;
         self.ask_to_sign(id, signing, set_up, None);
     }
@@ -508,6 +517,7 @@ impl App {
                 by,
                 params,
                 proposed: cineris_protocol::methods::ProjectProposeResult::default(),
+                reviewed: None,
             })),
         );
     }
@@ -534,6 +544,17 @@ impl App {
                     self.knowledge_not_changed(&proposing, KNOWLEDGE_CANNOT_SIGN);
                     return;
                 };
+                // A program that builds its own says first what it shows of
+                // the change, read on its own side.
+                if here.approvals.builds_its_own() {
+                    if let Some(why) = self.approvals_refused_here() {
+                        let said = format!("Nothing was changed: {why}");
+                        self.knowledge_not_changed(&proposing, &said);
+                        return;
+                    }
+                    self.approvals_call(Call::ReviewKnowledge(Box::new(proposing)));
+                    return;
+                }
                 let set_up = here.approvals.state() == ApprovalsState::NotSetUp;
                 self.ask_to_sign_knowledge(Box::new(proposing), set_up, None);
             }
@@ -556,6 +577,7 @@ impl App {
             by,
             params,
             proposed,
+            ..
         } = proposing;
         let signed = signature.is_some();
         let ticket = self.link.send(Op::ProjectUpdate(ProjectUpdateParams {
@@ -853,6 +875,20 @@ impl App {
                 proposing,
                 result: Err(Refused::Failed(said)),
             } => self.knowledge_not_changed(&proposing, &format!("Nothing was changed: {said}")),
+            Answer::ReviewedKnowledge {
+                mut proposing,
+                result: Ok(lines),
+            } => {
+                proposing.reviewed = Some(lines);
+                self.ask_to_sign_knowledge(proposing, false, None);
+            }
+            Answer::ReviewedKnowledge {
+                proposing,
+                result: Err(refused),
+            } => self.knowledge_not_changed(
+                &proposing,
+                &format!("Nothing was changed: {}", refused.said()),
+            ),
             Answer::Previewed {
                 proposing,
                 result: Ok(None),
@@ -914,6 +950,10 @@ fn guarded(approvals: &dyn Approvals, call: Call) -> Answer {
             result: Err(failed()),
         },
         Call::SignKnowledge { proposing, .. } => Answer::SignedKnowledge {
+            proposing: proposing.clone(),
+            result: Err(failed()),
+        },
+        Call::ReviewKnowledge(proposing) => Answer::ReviewedKnowledge {
             proposing: proposing.clone(),
             result: Err(failed()),
         },
@@ -984,19 +1024,30 @@ fn run(approvals: &dyn Approvals, call: Call) -> Answer {
             password,
             set_up,
         } => {
-            let result = match proposing.proposed.proposal.as_ref() {
+            let yes = Yes::Knowledge {
+                change: &proposing.params,
+                proposed: &proposing.proposed,
+            };
+            let result = match yes.proposal() {
                 None => Err(Refused::Failed(
                     "the change proposes nothing to sign".to_owned(),
                 )),
-                Some(proposal) => (if set_up {
+                Some(_) => (if set_up {
                     approvals.set_up(&password)
                 } else {
                     Ok(())
                 })
-                .and_then(|()| approvals.sign(&password, proposal)),
+                .and_then(|()| approvals.sign_yes(&password, yes)),
             };
             Answer::SignedKnowledge { proposing, result }
         }
+        Call::ReviewKnowledge(proposing) => Answer::ReviewedKnowledge {
+            result: approvals.review(Yes::Knowledge {
+                change: &proposing.params,
+                proposed: &proposing.proposed,
+            }),
+            proposing,
+        },
         Call::Preview(proposing) => Answer::Previewed {
             result: approvals.preview_knowledge(&proposing.params),
             proposing,

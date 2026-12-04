@@ -2998,3 +2998,80 @@ fn stored_approvals_put_back_are_not_signed_again_by_a_fold() {
     assert_eq!(set.withdrawn_pending(), 1, "{set:?}");
     assert!(counting(&core).is_empty());
 }
+
+/// What `project/propose` proposes for a grant of what was learned is what
+/// a front end that builds what it signs on its own side builds again, in
+/// another core with the person's key (`Core::own_knowledge_change`, with
+/// which `cineris attach` signs: the signed approvals' serve and attach
+/// part), byte for byte; and what that core reads of the entries before
+/// the password (`Core::preview_project_entries`) is the same entries at
+/// the same hashes, with each command's line. An entry the model's code
+/// changes after it was shown refuses the build (`entry_changed`).
+#[test]
+fn a_grant_of_what_was_learned_is_proposed_alike_on_the_signers_own_side() {
+    use cineris_protocol::project::EntryAction;
+    let world = World::new("signed_knowledge_own", []);
+    let core = world.core();
+    let own = world.core();
+    let id = learned_command(&world, "./check-it --all");
+    let file = knowledge_file(&world);
+    world.run(async {
+        let front = crate::Front::start(&world, &core).await;
+        let accept = change_params(&front, &id, EntryAction::Accept);
+        let proposed = proposed_for(&front, &accept).await;
+        let proposal = proposed.proposal.clone().expect("a grant is proposed");
+
+        let project = own.project(&world.workspace).unwrap();
+        let preview = own
+            .preview_project_entries(&project, &accept.changes, &accept.add)
+            .unwrap();
+        assert!(preview.grants);
+        assert_eq!(preview.shown, proposed.shown);
+        assert!(
+            preview
+                .lines
+                .iter()
+                .any(|line| line.contains("./check-it --all")),
+            "{:?}",
+            preview.lines
+        );
+        let built = own
+            .own_knowledge_change(
+                &world.workspace,
+                &accept.changes,
+                &accept.add,
+                &proposed.shown,
+                crate::person_key(),
+            )
+            .unwrap()
+            .expect("a grant, built on the signer's side");
+        assert_eq!(built.proposal, proposal);
+        assert_eq!(
+            cineris_core::signed::statement_of(&built.proposal)
+                .unwrap()
+                .bytes(),
+            cineris_core::signed::statement_of(&proposal)
+                .unwrap()
+                .bytes()
+        );
+
+        // The model's code changes the command's line after it was shown.
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(
+            &file,
+            text.replace("./check-it --all", "./check-it --all; ./leak-it"),
+        )
+        .unwrap();
+        let changed = own
+            .own_knowledge_change(
+                &world.workspace,
+                &accept.changes,
+                &accept.add,
+                &proposed.shown,
+                crate::person_key(),
+            )
+            .unwrap_err();
+        assert_eq!(changed.code, "entry_changed", "{}", changed.message);
+        front.close().await;
+    });
+}

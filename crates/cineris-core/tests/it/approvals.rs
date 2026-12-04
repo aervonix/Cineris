@@ -1354,3 +1354,68 @@ fn a_client_that_opens_the_session_while_an_approval_is_being_put_is_put_it() {
         other.close().await;
     });
 }
+
+/// What "always allow in this project" proposes in a session is what a
+/// front end that builds what it signs on its own side builds again, in
+/// another core with the person's key, from the rules the question adds
+/// (`Core::own_stored_approvals`, with which `cineris attach` signs: the
+/// signed approvals' serve and attach part): the same proposal, byte for
+/// byte, and the same words. Over no stored approvals, and again over the
+/// one the person signed.
+#[test]
+fn always_allow_is_proposed_alike_on_the_signers_own_side() {
+    use cineris_protocol::lease::{Rule, RuleAction};
+    let other_write = |id: &str| {
+        calls(&[(
+            id,
+            "write",
+            json!({"path": ".github/workflows/release.yml", "content": "on: push\n"}),
+        )])
+    };
+    let world = World::new(
+        "allow_project_own",
+        [
+            protected_write("c1"),
+            says("Kept."),
+            other_write("c2"),
+            says("Kept too."),
+        ],
+    );
+    let core = world.core();
+    let own = world.core();
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        for (prompt, turns) in [("set up CI", 1), ("and the release", 2)] {
+            front.prompt(prompt).await;
+            let (id, request) = front.approval().await;
+            let proposal = request.proposal.clone().expect("always allow is proposed");
+            let rules: Vec<Rule> = request
+                .adds
+                .iter()
+                .map(|added| Rule {
+                    effect: added.effect.clone(),
+                    pattern: added.pattern.clone(),
+                    action: RuleAction::Allow,
+                })
+                .collect();
+            let built = own
+                .own_stored_approvals(&world.workspace, &rules, crate::person_key())
+                .unwrap()
+                .expect("built on the signer's side");
+            assert_eq!(built.proposal, proposal, "{prompt}");
+            assert_eq!(
+                cineris_core::signed::statement_of(&built.proposal)
+                    .unwrap()
+                    .bytes(),
+                cineris_core::signed::statement_of(&proposal)
+                    .unwrap()
+                    .bytes(),
+                "{prompt}"
+            );
+            assert_eq!(built.summary, request.signs, "{prompt}");
+            front.always_allow_signed(&id, &request).unwrap();
+            front.turns(turns).await;
+        }
+        front.close().await;
+    });
+}

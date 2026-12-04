@@ -1147,7 +1147,7 @@ impl Core {
         ))
     }
 
-    fn approval_store(&self, project: &Project) -> Result<ApprovalStore, OpError> {
+    pub(crate) fn approval_store(&self, project: &Project) -> Result<ApprovalStore, OpError> {
         let file = self.state()?.approvals_file(&project.key).ok_or_else(|| {
             error(
                 ErrorKind::Internal,

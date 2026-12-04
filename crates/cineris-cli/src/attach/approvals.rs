@@ -10,17 +10,26 @@
 //!
 //! - **Before the password** it shows lines its own code derives from the
 //!   proposal's content ([`summary_of`]): the root and the key, the
-//!   revision, git, each pin by its kind, name and hash, and the held list.
-//!   Never the server's summary or its words of a resource. It cannot build
-//!   its own proposal yet: the stores are read with the key only a typed
-//!   password makes (the review of the design, finding 10).
+//!   revision, git, each pin by its kind, name and hash, and the held list;
+//!   for "always allow here", each approval's effect, match and action; for
+//!   a change of what was learned, the ledger's key and revision, then each
+//!   command it grants, its line, folder and purpose, as `attach` reads the
+//!   project's entries itself (`Core::preview_project_entries`), refused at
+//!   once when the entries it grants, or their hashes, are not the ones the
+//!   server says it showed. Never the server's summary or its words of a
+//!   resource. It cannot build its own proposal yet: the stores are read
+//!   with the key only a typed password makes (the review of the design,
+//!   finding 10).
 //! - **After the password** it makes the key against the key file
 //!   (`Core::person_key`, which refuses a password that does not open it),
 //!   starts a core of its own on the user's configuration, as the approving
 //!   commands start one, and builds the same proposal there with that key
 //!   (`Core::own_trust_question`, `Core::own_held_tool`: for a held tool,
 //!   the definition's hash computed again from the definition shown, and
-//!   required to be the hash the question names). It signs only when the
+//!   required to be the hash the question names; `Core::own_stored_approvals`
+//!   for "always allow here", from the rules the question adds;
+//!   `Core::own_knowledge_change` for a change of what was learned, refused
+//!   when an entry it grants changed since it was shown). It signs only when the
 //!   statement of its own proposal is the statement of the server's, byte
 //!   for byte ([`same_statement`]): what was shown is then exactly what is
 //!   signed. Any difference refuses, and nothing is signed.
@@ -40,9 +49,12 @@
 //!   byte equality (the security review, L1).
 //! - **A server whose approvals are not open** (`approvals_open` false at
 //!   `initialize`) is said to be so, and no password is asked.
-//! - **Only what it knows:** the trust question and a held MCP tool's
-//!   definition. Any other kind is refused, with the person's own terminal
-//!   named. It never sets a key up and opens nothing at the start.
+//! - **Only what it knows:** the trust question, a held MCP tool's
+//!   definition, "always allow here" and a change of what was learned that
+//!   grants, each with a proposal of its own unit. Any other kind, or a
+//!   proposal of another unit, is refused before the password, with the
+//!   person's own terminal named. It never sets a key up and opens nothing
+//!   at the start.
 
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
@@ -50,8 +62,10 @@ use std::sync::{Mutex, PoisonError};
 use cineris_base::Password;
 use cineris_core::signed::{PersonKey, Statement, statement_of};
 use cineris_core::{Core, KeyRefusal, OwnProposal};
+use cineris_protocol::lease::{Rule, RuleAction};
 use cineris_protocol::methods::{
-    ApprovalProposal, ProposedPin, TrustRequest, TrustResource, TrustResourceKind,
+    ApprovalProposal, ApprovalRequest, ProjectProposeResult, ProjectUpdateParams, ProposedPin,
+    ShownEntry, TrustRequest, TrustResource, TrustResourceKind,
 };
 use cineris_tui::app::approvals::Refused;
 use cineris_tui::app::{self, Yes};
@@ -63,8 +77,20 @@ pub(crate) const CLOSED: &str = "this server's approvals are not open, so it can
      --socket` in your own terminal, where it asks for your password.";
 
 /// What `attach` says of a kind of yes it does not build.
-pub(crate) const UNKNOWN_KIND: &str = "`cineris attach` signs only the trust question and a held \
-     tool's definition, which it builds again itself: answer this one in your own terminal.";
+pub(crate) const UNKNOWN_KIND: &str = "`cineris attach` signs only the trust question, a held \
+     tool's definition, \"always allow here\" and a change of what was learned, which it builds \
+     again itself: answer this one in your own terminal.";
+
+/// What `attach` says when a yes proposes a unit other than its own: a
+/// trust question that proposes stored approvals, say.
+pub(crate) const OTHER_UNIT: &str = "what the server asks you to sign is not what this question \
+     writes: nothing was asked. Answer in your own terminal.";
+
+/// What `attach` says when the entries a change of what was learned grants,
+/// as it reads them, are not the ones the server says it showed.
+pub(crate) const SHOWN_OTHERWISE: &str = "the entries this change grants, as this terminal reads \
+     them, are not the ones the server shows: nothing was asked. Look at them again, or answer in \
+     your own terminal.";
 
 /// What `attach` says when the server's proposal carries a registration.
 pub(crate) const REGISTRATION: &str = "what the server asks you to sign names what an extension \
@@ -170,11 +196,55 @@ impl AttachApprovals {
                 rehashed(&hash, &detail.hash)?;
                 own
             }
+            Yes::Stored(request) => core
+                .own_stored_approvals(&self.workspace, &added_rules(request), key)
+                .map_err(|error| failed(error.message.clone()))?,
+            // The entries as they were shown before the password, which the
+            // review held to this terminal's own reading.
+            Yes::Knowledge { change, proposed } => core
+                .own_knowledge_change(
+                    &self.workspace,
+                    &change.changes,
+                    &change.add,
+                    &proposed.shown,
+                    key,
+                )
+                .map_err(|error| failed(error.message.clone()))?,
             _ => return Err(Refused::Failed(UNKNOWN_KIND.to_owned())),
         };
         own.ok_or_else(|| {
             failed("your own files ask no such question, as this terminal reads them".to_owned())
         })
+    }
+
+    /// What the change of what was learned `change` grants, as this
+    /// terminal reads the project's entries with no key: each command's
+    /// line, folder and purpose. Refused when the entries it grants are not
+    /// the ones the server says it showed (`proposed.shown`), or when it
+    /// grants nothing here.
+    fn knowledge_read_here(
+        &self,
+        core: &Core,
+        change: &ProjectUpdateParams,
+        proposed: &ProjectProposeResult,
+    ) -> Result<Vec<String>, Refused> {
+        let unread = |why: String| {
+            Refused::Failed(format!(
+                "this terminal could not read what the change grants from your own files: \
+                 {why}. Nothing was asked."
+            ))
+        };
+        let project = core
+            .project(&self.workspace)
+            .map_err(|error| unread(error.message.clone()))?;
+        let preview = core
+            .preview_project_entries(&project, &change.changes, &change.add)
+            .map_err(|error| unread(error.message.clone()))?;
+        if !preview.grants {
+            return Err(Refused::Failed(SHOWN_OTHERWISE.to_owned()));
+        }
+        same_shown(&proposed.shown, &preview.shown)?;
+        Ok(preview.lines)
     }
 }
 
@@ -242,7 +312,19 @@ impl app::Approvals for AttachApprovals {
         }
         let mut lines = vec![SHOWN.to_owned()];
         lines.extend(summary_of(proposal));
+        if let Yes::Knowledge { change, proposed } = yes {
+            lines.extend(self.knowledge_read_here(&core, change, proposed)?);
+        }
         Ok(lines)
+    }
+
+    // A change that grants is proposed by the server only with its
+    // approvals open: one that is not is said to be so.
+    fn preview_knowledge(
+        &self,
+        _params: &ProjectUpdateParams,
+    ) -> Result<Option<ProjectProposeResult>, Refused> {
+        Err(Refused::Failed(CLOSED.to_owned()))
     }
 
     fn sign_yes(&self, password: &Password, yes: Yes<'_>) -> Result<String, Refused> {
@@ -286,12 +368,25 @@ fn known<'a>(yes: Yes<'a>) -> Result<&'a ApprovalProposal, Refused> {
         _ => true,
     };
     match yes {
-        Yes::Trust(_) | Yes::HeldTool(_) => {}
+        Yes::Trust(_) | Yes::HeldTool(_) | Yes::Stored(_) | Yes::Knowledge { .. } => {}
         _ => return Err(Refused::Failed(UNKNOWN_KIND.to_owned())),
     }
     let proposal = yes
         .proposal()
         .ok_or_else(|| Refused::Failed("the question proposes nothing to sign.".to_owned()))?;
+    let its_own = matches!(
+        (yes, proposal),
+        (Yes::Trust(_), ApprovalProposal::Project { .. })
+            | (
+                Yes::HeldTool(_),
+                ApprovalProposal::Project { .. } | ApprovalProposal::UserPins { .. },
+            )
+            | (Yes::Stored(_), ApprovalProposal::StoredApprovals { .. })
+            | (Yes::Knowledge { .. }, ApprovalProposal::Knowledge { .. })
+    );
+    if !its_own {
+        return Err(Refused::Failed(OTHER_UNIT.to_owned()));
+    }
     let (pins, held) = parts(proposal);
     if pins
         .iter()
@@ -313,6 +408,36 @@ fn refused(refusal: KeyRefusal) -> Refused {
         KeyRefusal::NotThePassword { .. } => Refused::NotThePassword(refusal.to_string()),
         KeyRefusal::NotTheOpenKey => Refused::Failed(KEY_CHANGED.to_owned()),
         other => Refused::Failed(format!("{other}. Nothing was signed.")),
+    }
+}
+
+/// The rules "always allow here" adds, as the question names them: each
+/// an allow, as a session's engine proposes them.
+fn added_rules(request: &ApprovalRequest) -> Vec<Rule> {
+    request
+        .adds
+        .iter()
+        .map(|added| Rule {
+            effect: added.effect.clone(),
+            pattern: added.pattern.clone(),
+            action: RuleAction::Allow,
+        })
+        .collect()
+}
+
+/// The entries a change grants, as this terminal read them before the
+/// password, are the ones the server says it showed: the same ids at the
+/// same hashes, in any order.
+pub(crate) fn same_shown(theirs: &[ShownEntry], own: &[ShownEntry]) -> Result<(), Refused> {
+    let key = |entry: &ShownEntry| (entry.id.to_string(), entry.hash.clone());
+    let mut their_keys: Vec<_> = theirs.iter().map(key).collect();
+    let mut own_keys: Vec<_> = own.iter().map(key).collect();
+    their_keys.sort();
+    own_keys.sort();
+    if their_keys == own_keys {
+        Ok(())
+    } else {
+        Err(Refused::Failed(SHOWN_OTHERWISE.to_owned()))
     }
 }
 
@@ -410,7 +535,7 @@ fn parts(proposal: &ApprovalProposal) -> (&[ProposedPin], &[ProposedPin]) {
 
 /// What differs between two proposals, in words: the first difference.
 fn difference(theirs: &ApprovalProposal, own: &ApprovalProposal) -> String {
-    use ApprovalProposal::{Project, UserPins};
+    use ApprovalProposal::{Knowledge, Project, StoredApprovals, UserPins};
     let pins_differ = |theirs: &[ProposedPin], own: &[ProposedPin], what: &str| {
         for pin in theirs {
             match own
@@ -501,6 +626,72 @@ fn difference(theirs: &ApprovalProposal, own: &ApprovalProposal) -> String {
                     .unwrap_or_else(|| "the order of its pins".to_owned())
             }
         }
+        (
+            StoredApprovals {
+                key,
+                revision,
+                approvals,
+            },
+            StoredApprovals {
+                key: own_key,
+                revision: own_revision,
+                approvals: own_approvals,
+            },
+        ) => {
+            if key != own_key {
+                "another project's key".to_owned()
+            } else if revision != own_revision {
+                "another revision".to_owned()
+            } else if let Some(approval) = approvals.iter().find(|one| !own_approvals.contains(one))
+            {
+                format!(
+                    "the approval `{}` is not one yours would keep",
+                    cineris_base::visible(approval.id.as_str())
+                )
+            } else if let Some(approval) = own_approvals.iter().find(|one| !approvals.contains(one))
+            {
+                format!(
+                    "the server's leaves out the approval `{}`",
+                    cineris_base::visible(approval.id.as_str())
+                )
+            } else {
+                "the order of its approvals".to_owned()
+            }
+        }
+        (
+            Knowledge {
+                key,
+                revision,
+                accepted,
+                decisions,
+            },
+            Knowledge {
+                key: own_key,
+                revision: own_revision,
+                accepted: own_accepted,
+                decisions: own_decisions,
+            },
+        ) => {
+            if key != own_key {
+                "another project's key".to_owned()
+            } else if revision != own_revision {
+                "another revision".to_owned()
+            } else if let Some(entry) = accepted.iter().find(|one| !own_accepted.contains(one)) {
+                format!(
+                    "the entry `{}` is not one yours would accept, or not at that hash",
+                    cineris_base::visible(entry.id.as_str())
+                )
+            } else if let Some(entry) = own_accepted.iter().find(|one| !accepted.contains(one)) {
+                format!(
+                    "the server's leaves out the entry `{}`",
+                    cineris_base::visible(entry.id.as_str())
+                )
+            } else if decisions != own_decisions {
+                "another set of the shared file's entries".to_owned()
+            } else {
+                "the order of its entries".to_owned()
+            }
+        }
         _ => "another store".to_owned(),
     }
 }
@@ -546,8 +737,42 @@ pub(crate) fn summary_of(proposal: &ApprovalProposal) -> Vec<String> {
             lines.push(format!("Your own pins, as revision {revision} of them."));
             (pins, held)
         }
-        ApprovalProposal::StoredApprovals { .. } | ApprovalProposal::Knowledge { .. } => {
-            return Vec::new();
+        ApprovalProposal::StoredApprovals {
+            key,
+            revision,
+            approvals,
+        } => {
+            lines.push(format!(
+                "Always allow, in the project of the key {}, as revision {revision} of its \
+                 stored approvals, these and no others:",
+                cineris_base::visible(key.as_str())
+            ));
+            for approval in approvals {
+                lines.push(format!(
+                    "{} {} `{}` ({}).",
+                    cineris_base::visible(approval.rule.action.as_str()),
+                    cineris_base::visible(approval.rule.effect.as_str()),
+                    cineris_base::in_code(&approval.rule.pattern),
+                    cineris_base::visible(approval.id.as_str())
+                ));
+            }
+            return lines;
+        }
+        ApprovalProposal::Knowledge {
+            key,
+            revision,
+            accepted,
+            decisions,
+        } => {
+            lines.push(format!(
+                "Accept what was learned in the project of the key {}, as revision {revision} \
+                 of its ledger: {} of its entries and {} of the shared file's, and no others. \
+                 What runs without asking after it, as this terminal reads your files:",
+                cineris_base::visible(key.as_str()),
+                accepted.len(),
+                decisions.len()
+            ));
+            return lines;
         }
     };
     if pins.is_empty() {

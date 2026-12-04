@@ -235,7 +235,8 @@ pub struct Start {
     pub setup: Option<std::sync::Arc<dyn Setup>>,
     /// The person's approvals (the signed approvals step): what opens them
     /// when a session with approvals to use opens, and signs the trust
-    /// question's yes. `cineris attach` gives none.
+    /// question's yes. `cineris attach` gives approvals that build what
+    /// they sign on its own side ([`Approvals::builds_its_own`]).
     pub approvals: Option<std::sync::Arc<dyn Approvals>>,
 }
 

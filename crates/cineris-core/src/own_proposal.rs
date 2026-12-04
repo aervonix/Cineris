@@ -22,6 +22,17 @@
 //!   core hashes it, and the pin by that hash proposed against the stores
 //!   as this core reads them.
 //!
+//! - **"Always allow in this project"** ([`Core::own_stored_approvals`]):
+//!   the project's stored approvals as the yes would leave them, the rules
+//!   the question adds proposed against the project's file as this core
+//!   reads it with the key, as a session's engine proposes them.
+//! - **A change of what was learned that grants**
+//!   ([`Core::own_knowledge_change`]): the project's ledger as the change
+//!   would leave it, worked out as `project/propose` works it out, refused
+//!   when an entry it grants is not at the hash the person was shown. What
+//!   is shown before the password is this core's reading of the entries
+//!   with no key ([`Core::preview_project_entries`]).
+//!
 //! Nothing here writes anything: what a yes commits is the server's, once
 //! its own check of the signature passes.
 
@@ -128,6 +139,71 @@ impl Core {
                 summary: proposal.summary().to_vec(),
                 resources,
             })
+        }))
+    }
+
+    /// What "always allow in this project" would write for a question
+    /// that adds `rules` in a session in `workspace`: the project's stored
+    /// approvals as the yes would leave them, against the project's file as
+    /// this core reads it with `key`, as a session's engine proposes them
+    /// (`Engine::propose_stored`). `None` when nothing would change. Blocks.
+    ///
+    /// # Errors
+    ///
+    /// When `key` may not sign, the workspace cannot be one, there is no
+    /// state directory, or the project's file cannot be read or a rule is
+    /// not an allow.
+    pub fn own_stored_approvals(
+        &self,
+        workspace: &Path,
+        rules: &[cineris_protocol::lease::Rule],
+        key: &PersonKey,
+    ) -> Result<Option<OwnProposal>, OpError> {
+        self.own_key(key)?;
+        if rules.is_empty() {
+            return Ok(None);
+        }
+        let project = self.project(workspace)?;
+        let proposal = self
+            .approval_store(&project)?
+            .propose(
+                cineris_policy::ApprovalChange::Allow(rules.to_vec()),
+                &key.verifier(),
+            )
+            .map_err(|failure| error(ErrorKind::Usage, "not_proposed", failure.to_string()))?;
+        Ok(proposal.map(|proposal| OwnProposal {
+            proposal: proposal.view(),
+            summary: proposal.summary().to_vec(),
+            resources: Vec::new(),
+        }))
+    }
+
+    /// What the change `changes` and `add` of the entries of the project at
+    /// `workspace` would sign: the project's ledger as it would leave it,
+    /// worked out with `key` as `project/propose` works it out. Refused
+    /// (`entry_changed`) when an entry it grants is not at its hash in
+    /// `shown`, what the person was shown before the password. `None` when,
+    /// judged with the key, it grants nothing. Writes nothing. Blocks.
+    ///
+    /// # Errors
+    ///
+    /// When `key` may not sign, the workspace cannot be one, the change is
+    /// refused, or an entry is not as it was shown.
+    pub fn own_knowledge_change(
+        &self,
+        workspace: &Path,
+        changes: &[cineris_protocol::project::EntryChange],
+        add: &[cineris_protocol::project::NewEntry],
+        shown: &[cineris_protocol::methods::ShownEntry],
+        key: &PersonKey,
+    ) -> Result<Option<OwnProposal>, OpError> {
+        self.own_key(key)?;
+        let own =
+            crate::knowledge::own_change(self, workspace, (changes, add), shown, key.verifier())?;
+        Ok(own.map(|(proposal, summary)| OwnProposal {
+            proposal,
+            summary,
+            resources: Vec::new(),
         }))
     }
 
