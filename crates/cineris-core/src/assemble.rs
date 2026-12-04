@@ -3552,7 +3552,10 @@ pub(crate) fn assemble(
     let uncounted = stored.as_ref().and_then(crate::ext::found::Uncounted::of);
     // What a build without the script engine judges the session's
     // extensions from, as the finding would look: the user's folder, and the
-    // project's while it is trusted.
+    // project's while it is trusted. It judges them once, as the session
+    // opens, with the key read above, and loads none: a key opened later
+    // lifts no gate it holds. With the engine the finding reads the key
+    // live, at each look.
     #[cfg(not(feature = "scripts"))]
     let without_engine = crate::ext::without_engine::SessionView {
         resolver: Arc::clone(&resolver),
@@ -3680,7 +3683,7 @@ pub(crate) fn assemble(
             .map(|run| run.extensions.clone())
             .unwrap_or_default(),
         trust_project: options.trust_project,
-        verifier,
+        person: Arc::clone(&inner.person),
         uncounted,
         disabled: settings
             .extensions
