@@ -116,6 +116,51 @@ pub struct ResolvedPath {
 }
 
 impl ResolvedPath {
+    /// Resolves `input` against the workspace `root` by its text alone, in
+    /// `root`'s style: nothing on disk is looked at, so no link is followed
+    /// and `..` is taken as text. `~` stands for `home` when one is given.
+    /// What a host that must not touch the disk resolves a script's path
+    /// with: the pre-review checks of a self-written extension (step 29),
+    /// whose tests' path checks are therefore by text. It never says the
+    /// path exists.
+    ///
+    /// # Errors
+    ///
+    /// When the path breaks the style's rules, or starts with `~` and there
+    /// is no `home`.
+    pub fn by_text(root: &AbsPath, home: Option<&AbsPath>, input: &str) -> Result<Self, PathError> {
+        let style = root.style();
+        let (start, mut parts) = steps(input, style)?;
+        let start = match start {
+            Some(start) => root_path(style, &start),
+            None if parts.first() == Some(&Part::Name("~")) && input.starts_with('~') => {
+                parts.remove(0);
+                home.cloned().ok_or_else(|| PathError::NoHome {
+                    path: input.to_owned(),
+                })?
+            }
+            None => root.clone(),
+        };
+        let whole: Vec<Part<'_>> = start
+            .names()
+            .map(Part::Name)
+            .chain(parts.iter().copied())
+            .collect();
+        let (_, names) = lexical::collapse(&whole);
+        let abs = start
+            .root()
+            .join_rel(&RelPath::from_text(style, names.join("/")));
+        let relative = abs.strip_prefix_exactly(root);
+        let names_a_directory =
+            input.ends_with('/') || (style == PathStyle::Windows && input.ends_with('\\'));
+        Ok(Self {
+            abs,
+            relative,
+            exists: false,
+            names_a_directory,
+        })
+    }
+
     /// The real, absolute location. Permission rules are matched against
     /// this.
     #[must_use]
