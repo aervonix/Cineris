@@ -2659,5 +2659,50 @@ fn read_line(command: &str, shell: ShellSyntax, own: &OwnCommands) -> Option<Ref
     })
 }
 
+/// A program's name as guard A reads it from a word: its last name, after
+/// any `/` or `\`, in lower case, with Windows's trailing dots, blanks and
+/// `::$DATA` taken off, and the extension of a program Windows runs by its
+/// name (`.exe`, and a shim's `.cmd`, `.bat`, `.com` or `.ps1`). Exported
+/// for the broad capabilities of an extension's manifest
+/// (`cineris_ext::broad`, step 29); guard A's decisions do not change.
+#[must_use]
+pub fn program_name(word: &str) -> String {
+    name_of(word)
+}
+
+/// Whether the program named `name` (as [`program_name`] gives it) is one
+/// guard A reads a line by, with a version after its name taken off
+/// (`python3.12`, `bash5`): a shell, PowerShell or `cmd`; an interpreter
+/// whose code a flag gives, or an `awk`; or a runner of other programs
+/// (`env`, `sudo`, `xargs`, `find`, `make`, `npx`, `ssh`, `tmux`,
+/// `systemd-run`…): the programs that run any program or code they are
+/// given. Exported for `cineris_ext::broad` (step 29); guard A's decisions
+/// do not change.
+#[must_use]
+pub fn runs_other_code(name: &str) -> bool {
+    let kind = kind_of(name);
+    SHELLS.contains(&kind)
+        || INTERPRETERS
+            .iter()
+            .any(|(interpreter, _)| *interpreter == kind)
+        || AWKS.contains(&kind)
+        || WRAPPERS.iter().any(|(wrapper, _, _)| *wrapper == kind)
+        || TERMINALS.contains(&kind)
+        || matches!(
+            kind,
+            "cmd"
+                | "pwsh"
+                | "powershell"
+                | "env"
+                | "xargs"
+                | "find"
+                | "make"
+                | "gmake"
+                | "sg"
+                | "nix"
+                | "nix-shell"
+        )
+}
+
 #[cfg(test)]
 mod tests;
