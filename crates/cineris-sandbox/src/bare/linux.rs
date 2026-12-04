@@ -204,8 +204,11 @@ mod filter {
             libc::SYS_readv,
             libc::SYS_write,
             libc::SYS_writev,
+            // No `fstat`: the C libraries ask with `newfstatat` or `statx`
+            // (an empty path and `AT_EMPTY_PATH`), which take a path a
+            // filter cannot read, and are refused; nothing the child runs
+            // needs a descriptor's metadata.
             libc::SYS_close,
-            libc::SYS_fstat,
             libc::SYS_lseek,
             libc::SYS_exit,
             libc::SYS_exit_group,
