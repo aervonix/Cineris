@@ -2233,11 +2233,17 @@ impl Machine {
         command.stdout(std::process::Stdio::null());
         let mut child = command.spawn().expect("the server starts");
         let mut errors = std::io::BufReader::new(child.stderr.take().expect("its standard error"));
+        // A line before it says the server runs without the person's
+        // approvals, when it has some and no terminal.
         let mut said = String::new();
-        errors
-            .read_line(&mut said)
-            .expect("the server says where it serves");
-        assert!(said.contains("serving at"), "{said}");
+        while !said.contains("serving at") {
+            let mut line = String::new();
+            let read = errors
+                .read_line(&mut line)
+                .expect("the server says where it serves");
+            assert!(read > 0, "{said}");
+            said.push_str(&line);
+        }
         SocketServer {
             child,
             socket,
@@ -2308,6 +2314,207 @@ fn sys_typing_through_an_approval_over_attach_does_not_answer_it() {
     // so that `Ctrl+D` on an empty prompt quits.
     session.send(b"\x7f");
     session.wait_for(LIMIT, "the editor empty", |t| t.shows(READY[0]));
+    quit(&mut session, &phases);
+    drop(server);
+}
+
+/// `serve --socket` on a terminal of its own, with the person's password
+/// typed at its prompt: its approvals open. Ended when dropped.
+struct PtyServer {
+    _session: Session,
+    socket: String,
+    folder: Option<std::path::PathBuf>,
+}
+
+impl Drop for PtyServer {
+    fn drop(&mut self) {
+        if let Some(folder) = &self.folder {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+    }
+}
+
+impl Machine {
+    /// `serve --socket` on a terminal, once its password is typed and it
+    /// says where it serves.
+    fn signing_server(&self, name: &str) -> PtyServer {
+        #[cfg(unix)]
+        let (socket, folder) = {
+            use std::os::unix::fs::PermissionsExt as _;
+            let folder =
+                std::path::PathBuf::from(format!("/tmp/cin-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+            (
+                folder.join("rpc.sock").to_string_lossy().into_owned(),
+                Some(folder),
+            )
+        };
+        #[cfg(windows)]
+        let (socket, folder) = (format!("cineris-test-{name}-{}", std::process::id()), None);
+        let mut session = self.tui(&["serve", "--socket", &socket]);
+        super::approvals::type_password(&mut session, super::approvals::PASSWORD);
+        session.wait_for(LIMIT, "the server's ready line", |t| {
+            shows_ever(t, "serving at")
+        });
+        PtyServer {
+            _session: session,
+            socket,
+            folder,
+        }
+    }
+}
+
+/// What `attach` shows above its password: lines its own code derives from
+/// the proposal (`attach::approvals::SHOWN`'s start).
+const ATTACH_SHOWN: &str = "read by this terminal";
+
+/// `attach` against a server whose approvals are open: the trust
+/// question's yes asks for the password in `attach`, above lines `attach`
+/// derived itself, and the yes is signed there, only once `attach`'s own
+/// build of the proposal is the server's (the signed approvals' call B).
+/// The server keeps it: the session runs on the project's model, and the
+/// trust store holds the signed entry.
+#[test]
+fn sys_attach_signs_a_trust_yes_with_the_password_typed_in_it() {
+    let phases = Phases::new("sys_attach_signs_a_trust_yes_with_the_password_typed_in_it");
+    let mut machine = Machine::new("tui_attach_trust");
+    machine.quick_dialogs();
+    machine.person();
+    // A signed approval for the server to open: another project's trust.
+    machine.trusted_at(&machine.home.join("elsewhere"), false);
+    machine.project_config("[model]\nmain = \"claude-opus-5-5\"\n");
+    let server = machine.signing_server("attach-trust");
+    let mut session = machine.tui(&["attach", "--socket", &server.socket]);
+    first_frame_before_trust(&mut session, &phases);
+
+    phases.mark("the trust question");
+    trust_asked(&mut session);
+    session.answer_dialog(LIMIT, TRUST_ANSWERS, b"y", |t| t.shows(SIGN));
+    session.wait_for(LIMIT, "attach's own lines", |t| shows_ever(t, ATTACH_SHOWN));
+    super::approvals::type_password(&mut session, super::approvals::PASSWORD);
+    session.wait_for(LIMIT, "the project's model in the header", |t| {
+        GLYPHS.history_has_row(t, |g| {
+            RowPattern::starting_with(g.vertical).containing("claude-opus-5-5")
+        })
+    });
+    let core = machine.core_here();
+    core.open_approvals(&super::approvals::person_key())
+        .unwrap();
+    let project = core.project(&machine.workspace).unwrap();
+    assert!(
+        core.approvals_held(Some(&project)).unwrap().project_carries,
+        "the project's trust was not kept signed"
+    );
+    quit(&mut session, &phases);
+    drop(server);
+}
+
+/// `attach` against a server whose approvals are not open (no terminal to
+/// ask at) says so at the trust question's yes, asks no password, and
+/// trusts nothing.
+#[test]
+fn sys_attach_says_a_servers_approvals_are_not_open_and_asks_no_password() {
+    let phases =
+        Phases::new("sys_attach_says_a_servers_approvals_are_not_open_and_asks_no_password");
+    let mut machine = Machine::new("tui_attach_closed");
+    machine.quick_dialogs();
+    machine.person();
+    machine.project_config("[model]\nmain = \"claude-opus-5-5\"\n");
+    let server = machine.socket_server("closed");
+    let mut session = machine.tui(&["attach", "--socket", &server.socket]);
+    first_frame_before_trust(&mut session, &phases);
+    trust_asked(&mut session);
+    session.answer_dialog(LIMIT, TRUST_ANSWERS, b"y", |t| {
+        shows_ever(t, "approvals are not open")
+    });
+    assert!(
+        !everything(&session).contains(SIGN),
+        "a password was asked:\n{}",
+        everything(&session)
+    );
+    let stored = std::fs::read_to_string(machine.dirs().state.unwrap().join("trust.toml"))
+        .unwrap_or_default();
+    assert!(!stored.contains("signature"), "{stored}");
+    quit(&mut session, &phases);
+    drop(server);
+}
+
+/// `attach` against a server whose approvals are open: a held MCP tool's
+/// allow asks for the password in `attach`, which computes the definition's
+/// hash again from the definition shown and signs the pin it builds itself;
+/// the server keeps it and runs the call.
+#[test]
+fn sys_attach_signs_a_held_tools_allow() {
+    let phases = Phases::new("sys_attach_signs_a_held_tools_allow");
+    let mut machine = Machine::new("tui_attach_held");
+    machine.quick_dialogs();
+    machine.person();
+    let echo = cineris_testkit::conformance::McpServer {
+        name: "echo",
+        tools: "echo",
+    };
+    let config = machine.dirs().user_config.unwrap();
+    let before = std::fs::read_to_string(&config).unwrap_or_default();
+    std::fs::write(&config, format!("{before}{}", echo.config())).unwrap();
+    // The server's entry pinned by the person, its tools not: and so a
+    // signed approval for the server to open.
+    machine
+        .core_here()
+        .mcp_pin_entry(&machine.workspace, "echo", &super::approvals::person_key())
+        .expect("the server's entry is pinned");
+    machine.reply_tool(
+        "toolu_1",
+        "tool_call",
+        &json!({"tool": "echo/echo", "arguments": {"say": "hello"}}),
+    );
+    machine.reply_text("It said hello.");
+    let server = machine.signing_server("attach-held");
+    let mut session = machine.tui(&["attach", "--socket", &server.socket]);
+    first_frame(&mut session, &phases);
+
+    phases.mark("the server's tools listed");
+    let deadline = std::time::Instant::now() + LIMIT;
+    let listed = |t: &VTerm| {
+        t.history()
+            .iter()
+            .filter(|row| row.contains("echo  "))
+            .count()
+    };
+    loop {
+        let before = listed(session.screen());
+        // `/mcp`, its row of the command menu taken with tab, then sent.
+        type_text(&mut session, "/mcp");
+        session.wait_for(LIMIT, "the command menu", |t| {
+            t.shows("The MCP servers and how each stands")
+        });
+        session.send(b"\t");
+        session.wait_for(LIMIT, "the menu closed", |t| {
+            !t.shows("The MCP servers and how each stands")
+        });
+        session.send(b"\r");
+        session.wait_for(LIMIT, "the servers listed", |t| listed(t) > before);
+        if everything(&session).contains("echo  ready") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the server never got ready:\n{}",
+            everything(&session)
+        );
+    }
+
+    phases.mark("the held tool's question");
+    type_text(&mut session, "say hello through the server\r");
+    session.wait_for(LIMIT, "the held tool's question", |t| {
+        shows_ever(t, "Approve this definition")
+    });
+    session.answer_dialog(LIMIT, "Approve this definition", b"y", |t| t.shows(SIGN));
+    session.wait_for(LIMIT, "attach's own lines", |t| shows_ever(t, ATTACH_SHOWN));
+    super::approvals::type_password(&mut session, super::approvals::PASSWORD);
+    wait_shows(&mut session, "It said hello.");
+    let pins = std::fs::read_to_string(machine.dirs().state.unwrap().join("pins.toml")).unwrap();
+    assert!(pins.contains("echo/echo"), "{pins}");
     quit(&mut session, &phases);
     drop(server);
 }

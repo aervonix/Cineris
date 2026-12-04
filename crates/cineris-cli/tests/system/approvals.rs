@@ -58,16 +58,10 @@ impl Machine {
     /// approvals setup` would, but at a test's cost: the key file written
     /// to the state directory.
     pub fn person(&self) {
-        use cineris_core::signed::{Cost, KEY_FILE, KeyFile, Salt};
+        use cineris_core::signed::KEY_FILE;
         let state = cineris_config::StateDir::from_dirs(&self.dirs()).unwrap();
         std::fs::create_dir_all(state.root()).unwrap();
-        let (file, _) = KeyFile::make(
-            PASSWORD.as_bytes(),
-            Salt::from_bytes([7; Salt::LEN]),
-            Cost::new(64, 1, 1).unwrap(),
-            cineris_protocol::ids::Timestamp::new("2026-11-27T10:00:00Z"),
-        )
-        .unwrap();
+        let (file, _) = person_key_file();
         file.write(
             &state.root().join(KEY_FILE),
             &cineris_base::SystemClock::new(),
@@ -77,7 +71,7 @@ impl Machine {
 
     /// A core of this machine, in the test's own process: what a subcommand
     /// of the binary starts, on the machine's directories and variables.
-    fn core_here(&self) -> cineris_core::Core {
+    pub fn core_here(&self) -> cineris_core::Core {
         let mut env = cineris_config::Env::empty(cineris_config::Platform::CURRENT);
         for (name, value) in self.vars() {
             env.set(name, value.to_str().unwrap());
@@ -110,11 +104,19 @@ impl Machine {
     /// that no build of the product holds it (`xtask/src/shipped.rs`,
     /// `TEST_KIT_MARKS`).
     pub fn trusted(&self, approving: bool) {
+        self.trusted_at(&self.workspace, approving);
+    }
+
+    /// As [`trusted`](Self::trusted), the project in `folder`: for a test
+    /// that needs the person to have a signed approval, and its workspace
+    /// still to ask about.
+    pub fn trusted_at(&self, folder: &std::path::Path, approving: bool) {
         let core = self.core_here();
         let fail =
             |what: &str, why: &str| -> ! { panic!("{TRUSTED_BY_THE_TEST_KIT}: {what}: {why}") };
+        std::fs::create_dir_all(folder).unwrap();
         let project = core
-            .project(&self.workspace)
+            .project(folder)
             .unwrap_or_else(|e| fail("the project", &e.message));
         let reading = core
             .trust_reading(&project)
@@ -199,6 +201,35 @@ impl Machine {
     }
 }
 
+/// The key file [`Machine::person`] writes, and the key [`PASSWORD`] makes
+/// of it: one salt, at a test's cost.
+fn person_key_file() -> (
+    cineris_core::signed::KeyFile,
+    cineris_core::signed::PersonKey,
+) {
+    use cineris_core::signed::{Cost, KeyFile, Salt};
+    KeyFile::make(
+        PASSWORD.as_bytes(),
+        Salt::from_bytes([7; Salt::LEN]),
+        Cost::new(64, 1, 1).unwrap(),
+        cineris_protocol::ids::Timestamp::new("2026-11-27T10:00:00Z"),
+    )
+    .unwrap()
+}
+
+/// The person's key, as [`PASSWORD`] makes it against the key file
+/// [`Machine::person`] writes: what signs a scenario's yes in a test.
+pub fn person_key() -> cineris_core::signed::PersonKey {
+    person_key_file().1
+}
+
+/// Signs `proposal` as the person's front end signs a yes: with their key,
+/// over the statement rebuilt from it.
+pub fn sign(proposal: &cineris_protocol::methods::ApprovalProposal) -> String {
+    let statement = cineris_core::signed::statement_of(proposal).expect("the proposal reads");
+    person_key().sign(&statement).to_string()
+}
+
 /// Opens the application in the machine's workspace, which has approvals
 /// to use, types the person's password when it asks, waits until the
 /// session's header names `model`, and quits: what a session opened with
@@ -280,7 +311,7 @@ impl Ended {
 }
 
 /// Whether the prompt's field takes keys: its row of keys is drawn.
-fn field_ready(t: &VTerm) -> bool {
+pub fn field_ready(t: &VTerm) -> bool {
     [
         "enter approves",
         "enter goes on",
