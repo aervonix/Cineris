@@ -80,6 +80,8 @@ mod mcp_sources;
 #[cfg(not(feature = "scripts"))]
 mod no_engine;
 mod plan;
+#[cfg(feature = "scripts")]
+mod proposing;
 mod provider;
 mod put_back;
 mod redecide;

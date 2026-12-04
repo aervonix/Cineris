@@ -1,0 +1,150 @@
+# Step 29, `propose_extension` and `extension/review`: who is put a review,
+# how a yes is checked, what refuses a proposal before any check, and what a
+# signed yes hands the approval. Broken one at a time, with the tests that
+# must fail (step 29's design, sections 1, 3, 6 and 7).
+
+[break] a-review-is-put-to-clients-that-did-not-declare-reviews
+rule: `extension/review` is put only to the session's `user` clients that declared `reviews`.
+file: crates/cineris-core/src/clients.rs
+find: Self::Review => capabilities.reviews
+replace: Self::Review => true
+caught-by:
+    cineris-core::it proposing::only_a_user_client_that_declared_reviews_is_put_a_review
+    cineris-core::it proposing::with_no_client_that_can_sign_it_is_refused_before_any_check
+
+[break] a-review-is-answered-by-anyone-it-was-put-to
+rule: A review is a person's: put through the people-only path, so that no other role is put it or answers it.
+file: crates/cineris-core/src/policy.rs
+find: let (id, mut answer) = self.clients.ask_people(&session, &asked, |_| {
+replace: let (id, mut answer) = self.clients.ask_people(&session, &self.sink.subscribers(), |_| {
+caught-by:
+    cineris-core::it proposing::only_a_user_client_that_declared_reviews_is_put_a_review
+
+[break] a-yes-is-taken-unsigned
+rule: A yes to a review is the person's signature over exactly the proposal asked: one that is not is refused, and the question stays open.
+file: crates/cineris-core/src/clients.rs
+find: unsigned_yes(&asked.proposal, answer.signature.as_deref(), verifier)
+replace: None
+caught-by:
+    cineris-core::it proposing::a_yes_not_signed_over_the_proposal_asked_leaves_the_review_open
+
+[break] a-review-answer-is-not-checked
+rule: A review's answer is checked where it is given, as a trust answer is.
+file: crates/cineris-core/src/clients.rs
+find: && let Some(problem) = review_answer_problem(&request.request, answer, verifier)
+replace: && let Some(problem) = review_answer_problem(&request.request, answer, verifier).filter(|_| false)
+caught-by:
+    cineris-core::it proposing::a_yes_not_signed_over_the_proposal_asked_leaves_the_review_open
+
+[break] a-rejected-hash-is-asked-again
+rule: A proposal of the same hash as one the person rejected in this session is refused without asking.
+file: crates/cineris-core/src/ext/propose.rs
+find: if self.was_rejected(&hash) {
+replace: if false && self.was_rejected(&hash) {
+caught-by:
+    cineris-core::it proposing::a_rejection_is_quoted_and_the_same_proposal_is_not_asked_again
+
+[break] a-rejection-is-not-remembered
+rule: A rejection remembers the proposal's hash for the session.
+file: crates/cineris-core/src/ext/propose.rs
+find: .insert(hash);
+replace: .insert(ContentHash::of(b"another"));
+caught-by:
+    cineris-core::it proposing::a_rejection_is_quoted_and_the_same_proposal_is_not_asked_again
+
+[break] the-note-is-not-quoted
+rule: A rejection's note reaches the model as the person's words.
+file: crates/cineris-core/src/ext/propose.rs
+find: let note = note.map(str::trim).filter(|note| !note.is_empty());
+replace: let note = note.map(str::trim).filter(|_| false);
+caught-by:
+    cineris-core::it proposing::a_rejection_is_quoted_and_the_same_proposal_is_not_asked_again
+
+[break] read-only-is-not-refused
+rule: `propose_extension` is refused at the `read-only` level, before any check.
+file: crates/cineris-core/src/ext/propose.rs
+find: if *self.parts.policy.engine().level() == Level::ReadOnly {
+replace: if *self.parts.policy.engine().level() == Level::Unrestricted {
+caught-by:
+    cineris-core::it proposing::at_read_only_it_is_refused_before_any_check
+
+[break] no-reviewer-is-not-refused-at-once
+rule: Where no client of the session can sign, the tool is refused at once, before any check.
+file: crates/cineris-core/src/ext/propose.rs
+find: if self.parts.policy.reviewers().is_empty() {
+replace: if false && self.parts.policy.reviewers().is_empty() {
+caught-by:
+    cineris-core::it proposing::with_no_client_that_can_sign_it_is_refused_before_any_check
+
+[break] the-checks-run-before-the-refusals
+rule: Nothing is checked before the refusals that come at once: the reviewers' look comes first.
+file: crates/cineris-core/src/ext/propose.rs
+find: let core = match self.may_ask() {
+replace: if let Err(error) = cineris_ext::proposal::snapshot(&proposal.files) { return ToolResult::error(error.to_string()); } let core = match self.may_ask() {
+caught-by:
+    cineris-core::it proposing::with_no_client_that_can_sign_it_is_refused_before_any_check
+    cineris-core::it proposing::at_read_only_it_is_refused_before_any_check
+
+[break] a-deny-rule-does-not-reach-it
+rule: A `deny` rule on `propose_extension` refuses it: its plan names it in an `ext` effect.
+file: crates/cineris-core/src/ext/propose.rs
+find: tool: NAME.to_owned()
+replace: tool: format!("{NAME}-not")
+caught-by:
+    cineris-core::it proposing::a_deny_rule_on_it_refuses_it
+
+[break] it-is-declared-headless
+rule: The tool is declared only where a person may review, never in a headless run.
+file: crates/cineris-core/src/assemble.rs
+find: if options.reviews {
+replace: if true {
+caught-by:
+    cineris-core::it proposing::it_is_declared_only_where_a_person_may_review
+
+[break] a-project-extensions-name-is-taken
+rule: A project's extension's name is refused before any check.
+file: crates/cineris-core/src/ext/propose.rs
+find: .any(|(_, taken)| taken.eq_ignore_ascii_case(name))
+replace: .any(|(_, taken)| taken == name)
+caught-by:
+    cineris-core::it proposing::a_name_another_holds_is_refused_and_a_users_own_is_a_change
+
+[break] an-mcp-servers-name-is-taken
+rule: A name an MCP server of the session holds is refused before any check.
+file: crates/cineris-core/src/ext/propose.rs
+find: .sources_of(SourceKind::Mcp)
+replace: .sources_of(SourceKind::Extension)
+caught-by:
+    cineris-core::it proposing::a_name_another_holds_is_refused_and_a_users_own_is_a_change
+
+[break] the-arguments-are-not-bounded
+rule: `propose_extension`'s arguments are at most 512 KiB.
+file: crates/cineris-core/src/ext/propose.rs
+find: if size > MAX_ARGUMENT_BYTES {
+replace: if size > MAX_ARGUMENT_BYTES * 4 {
+caught-by:
+    cineris-core ext::propose::tests::arguments_over_512_kib_are_refused
+
+[break] moved-does-not-ask-again
+rule: A store that moved under a signed yes is proposed and asked again, afresh.
+file: crates/cineris-core/src/ext/propose.rs
+find: Err(NotApproved::Moved(why)) => moved.push(why),
+replace: Err(NotApproved::Moved(why)) => return ToolResult::error(why),
+caught-by:
+    cineris-core::it proposing::pins_that_moved_under_a_yes_ask_again
+
+[break] the-approval-is-handed-another-snapshot
+rule: A signed yes hands the approval exactly the snapshot shown, the entry checked, the proposal signed and the signature.
+file: crates/cineris-core/src/ext/propose.rs
+find: snapshot: snapshot.clone()
+replace: snapshot: cineris_ext::folder::Snapshot::from_files(BTreeMap::new())
+caught-by:
+    cineris-core::it proposing::a_signed_yes_hands_the_approval_exactly_what_was_shown
+
+[break] an-interrupt-does-not-withdraw-the-review
+rule: An interrupt withdraws the review, and nothing is written.
+file: crates/cineris-core/src/ext/propose.rs
+find: let Some(answered) = cx.cancel.race(self.parts.policy.put_review(request)).await
+replace: let Some(answered) = Some(self.parts.policy.put_review(request).await)
+caught-by:
+    cineris-core::it proposing::nothing_is_written_or_loaded_before_a_signed_yes
