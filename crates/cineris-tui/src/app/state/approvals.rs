@@ -29,6 +29,7 @@
 
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Instant;
 
 use cineris_base::Password;
 use cineris_protocol::jsonrpc::RequestId;
@@ -64,6 +65,29 @@ pub(super) struct Here {
     /// What a program that builds its own showed above the password, by the
     /// question: shown again when the password is asked again.
     reviewed: Vec<(RequestId, Vec<String>)>,
+    /// What is still thrown away after the first frame, once that was
+    /// decided: see [`App::typed_ahead_drops`].
+    ahead: Option<Ahead>,
+}
+
+/// Typing still thrown away after the first frame ([`App::typed_ahead_drops`]).
+#[derive(Debug, Clone, Copy)]
+struct Ahead {
+    /// Input whose first byte came by this time had arrived before the
+    /// first frame was written.
+    fence: Instant,
+    /// When typing thrown away last came (before the frame) or was read
+    /// (after it): typing that comes before the dialogs' quiet has passed
+    /// since runs on from it.
+    last: Option<Instant>,
+}
+
+/// Whether `key` is a way out, `Ctrl+C` or `Ctrl+D`: never held back by
+/// typing that runs on, and no part of a password, which holds no control
+/// character.
+fn is_way_out(key: cineris_term::Key) -> bool {
+    use cineris_term::{KeyCode, Mods};
+    key.mods == Mods::CTRL && matches!(key.code, KeyCode::Char('c' | 'd'))
 }
 
 impl std::fmt::Debug for Here {
@@ -89,6 +113,7 @@ impl Here {
             owed: 0,
             drop_typed: false,
             reviewed: Vec::new(),
+            ahead: None,
         }
     }
 }
@@ -136,6 +161,13 @@ impl App {
         here.holding
     }
 
+    /// Whether the next frame's [`drawn`](Self::drawn) decides the first
+    /// open's approvals, and with them whether what was typed before that
+    /// frame is thrown away ([`take_typed_ahead`](Self::take_typed_ahead)).
+    pub fn decides_typed_ahead(&self) -> bool {
+        self.approvals.as_ref().is_some_and(|here| !here.looked)
+    }
+
     /// Whether what has been typed and not read is to be thrown away now:
     /// once, after the first open's approvals were decided and no dialog
     /// asks for the password (none to use, or none may be asked). The loop
@@ -144,6 +176,75 @@ impl App {
         self.approvals
             .as_mut()
             .is_some_and(|here| std::mem::take(&mut here.drop_typed))
+    }
+
+    /// What was typed before the first frame was thrown away: from now on,
+    /// input whose first byte came by `fence` is thrown away too (a paste
+    /// still open, an ESC held for what might follow it), and, when typing
+    /// came before the frame (the last of it at `typed`), so is typing that
+    /// runs on from it, until the dialogs' quiet (`app::ready::QUIET`)
+    /// passes with none. The quiet counts from when the last key came, not
+    /// from the frame: a person who stopped typing a quiet before the frame
+    /// has the next key taken. Time the loop was not reading is never
+    /// quiet: when typing ran up to the fence (its last key within the
+    /// quiet of it), the quiet starts no sooner than `decided`, when the
+    /// decision returned, for keys typed through a long frame and call are
+    /// read only after it.
+    pub fn typed_ahead_from(&mut self, fence: Instant, typed: Option<Instant>, decided: Instant) {
+        let quiet = crate::app::ready::scaled(crate::app::ready::QUIET);
+        let last = typed.map(|typed| {
+            if fence.saturating_duration_since(typed) < quiet {
+                typed.max(decided)
+            } else {
+                typed
+            }
+        });
+        if let Some(here) = self.approvals.as_mut() {
+            here.ahead = Some(Ahead { fence, last });
+        }
+    }
+
+    /// Whether `event`, whose first byte came at `came` and which was read
+    /// at `at`, is typing thrown away after the first frame
+    /// ([`typed_ahead_from`](Self::typed_ahead_from)): what came by the
+    /// fence, and a run of typing that began before the frame, until a quiet
+    /// gap. The first typing after the gap, or with no run to go on, ends
+    /// it: nothing after is thrown away. `Ctrl+C` and `Ctrl+D` after the
+    /// fence are never thrown away, and neither go on with the run nor end
+    /// it.
+    pub fn typed_ahead_drops(
+        &mut self,
+        event: &cineris_term::Event,
+        came: Instant,
+        at: Instant,
+    ) -> bool {
+        use cineris_term::Event;
+        if !matches!(event, Event::Key(_) | Event::Repeat(_) | Event::Paste(_)) {
+            return false;
+        }
+        let Some(here) = self.approvals.as_mut() else {
+            return false;
+        };
+        let Some(ahead) = here.ahead.as_mut() else {
+            return false;
+        };
+        if came <= ahead.fence {
+            ahead.last = Some(at.max(ahead.last.unwrap_or(at)));
+            return true;
+        }
+        // A way out is never held back, and is no part of a password: it
+        // passes, and the run goes on for the keys after it.
+        if matches!(event, Event::Key(key) if is_way_out(*key)) {
+            return false;
+        }
+        let quiet = crate::app::ready::scaled(crate::app::ready::QUIET);
+        let runs_on = ahead.last.is_some_and(|last| came < last + quiet);
+        if runs_on {
+            ahead.last = Some(at.max(ahead.last.unwrap_or(at)));
+            return true;
+        }
+        here.ahead = None;
+        false
     }
 
     /// `open`, unless the approvals hold it: then it waits for the

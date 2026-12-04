@@ -491,6 +491,9 @@ fn run_with<D: Device>(
     app.resize(usize::from(presenter.width()), usize::from(rows));
     let mut scheduler = Scheduler::new();
     scheduler.input();
+    // What had arrived when the first frame was written, read before the
+    // approvals are decided, and taken before anything read after it.
+    let mut early = Early::default();
     loop {
         // A signal handed over: the terminal is put back already, so
         // nothing is drawn; the application ends what it was doing.
@@ -500,18 +503,65 @@ fn run_with<D: Device>(
         }
         let now = terminal.now();
         if scheduler.wake(now) == Wake::Now {
+            // The approvals are decided after the first frame, by a call
+            // into the program that reads the person's key and pins, and
+            // what was typed while the program started is then thrown away.
+            // That is what had arrived before the frame was written, read
+            // here, before it: what is typed at the frame, once it is on
+            // screen, is the person's, and is kept, however long the call
+            // takes (the review of step 29's third pull request: a
+            // terminal test's first keys, typed as the frame showed, were
+            // lost to it).
+            let deciding = app.decides_typed_ahead();
+            let mut fence = None;
+            if deciding {
+                let arrived = crate::secret::password::arrived_on(terminal)?;
+                early.0.extend(
+                    arrived
+                        .events
+                        .into_iter()
+                        .map(|(event, at, queued)| (event, Came { at, queued })),
+                );
+                fence = Some(arrived.fence);
+            }
             draw(terminal, presenter, full, app, now)?;
             scheduler.drawn(now);
             app.drawn(terminal.now());
             // The approvals decided with no password asked: what was typed
             // while the program started goes nowhere (the second review of
-            // the signed approvals, finding 5).
+            // the signed approvals, finding 5). That is the typing of the
+            // batch, what was not whole by its fence (a paste still open),
+            // and a run of typing that began before the frame, up to a
+            // quiet gap: a password typed ahead is never half kept (the
+            // review of the third small fixes).
             if app.take_typed_ahead() {
-                crate::secret::password::drain_on(terminal)?;
+                match fence {
+                    Some(fence) => {
+                        let typed = early.drop_typed();
+                        app.typed_ahead_from(fence, typed, terminal.now());
+                    }
+                    None => crate::secret::password::drain_on(terminal)?,
+                }
             }
         }
         if app.exit().is_some() {
             break;
+        }
+        // What had arrived before the first frame and was kept: taken
+        // before anything read after it, its frame at once.
+        let mut kept = false;
+        while let Some((event, came)) = early.0.pop_front() {
+            kept |= take(terminal, presenter, full, &mut scheduler, app, &event, came)?;
+            forget(event);
+            if app.exit().is_some() {
+                break;
+            }
+        }
+        if app.exit().is_some() {
+            break;
+        }
+        if kept {
+            scheduler.input();
         }
         scheduler.animate(app.animating().then_some(SPIN), now);
         let mut timeout = match scheduler.wake(now) {
@@ -535,7 +585,8 @@ fn run_with<D: Device>(
         }
         let mut input = false;
         while let Some(event) = next.take() {
-            input |= take(terminal, presenter, full, &mut scheduler, app, &event)?;
+            let came = Came::now(terminal);
+            input |= take(terminal, presenter, full, &mut scheduler, app, &event, came)?;
             forget(event);
             // After the last key the application takes, what is typed is
             // the shell's: nothing more is read.
@@ -581,7 +632,8 @@ fn run_with<D: Device>(
             }
             // Keys first, between batches.
             if let Some(event) = terminal.next(Some(Duration::ZERO))? {
-                let taken = take(terminal, presenter, full, &mut scheduler, app, &event)?;
+                let came = Came::now(terminal);
+                let taken = take(terminal, presenter, full, &mut scheduler, app, &event, came)?;
                 forget(event);
                 if taken {
                     scheduler.input();
@@ -606,8 +658,59 @@ fn run_with<D: Device>(
     Ok(Ran::Ended)
 }
 
-/// One terminal event: what it does to the presenter and the scheduler,
-/// then to the application. Says whether it was input.
+/// When an event's first byte came, and whether more were read with it.
+#[derive(Debug, Clone, Copy)]
+struct Came {
+    at: Instant,
+    queued: bool,
+}
+
+impl Came {
+    /// The event the terminal read last.
+    fn now<D: Device>(terminal: &Terminal<D>) -> Self {
+        Self {
+            at: terminal.came(),
+            queued: terminal.queued(),
+        }
+    }
+}
+
+/// What had arrived when the first frame was written, each with its own
+/// [`Came`]. Whatever way the loop ends, what is left of it is forgotten,
+/// a paste written over.
+#[derive(Default)]
+struct Early(std::collections::VecDeque<(Event, Came)>);
+
+impl Early {
+    /// Throws away what was typed or pasted in it, a paste written over,
+    /// and keeps the rest (a resize, a terminal's reply). When the last of
+    /// what was typed came, if any was.
+    fn drop_typed(&mut self) -> Option<Instant> {
+        let mut typed: Option<Instant> = None;
+        for (event, came) in std::mem::take(&mut self.0) {
+            if matches!(event, Event::Key(_) | Event::Repeat(_) | Event::Paste(_)) {
+                typed = Some(typed.map_or(came.at, |last| last.max(came.at)));
+                forget(event);
+            } else {
+                self.0.push_back((event, came));
+            }
+        }
+        typed
+    }
+}
+
+impl Drop for Early {
+    fn drop(&mut self) {
+        for (event, _) in self.0.drain(..) {
+            forget(event);
+        }
+    }
+}
+
+/// One terminal event, whose first byte came as `came` says: what it does
+/// to the presenter and the scheduler, then to the application. Says
+/// whether it was input. Typing still thrown away after the first frame
+/// ([`App::typed_ahead_drops`]) does nothing.
 fn take<D: Device>(
     terminal: &mut Terminal<D>,
     presenter: &mut Inline,
@@ -615,7 +718,11 @@ fn take<D: Device>(
     scheduler: &mut Scheduler,
     app: &mut App,
     event: &Event,
+    came: Came,
 ) -> io::Result<bool> {
+    if app.typed_ahead_drops(event, came.at, terminal.now()) {
+        return Ok(false);
+    }
     match event {
         Event::Resize { cols, rows } => {
             presenter.resize(*cols, *rows);
@@ -636,14 +743,14 @@ fn take<D: Device>(
     }
     // Keys read together were typed together: the first of them does not
     // answer a dialog however long the read before them took.
-    if matches!(event, Event::Key(_)) && terminal.queued() {
+    if matches!(event, Event::Key(_)) && came.queued {
         app.burst(terminal.now());
     }
     // Judged for readiness when its first byte came, which a key the
     // terminal held for what might follow it (an ESC while the replies to
     // the queries are due) did well before it was read; counted as input
     // when it was read.
-    let input = app.terminal_pressed(event, terminal.came(), terminal.now());
+    let input = app.terminal_pressed(event, came.at, terminal.now());
     for effect in app.take_effects() {
         match effect {
             Effect::Redraw => {

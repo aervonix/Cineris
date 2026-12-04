@@ -689,6 +689,41 @@ pub(crate) fn drain_on<D: Device>(terminal: &mut Terminal<D>) -> io::Result<()> 
     Ok(())
 }
 
+/// What [`arrived_on`] read: each event with when its first byte came and
+/// whether more were read with it, and the fence.
+pub(crate) struct Arrived {
+    /// The events, in order: each with when its first byte came and
+    /// whether more had been read with it ([`Terminal::queued`]).
+    pub(crate) events: std::collections::VecDeque<(Event, Instant, bool)>,
+    /// When the reading ended: input whose first byte came by then had
+    /// arrived, though it may not be whole yet (a paste still open, an ESC
+    /// held for what might follow it).
+    pub(crate) fence: Instant,
+}
+
+/// Every event that has arrived and not been read, read now, for at most
+/// [`DROP_MOST`]: what had arrived when a frame was written, for the caller
+/// to keep or throw away once it knows which.
+///
+/// # Errors
+///
+/// When the terminal cannot be read.
+pub(crate) fn arrived_on<D: Device>(terminal: &mut Terminal<D>) -> io::Result<Arrived> {
+    let began = terminal.now();
+    let mut events = std::collections::VecDeque::new();
+    while terminal.now().saturating_duration_since(began) < DROP_MOST {
+        let Some(event) = terminal.next(Some(Duration::ZERO))? else {
+            break;
+        };
+        let at = terminal.now();
+        events.push_back((event, terminal.came().min(at), terminal.queued()));
+    }
+    Ok(Arrived {
+        events,
+        fence: terminal.now(),
+    })
+}
+
 /// [`read_password`] on a terminal already entered: for tests, on a device
 /// of their own.
 ///

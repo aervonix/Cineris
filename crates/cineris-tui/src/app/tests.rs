@@ -3676,3 +3676,348 @@ fn the_loop_writes_over_each_paste_it_reads() {
     let _ = run(&mut terminal, &mut app);
     assert_eq!(wiped() - before, 1, "between batches");
 }
+
+/// The person's approvals for the tests of what was typed before the first
+/// frame: a key set up and locked, `to_use` as given; and the person's
+/// input, `during`, arriving at the terminal while the program decides it,
+/// which `takes` that long on the terminal's clock, `elapsed`.
+struct TypedWhileDeciding {
+    arriving: Arc<Mutex<Vec<u8>>>,
+    during: Vec<u8>,
+    elapsed: Arc<Mutex<Duration>>,
+    takes: Duration,
+    to_use: bool,
+    state: crate::app::approvals::ApprovalsState,
+}
+
+impl crate::app::Approvals for TypedWhileDeciding {
+    fn to_use(&self) -> bool {
+        // The call reads the key and the pins: the person, who sees the
+        // first frame, types meanwhile.
+        self.arriving
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(&self.during);
+        *self.elapsed.lock().unwrap_or_else(PoisonError::into_inner) += self.takes;
+        self.to_use
+    }
+    fn state(&self) -> crate::app::approvals::ApprovalsState {
+        self.state
+    }
+    fn why_not_asked(&self) -> Option<String> {
+        None
+    }
+    fn unlock(&self, _: &cineris_base::Password) -> Result<(), crate::app::approvals::Refused> {
+        Ok(())
+    }
+    fn set_up(&self, _: &cineris_base::Password) -> Result<(), crate::app::approvals::Refused> {
+        Ok(())
+    }
+    fn sign(
+        &self,
+        _: &cineris_base::Password,
+        _: &cineris_protocol::methods::ApprovalProposal,
+    ) -> Result<String, crate::app::approvals::Refused> {
+        Ok(String::new())
+    }
+}
+
+/// A terminal whose input is what has arrived by the time it is read: all
+/// of it at once, and a pause when nothing has. Its first pause, the read
+/// before the first frame finding nothing more, lasts `stopped`; in its
+/// second, `later` arrives after `gap`. It ends after a few pauses. Its
+/// clock, `elapsed`, is shared with the approvals, whose call takes time.
+struct Arriving {
+    arrived: Arc<Mutex<Vec<u8>>>,
+    later: Vec<u8>,
+    stopped: Duration,
+    gap: Duration,
+    base: Instant,
+    elapsed: Arc<Mutex<Duration>>,
+    pauses: usize,
+}
+
+impl cineris_term::Device for Arriving {
+    fn size(&self) -> std::io::Result<(u16, u16)> {
+        Ok((100, 30))
+    }
+    fn write(&mut self, _: &[u8]) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn wait(
+        &mut self,
+        timeout: Option<Duration>,
+        into: &mut Vec<u8>,
+    ) -> std::io::Result<cineris_term::Ready> {
+        let mut arrived = self.arrived.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut elapsed = self.elapsed.lock().unwrap_or_else(PoisonError::into_inner);
+        if arrived.is_empty() {
+            self.pauses += 1;
+            // The first pause is the read before the first frame; `later`
+            // comes in the second, once the approvals are decided.
+            if self.pauses == 1 {
+                *elapsed += self.stopped;
+            }
+            if self.pauses == 2 && !self.later.is_empty() {
+                *elapsed += self.gap;
+                arrived.append(&mut self.later);
+                return Ok(cineris_term::Ready::Timeout);
+            }
+            if self.pauses > 3 {
+                return Err(std::io::Error::other("the script has ended"));
+            }
+            *elapsed += timeout.unwrap_or(Duration::from_secs(1));
+            return Ok(cineris_term::Ready::Timeout);
+        }
+        *elapsed += Duration::from_millis(1);
+        into.append(&mut arrived);
+        Ok(cineris_term::Ready::Input)
+    }
+    fn waker(&self) -> cineris_term::Waker {
+        cineris_term::Waker::new(|| {})
+    }
+    fn suspend(&mut self) {}
+    fn leave(&mut self) {}
+    fn now(&self) -> Instant {
+        self.base + *self.elapsed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What a start of the loop leaves: the input box, the pastes written
+/// over, and the application, for its look and dialogs.
+struct Started {
+    typed: String,
+    wiped: usize,
+    app: App,
+}
+
+/// Runs the loop with `before` arrived before the first frame, `during`
+/// arriving while the approvals are decided (`to_use` and `state`), and
+/// `later` after a quiet gap.
+fn started(
+    before: &[u8],
+    during: &[u8],
+    later: &[u8],
+    to_use: bool,
+    state: crate::app::approvals::ApprovalsState,
+) -> Started {
+    let timed = Timed {
+        stopped: Duration::ZERO,
+        gap: Duration::from_secs(2),
+        takes: Duration::ZERO,
+    };
+    started_timed(before, during, later, to_use, state, timed)
+}
+
+/// How long the person stopped before the first frame was written, after
+/// what came `before` it, the gap before `later` came after it, and how
+/// long the approvals' call took.
+struct Timed {
+    stopped: Duration,
+    gap: Duration,
+    takes: Duration,
+}
+
+/// [`started`], with the pauses `timed` says.
+fn started_timed(
+    before: &[u8],
+    during: &[u8],
+    later: &[u8],
+    to_use: bool,
+    state: crate::app::approvals::ApprovalsState,
+    timed: Timed,
+) -> Started {
+    let base = Instant::now();
+    let arrived = Arc::new(Mutex::new(before.to_vec()));
+    let elapsed = Arc::new(Mutex::new(Duration::ZERO));
+    let approvals = Arc::new(TypedWhileDeciding {
+        arriving: Arc::clone(&arrived),
+        during: during.to_vec(),
+        elapsed: Arc::clone(&elapsed),
+        takes: timed.takes,
+        to_use,
+        state,
+    });
+    let (mut app, _link) = crate::testkit::app_with_approvals(base, approvals);
+    let device = Arriving {
+        arrived,
+        later: later.to_vec(),
+        stopped: timed.stopped,
+        gap: timed.gap,
+        base,
+        elapsed,
+        pauses: 0,
+    };
+    let mut terminal = cineris_term::Terminal::with_device(device, caps()).expect("the terminal");
+    let wiped = || crate::secret::password::PASTES_WIPED.with(std::cell::Cell::get);
+    let before_wiped = wiped();
+    let _ = run(&mut terminal, &mut app);
+    drop(terminal);
+    Started {
+        typed: app.input().editor().expanded(),
+        wiped: wiped() - before_wiped,
+        app,
+    }
+}
+
+const LOCKED: crate::app::approvals::ApprovalsState = crate::app::approvals::ApprovalsState::Locked;
+
+/// With approvals set up and none to use, when nothing was typed before the
+/// first frame, what the person types at that frame while the program
+/// decides is kept: the call that decides reads the key and the pins, and
+/// a person's first keys were lost to it (the review of step 29's third
+/// pull request, where a terminal test's request never reached the input
+/// box).
+#[test]
+fn a_key_typed_at_the_first_frame_is_kept_while_the_approvals_are_decided() {
+    let started = started(b"", b"late", b"", false, LOCKED);
+    assert_eq!(started.typed, "late");
+}
+
+/// Typing that began before the first frame and runs on across it is
+/// thrown away up to a quiet gap, so that a password typed ahead is never
+/// half kept; what is typed after the gap is kept.
+#[test]
+fn typing_run_on_across_the_first_frame_is_thrown_away_until_a_quiet_gap() {
+    let started = started(b"hunt", b"er2", b"later", false, LOCKED);
+    assert_eq!(started.typed, "later");
+}
+
+/// The quiet gap counts from the last key typed ahead, not from the first
+/// frame: a person who typed, stopped, and waited for the program to show
+/// has the first key they type at it taken (a terminal test's quit, typed
+/// as soon as the screen showed, was thrown away when it counted from the
+/// frame).
+#[test]
+fn typing_that_stopped_a_quiet_before_the_first_frame_does_not_run_on() {
+    let timed = Timed {
+        stopped: Duration::from_secs(2),
+        gap: Duration::from_millis(10),
+        takes: Duration::ZERO,
+    };
+    let started = started_timed(b"hunter2", b"", b"late", false, LOCKED, timed);
+    assert_eq!(started.typed, "late");
+}
+
+/// Time the loop was not reading is never quiet: typing that runs on
+/// across the first frame, read only once a slow call to decide returns
+/// (a cold disk, a loaded machine), is thrown away as after a quick one.
+#[test]
+fn typing_run_on_through_a_slow_decision_is_thrown_away() {
+    for takes in [Duration::from_millis(50), Duration::from_millis(1500)] {
+        let timed = Timed {
+            stopped: Duration::ZERO,
+            gap: Duration::from_secs(2),
+            takes,
+        };
+        let started = started_timed(b"hunt", b"er2", b"", false, LOCKED, timed);
+        assert_eq!(started.typed, "", "a call of {takes:?}");
+    }
+}
+
+/// A way out is never held back by typing that runs on from before the
+/// first frame, and is no part of a password: `Ctrl+D` within the quiet,
+/// on the empty prompt, ends the program.
+#[test]
+fn ctrl_d_within_the_quiet_after_typing_ahead_ends_the_program() {
+    let timed = Timed {
+        stopped: Duration::ZERO,
+        gap: Duration::from_millis(10),
+        takes: Duration::ZERO,
+    };
+    let started = started_timed(b"hunter2", b"", b"\x04", false, LOCKED, timed);
+    assert_eq!(started.typed, "");
+    assert!(started.app.exit().is_some());
+}
+
+/// `Ctrl+C` within the quiet is taken as at any time (on the idle, empty
+/// prompt, a second one quits), and the run goes on for the keys after it:
+/// a key read with it is still thrown away.
+#[test]
+fn ctrl_c_within_the_quiet_after_typing_ahead_is_taken() {
+    let timed = Timed {
+        stopped: Duration::ZERO,
+        gap: Duration::from_millis(10),
+        takes: Duration::ZERO,
+    };
+    let started = started_timed(b"hunter2", b"", b"\x03x", false, LOCKED, timed);
+    assert_eq!(started.typed, "");
+    assert!(started.app.input().quit_armed());
+}
+
+/// A paste whose start came before the first frame and whose end came
+/// after it is thrown away whole, and written over.
+#[test]
+fn a_paste_split_across_the_first_frame_is_thrown_away() {
+    let started = started(b"\x1b[200~hunter", b"2pass\x1b[201~", b"", false, LOCKED);
+    assert!(!started.typed.contains("hunter"), "{:?}", started.typed);
+    assert!(!started.typed.contains("pass"), "{:?}", started.typed);
+    assert_eq!(started.wiped, 1);
+}
+
+/// A whole paste before the first frame is thrown away and written over;
+/// what is typed after a quiet gap is kept.
+#[test]
+fn a_whole_paste_before_the_first_frame_is_thrown_away() {
+    let started = started(
+        b"\x1b[200~hunter2pass\x1b[201~",
+        b"",
+        b"later",
+        false,
+        LOCKED,
+    );
+    assert_eq!(started.typed, "later");
+    assert_eq!(started.wiped, 1);
+}
+
+/// What is thrown away is the typing: a terminal's reply that came before
+/// the first frame (its background, light) is still applied.
+#[test]
+fn a_reply_before_the_first_frame_is_applied_when_the_typing_is_thrown_away() {
+    let started = started(b"x\x1b]11;rgb:ff/ff/ff\x1b\\", b"", b"", false, LOCKED);
+    assert_eq!(started.typed, "");
+    assert_eq!(
+        started.app.look().theme.background(),
+        crate::theme::Background::Light
+    );
+}
+
+/// With nothing to throw away (no key set up), what was typed before the
+/// first frame reaches the input box.
+#[test]
+fn with_no_key_set_up_keys_before_the_first_frame_reach_the_input_box() {
+    let started = started(
+        b"early",
+        b"",
+        b"",
+        false,
+        crate::app::approvals::ApprovalsState::NotSetUp,
+    );
+    assert_eq!(started.typed, "early");
+}
+
+/// With approvals to use, a paste before the first frame goes to the
+/// password's dialog, which drops it, not ready for it, and it is written
+/// over; nothing of it is in the input box.
+#[test]
+fn with_approvals_to_use_a_paste_before_the_first_frame_is_dropped_and_wiped() {
+    let started = started(b"\x1b[200~hunter2pass\x1b[201~", b"", b"", true, LOCKED);
+    assert!(started.app.asking_password());
+    assert_eq!(started.typed, "");
+    assert_eq!(started.wiped, 1);
+}
+
+/// A `Ctrl+D` before the first frame, kept, ends the program: a paste after
+/// it in the same batch is written over all the same.
+#[test]
+fn what_is_left_of_the_batch_when_the_program_ends_is_written_over() {
+    let started = started(
+        b"\x04\x1b[200~hunter2pass\x1b[201~",
+        b"",
+        b"",
+        false,
+        crate::app::approvals::ApprovalsState::NotSetUp,
+    );
+    assert!(started.app.exit().is_some());
+    assert_eq!(started.wiped, 1);
+}

@@ -912,8 +912,8 @@ caught-by:
 rule: A key reaches the screen of the real binary within the coarse limit: an interface thread that waits on something before taking a key fails a blocking test (review of step 23, finding 12d).
 file: crates/cineris-tui/src/app.rs
 in: run_with
-find: input |= take(terminal, presenter, full, &mut scheduler, app, &event)?;
-replace: input |= { std::thread::sleep(std::time::Duration::from_millis(600)); take(terminal, presenter, full, &mut scheduler, app, &event)? };
+find: input |= take(terminal, presenter, full, &mut scheduler, app, &event, came)?;
+replace: input |= { std::thread::sleep(std::time::Duration::from_millis(600)); take(terminal, presenter, full, &mut scheduler, app, &event, came)? };
 packages: cineris-cli
 caught-by:
     cineris-cli::system tui::sys_a_turn_with_tools_runs_in_the_interface_and_the_terminal_is_put_back
