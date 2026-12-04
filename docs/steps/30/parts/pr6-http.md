@@ -1,0 +1,119 @@
+# Step 30, remote servers over Streamable HTTP
+
+The sixth of step 30's pull requests ([answered.md](../answered.md), points 0, 3.4, 3.7 and 3.8, and the table's answers on legacy HTTP, on a `tools/call` not sent again and on the URL rules; [13-mcp.md](../../../architecture/13-mcp.md), "Remote servers"): remote MCP servers of both eras with static credentials, in place of the fifth part's notice that skipped them. `.mcp.json` read live and `cineris mcp add --url` are the seventh part's.
+
+## What was built
+
+- **HTTP under the rules** (`cineris-llm`, `mcp_http`, the one crate that links an HTTP client): `McpHttp::open` reads a server's URL with the fetch client's reader, resolves its name once through the checked resolver's seam (`Resolve`), checks every address by kind and pins the connection to them in an `McpLink`, whose every response's peer is checked again. `https`, or `http` only to a loopback name or literal; loopback only when the URL names it; never link-local, a metadata service, multicast, broadcast, unspecified or set aside; private, shared and unique-local only for the user's entry or a project's whose URL is that address. At most one lookup in flight a server and eight in the process, each permit held by the lookup's own task until it ends, so a start given up does not free its place early. No redirect (a 3xx is an error naming the `Location`), no proxy, the fetch client's TLS check (the system's roots, nothing fetched). A JSON body or an event at most 4 MiB (`SseParser` with that cap), 2 KiB of any other body.
+- **The seam** (`cineris-mcp`, `http`): `Connector`, `Link`, `Request`, `Response`, `Body`, `Events`, `HttpError`, `Reach`, `HttpServer`, `Redact`. The core fills it over `cineris-llm` (`cineris-core`, `mcp::remote`, `Harness`).
+- **The transport** (`cineris-mcp`, `http::transport`), behind the client's `Transport`, reusing `Rpc`, `Session`, `Router`, `initialize` and `probed` as they were:
+  - modern: `Content-Type`, `Accept: application/json, text/event-stream`, `MCP-Protocol-Version` from the request's own `_meta`, `Mcp-Method`, and for a call `Mcp-Name` and `Mcp-Param-*` from the tool's `x-mcp-header`, with the `=?base64?…?=` sentinel (`http::headers`); a tool whose annotation breaks the rules (not a token, twice in any case, on a property not of type string, integer or boolean, or not reached through `properties` alone) is left out of the listing, and the lifecycle tells the person why; responses as JSON or events (comments and empty events skipped); a request cancelled by dropping its stream; the change stream a POST whose stream stays open;
+  - legacy: `initialize` by POST, the session's id kept from its answer and sent with everything after, `MCP-Protocol-Version` after `initialize` from `2025-06-18` on (`notifications/initialized` included); a server's requests on a stream answered by POST (`ping`, `{}`; anything else `-32601`); the GET stream opened after the handshake, 405 meaning none, opened again afresh a second after it drops, with the changes missed meanwhile counted as one; a 404 on a session begins a new one with `initialize` and sends the request again, once; cancellation by POSTing `notifications/cancelled`; DELETE at the end within the grace, any answer taken;
+  - every message that is not the answer counted against the same `Budget` as standard I/O's; a 401 or 403 mid-session, or a refusal by the rules, ends the connection, so the lifecycle starts it again after its wait with its headers read afresh;
+  - an error body shown cut to 2 KiB, the entry's header values replaced, and through the session's filter.
+- **The start** (`HttpClient::connect`): `server/discover` first; a result or a 400 with `-32020` to `-32022` is modern; a 400 with anything else is legacy; a 404 with `-32601` is a modern server that does not know the method; a 401 or 403 fails the start saying the credentials were refused, and is no evidence of either era; a broken stream sends the discovery again once with a new id. An era kept as legacy is sent `initialize` at once, and probed when it refuses it.
+- **A broken stream** (`session`): a listing whose stream broke on a connection still open is sent again once with a new id, the change stream opened again a second later, and a `tools/call` returns `MayHaveRun` and is never sent again (`Transport::alive`, new, tells a lost exchange from a closed connection; standard I/O's is never alive after a loss, so nothing changes there).
+- **Credentials** (`cineris-core`, `mcp::remote::resolve`): each header's value read from its source as the connection is made; a user's from any variable but a provider's key, one `shell.env_remove` keeps or a `CINERIS_` one; a project's only from `CINERIS_MCP_<SERVER>_<HEADER>`; an unset variable refuses the start, naming it. Every value, a literal's too, is given to the session's secret filter before anything is sent. No type of the seam or the client prints a value in `Debug`.
+- **Wiring:** the lifecycle connects a remote server through `mcp::remote::connect` (its own function, `Server::connect_remote`), keeps its era as a local one's, and holds either kind as `Arc<dyn Live>`; the plan no longer skips remote servers. `Given::http` is a test's connector in place of the harness's HTTP. A URL or an address the rules refuse is a server that fails to start, with the reason.
+- **Items opened:** [a proxy that keeps the address checks](../../../outstanding/a-proxy-for-remote-mcp-servers-that-keeps-the-address-checks.md) and [legacy resumption and polling](../../../outstanding/legacy-mcp-http-stream-resumption-and-polling.md).
+
+## The interfaces added
+
+No existing signature changed. `Transport` (crate-internal) gained `fn alive(&self) -> bool`.
+
+```rust
+// cineris-mcp
+pub mod http {
+    pub const BODY_CAP: usize;          // 4 MiB
+    pub const ERROR_BODY_CAP: usize;    // 2 KiB
+    pub enum Method { Post, Get, Delete }
+    pub struct Request { pub method: Method, pub headers: Vec<(String, String)>, pub body: Vec<u8> }
+    pub enum Body { Json(Vec<u8>), Events(Box<dyn Events>), Other(Vec<u8>) }
+    pub trait Events: Send { fn next(&mut self) -> BoxFuture<'_, Option<Result<String, HttpError>>>; }
+    pub struct Response { pub status: u16, pub headers: Vec<(String, String)>, pub body: Body }
+    pub enum HttpError { Refused(String), Connect(String), Broken(String) }
+    pub enum Reach { User, Project }
+    pub trait Link: Send + Sync { fn send(&self, request: Request) -> BoxFuture<'_, Result<Response, HttpError>>; }
+    pub trait Connector: Send + Sync {
+        fn open<'a>(&'a self, server: &'a str, url: &'a str, reach: Reach)
+            -> BoxFuture<'a, Result<Arc<dyn Link>, HttpError>>;
+    }
+    pub type Redact = Arc<dyn Fn(&str) -> String + Send + Sync>;
+    pub struct HttpServer { pub connector: Arc<dyn Connector>, pub headers: Vec<(String, Secret)>, pub redact: Redact }
+    pub struct HttpClient;   // implements Client and Drop
+}
+impl HttpClient {
+    pub async fn connect(definition: &ServerDefinition, server: HttpServer, timer: SharedTimer,
+                         options: ClientOptions, known: Option<Era>) -> Result<Self, ClientError>;
+    pub fn left_out(&self) -> Vec<(String, String)>;   // tools left out for their annotations, with why
+    pub fn listening(&self) -> bool;
+    pub fn expired(&self) -> tokio::sync::watch::Receiver<u64>;
+}
+// behind test-kit: cineris_mcp::fake::http::{FakeHttp, FakeReply, End, Seen}
+
+// cineris-llm (feature http)
+pub mod mcp_http {
+    pub const BODY_CAP: usize; pub const OTHER_BODY_CAP: usize; pub const LOOKUPS_AT_ONCE: usize;  // 4 MiB, 2 KiB, 8
+    pub enum McpReach { User, Project }
+    pub enum McpMethod { Post, Get, Delete }
+    pub enum McpHttpError { Refused(String), Connect(String), Broken(String) }
+    pub enum McpBody { Json(Vec<u8>), Events(Box<McpEvents>), Other(Vec<u8>) }
+    pub struct McpResponse { pub status: u16, pub headers: Vec<(String, String)>, pub body: McpBody }
+    pub struct McpEvents;  impl McpEvents { pub async fn next(&mut self) -> Option<Result<String, McpHttpError>>; }
+    pub struct McpHttp;
+    impl McpHttp {
+        pub fn system() -> Self;
+        pub fn new(resolver: Arc<dyn Resolve>, lookups: Arc<tokio::sync::Semaphore>) -> Self;
+        pub async fn open(&self, server: &str, url: &str, reach: McpReach) -> Result<McpLink, McpHttpError>;
+    }
+    pub struct McpLink;
+    impl McpLink { pub async fn send(&self, method: McpMethod, headers: &[(String, String)], body: Vec<u8>)
+                       -> Result<McpResponse, McpHttpError>; }
+}
+
+// cineris-core
+pub struct mcp::Given { …, pub http: Option<Arc<dyn cineris_mcp::http::Connector>> }   // added field
+// crate-internal: mcp::remote::{Remote, connect, resolve}; mcp::lifecycle::Live (expired, left_out),
+// lifecycle::Parts::remote; Server::{connect_remote, keep_era}
+```
+
+`cineris-llm`'s `tokio` takes the `sync` feature (the lookups' semaphore); no dependency is added.
+
+**For part 7:** a server added with `cineris mcp add --url` needs nothing more here. A project's `.mcp.json` entry's header must be written as `{ env = "CINERIS_MCP_<SERVER>_<HEADER>" }` (the configuration already refuses anything else), and its origin `ProjectMcpJson`, which is `Reach::Project`.
+
+## The tests, by rule
+
+| Rule | Test |
+|---|---|
+| Modern headers: `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`, `Mcp-Param-*`, `Accept`, `Content-Type`, the credential on every request, no session, no GET or DELETE | `cineris-mcp::it http::a_modern_exchange_carries_its_headers_and_leaves_out_a_tool_with_a_broken_annotation` |
+| The sentinel | the same (`Mcp-Param-Region` and `Mcp-Name` of a name not in ASCII); `cineris-mcp http::headers::tests::a_value_is_sent_plain_or_in_the_sentinels_form` |
+| `x-mcp-header` rejection | the first; `http::headers::tests::annotations_are_read_and_a_broken_one_leaves_the_tool_out` (each rule) |
+| Legacy exchange: session id, revision after `initialize`, a server's `ping` and other request answered by POST | `cineris-mcp::it http::a_legacy_exchange_keeps_its_session_answers_requests_and_begins_again_after_a_404` |
+| A 404 on a session begins a new one and sends the request again | the same |
+| DELETE at the end with the session | the same |
+| The GET stream opened again afresh, no `Last-Event-ID`, the changes missed counted | `cineris-mcp::it http::a_legacy_get_stream_is_opened_again_afresh_and_a_call_is_cancelled_by_a_post` |
+| Legacy cancellation by POST | the same |
+| Era detection: 401 no evidence, 404 with `-32601` modern, a broken discovery sent again with a new id, an era kept as legacy of a server now modern, a refused URL | `cineris-mcp::it http::the_era_is_found_by_the_status_and_credentials_refused_are_no_evidence`; 400 as legacy in the legacy tests |
+| Modern cancellation by dropping the stream, no notification | `cineris-mcp::it http::a_modern_call_is_cancelled_by_its_stream_and_a_broken_stream_is_sent_again_only_for_a_listing` |
+| A broken stream: a listing sent again with a new id, a call `MayHaveRun` and never sent again, the change stream opened again | the same |
+| An error body cut, without the credential, through the filter; no value in `Debug` | the first |
+| Addresses refused by kind through the resolver seam; loopback only by name; private for a user, or a project's literal; `http` only to loopback; a user part; a scheme | `cineris-llm::it mcp_http::a_servers_address_is_refused_by_its_kind_and_loopback_only_by_its_name` |
+| The lookup cap: one a server, eight in all, a lookup given up keeping its place | `cineris-llm::it mcp_http::lookups_are_one_at_a_time_a_server_and_eight_in_the_process` |
+| Redirects refused naming where; a body read by its type; 4 MiB a JSON body or event; 2 KiB of another; the request's headers sent | `cineris-llm::it mcp_http::a_response_is_read_by_its_type_with_its_caps_and_a_redirect_is_refused` |
+| A header from its source; a project's only from its derived variable; withheld and unset sources refused | `cineris-core mcp::remote::tests::a_header_is_taken_from_its_source_and_a_projects_only_from_its_derived_variable` |
+| The harness's HTTP end to end on the loopback interface; a literal's value masked by the filter | `cineris-core mcp::remote::tests::the_harnesss_http_carries_a_modern_exchange_and_its_credential_is_masked` |
+| The lifecycle starts a remote server; a refused address fails its start with why; an echoed credential masked in the log | `cineris-core::it mcp_lifecycle::a_remote_server_starts_over_http_and_a_credential_it_echoes_is_masked` |
+
+**Time:** the new tests take about 0.15 s together in a debug build on the reference machine (`cineris-mcp`'s five integration tests 0.005 to 0.010 s each, the two unit tests under 0.05 s; `cineris-llm`'s three 0.003 to 0.023 s; `cineris-core`'s three 0.008 to 0.066 s). All but the two that open a socket are in memory with the fake timer. Windows' tier 2 should take well under the +1 s the step allows; nothing needs folding.
+
+The breaks are in [mutations/step-30-pr6-http.breaks](../../../../mutations/step-30-pr6-http.breaks), one a rule (31). Part 5's break `the-era-is-not-kept` follows its line to `Server::keep_era`.
+
+## Left open, and decided here
+
+- **A `HeaderMismatch` (`-32020`) on a call is not answered by listing again and retrying,** which the specification says a client should do; the call returns the server's error, and the next listing picks up a changed annotation. Recommendation: leave it until a server is met that changes its annotations under a client.
+- **A legacy session ended (404) during a call** begins a new session and sends the call again: the server said the session did not exist, so the call never ran on it.
+- **The Origin header is not sent**: the specification puts its check on the server; a native client need not send one.
+- **The literal header value is given to the secret filter**, unlike a local server's literal `env` value (part 1): a header is where a token goes, and the brief asks that every resolved value be masked.
+- **A 401 or 403 after the start ends the connection** (the lifecycle starts it again after its wait, reading the headers afresh), rather than failing only that request.
+- **A legacy server that keeps closing its GET stream** is opened again once a second for as long as it does; each reopening counts one change.
+- **Untested on Windows by this part's own runs:** nothing here is written for one system; the socket tests use `127.0.0.1` by literal, and the runners run them on both.
