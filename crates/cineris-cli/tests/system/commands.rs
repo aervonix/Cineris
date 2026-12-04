@@ -65,7 +65,7 @@ impl Machine {
             .person_key(crate::approvals::PASSWORD.as_bytes())
             .unwrap_or_else(|refusal| panic!("{refusal}"));
         let signed = core
-            .change_project_entries_signed(&project, &[], &add, &key)
+            .change_project_entries_signed(&project, &[], &add, &preview.shown, &key)
             .unwrap_or_else(|e| panic!("{}", e.message));
         signed
             .result

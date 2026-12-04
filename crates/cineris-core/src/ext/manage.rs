@@ -662,6 +662,13 @@ pub struct ToAdd {
         expect(dead_code, reason = "without the script engine no extension is added")
     )]
     target: PathBuf,
+    /// The project the person typed the password in, whose withdrawals the
+    /// yes folds ([`Core::fold_at_password`]).
+    #[cfg_attr(
+        not(feature = "scripts"),
+        expect(dead_code, reason = "without the script engine no extension is added")
+    )]
+    project: Project,
 }
 
 /// What [`Core::add_extension`] did.
@@ -742,6 +749,9 @@ pub struct Removal {
     /// What is deleted: one name directly in the user's folder of
     /// extensions.
     target: PathBuf,
+    /// The project the person typed the password in, whose withdrawals the
+    /// yes folds ([`Core::fold_at_password`]).
+    project: Project,
 }
 
 /// What [`Core::remove_extension`] did.
@@ -1284,6 +1294,7 @@ impl Core {
             root,
             target,
             name,
+            project: project.clone(),
         })
     }
 
@@ -1472,6 +1483,9 @@ impl Core {
         })?;
         self.open_approvals(key)
             .map_err(|refusal| failed(refusal.to_string()))?;
+        // The fold at the person's password, said with what was signed.
+        let mut summary = summary;
+        summary.extend(self.fold_at_password(key, &to_add.project, None));
         // Built in the core from the manifest and snapshot shown and the
         // registration the checks reported, checked again
         // (`Report::checked`): a registration other than the script's
@@ -1772,6 +1786,7 @@ impl Core {
             hash,
             project_only,
             target,
+            project: project.clone(),
         })
     }
 
@@ -1851,6 +1866,9 @@ impl Core {
                 })?;
             self.open_approvals(key)
                 .map_err(|refusal| failed(refusal.to_string()))?;
+            // The fold at the person's password, said with what was signed.
+            let mut summary = summary;
+            summary.extend(self.fold_at_password(key, &removal.project, None));
             // Neither signed nor held any more: its gates are let go.
             let gone = pins
                 .held()

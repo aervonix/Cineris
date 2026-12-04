@@ -1618,6 +1618,11 @@ pub struct ProjectPreview {
     /// its purpose. In words that hold whatever the ledger turns out to
     /// accept, which is checked only once the password has made the key.
     pub lines: Vec<String>,
+    /// Each entry it grants, with the content hash it has as shown: given
+    /// back to [`Core::change_project_entries_signed`], which signs nothing
+    /// when an entry is not at it (`entry_changed`), so that the person
+    /// signs only what they saw.
+    pub shown: Vec<ShownEntry>,
 }
 
 /// What a signed change of a project's entries did
@@ -1654,6 +1659,7 @@ impl Core {
         Ok(ProjectPreview {
             grants: prepared.grants(),
             lines: prepared.preview().to_vec(),
+            shown: shown_entries(&prepared),
         })
     }
 
@@ -1662,18 +1668,23 @@ impl Core {
     /// the key finds it, the ledger after it signed, and the approvals of
     /// this core opened with the key (`cineris project accept`, `add`,
     /// `edit` and `promote`). A change that grants nothing is made
-    /// unsigned.
+    /// unsigned. `shown` is each entry it grants as the person was shown it
+    /// ([`ProjectPreview::shown`]): an entry that changed since, or that
+    /// was not shown, signs nothing, as `project/update` refuses it.
     ///
     /// # Errors
     ///
     /// Of kind `usage`: the key may not sign here
-    /// ([`Core::signing_key_refusal`]), the change is refused, or the store
-    /// moved while the person was asked (`store_moved`: ask again).
+    /// ([`Core::signing_key_refusal`]), the change is refused, an entry it
+    /// grants is not as it was shown (`entry_changed`: nothing is written),
+    /// or the store moved while the person was asked (`store_moved`: ask
+    /// again).
     pub fn change_project_entries_signed(
         &self,
         project: &crate::manage::Project,
         changes: &[cineris_protocol::project::EntryChange],
         add: &[cineris_protocol::project::NewEntry],
+        shown: &[ShownEntry],
         key: &PersonKey,
     ) -> Result<SignedEntries, OpError> {
         let refused_key = |refusal: &dyn std::fmt::Display| {
@@ -1698,6 +1709,9 @@ impl Core {
             (changes, add),
         )?;
         let (updated, summary) = if prepared.grants() {
+            // What is signed is what the person was shown: another
+            // session's model may have changed an entry's command since.
+            as_shown(&prepared, shown)?;
             let statement = statement_of(&prepared.view())
                 .map_err(|why| error(ErrorKind::Internal, "not_signed", why))?;
             let signature = key.sign(&statement).to_string();
@@ -1711,6 +1725,10 @@ impl Core {
                 Vec::new(),
             )
         };
+        // The fold at the person's password of the project's other
+        // withdrawals: what was learned folded in its own proposal.
+        let mut summary = summary;
+        summary.extend(self.fold_at_password(key, project, Some(crate::signed::Unit::Knowledge)));
         Ok(SignedEntries {
             result: ProjectEntriesResult {
                 entries: updated.changed.iter().map(Entry::to_wire).collect(),

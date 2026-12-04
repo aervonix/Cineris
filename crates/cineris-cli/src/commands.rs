@@ -551,7 +551,7 @@ pub(crate) fn project(command: ProjectCommand, name: &'static str) -> Done {
                 },
             )?;
             let signed = core
-                .change_project_entries_signed(&project, changes, add, &key)
+                .change_project_entries_signed(&project, changes, add, &preview.shown, &key)
                 .map_err(fail)?;
             out!("{}", crate::approvals::signed_text(&signed.summary));
             Ok(signed.result)

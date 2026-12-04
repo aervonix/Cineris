@@ -1636,23 +1636,23 @@ fn the_command_line_lists_and_changes_a_projects_entries() {
 
     // The user writes a command, and accepts the repository's entry: each
     // signed at their password.
+    let tests = [NewEntry {
+        kind: EntryKind::Command,
+        text: "Runs the tests.".to_owned(),
+        command: Some(cineris_protocol::project::NewCommand {
+            purpose: cineris_protocol::project::CommandPurpose::Test,
+            command: "cargo test".to_owned(),
+            cwd: None,
+            read_only: false,
+        }),
+        check: None,
+    }];
+    let shown = core
+        .preview_project_entries(&project, &[], &tests)
+        .unwrap()
+        .shown;
     let added = core
-        .change_project_entries_signed(
-            &project,
-            &[],
-            &[NewEntry {
-                kind: EntryKind::Command,
-                text: "Runs the tests.".to_owned(),
-                command: Some(cineris_protocol::project::NewCommand {
-                    purpose: cineris_protocol::project::CommandPurpose::Test,
-                    command: "cargo test".to_owned(),
-                    cwd: None,
-                    read_only: false,
-                }),
-                check: None,
-            }],
-            crate::person_key(),
-        )
+        .change_project_entries_signed(&project, &[], &tests, &shown, crate::person_key())
         .unwrap();
     assert_eq!(added.result.entries.len(), 1);
     assert!(
@@ -1683,13 +1683,13 @@ fn the_command_line_lists_and_changes_a_projects_entries() {
         )
         .unwrap_err();
     assert_eq!(unsigned.code, "not_signed");
+    let accept = [change_of(&listed.entries[0].id, EntryAction::Accept)];
+    let shown = core
+        .preview_project_entries(&project, &accept, &[])
+        .unwrap()
+        .shown;
     let accepted = core
-        .change_project_entries_signed(
-            &project,
-            &[change_of(&listed.entries[0].id, EntryAction::Accept)],
-            &[],
-            crate::person_key(),
-        )
+        .change_project_entries_signed(&project, &accept, &[], &shown, crate::person_key())
         .unwrap()
         .result;
     assert_eq!(accepted.entries[0].status, EntryStatus::Active);

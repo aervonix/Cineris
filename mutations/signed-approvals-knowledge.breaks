@@ -126,3 +126,25 @@ find: match Project::new(&file, root, Arc::clone(clock)).strip_ledger() {
 replace: match Ok::<bool, cineris_knowledge::UpdateError>(true) {
 caught-by:
     cineris-core::it signed::a_reset_takes_the_acceptance_off_what_was_learned_and_keeps_its_entries
+
+# -------------------------------------- the assembly of the second pull request
+
+[break] the-password-folds-nothing-of-the-project
+rule: At every entry of the person's password, a signer in the core included, the project's withdrawals of stored approvals and of what was learned are folded for good, and a line names each.
+file: crates/cineris-core/src/person.rs
+packages: cineris-core
+in: fold_at_password
+find: use crate::signed::Unit;
+replace: use crate::signed::Unit; if !project.key.as_str().is_empty() { return Vec::new(); }
+caught-by:
+    cineris-core::it signed::a_signer_in_the_core_folds_every_withdrawal_at_the_password
+
+[break] the-command-line-signs-what-it-did-not-show
+rule: The command line's signed change of what was learned signs only the entries as their preview showed them: one changed since is refused, and nothing is written.
+file: crates/cineris-core/src/knowledge.rs
+packages: cineris-core
+in: change_project_entries_signed
+find: as_shown(&prepared, shown)?;
+replace: let _ = shown;
+caught-by:
+    cineris-core::it signed::the_command_line_signs_only_the_entries_it_showed

@@ -846,7 +846,10 @@ impl Core {
         };
         let proposal = stores.propose(change);
         Self::mcp_commit_signed(&stores, &proposal, key, &not_done)?;
-        Ok(proposal.summary.clone())
+        let mut summary = proposal.summary.clone();
+        // The fold at the person's password, said with what was signed.
+        summary.extend(self.fold_at_password(key, project, None));
+        Ok(summary)
     }
 
     /// What removing the server `name` would take away: for the user's,
@@ -960,7 +963,8 @@ impl Core {
     /// change (the signed approvals step): proposed again with `key`, which
     /// their password made at the yes, signed with it and committed, and
     /// the core's approvals opened with it. A removal that takes no pin
-    /// away needs no key. Blocks.
+    /// away needs no key. Gives the lines of the fold at the person's
+    /// password ([`Core::fold_at_password`]), when a key was given. Blocks.
     ///
     /// # Errors
     ///
@@ -972,11 +976,12 @@ impl Core {
         project: &Project,
         removal: &McpRemoval,
         key: Option<&PersonKey>,
-    ) -> Result<(), OpError> {
+    ) -> Result<Vec<String>, OpError> {
         let not_done = format!(
             "`{}` was not removed, and nothing was changed",
             in_code(&removal.name)
         );
+        let mut folded = Vec::new();
         if removal.signed {
             let Some(key) = key else {
                 return Err(error(
@@ -993,12 +998,14 @@ impl Core {
                 let proposal = stores.propose(change.clone());
                 Self::mcp_commit_signed(&stores, &proposal, key, &not_done)?;
             }
+            // The fold at the person's password.
+            folded = self.fold_at_password(key, project, None);
         }
         if let Some(file) = &removal.file {
             cineris_config::write::remove_server(file, &removal.name)
                 .map_err(|failure| error(ErrorKind::Config, "not_written", failure.to_string()))?;
         }
-        Ok(())
+        Ok(folded)
     }
 
     /// Writes the server `name`'s `entry` into the user's own file: not
