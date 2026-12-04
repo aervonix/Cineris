@@ -371,7 +371,8 @@ fn xtask_copy_name() -> String {
 /// measure the start of a test's process there (`tiers::start_probe_path`):
 /// the libraries' own tests of three crates whose tests do next to nothing
 /// but start, over 500 of them (`tiers::SMALL_SAMPLE`), so that the figure
-/// is not one of too few tests. About 4 s at two at a time on Windows.
+/// is not one of too few tests. On Windows they run one at a time, as
+/// tiers 1 and 2 do (`tiers-windows`).
 pub(crate) const START_PROBE: &str = "kind(lib) & (package(cineris-base) | package(cineris-term) \
                                       | package(cineris-tools)) & not test(/(^|::)sys_/)";
 
