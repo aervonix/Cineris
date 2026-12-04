@@ -49,4 +49,27 @@ The signers in the core add the fold's lines to what they say they signed, and t
 | A command's `y` only where the approvals can sign; a fact's and a convention's kept | `cineris-tui app::tests::project::a_commands_y_is_offered_only_where_the_approvals_can_sign` |
 | What is signed, and what was shown of it, refuse an unknown field | `cineris-protocol tests::what_is_signed_refuses_a_field_it_does_not_know` |
 
+## The security review of this part
+
+**A store put back was signed again by the fold (high).** The core refused a ledger of what was learned below the highest revision it had found signed for the project, but only where a session read it: the fold at the password (`Project::prepare_fold`) and a signed change (`Project::prepare`) took any ledger whose signature checked, whatever its revision, and signed the next revision on top of it. A ledger put back from before a withdrawal was folded was so signed again, with what the person had taken away. The stored approvals had the same hole where no session of the project was open: the fold made a store afresh, whose floor was 0. Now:
+
+- **One rule for the read and every signed write** (`cineris_knowledge::Accepted::at_floor`): a ledger that checks at a revision below the process's floor for the project is taken as one that does not check. A change carries none of it, and what the person reads first says it was put back and is dropped; a fold folds nothing over it. The core's read (`judged`), its signed change and its fold all apply it.
+- **One floor per project for the stored approvals** (`Opened::stored_floor`), which every `ApprovalStore` the core makes of the project shares (`ApprovalStore::sharing_floor`): the session's, `cineris permissions`' and the fold's with no session open. A signed write over a set put back is made past the floor, so that it counts once written.
+
+**The residual, stated as it is.** A store put back from before a later signed write (the ledger, or the stored approvals) is counted by a process that never saw the newer revision. That process's next signed write of it, a fold at the person's password for anything or a yes that signs that store, signs a new revision on top of it, so the approvals put back become current for every process after. What limits it: only approvals the person's key once signed can come back, exactly as they were given, and nothing new can be added that way; a process that saw the newer revision refuses the copy put back, and since this fix builds nothing on it; `cineris approvals reset` clears it. What does not limit it: the fold's lines name only what it takes away, never what it keeps, so the person is not shown that an approval put back is being signed again. It is answer 9's rollback residual ([../answered.md](../answered.md)), and [security.md](../../../security.md) says it in the same words.
+
+**Counters (low).** An id's number at the largest an approvals file may hold (`ap_<n>` past `i64::MAX`, which TOML cannot write) wrapped round in `ApprovalStore::propose`, and a ledger's revision at 2^53 would have written a store that could not be read back. Each refuses the next signed write now, with a reason, and writes nothing (`ApprovalError::Full`, `ChangeError::Full`).
+
+**A withdrawal from another process (low).** It narrows at once in the process that made it. A session of another process already running reads what was learned again at its next read of the store (its next turn, a check, its listing), and the stored approvals only when the person's password is next typed there for the project, or in a session opened after. [security.md](../../../security.md), [06-permissions-and-sandbox.md](../../../architecture/06-permissions-and-sandbox.md) and [14-adaptation.md](../../../architecture/14-adaptation.md) say so.
+
+| Rule | Test |
+|---|---|
+| A ledger put back is not signed again by a fold at the password | `cineris-core::it signed::a_ledger_put_back_is_not_signed_again_by_a_fold` |
+| A signed change over a ledger put back carries none of it, and says why | `cineris-core::it signed::a_signed_change_over_a_ledger_put_back_carries_none_of_it`; `cineris-knowledge::it ledger::a_ledger_below_the_floor_is_no_base_for_a_change_or_a_fold` |
+| Stored approvals put back with no session open are not signed again by a fold | `cineris-core::it signed::stored_approvals_put_back_are_not_signed_again_by_a_fold` |
+| A withdrawal planted at the hash of the entry accepted does not cancel the yes | `cineris-knowledge::it ledger::a_planted_withdrawal_does_not_cancel_the_persons_yes` |
+| A counter at its end refuses the next write cleanly | `cineris-policy approvals::tests::a_counter_at_its_end_refuses_the_next_write_cleanly`; `cineris-knowledge::it ledger::a_ledger_at_its_last_revision_refuses_the_next_write_cleanly` |
+
+The reviewer's test asked that the ledger after the second fold not name the command taken away. The file put back names it, and a fold that signs nothing leaves that file as it is, so the test checks instead that nothing was signed over it: no lines, the revision put back, and its withdrawal still there.
+
 The breaks are at the end of [`mutations/signed-approvals-knowledge.breaks`](../../../../mutations/signed-approvals-knowledge.breaks), under "the assembly of the second pull request".
