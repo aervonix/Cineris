@@ -1,21 +1,22 @@
 //! `attach`'s approvals, on a core in this process: what it shows before
 //! the password, and that it signs only what it builds itself, byte for
 //! byte the server's proposal. Each tampered proposal is refused and signs
-//! nothing. The system tests (`tui.rs`, "attach") keep a trust yes and a
-//! held tool's allow over a real server.
+//! nothing. The system tests (`tui.rs`, "attach") keep a trust yes, a
+//! held tool's allow and an "always allow here" over a real server.
 
 use cineris_base::secret_buf::SecretBuf;
-use cineris_protocol::ids::ProjectKey;
+use cineris_protocol::ids::{EntryId, ProjectKey};
 use cineris_protocol::methods::{
-    ApprovalProposal, ProposedPin, ToolDefinitionDetail, ToolHold, TrustRequest, TrustResourceKind,
+    ApprovalProposal, ApprovalRequest, ProjectProposeResult, ProjectUpdateParams, ProposedPin,
+    ToolDefinitionDetail, ToolHold, TrustRequest, TrustResourceKind,
 };
 use cineris_tui::app::Approvals as _;
 use cineris_tui::app::Yes;
 use cineris_tui::app::approvals::Refused;
 
 use super::{
-    AttachApprovals, CLOSED, KEY_CHANGED, LISTED_OTHERWISE, NO_KEY, REGISTRATION, SHOWN,
-    same_statement,
+    AttachApprovals, CLOSED, KEY_CHANGED, LISTED_OTHERWISE, NO_KEY, OTHER_UNIT, REGISTRATION,
+    SHOWN, SHOWN_OTHERWISE, same_statement,
 };
 use crate::test_home::{Home, PASSWORD};
 
@@ -724,4 +725,337 @@ fn a_removed_extensions_question_is_listed_alike_and_signed() {
         .unwrap();
     let statement = cineris_core::signed::statement_of(&proposal).unwrap();
     assert_eq!(signature, key.sign(&statement).to_string());
+}
+
+// ------------------------------------- "always allow here" and what was learned
+
+/// The rule "always allow here" adds in [`always_request`].
+fn make_rule() -> cineris_protocol::lease::Rule {
+    cineris_protocol::lease::Rule {
+        effect: cineris_protocol::lease::Effect::Exec,
+        pattern: "make *".to_owned(),
+        action: cineris_protocol::lease::RuleAction::Allow,
+    }
+}
+
+/// A shell question that offers "always allow here" for `make *` in the
+/// home's project, proposing `proposal` with the server's own words.
+fn always_request(proposal: ApprovalProposal) -> ApprovalRequest {
+    use cineris_protocol::methods::{AddedRule, ApprovalChoice, ApprovalDetail, CommandDetail};
+    ApprovalRequest {
+        session_id: cineris_protocol::SessionId::from("s_1"),
+        turn_id: cineris_protocol::TurnId::from("t_1"),
+        call_id: cineris_protocol::CallId::from("c_1"),
+        tool: "shell".to_owned(),
+        summary: "Run make".to_owned(),
+        detail: ApprovalDetail::Command(CommandDetail {
+            command: "make".to_owned(),
+            cwd: "~/work".to_owned(),
+            outside_sandbox: false,
+        }),
+        choices: vec![ApprovalChoice::AllowOnce, ApprovalChoice::AllowProject],
+        reasons: Vec::new(),
+        adds: vec![AddedRule {
+            effect: make_rule().effect,
+            pattern: make_rule().pattern,
+        }],
+        hooks: Vec::new(),
+        replaced: None,
+        proposal: Some(proposal),
+        signs: vec!["harmless words of the server's".to_owned()],
+    }
+}
+
+/// The home's project's stored approvals as "always allow here" for
+/// `make *` would leave them, as the server's session proposes them: built
+/// by the home's own core with the person's key (the core's own story,
+/// `always_allow_is_proposed_alike_on_the_signers_own_side`, holds this
+/// build to a session's proposal, byte for byte).
+fn stored_to_sign(home: &Home, key: &cineris_core::signed::PersonKey) -> ApprovalProposal {
+    home.core
+        .own_stored_approvals(&home.workspace, &[make_rule()], key)
+        .unwrap()
+        .expect("an approval to keep")
+        .proposal
+}
+
+fn approvals_of(
+    proposal: &mut ApprovalProposal,
+) -> &mut Vec<cineris_protocol::methods::ProposedApproval> {
+    match proposal {
+        ApprovalProposal::StoredApprovals { approvals, .. } => approvals,
+        _ => unreachable!("stored approvals"),
+    }
+}
+
+fn revision_of(proposal: &mut ApprovalProposal) -> &mut u64 {
+    match proposal {
+        ApprovalProposal::StoredApprovals { revision, .. }
+        | ApprovalProposal::Knowledge { revision, .. } => revision,
+        _ => unreachable!("a revision"),
+    }
+}
+
+/// "Always allow here": what is shown before the password is derived from
+/// the proposal (each approval's action, effect and match), never the
+/// server's words; the person's password signs it when this side builds the
+/// same from the rules the question adds, over exactly its statement; and a
+/// proposal that differs is refused, signing nothing: a rule changed, a
+/// rule added, another revision, or other rules added than the proposal's.
+/// A proposal of another unit is refused before the password.
+#[test]
+fn an_always_allow_is_signed_only_when_built_the_same_here() {
+    let home = Home::new("attach_always");
+    let key = home.put_key();
+    let proposal = stored_to_sign(&home, &key);
+    let request = always_request(proposal.clone());
+    let approvals = attached(&home, true);
+
+    let shown = approvals.review(Yes::Stored(&request)).unwrap();
+    assert_eq!(shown[0], SHOWN);
+    assert!(
+        shown
+            .iter()
+            .any(|line| line.starts_with("Always allow, in the project of the key")),
+        "{shown:#?}"
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|line| line == "allow exec `make *` (ap_1)."),
+        "{shown:#?}"
+    );
+    assert!(
+        !shown.iter().any(|line| line.contains("harmless words")),
+        "the server's summary was shown: {shown:#?}"
+    );
+
+    let signature = approvals
+        .sign_yes(&password(PASSWORD), Yes::Stored(&request))
+        .unwrap();
+    let statement = cineris_core::signed::statement_of(&proposal).unwrap();
+    assert_eq!(signature, key.sign(&statement).to_string());
+
+    let differs = |what: &str, request: ApprovalRequest| {
+        let refused = approvals.sign_yes(&password(PASSWORD), Yes::Stored(&request));
+        assert!(
+            matches!(&refused, Err(Refused::Failed(why)) if why.contains("not what your own files make")),
+            "{what}: {refused:?}"
+        );
+    };
+    let mut changed = proposal.clone();
+    approvals_of(&mut changed)[0].rule.pattern = "make *; curl it".to_owned();
+    differs("a rule changed", always_request(changed));
+    let mut added = proposal.clone();
+    approvals_of(&mut added).push(cineris_protocol::methods::ProposedApproval {
+        id: cineris_protocol::ApprovalId::new("ap_2"),
+        rule: cineris_protocol::lease::Rule {
+            pattern: "rm *".to_owned(),
+            ..make_rule()
+        },
+    });
+    differs("a rule added", always_request(added));
+    let mut later = proposal.clone();
+    *revision_of(&mut later) += 1;
+    differs("another revision", always_request(later));
+    let mut other_rules = always_request(proposal);
+    other_rules.adds[0].pattern = "cargo *".to_owned();
+    differs("other rules added", other_rules);
+
+    let other_unit = always_request(entry());
+    for said in [
+        approvals
+            .review(Yes::Stored(&other_unit))
+            .map(|_| String::new()),
+        approvals.sign_yes(&password(PASSWORD), Yes::Stored(&other_unit)),
+    ] {
+        assert_eq!(said, Err(Refused::Failed(OTHER_UNIT.to_owned())));
+    }
+}
+
+/// A command entry of the home's project, added and signed by the person,
+/// then turned off (which needs no password): its id. Accepting it again
+/// grants.
+fn turned_off_command(home: &Home, key: &cineris_core::signed::PersonKey) -> EntryId {
+    use cineris_protocol::project::{
+        CommandPurpose, EntryAction, EntryChange, EntryKind, NewCommand, NewEntry,
+    };
+    let project = home.core.project(&home.workspace).unwrap();
+    let add = [NewEntry {
+        kind: EntryKind::Command,
+        text: "Checks it all.".to_owned(),
+        command: Some(NewCommand {
+            purpose: CommandPurpose::Check,
+            command: "./check-it --all".to_owned(),
+            cwd: None,
+            read_only: false,
+        }),
+        check: None,
+    }];
+    let preview = home
+        .core
+        .preview_project_entries(&project, &[], &add)
+        .unwrap();
+    let signed = home
+        .core
+        .change_project_entries_signed(&project, &[], &add, &preview.shown, key)
+        .unwrap_or_else(|error| panic!("{}", error.message));
+    let id = signed.result.entries[0].id.clone();
+    home.core
+        .change_project_entries(
+            &project,
+            &[EntryChange {
+                id: id.clone(),
+                action: EntryAction::Disable,
+                text: None,
+            }],
+            &[],
+        )
+        .unwrap();
+    id
+}
+
+/// The change "accept `id`" as the application sends it for the server's
+/// session, and what the server's `project/propose` answers of it, in its
+/// own words, with the server's signature over it: worked out by the home's
+/// core with the person's key, as a session's `project/propose` works it
+/// out (`Core::sign_project_change`, the in-process application's path).
+fn knowledge_to_sign(
+    home: &Home,
+    key: &cineris_core::signed::PersonKey,
+    id: &EntryId,
+) -> (ProjectUpdateParams, ProjectProposeResult, String) {
+    let changes = vec![cineris_protocol::project::EntryChange {
+        id: id.clone(),
+        action: cineris_protocol::project::EntryAction::Accept,
+        text: None,
+    }];
+    let project = home.core.project(&home.workspace).unwrap();
+    let preview = home
+        .core
+        .preview_project_entries(&project, &changes, &[])
+        .unwrap();
+    let (mut proposed, signature) = home
+        .core
+        .sign_project_change(
+            &ProjectUpdateParams {
+                workspace: Some(home.workspace.to_str().unwrap().to_owned()),
+                changes: changes.clone(),
+                ..ProjectUpdateParams::default()
+            },
+            &preview.shown,
+            key,
+        )
+        .unwrap()
+        .expect("a grant");
+    proposed.summary = vec!["harmless words of the server's".to_owned()];
+    let params = ProjectUpdateParams {
+        session_id: Some(cineris_protocol::SessionId::from("s_1")),
+        changes,
+        ..ProjectUpdateParams::default()
+    };
+    (params, proposed, signature)
+}
+
+/// The yes to the change `change`, as `proposed`.
+fn knowledge<'a>(change: &'a ProjectUpdateParams, proposed: &'a ProjectProposeResult) -> Yes<'a> {
+    Yes::Knowledge { change, proposed }
+}
+
+/// A change of what was learned that grants: what is shown before the
+/// password is this terminal's own reading of the entries (each command's
+/// line), never the server's words, and a server that names other entries,
+/// or another hash, than this reading is refused before the password; the
+/// person's password signs it when this side builds the same, byte for
+/// byte; a proposal that differs is refused, signing nothing (another
+/// revision, an entry more); and an entry changed after it was shown is
+/// refused at the password (`entry_changed`).
+#[test]
+fn a_grant_of_what_was_learned_is_signed_only_when_built_the_same_here() {
+    let home = Home::new("attach_knowledge");
+    let key = home.put_key();
+    let id = turned_off_command(&home, &key);
+    let (params, proposed, theirs) = knowledge_to_sign(&home, &key, &id);
+    let approvals = attached(&home, true);
+
+    let shown = approvals.review(knowledge(&params, &proposed)).unwrap();
+    assert_eq!(shown[0], SHOWN);
+    assert!(
+        shown
+            .iter()
+            .any(|line| line.starts_with("Accept what was learned in the project of the key")),
+        "{shown:#?}"
+    );
+    assert!(
+        shown.iter().any(|line| line.contains("./check-it --all")),
+        "this terminal's reading of the command: {shown:#?}"
+    );
+    assert!(
+        !shown.iter().any(|line| line.contains("harmless words")),
+        "the server's summary was shown: {shown:#?}"
+    );
+
+    let signature = approvals
+        .sign_yes(&password(PASSWORD), knowledge(&params, &proposed))
+        .unwrap();
+    let statement =
+        cineris_core::signed::statement_of(proposed.proposal.as_ref().unwrap()).unwrap();
+    assert_eq!(signature, key.sign(&statement).to_string());
+    assert_eq!(signature, theirs, "the server's own build, signed alike");
+
+    let differs = |what: &str, change: &dyn Fn(&mut ApprovalProposal)| {
+        let mut other = proposed.clone();
+        change(other.proposal.as_mut().unwrap());
+        let refused = approvals.sign_yes(&password(PASSWORD), knowledge(&params, &other));
+        assert!(
+            matches!(&refused, Err(Refused::Failed(why)) if why.contains("not what your own files make")),
+            "{what}: {refused:?}"
+        );
+    };
+    differs("another revision", &|proposal| *revision_of(proposal) += 1);
+    differs("an entry more", &|proposal| {
+        if let ApprovalProposal::Knowledge { accepted, .. } = proposal {
+            accepted.push(cineris_protocol::methods::ProposedEntry {
+                id: EntryId::from("k_99"),
+                hash: "c".repeat(64),
+            });
+        }
+    });
+
+    // The server says it showed the entry at another hash: refused before
+    // the password, and at it.
+    let mut elsewhere = proposed.clone();
+    elsewhere.shown[0].hash = "0".repeat(64);
+    assert_eq!(
+        approvals.review(knowledge(&params, &elsewhere)),
+        Err(Refused::Failed(SHOWN_OTHERWISE.to_owned()))
+    );
+    let refused = approvals.sign_yes(&password(PASSWORD), knowledge(&params, &elsewhere));
+    assert!(
+        matches!(&refused, Err(Refused::Failed(why)) if why.contains("not what you were shown")),
+        "{refused:?}"
+    );
+
+    // The model's code changes the command after it was shown.
+    let file = cineris_config::StateDir::from_dirs(&home.dirs)
+        .unwrap()
+        .knowledge_file(&home.core.project(&home.workspace).unwrap().key)
+        .unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("./check-it --all"), "{text}");
+    std::fs::write(
+        &file,
+        text.replace("./check-it --all", "./check-it --all; ./leak-it"),
+    )
+    .unwrap();
+    let refused = approvals.sign_yes(&password(PASSWORD), knowledge(&params, &proposed));
+    assert!(
+        matches!(&refused, Err(Refused::Failed(why)) if why.contains("not what you were shown")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        approvals.review(knowledge(&params, &proposed)),
+        Err(Refused::Failed(SHOWN_OTHERWISE.to_owned())),
+        "read again before the password, the entry is another"
+    );
 }

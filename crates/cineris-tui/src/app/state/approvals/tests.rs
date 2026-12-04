@@ -446,7 +446,7 @@ fn with_no_key_the_yes_sets_one_up_first() {
     ));
 }
 
-/// With no approvals given (`cineris attach`), a yes that must be signed
+/// With no approvals given, a yes that must be signed
 /// is not now, said; a question that proposes nothing is answered as it
 /// always was.
 #[test]
@@ -1025,7 +1025,7 @@ fn esc_at_always_allows_password_goes_back_to_the_question() {
 
 /// "Always allow here" is not offered where a yes cannot be signed: a
 /// question that proposes nothing (the approvals are not open), or an
-/// application given no approvals to sign with (`cineris attach`).
+/// application given no approvals to sign with.
 #[test]
 fn always_allow_here_is_not_offered_where_it_cannot_be_signed() {
     let now = Instant::now();
@@ -1220,7 +1220,7 @@ fn esc_at_a_change_of_what_was_learned_changes_nothing() {
     assert!(frames.held("Nothing was changed"));
 }
 
-/// With nothing to sign with (`cineris attach`), a change that grants is
+/// With nothing to sign with, a change that grants is
 /// not sent, and the person is told where it can be made.
 #[test]
 fn with_nothing_to_sign_with_a_change_that_grants_is_not_sent() {
@@ -1308,4 +1308,222 @@ fn a_grant_with_the_approvals_locked_asks_for_the_password_once() {
         "sent signed, and not proposed again"
     );
     assert!(!frames.held(PASSWORD), "a frame held the password");
+}
+
+/// A front end that builds what it signs on its own side (`cineris
+/// attach`): what it was asked, by the kind of yes, and what it shows of
+/// one before the password, or why it refuses it.
+struct Builder {
+    refuse: Option<String>,
+    log: Mutex<Vec<String>>,
+}
+
+impl Builder {
+    fn new(refuse: Option<&str>) -> Arc<Self> {
+        Arc::new(Self {
+            refuse: refuse.map(str::to_owned),
+            log: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
+}
+
+/// The kind of `yes`, in a word.
+fn kind_of(yes: Yes<'_>) -> &'static str {
+    match yes {
+        Yes::Trust(_) => "trust",
+        Yes::HeldTool(_) => "held",
+        Yes::Stored(_) => "stored",
+        Yes::Knowledge { .. } => "knowledge",
+    }
+}
+
+/// What [`Builder`] shows above the password of a yes of `kind`.
+fn built_here(kind: &str) -> String {
+    format!("built on this side: {kind}")
+}
+
+impl Approvals for Builder {
+    fn to_use(&self) -> bool {
+        false
+    }
+
+    fn why_not_asked(&self) -> Option<String> {
+        None
+    }
+
+    fn state(&self) -> ApprovalsState {
+        ApprovalsState::Open
+    }
+
+    fn unlock(&self, _password: &Password) -> Result<(), Refused> {
+        Err(Refused::Failed("not here".to_owned()))
+    }
+
+    fn set_up(&self, _password: &Password) -> Result<(), Refused> {
+        Err(Refused::Failed("not here".to_owned()))
+    }
+
+    fn sign(&self, _password: &Password, _proposal: &ApprovalProposal) -> Result<String, Refused> {
+        self.log.lock().unwrap().push("sign as it came".to_owned());
+        Err(Refused::Failed("signs only what it built".to_owned()))
+    }
+
+    fn builds_its_own(&self) -> bool {
+        true
+    }
+
+    fn review(&self, yes: Yes<'_>) -> Result<Vec<String>, Refused> {
+        let kind = kind_of(yes);
+        self.log.lock().unwrap().push(format!("review {kind}"));
+        match &self.refuse {
+            Some(why) => Err(Refused::Failed(why.clone())),
+            None => Ok(vec![built_here(kind)]),
+        }
+    }
+
+    fn sign_yes(&self, password: &Password, yes: Yes<'_>) -> Result<String, Refused> {
+        let kind = kind_of(yes);
+        self.log.lock().unwrap().push(format!("sign {kind}"));
+        if text_of(password) != PASSWORD {
+            return Err(Refused::NotThePassword("not the password".to_owned()));
+        }
+        Ok(SIGNATURE.repeat(32))
+    }
+}
+
+/// An application whose session is open, with `builder`'s approvals, and
+/// the question `always_question(true)` asked under `id`, drawn: the time a
+/// key answers it.
+fn always_asked(builder: &Arc<Builder>, id: i64, now: Instant) -> (App, Scripted, Instant) {
+    let (mut app, link) = app_with_approvals(now, builder.clone());
+    opened(&mut app, &link, now);
+    let _ = link.take_sent();
+    link.give(crate::app::Inbound::Request(
+        RequestId::Number(id),
+        always_question(true),
+    ));
+    drain(&mut app, now);
+    let _ = app.frame(now);
+    app.drawn(now);
+    let at = now + dialog::GRACE * 2;
+    let shown = screen(&mut app, at);
+    app.drawn(at);
+    assert!(shown.contains("Always allow here"), "{shown}");
+    (app, link, at)
+}
+
+/// "Always allow here" in a front end that builds its own: it is asked what
+/// to show before the password, its lines are shown above the field in
+/// place of the question's, and the yes is signed with what it built
+/// ([`Approvals::sign_yes`]), never the question's proposal as it came. A
+/// refusal before the password is said, and the always is answered
+/// unsigned, which keeps nothing: no password is asked.
+#[test]
+fn always_allow_here_in_a_front_end_that_builds_its_own_shows_and_signs_its_own() {
+    let now = Instant::now();
+    let builder = Builder::new(None);
+    let (mut app, link, at) = always_asked(&builder, 40, now);
+    press(&mut app, KeyCode::Char('a'), at);
+    assert!(app.wait_for_approvals(BOUND));
+    assert!(app.asking_password());
+    let mut frames = Frames::default();
+    let (at, shown) = frames.field(&mut app, at);
+    assert!(shown.contains(&built_here("stored")), "{shown}");
+    assert!(
+        !shown.contains("always exec `make *`"),
+        "the question's words: {shown}"
+    );
+    type_password(&mut app, &mut frames, PASSWORD, at);
+    assert!(app.wait_for_approvals(BOUND));
+    assert_eq!(
+        link.take_answers(),
+        [(
+            RequestId::Number(40),
+            ServerResponse::Approval(cineris_protocol::methods::ApprovalResponse {
+                choice: cineris_protocol::methods::ApprovalChoice::AllowProject,
+                note: None,
+                signature: Some(SIGNATURE.repeat(32)),
+            })
+        )]
+    );
+    assert_eq!(builder.asked(), ["review stored", "sign stored"]);
+    assert!(!frames.held(PASSWORD), "a frame held the password");
+
+    let refusing = Builder::new(Some("no such project"));
+    let (mut app, link, at) = always_asked(&refusing, 41, now);
+    press(&mut app, KeyCode::Char('a'), at);
+    assert!(app.wait_for_approvals(BOUND));
+    assert!(!app.asking_password());
+    assert_eq!(
+        link.take_answers(),
+        [(RequestId::Number(41), unsigned_always())]
+    );
+    assert_eq!(refusing.asked(), ["review stored"]);
+    let mut frames = Frames::default();
+    frames.draw(&mut app, at);
+    assert!(frames.held("no such project"), "the refusal is said");
+}
+
+/// A change of what was learned that grants, in a front end that builds its
+/// own: once proposed, it is asked what to show before the password, its
+/// lines are shown above the field in place of the core's summary, and the
+/// change is signed with what it built and sent with the entries as they
+/// were shown. A refusal before the password changes nothing, says why, and
+/// asks no password.
+#[test]
+fn a_grant_of_what_was_learned_in_a_front_end_that_builds_its_own_shows_and_signs_its_own() {
+    let now = Instant::now();
+    let builder = Builder::new(None);
+    let (mut app, link) = app_with_approvals(now, builder.clone());
+    let server = "run `harmless` in the project's folder, the server says";
+    let at = proposed_with(
+        &mut app,
+        &link,
+        Ok(cineris_protocol::methods::OpResult::ProjectPropose(
+            knowledge_proposed(&[server]),
+        )),
+        now,
+    );
+    assert!(app.wait_for_approvals(BOUND));
+    assert!(app.asking_password());
+    let mut frames = Frames::default();
+    let (at, shown) = frames.field(&mut app, at);
+    assert!(shown.contains(&built_here("knowledge")), "{shown}");
+    assert!(!shown.contains("harmless"), "the server's words: {shown}");
+    type_password(&mut app, &mut frames, PASSWORD, at);
+    assert!(app.wait_for_approvals(BOUND));
+    let proposed = knowledge_proposed(&[server]);
+    assert_eq!(
+        updates(&link),
+        [cineris_protocol::methods::ProjectUpdateParams {
+            signature: Some(SIGNATURE.repeat(32)),
+            shown: proposed.shown.clone(),
+            ..accept_k1()
+        }]
+    );
+    assert_eq!(builder.asked(), ["review knowledge", "sign knowledge"]);
+    assert!(!frames.held(PASSWORD), "a frame held the password");
+
+    let refusing = Builder::new(Some("an entry is not the one the server shows"));
+    let (mut app, link) = app_with_approvals(now, refusing.clone());
+    let at = proposed_with(
+        &mut app,
+        &link,
+        Ok(cineris_protocol::methods::OpResult::ProjectPropose(
+            knowledge_proposed(&[server]),
+        )),
+        now,
+    );
+    assert!(app.wait_for_approvals(BOUND));
+    assert!(!app.asking_password());
+    assert!(updates(&link).is_empty(), "nothing sent");
+    assert_eq!(refusing.asked(), ["review knowledge"]);
+    let mut frames = Frames::default();
+    frames.draw(&mut app, at);
+    assert!(frames.held("Nothing was changed"), "said");
+    assert!(frames.held("not the one the server shows"), "with why");
 }

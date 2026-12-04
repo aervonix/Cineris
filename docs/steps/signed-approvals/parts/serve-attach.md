@@ -27,7 +27,7 @@ Calls 8, 9 and B of the second pull request ([second-pr-calls.md](second-pr-call
   - **It lists the trust question again with the key,** after the password and before signing (the security review, M1), and signs only when that listing is exactly the one shown, each resource with its detail. An entry another program wrote, signed with another key, counts in the listing before the password and hides what it pins there; read with the key it does not count, everything is listed, and the yes is refused with nothing signed. The listing before the password only decides what to show and what to refuse early: what is signed is what the key-checked listing shows.
   - **It signs only when the two statements are equal, byte for byte:** `statement_of(own) == statement_of(server's)`. Otherwise it names the first difference (another project's key, another root, another revision, git trusted otherwise, a pin more, another hash, a held list changed, a pin dropped), and signs nothing.
   - **It refuses:**
-    - any other kind of yes;
+    - any other kind of yes, and a proposal of another unit than the yes writes (a trust question that proposes stored approvals, say), before the password;
     - a registration on the pin the yes adds, before the password: the trust question's pins and a held tool's own pin carry none. The rest of a held tool's proposal is the user's whole pins, or the project's entry, where an extension `cineris ext add` approved carries what it registered; those are held to the signed store by byte equality (the security review, L1: refusing every registration refused every user-scope held tool's allow from the first `ext add`);
     - a key that is not the one its core opened the approvals with (the password reset in another terminal since): said, with `attach` to be started again, and not asked for again (L3);
     - any yes to a server whose `approvals_open` is false, with no password asked.
@@ -38,6 +38,20 @@ Calls 8, 9 and B of the second pull request ([second-pr-calls.md](second-pr-call
   
   They are not compared with another carrier's transcript, because a project's key is its path's. `--stdio` keeps leaving them out, and its comment says why. No test hook opens the approvals.
 
+## attach signs 2a's two kinds
+
+Once the first part of the second pull request (2a: the stored approvals and what was learned) was put under this one, `attach` signs its two kinds by the trust question's rule: what is shown before the password is `attach`'s own, and after it `attach` builds the proposal itself with the key, with the same builders the in-process paths use, and signs only on byte equality.
+
+- **"Always allow here"** (`Yes::Stored`, the approval question's `proposal` of the unit `stored_approvals`).
+  - Before the password, its lines are derived from the proposal's content: the project's key and the revision, then each approval's action, effect and match, with its id, and no others. Never the question's `signs`.
+  - After the password, `Core::own_stored_approvals` builds the project's stored approvals as the yes would leave them, from the rules the question `adds` (each an allow), against the project's file as `attach`'s own core reads it with the key: the session's engine's own `ApprovalStore::propose`. A server that proposes other rules than its question names, a rule changed or added, or another revision, is refused with what differs.
+- **A change of what was learned that grants** (`Yes::Knowledge`, once `project/propose` has answered for the project panel or the first run).
+  - Before the password, `attach` reads the project's entries itself with no key (`Core::preview_project_entries`, what `cineris project accept` shows): it shows the ledger's key and revision, then each command the change grants, its line, its folder and its purpose, never the server's summary. When the entries it grants, or their hashes, are not the ones the server says it showed (`shown`), the change is refused at once and nothing is asked.
+  - After the password, `Core::own_knowledge_change` builds the ledger as the change would leave it, worked out as `project/propose` works it out, and refuses (`entry_changed`) when an entry it grants is not at the hash shown: the model's code that rewrites a command between the listing and the password gets nothing signed. Then byte equality, as for every kind.
+  - A server whose approvals are not open refuses `project/propose`; `attach` says so (`CLOSED`), and does not work the change out with no key.
+- **In the application,** a front end that builds its own is asked for its lines before the password at "always allow here" and at a grant of what was learned too (`Approvals::review`, on the approvals' thread), and signs both with `Approvals::sign_yes`: the in-process application's default signs the question's proposal as before.
+- **Byte equality holds for both:** the stored approvals' ids follow the file's largest, and their time is not signed; the ledger's revision follows the file's and the process's highest found signed. A file put back from before a later signed write, which the server's process saw and `attach`'s never did, gives another revision there, and the yes is refused: refusing is the safe side of that rollback.
+
 ## What changed in behaviour
 
 - `serve --socket` at a terminal, with a key set up, now asks for the password before it serves, with something signed or not. A script that starts it from a terminal must type it, or start it with no terminal.
@@ -45,6 +59,7 @@ Calls 8, 9 and B of the second pull request ([second-pr-calls.md](second-pr-call
 - A trust question's resources carry `hash`. A client that does not know the field ignores it.
 - `serve` says once on standard error when its stores cannot be read, and goes on without the approvals (the security review, L2: it said nothing).
 - `attach` shows its own listing of a trust question and refuses one that differs before anything is asked.
+- `attach` signs "always allow here" and a change of what was learned that grants, which it used to refuse after the password.
 
 ## What is left
 
@@ -78,21 +93,29 @@ Each fails with its rule broken (the breaks below).
 - `a_server_whose_stores_cannot_be_read_says_so_and_asks_nothing` (L2).
 - The held tool's test also refuses a definition shown with a field the hash does not cover, and `sign` refuses a proposal given as it came.
 
+**Since 2a was put under this part:**
+
+- `an_always_allow_is_signed_only_when_built_the_same_here`: the lines shown are each approval's, never the question's `signs`; the signature is the person's key over the statement; a rule changed, a rule added, another revision, and other rules added than the proposal's are each refused; a proposal of another unit is refused before the password.
+- `a_grant_of_what_was_learned_is_signed_only_when_built_the_same_here`: the lines shown are `attach`'s reading of the command; the signature is the server's own build's; another revision and an entry more are refused; an entry the server says it showed at another hash is refused before the password and at it; an entry the model's code changes after it was shown is refused at the password, and read again before it.
+- `always_allow_is_proposed_alike_on_the_signers_own_side` (`crates/cineris-core/tests/it/approvals.rs`) and `a_grant_of_what_was_learned_is_proposed_alike_on_the_signers_own_side` (`signed.rs`): another core's own build, with the person's key, is a session's proposal byte for byte, for "always allow" over none and over one signed approval, and for `project/propose`'s grant; an entry changed after it was shown refuses the build.
+- `always_allow_here_in_a_front_end_that_builds_its_own_shows_and_signs_its_own` and `a_grant_of_what_was_learned_in_a_front_end_that_builds_its_own_shows_and_signs_its_own` (`crates/cineris-tui/src/app/state/approvals/tests.rs`): the front end's lines are shown above the field in place of the question's or the core's, the yes is signed with `sign_yes`, and a refusal asks no password.
+
 **System tests of `serve`** (`crates/cineris-cli/tests/system/serve.rs`):
 
-- `sys_serve_socket_asks_at_its_terminal_and_the_signing_scenarios_pass_over_it`: `approvals_open` is true, and the four scenarios that sign pass over the socket with the person's key.
+- `sys_serve_socket_asks_at_its_terminal_from_setup_on_and_the_signing_scenarios_pass_over_it`: with only the key set up, nothing signed, it asks and `approvals_open` is true; the four scenarios that sign pass over the socket with the person's key, a plain trust yes first, the MCP server's entry pinned just before its scenario.
 - `sys_ctrl_c_at_the_servers_password_ends_it`: 130, before it serves.
-- `sys_serve_with_no_terminal_runs_without_approvals_and_refuses_a_signed_yes`:
-  - it says so once, and `approvals_open` is false;
-  - each rule listed names, in `hash`, a hash the proposal pins, and a held-back setting names none;
-  - a signed yes is refused, and the session opens untrusted.
 - `sys_serve_stdio_runs_without_approvals_and_says_so`.
 
-**System tests of `attach`** (`crates/cineris-cli/tests/system/tui.rs`), each against a server on a pseudo-terminal with the password typed:
+**System tests of `attach`** (`crates/cineris-cli/tests/system/tui.rs`), each one story on one server, to keep the Windows tier's process starts down:
 
-- `sys_attach_signs_a_trust_yes_with_the_password_typed_in_it`: attach's own lines are shown, and the project's trust is kept signed.
-- `sys_attach_signs_a_held_tools_allow`: the call runs and the pin is written.
-- `sys_attach_says_a_servers_approvals_are_not_open_and_asks_no_password`: this one runs against a server with no terminal.
+- `sys_attach_signs_a_trust_yes_a_held_tools_allow_and_an_always_allow_here`, against a server on a pseudo-terminal with the password typed: the trust yes shows attach's own lines and the project's trust is kept signed; the held tool's call runs and the pin is written; "always allow here" shows attach's lines of the approvals, the call runs, and one stored approval counts.
+- `sys_a_server_with_no_terminal_runs_without_approvals_and_attach_asks_no_password`, against a server with no terminal:
+  - it says so once, and `approvals_open` is false at a client of its socket;
+  - each rule listed names, in `hash`, a hash the proposal pins, and a held-back setting names none;
+  - a signed yes is refused, and the session opens untrusted;
+  - `attach` says the approvals are not open at the trust yes, asks no password, and the project is not trusted.
+
+These two stories were five tests (`sys_serve_socket_asks_after_setup_with_nothing_signed`, `sys_serve_with_no_terminal_runs_without_approvals_and_refuses_a_signed_yes`, `sys_attach_signs_a_trust_yes_with_the_password_typed_in_it`, `sys_attach_signs_a_held_tools_allow`, `sys_attach_says_a_servers_approvals_are_not_open_and_asks_no_password`), folded into these and the serve story above, with every assertion kept: four starts of the binary fewer, and "always allow here" added as a step with none of its own.
 
 ## Breaks
 
@@ -104,6 +127,8 @@ Each fails with its rule broken (the breaks below).
 - attach accepting a registration;
 - serve not asking at a terminal;
 - the capability always true.
+
+The security reviews added the breaks of their findings, and the extension to 2a's kinds one for each of its rules: the derived lines of the approvals, a proposal of another unit, the rules the question adds, the entries shown, `attach`'s own lines of a grant, the build past a changed entry, and the application's routing of both kinds through the front end's own build and `sign_yes`.
 
 The verdicts are in the part's report.
 

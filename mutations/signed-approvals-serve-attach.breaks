@@ -15,7 +15,7 @@ in: serves_with
 find: !matches!(held.key, HeldKey::None)
 replace: !matches!(held.key, HeldKey::None) && (held.pins_carry_signature || held.projects_carrying > 0)
 caught-by:
-    cineris-cli::system serve::sys_serve_socket_asks_after_setup_with_nothing_signed
+    cineris-cli::system serve::sys_serve_socket_asks_at_its_terminal_from_setup_on_and_the_signing_scenarios_pass_over_it
 
 [break] attach-signs-with-a-key-the-password-does-not-make
 rule: `attach` signs only with the person's key: a password that does not make the key its file is of asks again, and nothing is signed (the serve and attach part, "attach").
@@ -61,7 +61,7 @@ in: open_for_serve
 find: Ok(held) => serves_with(&held)
 replace: Ok(held) => serves_with(&held) && false
 caught-by:
-    cineris-cli::system serve::sys_serve_socket_asks_at_its_terminal_and_the_signing_scenarios_pass_over_it
+    cineris-cli::system serve::sys_serve_socket_asks_at_its_terminal_from_setup_on_and_the_signing_scenarios_pass_over_it
     cineris-cli::system serve::sys_ctrl_c_at_the_servers_password_ends_it
 
 [break] the-server-says-its-approvals-are-open-always
@@ -72,7 +72,7 @@ packages: cineris-core,cineris-cli
 replace: approvals_open: true
 caught-by:
     cineris-cli::system serve::sys_serve_stdio_runs_without_approvals_and_says_so
-    cineris-cli::system serve::sys_serve_with_no_terminal_runs_without_approvals_and_refuses_a_signed_yes
+    cineris-cli::system tui::sys_a_server_with_no_terminal_runs_without_approvals_and_attach_asks_no_password
 
 [break] attach-refuses-every-registration
 rule: `attach` refuses a registration only on the pin the yes adds: an extension `cineris ext add` approved carries one among the user's pins, and a held tool's allow beside it is signed (the security review of the serve and attach part, L1).
@@ -173,8 +173,8 @@ replace: assemble::look(&inner, &look, true)
 packages: cineris-core,cineris-cli
 caught-by:
     cineris-cli::system approvals::sys_the_application_asks_for_the_password_when_a_session_has_approvals_to_use
-    cineris-cli::system serve::sys_serve_socket_asks_at_its_terminal_and_the_signing_scenarios_pass_over_it
-    cineris-cli::system serve::sys_serve_with_no_terminal_runs_without_approvals_and_refuses_a_signed_yes
+    cineris-cli::system serve::sys_serve_socket_asks_at_its_terminal_from_setup_on_and_the_signing_scenarios_pass_over_it
+    cineris-cli::system tui::sys_a_server_with_no_terminal_runs_without_approvals_and_attach_asks_no_password
 
 [break] the-dialog-shows-the-questions-listing
 rule: A trust question a front end lists on its own side is shown with that listing in place of the question's resources (the second review of the serve and attach part's fixes, N2).
@@ -184,3 +184,87 @@ find: request.resources = resources;
 replace: let _ = resources;
 caught-by:
     cineris-tui app::state::approvals::tests::a_front_end_that_lists_its_own_shows_its_listing_not_the_questions
+
+[break] attach-shows-no-approval-of-the-proposal
+rule: What `attach` shows above the password for "always allow here" is each approval of the proposal, its action, effect and match, derived from the proposal's content, never the server's words (the serve and attach part, "attach signs 2a's two kinds").
+file: crates/cineris-cli/src/attach/approvals.rs
+in: summary_of
+find: for approval in approvals {
+replace: for approval in approvals.iter().take(0) {
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::an_always_allow_is_signed_only_when_built_the_same_here
+
+[break] attach-takes-a-proposal-of-another-unit
+rule: A yes whose proposal is of another unit than the yes writes (a trust question's for "always allow here", say) is refused before the password (the serve and attach part, "attach signs 2a's two kinds").
+file: crates/cineris-cli/src/attach/approvals.rs
+in: known
+find: if !its_own {
+replace: if false {
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::an_always_allow_is_signed_only_when_built_the_same_here
+
+[break] attach-builds-always-from-its-own-rules
+rule: `attach` builds "always allow here" from the rules the question adds, so that a server that proposes other rules than its question names is refused (the serve and attach part, "attach signs 2a's two kinds").
+file: crates/cineris-cli/src/attach/approvals.rs
+in: added_rules
+find: pattern: added.pattern.clone()
+replace: pattern: "make *".to_owned()
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::an_always_allow_is_signed_only_when_built_the_same_here
+
+[break] attach-takes-the-servers-shown-entries
+rule: The entries a change of what was learned grants, as `attach` reads them before the password, must be the ones the server says it showed, each at its hash: otherwise it is refused before the password (the serve and attach part, "attach signs 2a's two kinds").
+file: crates/cineris-cli/src/attach/approvals.rs
+in: same_shown
+find: if their_keys == own_keys {
+replace: if true {
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::a_grant_of_what_was_learned_is_signed_only_when_built_the_same_here
+
+[break] attach-shows-the-servers-words-of-a-grant
+rule: What `attach` shows above the password for a change of what was learned is its own reading of the entries, each command's line, folder and purpose, never the server's summary (the serve and attach part, "attach signs 2a's two kinds").
+file: crates/cineris-cli/src/attach/approvals.rs
+in: knowledge_read_here
+find: Ok(preview.lines)
+replace: Ok(proposed.summary.clone())
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::a_grant_of_what_was_learned_is_signed_only_when_built_the_same_here
+
+[break] the-own-grant-is-built-past-a-changed-entry
+rule: A grant of what was learned built on the signer's own side is refused (`entry_changed`) when an entry it grants is not at the hash the person was shown (the serve and attach part, "attach signs 2a's two kinds").
+file: crates/cineris-core/src/knowledge.rs
+in: own_change
+find: as_shown(&prepared, shown)?;
+replace: let _ = shown;
+packages: cineris-core,cineris-cli
+caught-by:
+    cineris-core::it signed::a_grant_of_what_was_learned_is_proposed_alike_on_the_signers_own_side
+    cineris-cli::bin/cineris attach::approvals::tests::a_grant_of_what_was_learned_is_signed_only_when_built_the_same_here
+
+[break] always-allow-is-not-reviewed-by-a-front-end-that-builds-its-own
+rule: "Always allow here" in a front end that builds what it signs on its own side is shown with its lines and signed with what it built, never the question's proposal as it came (the serve and attach part, "attach signs 2a's two kinds").
+file: crates/cineris-tui/src/app/state/approvals.rs
+in: stored_yes
+find: if here.approvals.builds_its_own() {
+replace: if false {
+caught-by:
+    cineris-tui app::state::approvals::tests::always_allow_here_in_a_front_end_that_builds_its_own_shows_and_signs_its_own
+
+[break] a-grant-is-not-reviewed-by-a-front-end-that-builds-its-own
+rule: A change of what was learned that grants, in a front end that builds what it signs on its own side, is shown with its lines before the password (the serve and attach part, "attach signs 2a's two kinds").
+file: crates/cineris-tui/src/app/state/approvals.rs
+in: proposed
+find: if here.approvals.builds_its_own() {
+replace: if false {
+caught-by:
+    cineris-tui app::state::approvals::tests::a_grant_of_what_was_learned_in_a_front_end_that_builds_its_own_shows_and_signs_its_own
+
+[break] a-grant-is-signed-as-it-came
+rule: A change of what was learned is signed through `Approvals::sign_yes`, so that a front end that builds its own signs only what it built (the serve and attach part, "attach signs 2a's two kinds").
+file: crates/cineris-tui/src/app/state/approvals.rs
+in: run
+find: .and_then(|()| approvals.sign_yes(&password, yes))
+occurrence: 2
+replace: .and_then(|()| approvals.sign(&password, yes.proposal().unwrap()))
+caught-by:
+    cineris-tui app::state::approvals::tests::a_grant_of_what_was_learned_in_a_front_end_that_builds_its_own_shows_and_signs_its_own

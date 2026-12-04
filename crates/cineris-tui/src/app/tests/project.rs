@@ -96,8 +96,7 @@ fn with_entries(at: Instant, rows: usize, entries: &[ProjectEntry]) -> (App, Scr
     )
 }
 
-/// [`with_entries`], with the program's `approvals`, or none
-/// (`cineris attach`).
+/// [`with_entries`], with the program's `approvals`, or none.
 fn with_entries_and(
     at: Instant,
     rows: usize,

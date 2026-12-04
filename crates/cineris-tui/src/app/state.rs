@@ -496,8 +496,7 @@ pub struct App {
     /// shown first: while one is, keys and pastes go to it alone.
     passwords: VecDeque<password::PasswordDialog>,
     /// The program's approvals, and where the application is with them
-    /// (the signed approvals step): `None` where the program gives none
-    /// (`cineris attach`).
+    /// (the signed approvals step): `None` where the program gives none.
     approvals: Option<approvals::Here>,
     /// When the running turn began, from this app's point of view.
     running: Option<Instant>,
@@ -1889,8 +1888,7 @@ impl App {
 
     /// The dialog of an approval question. "Always allow here" is offered
     /// only where a yes can be signed: the question proposes the project's
-    /// stored approvals, and the program gave approvals to sign with
-    /// (`cineris attach` gives none).
+    /// stored approvals, and the program gave approvals to sign with.
     fn approval_dialog(
         &self,
         id: RequestId,
