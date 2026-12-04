@@ -92,6 +92,8 @@ export interface ClientMethods {
 export interface ServerMethods {
   /** Asks whether a tool call may run. Unanswered: deny. */
   "approval/request": { params: ApprovalRequest; result: ApprovalResponse };
+  /** Asks the person to review, and sign, an extension the model wrote (since step 29). Unanswered: not approved. */
+  "extension/review": { params: ExtensionReviewRequest; result: ExtensionReviewResponse };
   /** Asks the user a question. Unanswered: the asker is told "no answer". */
   "question/ask": { params: QuestionRequest; result: QuestionResponse };
   /** Asks whether to trust a project's executable resources. Unanswered: not trusted. */
@@ -341,6 +343,8 @@ export interface ClientCapabilities {
   experimental?: Array<string>;
   /** It answers `question/ask`. */
   questions?: boolean;
+  /** It answers `extension/review` (since step 29): it can show a self-written extension's proposal whole and sign the person's yes with the key their password makes. Absent: `false`. */
+  reviews?: boolean;
   /** It answers `trust/request`. */
   trust?: boolean;
 }
@@ -760,6 +764,38 @@ export interface Expiry {
 
 /** When a lease ends. */
 export type ExpiryKind = "never" | "at" | "end_of_task" | "end_of_session";
+
+/** `extension/review` (since step 29): may this extension the model wrote, which passed its checks, be approved? Put only to the session's `user` clients that declared `reviews`. A front end works out the hash of the files, the manifest in words, the broad capabilities and the prompt's text itself, from the files it shows, and signs only what it showed (`docs/steps/29/answered.md`, section 3). */
+export interface ExtensionReviewRequest {
+  /** The proposal's files, whole, by path. */
+  files: Array<ReviewFile>;
+  /** The hash of the files, lowercase hexadecimal: what the pin names. */
+  hash: string;
+  /** The extension's name. */
+  name: string;
+  /** What a yes writes, which the person signs: the user's pins with this extension pinned at `hash`, with what it registered. */
+  proposal: ApprovalProposal;
+  /** What its script registered when the checks evaluated it. */
+  registered: ReviewRegistered;
+  /** The session. */
+  session_id: SessionId;
+  /** What a yes changes, one line each, for the person to read before they sign. */
+  summary?: Array<string>;
+  /** Each test the model gave, with what it did. The tests ran with the host's functions simulated: they show what the script asked for in those cases, not what it will do. */
+  tests?: Array<ReviewTest>;
+  /** The turn whose call proposed it. */
+  turn_id?: TurnId | null;
+}
+
+/** The answer to `extension/review`. */
+export interface ExtensionReviewResponse {
+  /** Whether the person approved it. */
+  approved?: boolean;
+  /** Without `approved`: the person's note, which reaches the model as their words. */
+  note?: string | null;
+  /** With `approved`: the person's signature over the request's `proposal`, 128 lowercase hexadecimal digits, as `trust/request`'s. A yes without one, or with one that is not the person's key's over exactly that proposal, approves nothing, and the question stays open. */
+  signature?: string | null;
+}
 
 /** Whose an extension is (since step 28). */
 export type ExtensionSource = "user" | "project" | (string & {});
@@ -1777,6 +1813,74 @@ export interface RetryNotice {
   message: string;
   /** When the next attempt starts. */
   next_attempt_at: Timestamp;
+}
+
+/** One host call a test's script made. */
+export interface ReviewCall {
+  /** Its arguments, as JSON. */
+  arguments: string;
+  /** Or the error it was given. */
+  error?: string | null;
+  /** The function: `exec`, `fs.read`, `http.fetch`, …. */
+  function: string;
+  /** Why the manifest refused it, when it did. */
+  refused?: string | null;
+  /** What the script was given: a result, as JSON. */
+  result?: string | null;
+}
+
+/** One file of an [`ExtensionReviewRequest`]. */
+export interface ReviewFile {
+  /** Its path in the extension's folder, `/` between names. */
+  path: string;
+  /** Its text, whole. */
+  text: string;
+}
+
+/** A hook an extension registered. */
+export interface ReviewHook {
+  /** The event, as written (`tool.before`). */
+  event: string;
+  /** It only observes: never waited for, its answer not read. */
+  observe?: boolean;
+  /** What a hook on the event lets the extension see, in words. */
+  sees: string;
+  /** For a tool event, the tools it runs on. Empty: every tool. */
+  tools?: Array<string>;
+}
+
+/** A tool or a command an extension registered. */
+export interface ReviewNamed {
+  /** Its author's description. */
+  description: string;
+  /** Its name within the extension. */
+  name: string;
+}
+
+/** What an extension's script registered, as a review shows it. The descriptions are its author's words. */
+export interface ReviewRegistered {
+  /** Its commands. */
+  commands?: Array<ReviewNamed>;
+  /** Its hooks. */
+  hooks?: Array<ReviewHook>;
+  /** Its tools. */
+  tools?: Array<ReviewNamed>;
+}
+
+/** One test of a review, as the checks ran it. Every test of a proposal that is put to the person passed. */
+export interface ReviewTest {
+  /** The host calls it made, in order, with their answers. */
+  calls?: Array<ReviewCall>;
+  /** How many of its calls were left out, to keep the checks' report within its size. */
+  calls_left_out?: number | null;
+  /** What was expected, if anything. */
+  expected?: string | null;
+  /** Its name, as the model gave it. */
+  name: string;
+  /** Whether it passed. */
+  passed: boolean;
+  /** What came back, as compact JSON. */
+  returned?: string | null;
 }
 
 /** One file of a rewind's plan. */

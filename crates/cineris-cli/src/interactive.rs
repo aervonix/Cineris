@@ -566,6 +566,9 @@ pub(crate) fn core_options(
     // A person at a terminal can stop the turn from a dialog, so a later
     // call with side effects waits for an open question.
     options.answers_may_stop = true;
+    // A person may review an extension the model writes (step 29), once
+    // the interface can sign one: `propose_extension` asks it at each call.
+    options.reviews = true;
     // The first request of an epoch waits up to 150 ms for the repository
     // map (`CoreOptions::map_wait`'s default for the interactive app).
     let guard = std::env::current_exe()

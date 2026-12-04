@@ -132,6 +132,10 @@ pub(crate) fn run(serve: Serve, name: &'static str) -> u8 {
     // A socket's sessions outlive their clients, for another to open: a
     // server on standard I/O has one client, whose end is the server's.
     options.keep_sessions = serve.socket.is_some();
+    // A client that declares `reviews` can sign a self-written extension
+    // (step 29): `propose_extension` is declared, and used only where one
+    // does.
+    options.reviews = true;
     // Only the server's own command line or configuration may let a client
     // have a session at `unrestricted`: the core refuses one otherwise, on
     // what its configuration comes to.
