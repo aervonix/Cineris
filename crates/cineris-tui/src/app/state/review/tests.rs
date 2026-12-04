@@ -40,11 +40,11 @@ fn request() -> ExtensionReviewRequest {
         destination: "~/.config/cineris/extensions/words".to_owned(),
         there: ReviewThere::Nothing(cineris_protocol::methods::Empty {}),
         approved: None,
-        proposal: ApprovalProposal::UserPins {
+        proposal: Some(ApprovalProposal::UserPins {
             revision: 1,
             pins: Vec::new(),
             held: Vec::new(),
-        },
+        }),
         summary: Vec::new(),
         registered: ReviewRegistered::default(),
         tests: Vec::new(),
