@@ -506,7 +506,7 @@ impl FakeServer {
     #[must_use]
     pub fn respawn(&self) -> Respawn {
         let server = self.clone();
-        Arc::new(move || Ok(server.spawn()))
+        crate::connect::respawn_with(move || Ok(server.spawn()))
     }
 
     /// How many processes of it were started.

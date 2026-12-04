@@ -1,8 +1,9 @@
 //! Which era of MCP each server spoke, kept in the state directory
 //! (`mcp/eras.json`) by the hash of its entry: a cache, never an approval.
 //! The next start of the same entry skips the probe
-//! (`cineris_mcp::StdioClient::connect_known`); a wrong era costs one more
-//! start, which the client makes itself.
+//! (`cineris_mcp::StdioClient::connect_known`). A start with a kept era
+//! that fails forgets it and probes at once: a wrong era costs only a
+//! probe. A file past 64 KiB is not read.
 
 #![allow(
     clippy::disallowed_methods,
@@ -19,6 +20,10 @@ use cineris_mcp::Era;
 /// The most entries kept: past it the cache starts again from the entry
 /// just learned. A cache, so losing it costs only a probe.
 pub(crate) const MOST: usize = 256;
+
+/// The largest file read, in bytes: well above what [`MOST`] entries take.
+/// A larger one is not this module's, and is an empty cache.
+const LARGEST: u64 = 64 * 1024;
 
 /// The eras the state directory keeps, as one session read them.
 #[derive(Debug)]
@@ -42,7 +47,13 @@ impl Eras {
     pub(crate) fn read(file: Option<PathBuf>) -> Self {
         let known = file
             .as_ref()
-            .and_then(|file| std::fs::read(file).ok())
+            .and_then(|file| {
+                // Past its size it is not this module's, and is not read.
+                if std::fs::metadata(file).ok()?.len() > LARGEST {
+                    return None;
+                }
+                std::fs::read(file).ok()
+            })
             .and_then(|bytes| serde_json::from_slice::<BTreeMap<String, String>>(&bytes).ok())
             .map(|map| {
                 map.into_iter()
@@ -82,6 +93,16 @@ impl Eras {
         }
         known.insert(key.to_owned(), era);
         true
+    }
+
+    /// Forgets the era of the entry `key`, which a start with it found
+    /// wrong: whether there was one, which the caller then writes.
+    pub(crate) fn forget(&self, key: &str) -> bool {
+        self.known
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(key)
+            .is_some()
     }
 
     /// Writes the cache, private to the user. A failure is only a probe
@@ -129,6 +150,16 @@ mod tests {
         let again = Eras::read(Some(file.clone()));
         assert_eq!(again.of("a"), Some(Era::Modern));
         assert_eq!(again.of("b"), Some(Era::Legacy));
+        assert!(again.forget("a") && !again.forget("a"));
+        assert_eq!(again.of("a"), None);
+        // Past its size the file is not read.
+        let padding = "x".repeat(usize::try_from(LARGEST).unwrap());
+        std::fs::write(
+            &file,
+            serde_json::json!({"a": "modern", "pad": padding}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(Eras::read(Some(file.clone())).of("a"), None);
         std::fs::write(&file, b"[1, 2]").unwrap();
         assert_eq!(Eras::read(Some(file)).of("a"), None);
         let full = Eras::read(None);

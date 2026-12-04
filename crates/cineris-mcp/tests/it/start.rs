@@ -312,7 +312,7 @@ fn a_server_is_started_again_only_once_the_process_let_go_has_ended() {
             let ends = Arc::clone(&ends);
             let alive = Arc::clone(&alive_at_respawn);
             let watched = watched.clone();
-            Arc::new(move || {
+            cineris_mcp::respawn_with(move || {
                 let running = ends
                     .lock()
                     .unwrap()

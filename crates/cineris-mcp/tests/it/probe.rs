@@ -167,7 +167,7 @@ fn a_server_that_cannot_be_started_again_ends_the_start_with_why() {
         let result = StdioClient::connect(
             &definition(),
             server.spawn(),
-            Arc::new(|| {
+            cineris_mcp::respawn_with(|| {
                 Err(cineris_mcp::SpawnError::NotFound(
                     "no such program".to_owned(),
                 ))
@@ -474,7 +474,7 @@ fn a_modern_server_slower_than_the_probe_to_start_is_found_by_its_late_answer() 
         let again = Arc::new(Mutex::new(Vec::new()));
         let respawn: cineris_mcp::Respawn = {
             let again = Arc::clone(&again);
-            Arc::new(move || {
+            cineris_mcp::respawn_with(move || {
                 let (input, input_lines) = mpsc::channel(64);
                 let (output, output_lines) = mpsc::channel(64);
                 tokio::spawn(modern_only(
@@ -700,7 +700,7 @@ fn a_slow_modern_server_that_exits_on_refusing_initialize_is_usable_after_its_st
         let respawn: cineris_mcp::Respawn = {
             let received = Arc::clone(&received);
             let spawns = Arc::clone(&spawns);
-            Arc::new(move || {
+            cineris_mcp::respawn_with(move || {
                 spawns.fetch_add(1, AtomicOrdering::SeqCst);
                 Ok(modern_process(None, &received))
             })

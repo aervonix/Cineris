@@ -44,8 +44,18 @@ use crate::transport::{Transport, lock};
 use crate::wire;
 
 /// Starts the server again, as it was started: for a legacy server that
-/// exits on the probe.
-pub type Respawn = Arc<dyn Fn() -> Result<ServerPipes, SpawnError> + Send + Sync>;
+/// exits on the probe. A future, so that a spawner that blocks is run off
+/// the runtime's threads, as the first start is.
+pub type Respawn =
+    Arc<dyn Fn() -> BoxFuture<'static, Result<ServerPipes, SpawnError>> + Send + Sync>;
+
+/// A [`Respawn`] from a closure that starts the server at once, on the
+/// caller's thread: for a start that does not block, such as a fake's.
+pub fn respawn_with(
+    start: impl Fn() -> Result<ServerPipes, SpawnError> + Send + Sync + 'static,
+) -> Respawn {
+    Arc::new(move || Box::pin(std::future::ready(start())))
+}
 
 /// A local server, connected over its standard input and output.
 pub struct StdioClient {
@@ -129,7 +139,7 @@ impl Start<'_> {
             .process()
             .shutdown(self.options.shutdown_grace)
             .await;
-        let pipes = (self.respawn)().map_err(|error| {
+        let pipes = (self.respawn)().await.map_err(|error| {
             ClientError::NotStarted(format!("{why}, and could not be started again: {error}"))
         })?;
         Ok(self.link(pipes))

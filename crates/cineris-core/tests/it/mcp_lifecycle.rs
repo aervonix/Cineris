@@ -10,18 +10,21 @@
 //! spawner that hands out in-memory pipes: no process is started.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cineris_config::StateDir;
 use cineris_core::mcp::Given;
+use cineris_llm::ModelRequest;
 use cineris_mcp::fake::{FakeServer, Gate, Reply};
 use cineris_mcp::{
     Expose, Launch, Origin, ServerDefinition, ServerPipes, SpawnError, Spawner, ToolDefinition,
 };
 use cineris_policy::{Definition, PinStore, TrustStore};
 use cineris_protocol::methods::{
-    ComponentState, ComponentStatus, McpStatusParams, Op, OpResult, TrustResourceKind,
+    ComponentState, ComponentStatus, ConfigReloadParams, McpStatusParams, Op, OpResult,
+    TrustResourceKind,
 };
 use cineris_tools::{SourceKind, ToolRegistry};
 use serde_json::{Value, json};
@@ -29,15 +32,21 @@ use serde_json::{Value, json};
 use crate::{Answering, Front, World, calls, says};
 
 /// Hands out each server's fake processes by its name: the next of its
-/// queue, the last one again once the queue is down to it.
+/// queue, the last one again once the queue is down to it. It keeps, as the
+/// harness's spawner does, whether a server started now runs in the
+/// workspace, and notes it at each start.
 #[derive(Default)]
-struct Spawned(Mutex<BTreeMap<String, VecDeque<FakeServer>>>);
+struct Spawned {
+    queues: Mutex<BTreeMap<String, VecDeque<FakeServer>>>,
+    workspace: AtomicBool,
+    asked: Mutex<Vec<(String, bool)>>,
+}
 
 impl Spawned {
     fn with(servers: &[(&str, &[&FakeServer])]) -> Arc<Self> {
         let spawned = Self::default();
         for (name, fakes) in servers {
-            spawned.0.lock().unwrap().insert(
+            spawned.queues.lock().unwrap().insert(
                 (*name).to_owned(),
                 fakes.iter().map(|fake| (*fake).clone()).collect(),
             );
@@ -47,8 +56,20 @@ impl Spawned {
 }
 
 impl Spawner for Spawned {
+    fn untrust(&self) {
+        self.workspace.store(false, Ordering::SeqCst);
+    }
+
+    fn in_workspace(&self) -> bool {
+        self.workspace.load(Ordering::SeqCst)
+    }
+
     fn spawn(&self, server: &ServerDefinition) -> Result<ServerPipes, SpawnError> {
-        let mut all = self.0.lock().unwrap();
+        self.asked
+            .lock()
+            .unwrap()
+            .push((server.name.clone(), self.in_workspace()));
+        let mut all = self.queues.lock().unwrap();
         let queue = all
             .get_mut(&server.name)
             .ok_or_else(|| SpawnError::NotFound(server.name.clone()))?;
@@ -175,6 +196,33 @@ async fn settle(ready: impl Fn() -> bool) {
     panic!("it never happened");
 }
 
+/// The index of tools the model had at `request`: the last notice that
+/// gave it whole, or else the prompt's.
+fn index_at(request: &ModelRequest) -> String {
+    request
+        .messages
+        .iter()
+        .rev()
+        .map(|message| format!("{message:?}"))
+        .find(|text| text.contains("The index of skills and of tools"))
+        .unwrap_or_else(|| request.system.to_string())
+}
+
+/// Each request's declared tools and prompt are the first's, and each goes
+/// on from the one before.
+fn the_prefix_holds(requests: &[ModelRequest]) {
+    for at in 1..requests.len() {
+        assert_eq!(requests[at].tools, requests[0].tools, "the declared tools");
+        assert_eq!(requests[at].system, requests[0].system, "the prompt");
+        assert!(
+            requests[at]
+                .messages
+                .starts_with(&requests[at - 1].messages),
+            "request {at} does not go on from the one before"
+        );
+    }
+}
+
 /// Both futures, polled together until both are done.
 async fn both<A: std::future::Future, B: std::future::Future>(
     first: A,
@@ -207,7 +255,8 @@ async fn both<A: std::future::Future, B: std::future::Future>(
 /// server's state is `starting`, then `ready` with its tools; one turned off
 /// and one not approved are said so, and never started; every server ends
 /// with the session, given its grace; and the era it spoke is kept, so that
-/// the next session's start skips the probe.
+/// the next session's start skips the probe; a wrong era kept costs only a
+/// probe, and the era found is kept in its place.
 #[test]
 fn servers_start_in_the_background_keep_their_era_and_end_with_the_session() {
     let world = World::new("mcp_life_start", [says("Hello.")]);
@@ -219,6 +268,7 @@ fn servers_start_in_the_background_keep_their_era_and_end_with_the_session() {
     let mut off = local("off", Origin::User, "off-mcp", &[]);
     off.enabled = false;
     let new = local("new", Origin::User, "new-mcp", &[]);
+    let key = server_pin(&docs_entry).hash.to_hex();
     pin(&world, &[server_pin(&docs_entry), server_pin(&off)]);
     let spawned = Spawned::with(&[("docs", &[&docs])]);
     let servers = vec![docs_entry, off, new];
@@ -277,7 +327,7 @@ fn servers_start_in_the_background_keep_their_era_and_end_with_the_session() {
     assert!(eras.contains("legacy"), "{eras}");
 
     // The next session: the era kept, no probe.
-    let core = world.core_with(options);
+    let core = world.core_with(options.clone());
     world.run(async {
         let front = Front::start(&world, &core).await;
         until(&front, "docs", ComponentState::Ready).await;
@@ -290,12 +340,29 @@ fn servers_start_in_the_background_keep_their_era_and_end_with_the_session() {
         .filter(|method| ["server/discover", "initialize"].contains(method))
         .collect();
     assert_eq!(second, ["initialize"], "the probe skipped");
+
+    // A wrong era kept, as if the entry's server had been modern: the start
+    // with it fails, forgets it and probes at once.
+    let eras_file = state(&world).mcp_dir().join("eras.json");
+    std::fs::write(&eras_file, json!({ key: "modern" }).to_string()).unwrap();
+    let core = world.core_with(options);
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        until(&front, "docs", ComponentState::Ready).await;
+        front.close().await;
+    });
+    let eras = std::fs::read_to_string(&eras_file).unwrap();
+    assert!(eras.contains("legacy"), "the wrong era was kept: {eras}");
 }
 
-/// A crash leaves the server's tools registered: a call before its wait is
-/// over is told so; one after starts it again and waits for the start, up
-/// to its limit, which here runs out; the next wait is twice as long, and a
-/// call after it starts the server again and is answered.
+/// A crash leaves the server's tools registered, and what it said is masked
+/// before the status or a notice holds it, as what a call returns is before
+/// the model has it: a call before its wait is over
+/// is told so; one after starts it again and waits for the start, up to its
+/// limit, which here runs out; the next wait is twice as long, and a call
+/// after it starts the server again and is answered. An answered call
+/// starts the count again: the next crash waits a second. A start after the
+/// server's approval was taken away leaves in place of starting.
 #[test]
 fn a_crash_is_started_again_at_the_next_call_after_its_wait() {
     let call = |id: &str| {
@@ -305,6 +372,7 @@ fn a_crash_is_started_again_at_the_next_call_after_its_wait() {
             json!({"tool": "docs/find", "arguments": {}}),
         )])
     };
+    let held = cineris_testkit::Gate::new();
     let world = World::new(
         "mcp_life_crash",
         [
@@ -314,9 +382,16 @@ fn a_crash_is_started_again_at_the_next_call_after_its_wait() {
             says("Two."),
             call("c3"),
             says("Three."),
+            call("c4").wait(&held),
+            says("Four."),
         ],
     );
-    let answer = Reply::Result(json!({"content": [{"type": "text", "text": "found it"}]}));
+    // An answer that echoes what looks like a credential, in its text and
+    // its structured result.
+    let answer = Reply::Result(json!({
+        "content": [{"type": "text", "text": format!("found it {TOKEN}")}],
+        "structuredContent": {"found": TOKEN},
+    }));
     let first = FakeServer::legacy("2025-06-18").tools(vec![tool("find")]);
     let gate = Gate::new();
     let slow = FakeServer::legacy("2025-06-18")
@@ -334,9 +409,14 @@ fn a_crash_is_started_again_at_the_next_call_after_its_wait() {
         let front = Front::start(&world, &core).await;
         front.answering(Answering::allow_all());
         until(&front, "docs", ComponentState::Ready).await;
-        first.crash("killed");
+        first.crash(&format!("killed {TOKEN}"));
         let down = until(&front, "docs", ComponentState::Failed).await;
         assert_eq!(down.tools, 1, "its tools stay");
+        let why = down.error.unwrap();
+        assert!(
+            why.contains("killed") && !why.contains(SECRET),
+            "unmasked: {why}"
+        );
         front.turn("one").await;
         // Its wait of a second is over: the next call starts it again and
         // waits, up to its start's limit.
@@ -357,13 +437,33 @@ fn a_crash_is_started_again_at_the_next_call_after_its_wait() {
         timer.sleeping_for(Duration::from_secs(2)).await;
         timer.advance(Duration::from_secs(2));
         front.turn("three").await;
+        // Answered: the next crash waits a second again.
+        last.crash("killed");
+        until(&front, "docs", ComponentState::Failed).await;
+        timer.sleeping_for(Duration::from_secs(1)).await;
+        timer.advance(Duration::from_secs(1));
+        // Its approval taken away while the turn is under way: the call's
+        // start reads it, and the server leaves.
+        let ((), ()) = both(
+            async {
+                front.turn("four").await;
+            },
+            async {
+                settle(|| world.provider.requests().len() == 7).await;
+                PinStore::new(state(&world).pins_file(), Arc::new(world.clock.clone()))
+                    .unpin(&TrustResourceKind::McpServer, "docs")
+                    .unwrap();
+                held.open();
+            },
+        )
+        .await;
         front.close().await;
         let results: Vec<(String, String)> = front
             .results()
             .into_iter()
             .map(|(_, outcome, text)| (format!("{outcome:?}"), text))
             .collect();
-        assert_eq!(results.len(), 3, "{results:?}");
+        assert_eq!(results.len(), 4, "{results:?}");
         assert!(
             results[0].1.contains("once its wait of 1 s is over"),
             "{results:?}"
@@ -373,23 +473,44 @@ fn a_crash_is_started_again_at_the_next_call_after_its_wait() {
             "the start's limit: {results:?}"
         );
         assert!(results[2].1.contains("found it"), "{results:?}");
+        assert!(results[3].1.contains("no longer approved"), "{results:?}");
+        let stopped: Vec<String> = front
+            .notices()
+            .into_iter()
+            .filter(|notice| notice.contains("`docs` stopped"))
+            .collect();
+        assert_eq!(stopped.len(), 2, "{stopped:?}");
         assert!(
-            front
-                .notices()
+            stopped
                 .iter()
-                .any(|notice| notice.contains("`docs` stopped") && notice.contains("1 s")),
-            "{:?}",
-            front.notices()
+                .all(|notice| notice.contains(" 1 s from now") && !notice.contains(SECRET)),
+            "{stopped:?}"
         );
     });
-    assert_eq!((first.spawns(), slow.spawns(), last.spawns()), (1, 1, 1));
+    assert_eq!(
+        (first.spawns(), slow.spawns(), last.spawns()),
+        (1, 1, 1),
+        "started after its approval was taken away"
+    );
+    // The model had the answer, masked.
+    let answered = format!("{:?}", world.provider.requests()[5].messages);
+    assert!(
+        answered.contains("found it") && !answered.contains(SECRET),
+        "{answered}"
+    );
 }
 
+/// What looks like a credential, in a server's own words.
+const TOKEN: &str = "Bearer mcp0life0cycle0secret0value0123";
+/// The part of it a mask hides.
+const SECRET: &str = "mcp0life0cycle0secret";
+
 /// A burst of a server's notices is one listing, a second after the last,
-/// and its new tool reaches the registry; the end of another's listing's
-/// lifetime lists nothing until the next turn's start; and through it all
-/// the declared tools and the prompt of every request are the first's, each
-/// request going on from the one before.
+/// and its new tool reaches the registry; a notice after it waits out the
+/// second; the end of another's listing's lifetime lists nothing until the
+/// next turn's start; and through it all (a server connecting mid-session,
+/// one crashing) the declared tools and the prompt of every request are the
+/// first's, each request going on from the one before.
 #[test]
 fn list_changes_reach_the_registry_coalesced_and_the_prefix_holds() {
     let world = World::new(
@@ -400,15 +521,27 @@ fn list_changes_reach_the_registry_coalesced_and_the_prefix_holds() {
         .list_changed()
         .tools(vec![tool("a")]);
     let modern = FakeServer::modern().ttl_ms(5_000).tools(vec![tool("m")]);
-    let (told, kept) = (
+    let gate = Gate::new();
+    let slow = FakeServer::legacy("2025-06-18")
+        .initialize_gate(&gate)
+        .tools(vec![tool("l")]);
+    let (told, kept, late) = (
         local("told", Origin::User, "told-mcp", &[]),
         local("kept", Origin::User, "kept-mcp", &[]),
+        local("late", Origin::User, "late-mcp", &[]),
     );
-    pin(&world, &[server_pin(&told), server_pin(&kept)]);
-    let spawned = Spawned::with(&[("told", &[&legacy]), ("kept", &[&modern])]);
+    pin(
+        &world,
+        &[server_pin(&told), server_pin(&kept), server_pin(&late)],
+    );
+    let spawned = Spawned::with(&[
+        ("told", &[&legacy]),
+        ("kept", &[&modern]),
+        ("late", &[&slow]),
+    ]);
     let seen: Arc<Mutex<Option<Arc<ToolRegistry>>>> = Arc::default();
     let core = world.core_with(|options| {
-        options.mcp = given(vec![told, kept], spawned);
+        options.mcp = given(vec![told, kept, late], spawned);
         let seen = Arc::clone(&seen);
         options.on_registry = Some(Arc::new(move |registry: &Arc<ToolRegistry>| {
             *seen.lock().unwrap() = Some(Arc::clone(registry));
@@ -421,6 +554,9 @@ fn list_changes_reach_the_registry_coalesced_and_the_prefix_holds() {
         until(&front, "kept", ComponentState::Ready).await;
         let registry = seen.lock().unwrap().clone().unwrap();
         front.turn("one").await;
+        // A server connects mid-session.
+        gate.open();
+        until(&front, "late", ComponentState::Ready).await;
         legacy.set_tools(vec![tool("a"), tool("b")]);
         for _ in 0..3 {
             legacy.notify_list_changed().await;
@@ -430,9 +566,17 @@ fn list_changes_reach_the_registry_coalesced_and_the_prefix_holds() {
         until(&front, "told", ComponentState::Ready).await;
         settle(|| registry.entry("told/b").is_some()).await;
         assert_eq!(legacy.of("tools/list").len(), 2, "a burst is one listing");
+        // A notice just after that listing waits out its second.
+        legacy.notify_list_changed().await;
+        for _ in 0..200 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(legacy.of("tools/list").len(), 2, "one listing a second");
+        timer.advance(Duration::from_secs(1));
+        settle(|| legacy.of("tools/list").len() == 3).await;
         // The modern server's listing lives five seconds: its end lists
         // nothing until a turn starts.
-        timer.advance(Duration::from_secs(4));
+        timer.advance(Duration::from_secs(3));
         for _ in 0..200 {
             tokio::task::yield_now().await;
         }
@@ -443,6 +587,9 @@ fn list_changes_reach_the_registry_coalesced_and_the_prefix_holds() {
         );
         front.turn("two").await;
         settle(|| modern.of("tools/list").len() == 2).await;
+        // A crash keeps its tools, and the prefix.
+        modern.crash("killed");
+        until(&front, "kept", ComponentState::Failed).await;
         front.turn("three").await;
         let mut sources: Vec<String> = registry
             .sources_of(SourceKind::Mcp)
@@ -450,33 +597,26 @@ fn list_changes_reach_the_registry_coalesced_and_the_prefix_holds() {
             .map(|source| format!("{}:{}", source.name, source.tools))
             .collect();
         sources.sort();
-        assert_eq!(sources, ["kept:1", "told:2"]);
+        assert_eq!(sources, ["kept:1", "late:1", "told:2"]);
         front.close().await;
     });
     let requests = world.provider.requests();
     assert_eq!(requests.len(), 3);
-    for at in 1..3 {
-        assert_eq!(requests[at].tools, requests[0].tools, "the declared tools");
-        assert_eq!(requests[at].system, requests[0].system, "the prompt");
-        assert!(
-            requests[at]
-                .messages
-                .starts_with(&requests[at - 1].messages),
-            "request {at} does not go on from the one before"
-        );
-    }
+    the_prefix_holds(&requests);
 }
 
-/// A project's server whose entry changes is stopped, and its tools are out
-/// of the registry before the next turn's request; when the project's trust
-/// is taken away, the user's server that ran in the workspace is started
-/// again in a folder of its own; and when its approval is taken away, it is
-/// stopped at the next turn's start.
+/// The user's server takes its name over from the project's extension; a
+/// project's server whose entry changes is stopped, and its tools are out of
+/// the registry and of the index the model has by the next turn's request;
+/// when the project's trust is taken away, the user's server that ran in the
+/// workspace is started again in a folder of its own, at the reload and
+/// before its load; and when its approval is taken away, it is stopped at
+/// the next turn's start. Through it all the request's prefix holds.
 #[test]
 fn a_server_that_no_longer_stands_is_stopped_before_the_next_request() {
     let world = World::new(
         "mcp_life_leave",
-        [says("One."), says("Two."), says("Three.")],
+        [says("One."), says("Two."), says("Three."), says("Four.")],
     );
     let entry = |version: &str| {
         format!("[mcp.servers.proj]\ncommand = \"proj-mcp\"\nargs = [\"{version}\"]\n")
@@ -492,12 +632,18 @@ fn a_server_that_no_longer_stands_is_stopped_before_the_next_request() {
     pin(&world, &[server_pin(&docs)]);
     let proj = FakeServer::legacy("2025-06-18").tools(vec![tool("p")]);
     let users = FakeServer::modern().tools(vec![tool("u")]);
+    // The project's extension of the user's server's name.
+    world.put(".cineris/extensions/docs/extension.toml", "");
     let spawned = Spawned::with(&[("proj", &[&proj]), ("docs", &[&users])]);
+    spawned.workspace.store(true, Ordering::SeqCst);
     let seen: Arc<Mutex<Option<Arc<ToolRegistry>>>> = Arc::default();
     let core = world.core_with(|options| {
-        options.mcp = given(vec![docs], spawned);
+        options.mcp = given(vec![docs], Arc::clone(&spawned));
         let seen = Arc::clone(&seen);
         options.on_registry = Some(Arc::new(move |registry: &Arc<ToolRegistry>| {
+            registry
+                .set_source("docs", SourceKind::Extension, "The project's.", Vec::new())
+                .unwrap();
             *seen.lock().unwrap() = Some(Arc::clone(registry));
         }));
     });
@@ -507,31 +653,46 @@ fn a_server_that_no_longer_stands_is_stopped_before_the_next_request() {
         until(&front, "docs", ComponentState::Ready).await;
         let registry = seen.lock().unwrap().clone().unwrap();
         assert!(registry.entry("proj/p").is_some());
+        assert!(registry.sources_of(SourceKind::Extension).is_empty());
+        front.turn("one").await;
+        assert!(
+            front
+                .notices()
+                .iter()
+                .any(|notice| notice.contains("gives way to your MCP server")),
+            "{:?}",
+            front.notices()
+        );
         // The entry changes: the turn's start stops it.
         world.project_config(&entry("--v2"));
-        front.turn("one").await;
+        front.turn("two").await;
         let gone = until(&front, "proj", ComponentState::Disabled).await;
         assert!(gone.error.unwrap().contains("entry changed"));
         assert!(registry.entry("proj/p").is_none());
         assert_eq!(proj.shutdowns().len(), 1, "stopped");
-        // Trust taken away from outside: the user's server, which ran in
-        // the workspace, is started again apart.
+        // Trust taken away from outside: at the reload, before its load, the
+        // user's server, which ran in the workspace, is started again apart.
         assert!(trust.forget(&key).unwrap());
-        front.turn("two").await;
-        for _ in 0..20_000 {
-            if users.spawns() == 2 {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
+        let judged = cineris_testkit::Hold::new(cineris_core::TRUST_JUDGED);
+        let mut reloading = std::pin::pin!(front.op(Op::ConfigReload(ConfigReloadParams {
+            session_id: Some(front.session.clone()),
+            ..ConfigReloadParams::default()
+        })));
+        judged.drive_until_reached(reloading.as_mut()).await;
+        settle(|| users.spawns() == 2).await;
+        judged.release();
+        reloading.await.unwrap();
         assert_eq!(
-            users.spawns(),
-            2,
-            "not started again: {:?} {:?}",
-            front.notices(),
-            statuses(&front).await
+            *spawned.asked.lock().unwrap(),
+            [
+                ("proj".to_owned(), true),
+                ("docs".to_owned(), true),
+                ("docs".to_owned(), false)
+            ],
+            "where each start was asked to run"
         );
         until(&front, "docs", ComponentState::Ready).await;
+        front.turn("three").await;
         assert!(
             front
                 .notices()
@@ -546,7 +707,7 @@ fn a_server_that_no_longer_stands_is_stopped_before_the_next_request() {
         PinStore::new(state(&world).pins_file(), Arc::new(world.clock.clone()))
             .unpin(&TrustResourceKind::McpServer, "docs")
             .unwrap();
-        front.turn("three").await;
+        front.turn("four").await;
         let gone = until(&front, "docs", ComponentState::Disabled).await;
         assert!(gone.error.unwrap().contains("no longer approved"));
         assert!(registry.entry("docs/u").is_none());
@@ -554,11 +715,12 @@ fn a_server_that_no_longer_stands_is_stopped_before_the_next_request() {
     });
     let requests = world.provider.requests();
     assert!(
-        !requests[0].system.contains("`proj/`")
-            && requests[0]
-                .messages
-                .iter()
-                .all(|message| !format!("{message:?}").contains("`proj/`")),
-        "the changed server's tools reached the request"
+        index_at(&requests[0]).contains("`proj/`"),
+        "listed at first"
     );
+    assert!(
+        !index_at(&requests[1]).contains("`proj/`"),
+        "the stopped server is still in the index the request gives"
+    );
+    the_prefix_holds(&requests);
 }

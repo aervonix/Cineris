@@ -164,7 +164,7 @@ impl cineris_mcp::ServerProcess for HandProcess {
 
 /// A closure for a server that cannot be started again.
 fn no_respawn() -> cineris_mcp::Respawn {
-    Arc::new(|| {
+    cineris_mcp::respawn_with(|| {
         Err(cineris_mcp::SpawnError::Failed(
             "not in this test".to_owned(),
         ))

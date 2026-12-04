@@ -542,4 +542,12 @@ impl Spawner for ServerSpawner {
             Arc::clone(&self.options.timer),
         )
     }
+
+    fn untrust(&self) {
+        Self::untrust(self);
+    }
+
+    fn in_workspace(&self) -> bool {
+        self.trusted()
+    }
 }
