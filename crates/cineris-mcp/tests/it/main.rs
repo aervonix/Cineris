@@ -14,6 +14,7 @@
 
 mod calls;
 mod flood;
+mod http;
 mod legacy;
 mod modern;
 mod probe;

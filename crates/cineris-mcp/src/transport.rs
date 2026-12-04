@@ -49,6 +49,10 @@ pub(crate) trait Transport: Send + Sync {
     /// server may send a batch.
     fn agreed(&self, era: Era, version: &str);
 
+    /// Whether the connection is still open: a request that failed on an
+    /// open one lost only its own exchange (an HTTP stream that broke).
+    fn alive(&self) -> bool;
+
     /// Resolves when the connection has ended, with why.
     fn closed(&self) -> BoxFuture<'_, ClientError>;
 

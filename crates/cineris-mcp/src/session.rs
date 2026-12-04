@@ -555,18 +555,20 @@ impl Session {
             if let Some(cursor) = cursor.take() {
                 params.insert("cursor".to_owned(), Json::from(cursor));
             }
-            let result = self
+            let params = self.params(params);
+            let mut asked = self
                 .rpc
-                .ask(
-                    "tools/list",
-                    self.params(params),
-                    Some(limit),
-                    Some(cancel),
-                    true,
-                )
-                .await
-                .map_err(settled)?
-                .map_err(wire::server_error)?;
+                .ask("tools/list", params.clone(), Some(limit), Some(cancel), true)
+                .await;
+            // An HTTP stream that broke on a connection still open: sent
+            // again once, with a new id, as the specification asks.
+            if matches!(asked, Err(ClientError::MayHaveRun(_))) && self.rpc.transport().alive() {
+                asked = self
+                    .rpc
+                    .ask("tools/list", params, Some(limit), Some(cancel), true)
+                    .await;
+            }
+            let result = asked.map_err(settled)?.map_err(wire::server_error)?;
             if self.era == Era::Modern && wire::result_type(&result)? != ResultType::Complete {
                 return Err(ClientError::Protocol(
                     "it asked for input to list its tools, which no listing may".to_owned(),
@@ -725,7 +727,8 @@ impl Session {
                 .ok()
         };
         let mut server = pin!(server);
-        let mut request = pin!(self.rpc.transport().request(id, message));
+        let transport = self.rpc.transport();
+        let mut request = pin!(transport.request(id, message));
         let mut stop = pin!(self.stop.cancelled());
         poll_fn(|context| {
             if stop.as_mut().poll(context).is_ready() {
@@ -736,6 +739,12 @@ impl Session {
                 Poll::Ready(Ok(Ok(_))) => return Poll::Ready(Listened::EndedByServer),
                 // An error: it will not keep one, so none is asked again.
                 Poll::Ready(Ok(Err(_))) => return Poll::Ready(Listened::Declined),
+                // An HTTP stream that broke, the connection still open:
+                // opened again.
+                Poll::Ready(Err(ClientError::MayHaveRun(_))) if transport.alive() => {
+                    return Poll::Ready(Listened::EndedByServer);
+                }
+                Poll::Ready(Err(_)) if transport.alive() => return Poll::Ready(Listened::Declined),
                 Poll::Ready(Err(_)) => return Poll::Ready(Listened::Closed),
                 Poll::Pending => {}
             }
@@ -907,12 +916,10 @@ pub(crate) enum Declined {
 /// then `notifications/initialized`. It has no limit of its own (the start
 /// has one) and is never cancelled.
 pub(crate) async fn initialize(rpc: &Rpc) -> Result<Agreed, Declined> {
-    let params = json!({
-        "protocolVersion": wire::LEGACY_VERSIONS[0],
-        "capabilities": {},
-        "clientInfo": wire::client_info(),
-    });
-    let result = match rpc.ask("initialize", params, None, None, false).await {
+    let result = match rpc
+        .ask("initialize", initialize_params(), None, None, false)
+        .await
+    {
         Ok(Ok(result)) => result,
         Ok(Err(error)) => return Err(Declined::Answered(wire::server_error(error))),
         Err(stopped @ (ClientError::Stopped(_) | ClientError::MayHaveRun(_))) => {
@@ -938,6 +945,15 @@ pub(crate) async fn initialize(rpc: &Rpc) -> Result<Agreed, Declined> {
         version: version.to_owned(),
         name,
         list_changed,
+    })
+}
+
+/// The parameters of `initialize`: the newest legacy revision.
+pub(crate) fn initialize_params() -> Json {
+    json!({
+        "protocolVersion": wire::LEGACY_VERSIONS[0],
+        "capabilities": {},
+        "clientInfo": wire::client_info(),
     })
 }
 

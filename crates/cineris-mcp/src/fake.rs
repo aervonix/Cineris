@@ -16,6 +16,7 @@
 //! a client (a server's tools in the registry, a session's prompt).
 
 pub mod client;
+pub mod http;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};

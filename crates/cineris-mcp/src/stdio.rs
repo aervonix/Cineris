@@ -214,6 +214,10 @@ impl Transport for StdioTransport {
         );
     }
 
+    fn alive(&self) -> bool {
+        self.pending.ended().is_none()
+    }
+
     fn closed(&self) -> BoxFuture<'_, ClientError> {
         Box::pin(self.ending.wait())
     }
