@@ -15,7 +15,8 @@ use serde_json::{Map, Value};
 
 use crate::event::SessionEvent;
 use crate::ids::{
-    ApprovalId, ArtifactId, CallId, ItemId, ProjectKey, ProviderId, SessionId, Timestamp, TurnId,
+    ApprovalId, ArtifactId, CallId, EntryId, ItemId, ProjectKey, ProviderId, SessionId, Timestamp,
+    TurnId,
 };
 use crate::item::{Delivery, HookReason, Item, Plan, ReplacedArguments};
 use crate::jsonrpc::{self, ErrorObject, Notification, Request, RequestId};
@@ -889,8 +890,9 @@ pub struct ProjectEntriesResult {
     pub problems: Vec<String>,
 }
 
-/// `project/update`
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// `project/update`, and `project/propose` (since the signed approvals'
+/// second pull request).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ProjectUpdateParams {
     /// A session of the project. Exactly one of this and `workspace` is set.
@@ -906,6 +908,57 @@ pub struct ProjectUpdateParams {
     /// once. Added in step 17.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub add: Vec<NewEntry>,
+    /// The person's signature over the proposal `project/propose` gave for
+    /// these same changes, 128 lowercase hexadecimal digits (since the
+    /// signed approvals' second pull request). A change that grants (one
+    /// that would let a command run without asking, or as a check at a
+    /// turn's end: an accept, an edit, a promote or an add of a command
+    /// entry) is refused without one, and with one that is not the person's
+    /// key's over what the change would write now. A change that only
+    /// narrows (a disable, a delete) or grants nothing (a fact, a
+    /// convention) needs none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+    /// The content hash the person was shown for each entry the changes
+    /// grant (`ProjectProposeResult::shown`), since the signed approvals'
+    /// second pull request: the change is refused when an entry's hash is
+    /// another now.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shown: Vec<ShownEntry>,
+}
+
+/// An entry as the person was shown it: its id and its content hash,
+/// lowercase hexadecimal (since the signed approvals' second pull request).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ShownEntry {
+    /// The entry.
+    pub id: EntryId,
+    /// Its content hash.
+    pub hash: String,
+}
+
+/// The result of `project/propose` (since the signed approvals' second pull
+/// request): what `project/update` with the same changes would write of
+/// the project's accepted entries, which the person signs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ProjectProposeResult {
+    /// The project's accepted entries as the change would leave them
+    /// (`ApprovalProposal::Knowledge`), absent when the change grants
+    /// nothing and needs no signature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<ApprovalProposal>,
+    /// What the change grants, a line each, for the person to read before
+    /// they sign: for every entry that will run without asking, its command
+    /// line, its folder and its purpose; and what is taken away for good.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub summary: Vec<String>,
+    /// Each entry the change grants as it was shown: given back to
+    /// `project/update`, which refuses the change when one is another now.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shown: Vec<ShownEntry>,
 }
 
 // ------------------------------------------- catalog, configuration, status
@@ -1693,6 +1746,47 @@ pub enum ApprovalProposal {
         /// Every approval after the change, each its id and whole rule.
         approvals: Vec<ProposedApproval>,
     },
+    /// One project's accepted entries of what was learned
+    /// (`projects/<key>/knowledge.toml`), all of them (since the second
+    /// pull request of the signed approvals): the ledger of what may run
+    /// without asking. A session checks the signature against the project
+    /// key it computes itself.
+    Knowledge {
+        /// The project's key.
+        key: ProjectKey,
+        /// The revision after the change.
+        revision: u64,
+        /// Each accepted entry of the private store, by its id and content
+        /// hash.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        accepted: Vec<ProposedEntry>,
+        /// Each entry of the repository's shared file accepted here, by
+        /// its content hash.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        decisions: Vec<ProposedDecision>,
+    },
+}
+
+/// One accepted entry of [`ApprovalProposal::Knowledge`]: its id and
+/// content hash, lowercase hexadecimal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ProposedEntry {
+    /// The entry's id in the private store.
+    pub id: EntryId,
+    /// Its content hash.
+    pub hash: String,
+}
+
+/// One accepted entry of the shared file, in [`ApprovalProposal::Knowledge`]:
+/// its content hash, lowercase hexadecimal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ProposedDecision {
+    /// Its content hash.
+    pub hash: String,
 }
 
 /// One approval of [`ApprovalProposal::StoredApprovals`]: its id and the
@@ -2023,6 +2117,10 @@ methods! {
     ProjectList(ProjectListParams) -> ProjectEntriesResult => "project/list",
     /// Accepts, edits, disables, deletes or promotes entries.
     ProjectUpdate(ProjectUpdateParams) -> ProjectEntriesResult => "project/update",
+    /// What `project/update` with the same changes would write of the
+    /// accepted entries, for the person to sign (since the signed approvals'
+    /// second pull request). Writes nothing. Only a `user` client.
+    ProjectPropose(ProjectUpdateParams) -> ProjectProposeResult => "project/propose",
     /// Runs the project's checks now. The outcome arrives as events.
     VerifyRun(SessionRef) -> Empty => "verify/run",
     /// Reads the model catalog.

@@ -24,7 +24,7 @@ fn the_section_lists_what_is_in_use_commands_first_in_a_fixed_order() {
         .map(|entry| change(entry.id.as_str(), EntryAction::Accept))
         .collect();
     changes.push(change("k_5", EntryAction::Accept));
-    world.project().update(&changes, &[], None).unwrap();
+    world.grant(&changes, &[], None).unwrap();
 
     let section = section(&world, 1_500);
     let expected = format!(

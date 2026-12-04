@@ -12,6 +12,7 @@
 )]
 
 mod learn;
+mod ledger;
 mod measure;
 mod project;
 mod render;
@@ -21,10 +22,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use cineris_base::{FakeClock, SharedClock, UtcTime};
-use cineris_knowledge::{Entry, Project, Snapshot};
-use cineris_protocol::ids::EntryId;
-use cineris_protocol::project::{EntryAction, EntryChange};
+use cineris_base::{ContentHasher, FakeClock, SharedClock, UtcTime};
+use cineris_knowledge::{
+    Accepted, Entry, Ledger, Project, Scope, Snapshot, UpdateError, Updated,
+};
+use cineris_protocol::ids::{EntryId, ProjectKey};
+use cineris_protocol::methods::ApprovalProposal;
+use cineris_protocol::project::{EntryAction, EntryChange, NewEntry};
 use cineris_testkit::Scratch;
 
 /// When every test begins.
@@ -52,7 +56,7 @@ impl World {
         self.scratch
             .join("state")
             .join("projects")
-            .join("0123456789abcdef0123456789abcdef")
+            .join(KEY)
             .join("knowledge.toml")
     }
 
@@ -92,6 +96,131 @@ impl World {
     pub(crate) fn load(&self) -> Snapshot {
         self.project().load(None)
     }
+
+    /// A change that grants, signed by the person: proposed against the
+    /// ledger as the person's key finds it, then committed with their
+    /// signature.
+    pub(crate) fn grant(
+        &self,
+        changes: &[EntryChange],
+        add: &[NewEntry],
+        previous: Option<&Snapshot>,
+    ) -> Result<Updated, UpdateError> {
+        let project = self.project();
+        let prepared = project.prepare(changes, add, &key(), check, 0)?;
+        project.commit(&prepared, &sign(PERSON, &prepared.view()), previous)
+    }
+
+    /// Writes the private store, then signs as the person a ledger of what
+    /// it says is accepted ([`sign_store`](Self::sign_store)): a store whose
+    /// acceptances the person made with their password. The text written.
+    pub(crate) fn write_signed(&self, text: &str) -> String {
+        self.write_store(text);
+        self.sign_store();
+        self.store_text()
+    }
+
+    /// Signs, as the person, a ledger of what the store and the shared file
+    /// say is accepted now: what a store of version 2 written by a person
+    /// who accepted those entries with their password holds. A store of
+    /// version 1 is moved to version 2 first.
+    pub(crate) fn sign_store(&self) {
+        self.sign_store_as(PERSON, 1);
+    }
+
+    /// [`sign_store`](Self::sign_store), signed by `person` at `revision`.
+    pub(crate) fn sign_store_as(&self, person: &str, revision: u64) {
+        let snapshot = self.load();
+        let now = self.now();
+        let mut accepted: Vec<(EntryId, cineris_base::ContentHash)> = Vec::new();
+        let mut decisions = Vec::new();
+        for entry in snapshot.entries() {
+            if !entry.would_run_unasked(now) {
+                continue;
+            }
+            match entry.scope {
+                Scope::Private => accepted.push((entry.id.clone(), entry.content_hash())),
+                Scope::Shared => decisions.push(entry.content_hash()),
+            }
+        }
+        accepted.sort();
+        decisions.sort();
+        let ledger = Ledger {
+            key: KEY.to_owned(),
+            revision,
+            accepted,
+            decisions,
+            signature: None,
+        };
+        let signature = sign(person, &ledger.view(&key()));
+        let mut text = self.store_text();
+        assert!(!text.contains("[ledger]"), "the store holds a ledger already");
+        if let Some(rest) = text.strip_prefix("version = 1\n") {
+            text = format!("version = 2\n{rest}");
+        }
+        text.push_str(&ledger_text(&ledger, &signature));
+        std::fs::write(self.store_file(), text).unwrap();
+    }
+}
+
+/// The project's key, as the session computes it.
+pub(crate) const KEY: &str = "0123456789abcdef0123456789abcdef";
+
+pub(crate) fn key() -> ProjectKey {
+    ProjectKey::new(KEY)
+}
+
+/// The person whose key checks, in every test.
+pub(crate) const PERSON: &str = "the person";
+
+/// A stand-in for a person's signature over `view`: the knowledge crate
+/// cannot see the policy's keys, and what it is tested for is that what
+/// it grants is what a check it was handed found. 128 hexadecimal digits,
+/// as a signature is written.
+pub(crate) fn sign(person: &str, view: &ApprovalProposal) -> String {
+    let text = serde_json::to_string(view).unwrap();
+    ["first", "second"]
+        .iter()
+        .map(|half| {
+            let mut hasher = ContentHasher::new();
+            hasher.update(person.as_bytes());
+            hasher.update(half.as_bytes());
+            hasher.update(text.as_bytes());
+            hasher.finish().to_hex()
+        })
+        .collect()
+}
+
+/// The core's check, as these tests stand it in: signed by [`PERSON`].
+pub(crate) fn check(view: &ApprovalProposal, signature: &str) -> bool {
+    sign(PERSON, view) == signature
+}
+
+/// What the person's key finds `snapshot`'s ledger to accept.
+pub(crate) fn accepted(snapshot: &Snapshot) -> Accepted {
+    snapshot.judge(&key(), check)
+}
+
+/// A ledger as the file writes it.
+pub(crate) fn ledger_text(ledger: &Ledger, signature: &str) -> String {
+    let mut text = format!(
+        "\n[ledger]\nkey = \"{}\"\nrevision = {}\nsignature = \"{signature}\"\n",
+        ledger.key, ledger.revision
+    );
+    if !ledger.decisions.is_empty() {
+        let shared: Vec<String> = ledger
+            .decisions
+            .iter()
+            .map(|hash| format!("\"{hash}\""))
+            .collect();
+        text.push_str(&format!("shared = [{}]\n", shared.join(", ")));
+    }
+    for (id, hash) in &ledger.accepted {
+        text.push_str(&format!(
+            "\n[[ledger.accepted]]\nid = \"{id}\"\nhash = \"{hash}\"\n"
+        ));
+    }
+    text
 }
 
 pub(crate) fn id(text: &str) -> EntryId {
@@ -116,8 +245,9 @@ pub(crate) fn in_use(world: &World, snapshot: &Snapshot) -> Vec<String> {
 
 /// The command lines that may run without asking now.
 pub(crate) fn unasked(world: &World, snapshot: &Snapshot) -> Vec<String> {
+    let accepted = accepted(snapshot);
     snapshot
-        .runs_unasked(world.now())
+        .runs_unasked(world.now(), &accepted)
         .filter_map(|entry: &Entry| entry.command.as_ref())
         .map(|command| command.run.clone())
         .collect()

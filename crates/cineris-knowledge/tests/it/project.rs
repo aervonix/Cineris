@@ -50,7 +50,7 @@ fn new_command(run: &str) -> NewEntry {
 #[test]
 fn only_active_entries_are_in_use_and_only_accepted_commands_run_unasked() {
     let world = World::new(scratch!("project_standing"));
-    world.write_store(MIXED);
+    world.write_signed(MIXED);
     let snapshot = world.load();
     // k_3 is a model's proposal and k_5 is disabled.
     assert_eq!(in_use(&world, &snapshot), ["k_1", "k_2", "k_4"]);
@@ -80,8 +80,8 @@ fn a_shared_entry_is_a_proposal_until_this_user_accepts_it() {
     assert!(!world.store_file().exists());
 
     let command = snapshot.entries()[0].id.clone();
-    let updated = project
-        .update(
+    let updated = world
+        .grant(
             &[EntryChange {
                 id: command.clone(),
                 action: EntryAction::Accept,
@@ -141,7 +141,7 @@ fn a_shared_entry_that_changes_is_a_proposal_again() {
             text: None,
         })
         .collect();
-    let accepted = project.update(&accept, &[], None).unwrap().snapshot;
+    let accepted = world.grant(&accept, &[], None).unwrap().snapshot;
     assert_eq!(unasked(&world, &accepted), ["cargo clippy"]);
 
     world.write_shared(&TEAM.replace("cargo clippy", "cargo clippy --fix"));
@@ -229,8 +229,8 @@ fn a_shared_file_that_cannot_be_read_puts_none_of_its_commands_on_the_safe_list(
     let project = world.project();
     let held = project.load(None);
     let lint = held.entries()[0].id.clone();
-    let accepted = project
-        .update(
+    let accepted = world
+        .grant(
             &[change(lint.as_str(), EntryAction::Accept)],
             &[],
             Some(&held),
@@ -272,8 +272,8 @@ fn a_shared_file_that_cannot_be_read_puts_none_of_its_commands_on_the_safe_list(
     assert_eq!(unasked(&world, &changed), Vec::<String>::new());
     assert_eq!(in_use(&world, &changed).len(), 2);
     // A command of the user's own store is not held back for it.
-    let mine = project
-        .update(&[], &[new_command("cargo test")], Some(&changed))
+    let mine = world
+        .grant(&[], &[new_command("cargo test")], Some(&changed))
         .unwrap()
         .snapshot;
     assert_eq!(unasked(&world, &mine), ["cargo test"]);
@@ -324,7 +324,7 @@ fn a_shared_file_behind_a_link_is_not_read() {
 #[test]
 fn a_user_accepts_edits_disables_and_deletes_private_entries() {
     let world = World::new(scratch!("project_actions"));
-    world.write_store(MIXED);
+    world.write_signed(MIXED);
     let project = world.project();
     world.clock.advance(DAY);
     let now = world.now();
@@ -347,8 +347,8 @@ fn a_user_accepts_edits_disables_and_deletes_private_entries() {
 
     // Accepting a command that became active by itself puts it on the
     // safe list.
-    let updated = project
-        .update(&[change("k_2", EntryAction::Accept)], &[], None)
+    let updated = world
+        .grant(&[change("k_2", EntryAction::Accept)], &[], None)
         .unwrap();
     assert_eq!(
         unasked(&world, &updated.snapshot),
@@ -406,7 +406,7 @@ fn accepting_an_entry_the_user_wrote_gives_it_no_expiry() {
 #[test]
 fn an_update_is_all_or_nothing() {
     let world = World::new(scratch!("project_all_or_nothing"));
-    world.write_store(MIXED);
+    let mixed = world.write_signed(MIXED);
     world.write_shared(TEAM);
     let project = world.project();
     let shared = project.load(None).entries()[5].id.clone();
@@ -439,7 +439,7 @@ fn an_update_is_all_or_nothing() {
         ),
         (
             vec![
-                change("k_1", EntryAction::Promote),
+                change("k_4", EntryAction::Promote),
                 change("k_3", EntryAction::from_wire("archive")),
             ],
             "unknown_action",
@@ -468,9 +468,11 @@ fn an_update_is_all_or_nothing() {
         ),
     ];
     for (changes, code) in cases {
-        let error = project.update(&changes, &[], None).unwrap_err();
+        // Proposed and committed with the person's signature, as a change
+        // that grants is.
+        let error = world.grant(&changes, &[], None).unwrap_err();
         assert_eq!(error_code(&error), code, "{error}");
-        assert_eq!(world.store_text(), MIXED, "{code}: the store is as it was");
+        assert_eq!(world.store_text(), mixed, "{code}: the store is as it was");
         assert_eq!(
             world.shared_text(),
             TEAM,
@@ -492,7 +494,7 @@ fn an_update_is_all_or_nothing() {
         )
         .unwrap_err();
     assert_eq!(error_code(&error), "invalid_entry");
-    assert_eq!(world.store_text(), MIXED);
+    assert_eq!(world.store_text(), mixed);
 }
 
 /// The reviewer's case: an `accept` sent from an old listing must not land
@@ -522,8 +524,8 @@ fn an_id_from_an_old_listing_does_not_land_on_a_new_entry() {
 fn an_entry_the_user_writes_is_active_at_once() {
     let world = World::new(scratch!("project_add"));
     let project = world.project();
-    let updated = project
-        .update(
+    let updated = world
+        .grant(
             &[],
             &[
                 new_command("  cargo clippy  "),
@@ -704,12 +706,12 @@ fn a_store_full_of_proposals_takes_no_more_until_some_are_reviewed() {
 #[test]
 fn an_entry_past_its_expiry_drops_out_and_is_marked_once() {
     let world = World::new(scratch!("project_expiry"));
-    world.write_store(MIXED);
+    let mixed = world.write_signed(MIXED);
     let project = world.project();
     let before = project.load(None);
     assert!(!before.has_lapsed(world.now()));
     assert!(project.lapse(Some(&before)).unwrap().changed.is_empty());
-    assert_eq!(world.store_text(), MIXED, "nothing lapsed, nothing written");
+    assert_eq!(world.store_text(), mixed, "nothing lapsed, nothing written");
 
     // The commands were confirmed on 16 November and last 90 days.
     world.clock.advance(91 * DAY);
@@ -741,8 +743,8 @@ fn an_entry_past_its_expiry_drops_out_and_is_marked_once() {
     assert_eq!(in_use(&world, &lapsed.snapshot), ["k_4"]);
 
     // The user's `accept` brings one back, for another lifetime.
-    let back = project
-        .update(&[change("k_1", EntryAction::Accept)], &[], None)
+    let back = world
+        .grant(&[change("k_1", EntryAction::Accept)], &[], None)
         .unwrap();
     let entry = &back.changed[0];
     assert_eq!((entry.status, entry.lapsed), (Status::Active, None));
@@ -755,11 +757,10 @@ fn an_entry_past_its_expiry_drops_out_and_is_marked_once() {
 #[test]
 fn promoting_moves_an_accepted_entry_to_the_shared_file_and_keeps_the_acceptance() {
     let world = World::new(scratch!("project_promote"));
-    world.write_store(MIXED);
+    world.write_signed(MIXED);
     world.write_shared(TEAM);
-    let project = world.project();
-    let updated = project
-        .update(
+    let updated = world
+        .grant(
             &[
                 change("k_1", EntryAction::Promote),
                 change("k_4", EntryAction::Promote),
@@ -800,16 +801,16 @@ fn promoting_moves_an_accepted_entry_to_the_shared_file_and_keeps_the_acceptance
 #[test]
 fn only_an_entry_the_user_stands_behind_is_promoted() {
     let world = World::new(scratch!("project_promote_refused"));
-    world.write_store(MIXED);
+    world.write_signed(MIXED);
     let project = world.project();
     for (entry, why) in [
-        ("k_2", "you have not accepted it"),
+        ("k_2", "your password has not accepted it"),
         ("k_3", "only an entry in use"),
         ("k_5", "only an entry in use"),
     ] {
         let error = refused(
-            project
-                .update(&[change(entry, EntryAction::Promote)], &[], None)
+            world
+                .grant(&[change(entry, EntryAction::Promote)], &[], None)
                 .unwrap_err(),
         );
         assert!(error.to_string().contains(why), "{entry}: {error}");
@@ -837,7 +838,7 @@ fn only_an_entry_the_user_stands_behind_is_promoted() {
 #[test]
 fn a_promote_does_not_write_through_a_planted_link() {
     let world = World::new(scratch!("project_promote_link"));
-    world.write_store(MIXED);
+    let mixed = world.write_signed(MIXED);
     let target = world.scratch.file("outside/bashrc", "export PATH\n");
     world.scratch.dir("work/.cineris");
     if !crate::link(
@@ -847,13 +848,12 @@ fn a_promote_does_not_write_through_a_planted_link() {
     ) {
         return;
     }
-    let project = world.project();
-    let error = project
-        .update(&[change("k_1", EntryAction::Promote)], &[], None)
+    let error = world
+        .grant(&[change("k_1", EntryAction::Promote)], &[], None)
         .unwrap_err();
     assert_eq!(error_code(&error), "shared_profile_invalid");
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "export PATH\n");
-    assert_eq!(world.store_text(), MIXED, "the entry is still the user's");
+    assert_eq!(world.store_text(), mixed, "the entry is still the user's");
 
     // `.cineris` itself as a link out of the workspace.
     std::fs::remove_dir_all(world.scratch.join("work/.cineris")).unwrap();
@@ -862,12 +862,12 @@ fn a_promote_does_not_write_through_a_planted_link() {
         &world.scratch.join("work/.cineris"),
         true
     ));
-    let error = project
-        .update(&[change("k_1", EntryAction::Promote)], &[], None)
+    let error = world
+        .grant(&[change("k_1", EntryAction::Promote)], &[], None)
         .unwrap_err();
     assert_eq!(error_code(&error), "shared_profile_invalid");
     assert_eq!(world.scratch.listing("outside"), ["bashrc"]);
-    assert_eq!(world.store_text(), MIXED);
+    assert_eq!(world.store_text(), mixed);
 }
 
 /// A promote that stopped between its two writes leaves the entry in both

@@ -406,6 +406,35 @@ pub(crate) fn rule_hash(rule: &cineris_protocol::lease::Rule) -> cineris_base::C
     cineris_base::ContentHash::of(&fields.bytes)
 }
 
+/// The statement of a project's accepted entries of what was learned (the
+/// ledger of `projects/<key>/knowledge.toml`): the project's key, the
+/// revision, each accepted entry of the private store by its id and content
+/// hash in the order of id, and each accepted entry of the shared file by
+/// its content hash in order. What an entry says beyond its hash, and when
+/// it expires, is not signed (the calls of the second pull request, call
+/// 4). The key is the one the session computes for its own project, never
+/// one the file names. The store's reader in the core and [`statement_of`]
+/// both make it here, so that they cannot differ.
+pub(crate) fn knowledge_statement(
+    key: &str,
+    revision: u64,
+    accepted: &mut [(&str, [u8; 32])],
+    decisions: &mut [[u8; 32]],
+) -> Statement {
+    accepted.sort_by(|a, b| a.0.cmp(b.0));
+    decisions.sort_unstable();
+    Statement::build(Unit::Knowledge)
+        .text(key)
+        .number(revision)
+        .entries(accepted, |(id, hash), fields| {
+            fields.text(id).bytes(hash);
+        })
+        .entries(decisions, |hash, fields| {
+            fields.bytes(hash);
+        })
+        .finish()
+}
+
 fn sort(pins: &mut [SignedPin<'_>]) {
     pins.sort_by(|a, b| (a.kind, a.name).cmp(&(b.kind, b.name)));
 }
@@ -521,6 +550,40 @@ pub fn statement_of(
                 });
             }
             stored_approvals_statement(key.as_str(), *revision, &mut signed)
+        }
+        ApprovalProposal::Knowledge {
+            key,
+            revision,
+            accepted,
+            decisions,
+        } => {
+            let mut entries: Vec<(&str, [u8; 32])> = Vec::with_capacity(accepted.len());
+            for entry in accepted {
+                let hash = from_hex::<32>(&entry.hash).ok_or_else(|| {
+                    format!(
+                        "the hash of the entry `{}` is not one",
+                        entry.id.as_str().escape_debug()
+                    )
+                })?;
+                // As the store refuses it: one id is one entry.
+                if entries.iter().any(|(id, _)| *id == entry.id.as_str()) {
+                    return Err(format!(
+                        "the entry `{}` is listed twice",
+                        entry.id.as_str().escape_debug()
+                    ));
+                }
+                entries.push((entry.id.as_str(), hash));
+            }
+            let mut shared: Vec<[u8; 32]> = Vec::with_capacity(decisions.len());
+            for decision in decisions {
+                let hash = from_hex::<32>(&decision.hash)
+                    .ok_or_else(|| "the hash of a shared entry is not one".to_owned())?;
+                if shared.contains(&hash) {
+                    return Err(format!("the shared entry {} is listed twice", decision.hash));
+                }
+                shared.push(hash);
+            }
+            knowledge_statement(key.as_str(), *revision, &mut entries, &mut shared)
         }
     })
 }
@@ -765,6 +828,85 @@ mod tests {
             ),
             &signature
         ));
+    }
+
+    /// The ledger of what was learned covers the project's key, the
+    /// revision, each private entry's id and hash and each shared entry's
+    /// hash, in one order however they are listed; and a proposal of it is
+    /// signed as the store makes it, refusing what the store refuses.
+    #[test]
+    fn a_knowledge_ledger_is_signed_over_the_key_the_revision_and_each_entrys_hash() {
+        use cineris_protocol::ids::{EntryId, ProjectKey};
+        use cineris_protocol::methods::{ApprovalProposal, ProposedDecision, ProposedEntry};
+
+        let hash = |byte: u8| to_hex(&[byte; 32]);
+        let proposal =
+            |key: &str, revision: u64, accepted: &[(&str, u8)], decisions: &[u8]| {
+                ApprovalProposal::Knowledge {
+                    key: ProjectKey::new(key),
+                    revision,
+                    accepted: accepted
+                        .iter()
+                        .map(|(id, byte)| ProposedEntry {
+                            id: EntryId::new(*id),
+                            hash: hash(*byte),
+                        })
+                        .collect(),
+                    decisions: decisions
+                        .iter()
+                        .map(|byte| ProposedDecision { hash: hash(*byte) })
+                        .collect(),
+                }
+            };
+        let of = |key: &str, revision: u64, accepted: &[(&str, u8)], decisions: &[u8]| {
+            statement_of(&proposal(key, revision, accepted, decisions)).unwrap()
+        };
+        let base = of("pk_a", 3, &[("k_1", 1), ("k_2", 2)], &[7, 8]);
+        // One set, whatever its order.
+        assert_eq!(base, of("pk_a", 3, &[("k_2", 2), ("k_1", 1)], &[8, 7]));
+        // Each part is signed.
+        for other in [
+            of("pk_b", 3, &[("k_1", 1), ("k_2", 2)], &[7, 8]),
+            of("pk_a", 4, &[("k_1", 1), ("k_2", 2)], &[7, 8]),
+            of("pk_a", 3, &[("k_1", 1), ("k_3", 2)], &[7, 8]),
+            of("pk_a", 3, &[("k_1", 1), ("k_2", 9)], &[7, 8]),
+            of("pk_a", 3, &[("k_1", 1)], &[7, 8]),
+            of("pk_a", 3, &[("k_1", 1), ("k_2", 2)], &[7]),
+            of("pk_a", 3, &[("k_1", 1), ("k_2", 2)], &[7, 9]),
+            // Not the other unit's bytes either: an entry is not a decision.
+            of("pk_a", 3, &[("k_1", 1)], &[2, 7, 8]),
+        ] {
+            assert_ne!(other, base);
+        }
+        // The builder the store's reader uses makes the same bytes.
+        assert_eq!(
+            base.bytes(),
+            knowledge_statement(
+                "pk_a",
+                3,
+                &mut [("k_2", [2; 32]), ("k_1", [1; 32])],
+                &mut [[8; 32], [7; 32]]
+            )
+            .bytes()
+        );
+        // What the store refuses is refused here.
+        let twice = statement_of(&proposal("pk_a", 1, &[("k_1", 1), ("k_1", 2)], &[])).unwrap_err();
+        assert!(twice.contains("twice"), "{twice}");
+        let shared_twice = statement_of(&proposal("pk_a", 1, &[], &[3, 3])).unwrap_err();
+        assert!(shared_twice.contains("twice"), "{shared_twice}");
+        let mut bad = proposal("pk_a", 1, &[("k_1", 1)], &[]);
+        if let ApprovalProposal::Knowledge { accepted, .. } = &mut bad {
+            accepted[0].hash = "ab".to_owned();
+        }
+        assert!(statement_of(&bad).is_err());
+        // Another unit with the same fields is other bytes.
+        assert_ne!(
+            base,
+            Statement::build(Unit::StoredApprovals)
+                .text("pk_a")
+                .number(3)
+                .finish()
+        );
     }
 
     #[test]

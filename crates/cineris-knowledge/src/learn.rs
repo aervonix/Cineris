@@ -317,6 +317,13 @@ impl Project {
                 // The user's own word.
                 Status::Disabled => Outcome::Nothing,
             };
+            // A revived command is not accepted: what the ledger signed of
+            // it is withdrawn, unsigned. Every other write of the
+            // observer's carries the ledger as it read it, and adds nothing
+            // to it.
+            if outcome == Outcome::Revived {
+                state.withdraw(&id);
+            }
             let changed = outcome != Outcome::Nothing;
             Ok::<_, ChangeError>(((outcome, changed.then_some(id), removed), changed))
         })?;
