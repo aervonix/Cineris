@@ -4,11 +4,11 @@
 //! with the password, and rejected with a note.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use cineris_protocol::SessionId;
-use cineris_protocol::event::{Event, RequestResolved, Resolution};
+use cineris_protocol::event::{Event, RequestResolved, Resolution, TurnCompleted, TurnOutcome};
 use cineris_protocol::methods::{ApprovalProposal, ReviewRegistered, ReviewThere, ServerRequest};
 use cineris_term::{Event as TermEvent, Key, KeyCode, Line, Mods};
 
@@ -84,6 +84,10 @@ struct FakeReviews {
     answers: Mutex<VecDeque<Result<String, Refused>>>,
     /// Each sign: the password as its text, and whether it set up.
     signed: Mutex<Vec<(String, bool)>>,
+    /// Wording the review fails inside the program.
+    panics: bool,
+    /// The next sign waits for a word on it before it answers.
+    hold: Mutex<Option<mpsc::Receiver<()>>>,
 }
 
 impl FakeReviews {
@@ -92,7 +96,27 @@ impl FakeReviews {
             shown,
             answers: Mutex::new(VecDeque::new()),
             signed: Mutex::new(Vec::new()),
+            panics: false,
+            hold: Mutex::new(None),
         })
+    }
+
+    /// A fake whose wording of the review panics.
+    fn panicking() -> Arc<Self> {
+        Arc::new(Self {
+            shown: Err(String::new()),
+            answers: Mutex::new(VecDeque::new()),
+            signed: Mutex::new(Vec::new()),
+            panics: true,
+            hold: Mutex::new(None),
+        })
+    }
+
+    /// The next sign waits until the sender this returns says go.
+    fn held(&self) -> mpsc::Sender<()> {
+        let (go, wait) = mpsc::channel();
+        *self.hold.lock().unwrap() = Some(wait);
+        go
     }
 
     fn then(&self, answer: Result<String, Refused>) {
@@ -102,6 +126,7 @@ impl FakeReviews {
 
 impl Reviews for FakeReviews {
     fn shown(&self, _request: &ExtensionReviewRequest) -> Result<ShownReview, String> {
+        assert!(!self.panics, "the fake fails inside the program");
         self.shown.clone()
     }
 
@@ -113,6 +138,10 @@ impl Reviews for FakeReviews {
     ) -> Result<String, Refused> {
         let typed = String::from_utf8(password.expose_bytes().to_vec()).unwrap();
         self.signed.lock().unwrap().push((typed, set_up));
+        let hold = self.hold.lock().unwrap().take();
+        if let Some(wait) = hold {
+            let _ = wait.recv_timeout(BOUND);
+        }
         self.answers
             .lock()
             .unwrap()
@@ -121,8 +150,9 @@ impl Reviews for FakeReviews {
     }
 }
 
-/// A fake of the program's approvals: only how they stand is read.
-struct FakeApprovals(ApprovalsState);
+/// A fake of the program's approvals: only how they stand is read, and
+/// why they are not asked here, when they are not.
+struct FakeApprovals(ApprovalsState, Option<&'static str>);
 
 impl Approvals for FakeApprovals {
     fn to_use(&self) -> bool {
@@ -132,7 +162,7 @@ impl Approvals for FakeApprovals {
         self.0
     }
     fn why_not_asked(&self) -> Option<String> {
-        None
+        self.1.map(str::to_owned)
     }
     fn unlock(&self, _: &Password) -> Result<(), Refused> {
         Ok(())
@@ -168,8 +198,17 @@ fn asked(
     approvals: Option<ApprovalsState>,
     now: Instant,
 ) -> (App, Scripted) {
-    let approvals =
-        approvals.map(|state| Arc::new(FakeApprovals(state)) as Arc<dyn crate::app::Approvals>);
+    let approvals = approvals
+        .map(|state| Arc::new(FakeApprovals(state, None)) as Arc<dyn crate::app::Approvals>);
+    asked_with(reviews, approvals, now)
+}
+
+/// [`asked`], with the approvals given.
+fn asked_with(
+    reviews: &Arc<FakeReviews>,
+    approvals: Option<Arc<dyn crate::app::Approvals>>,
+    now: Instant,
+) -> (App, Scripted) {
     let (mut app, link) = app_with_reviews(now, reviews.clone(), approvals);
     opened(&mut app, &link, now);
     let _ = link.take_sent();
@@ -557,4 +596,276 @@ fn the_review_at_a_narrow_and_a_wide_width() {
     read_whole(&mut app, 119, at);
     let (at, _) = inline(&mut app, at);
     crate::testing::assert_app_frame("app-review-wide", &mut app, at, 120, 40);
+}
+
+fn withdrawn(id: i64) -> Inbound {
+    event(Event::RequestResolved(RequestResolved {
+        request_id: RequestId::Number(id),
+        resolution: Resolution::Cancelled,
+    }))
+}
+
+fn rejected_40() -> [(RequestId, ServerResponse); 1] {
+    [(
+        RequestId::Number(40),
+        ServerResponse::ExtensionReview(ExtensionReviewResponse::default()),
+    )]
+}
+
+/// A review's rows are made once for a width: the viewer's frames and the
+/// dialog's, a note's keys included, draw from them; a new width makes
+/// them again, once (the review of step 29's third part measured a frame
+/// at a proposal's cap at 57 ms in the viewer and 93 ms inline).
+#[test]
+fn a_reviews_rows_are_made_once_for_each_width() {
+    let now = Instant::now();
+    let reviews = FakeReviews::new(Ok(shown(200, 0)));
+    let (mut app, _link) = asked(&reviews, Some(ApprovalsState::Locked), now);
+    let made = |app: &App| app.dialogs.front().map_or(0, |dialog| dialog.rows_made);
+    for _ in 0..3 {
+        let _ = app.viewer_frame(20, 99, now);
+    }
+    assert_eq!(made(&app), 1, "the viewer's frames");
+    let (at, _) = inline(&mut app, now);
+    let inline_made = made(&app);
+    assert!(inline_made <= 2, "{inline_made}");
+    press(&mut app, plain(KeyCode::Char('e')), at);
+    for character in "a note, key by key".chars() {
+        press(&mut app, plain(KeyCode::Char(character)), at);
+        let _ = app.frame(at);
+        app.drawn(at);
+    }
+    assert_eq!(made(&app), inline_made, "a note's keys");
+    app.resize(60, 40);
+    let _ = app.frame(at);
+    app.drawn(at);
+    assert_eq!(made(&app), inline_made + 1, "a new width");
+}
+
+/// While the yes is being signed, neither approving nor a rejection with a
+/// note is offered: a note begun then would be overtaken by the signature.
+/// The plain rejection is, and it wins over a late signature.
+#[test]
+fn while_signing_only_the_plain_rejection_is_offered() {
+    let now = Instant::now();
+    let reviews = FakeReviews::new(Ok(shown(3, 0)));
+    let (mut app, link) = asked(&reviews, Some(ApprovalsState::Locked), now);
+    let (at, _) = inline(&mut app, now);
+    let made = app.dialogs.front().map(|dialog| dialog.rows_made);
+    press(&mut app, plain(KeyCode::Char('y')), at);
+    let (at, _) = type_password(&mut app, PASSWORD, at);
+    // The signature waits on the channel, not yet taken.
+    let (at, shown) = inline(&mut app, at + Duration::from_secs(2));
+    assert_eq!(
+        app.dialogs.front().map(|dialog| dialog.rows_made),
+        made,
+        "signing makes only the head again"
+    );
+    assert!(shown.contains("Signing your approval"), "{shown}");
+    assert!(!shown.contains("Reject with a note"), "{shown}");
+    assert!(!shown.contains("Approve and sign"), "{shown}");
+    assert!(shown.contains("Reject"), "{shown}");
+    press(&mut app, plain(KeyCode::Char('e')), at);
+    let (at, shown) = inline(&mut app, at);
+    assert!(!shown.contains("Your note"), "no note begun: {shown}");
+    press(&mut app, plain(KeyCode::Char('n')), at);
+    assert!(app.wait_for_reviews(BOUND));
+    assert_eq!(
+        link.take_answers(),
+        rejected_40(),
+        "the late signature is dropped"
+    );
+}
+
+/// A change of width takes approving away at once: a `y` read after it,
+/// before a frame, does not sign.
+#[test]
+fn a_y_right_after_a_width_change_is_not_taken() {
+    let now = Instant::now();
+    let reviews = FakeReviews::new(Ok(shown(200, 0)));
+    let (mut app, _link) = asked(&reviews, Some(ApprovalsState::Locked), now);
+    let _ = app.viewer_frame(2_000, 99, now);
+    let (at, shown) = inline(&mut app, now);
+    assert!(shown.contains("Approve and sign"), "{shown}");
+    app.resize(60, 40);
+    press(&mut app, plain(KeyCode::Char('y')), at);
+    assert!(!app.asking_password());
+}
+
+/// `Ctrl+O` in the same read as the `Esc` that left the viewer reopens it,
+/// though the dialog has had no frame of its own yet.
+#[test]
+fn ctrl_o_right_after_esc_from_the_viewer_reopens_it() {
+    let now = Instant::now();
+    let reviews = FakeReviews::new(Ok(shown(3, 0)));
+    let (mut app, _link) = asked(&reviews, Some(ApprovalsState::Locked), now);
+    assert!(app.viewing());
+    let _ = app.viewer_frame(40, 99, now);
+    press(&mut app, plain(KeyCode::Esc), now);
+    press(&mut app, Key::with(KeyCode::Char('o'), Mods::CTRL), now);
+    assert!(app.viewing());
+}
+
+/// A review withdrawn while its password is asked closes the password,
+/// which then signs nothing.
+#[test]
+fn a_review_withdrawn_at_its_password_closes_the_password() {
+    let now = Instant::now();
+    let reviews = FakeReviews::new(Ok(shown(3, 0)));
+    let (mut app, link) = asked(&reviews, Some(ApprovalsState::Locked), now);
+    let (at, _) = inline(&mut app, now);
+    press(&mut app, plain(KeyCode::Char('y')), at);
+    assert!(app.asking_password());
+    link.give(withdrawn(40));
+    drain(&mut app, at);
+    assert!(!app.asking_password());
+    let _ = type_password(&mut app, PASSWORD, at);
+    assert!(app.wait_for_reviews(BOUND));
+    assert!(reviews.signed.lock().unwrap().is_empty());
+    assert!(link.take_answers().is_empty());
+}
+
+/// When no thread can be made for a call, a review to show is rejected,
+/// saying why, and a yes to sign is not approved, saying why: neither is
+/// left unanswered.
+#[test]
+fn a_call_with_no_thread_rejects_and_says_why() {
+    let now = Instant::now();
+    let reviews = FakeReviews::new(Ok(shown(3, 0)));
+    let (mut app, link) = app_with_reviews(now, reviews.clone(), None);
+    opened(&mut app, &link, now);
+    app.reviews.as_mut().unwrap().no_thread = true;
+    link.give(Inbound::Request(
+        RequestId::Number(40),
+        ServerRequest::ExtensionReview(request()),
+    ));
+    drain(&mut app, now);
+    assert_eq!(link.take_answers(), rejected_40());
+    let (_, shown) = inline(&mut app, now);
+    assert!(
+        shown.contains("extension `words` could not be shown"),
+        "{shown}"
+    );
+    assert!(shown.contains("no thread could be made"), "{shown}");
+
+    let (mut app, link) = asked(&reviews, Some(ApprovalsState::Locked), now);
+    let (at, _) = inline(&mut app, now);
+    press(&mut app, plain(KeyCode::Char('y')), at);
+    app.reviews.as_mut().unwrap().no_thread = true;
+    let (at, _) = type_password(&mut app, PASSWORD, at);
+    assert_eq!(link.take_answers(), rejected_40());
+    let (_, shown) = inline(&mut app, at);
+    assert!(shown.contains("not approved: no thread"), "{shown}");
+}
+
+/// A signing whose review has gone is not made: the password is dropped.
+#[test]
+fn a_signing_for_a_review_gone_is_not_made() {
+    let now = Instant::now();
+    let reviews = FakeReviews::new(Ok(shown(3, 0)));
+    let (mut app, link) = asked(&reviews, Some(ApprovalsState::Locked), now);
+    let (at, _) = inline(&mut app, now);
+    press(&mut app, plain(KeyCode::Char('y')), at);
+    app.dialogs.clear();
+    let _ = type_password(&mut app, PASSWORD, at);
+    assert!(app.wait_for_reviews(BOUND));
+    assert!(reviews.signed.lock().unwrap().is_empty());
+    assert!(link.take_answers().is_empty());
+}
+
+/// A signature that comes after its review was withdrawn answers nothing.
+#[test]
+fn a_signature_after_the_review_was_withdrawn_answers_nothing() {
+    let now = Instant::now();
+    let reviews = FakeReviews::new(Ok(shown(3, 0)));
+    let (mut app, link) = asked(&reviews, Some(ApprovalsState::Locked), now);
+    let (at, _) = inline(&mut app, now);
+    press(&mut app, plain(KeyCode::Char('y')), at);
+    let go = reviews.held();
+    let (at, _) = type_password(&mut app, PASSWORD, at);
+    link.give(withdrawn(40));
+    drain(&mut app, at);
+    go.send(()).unwrap();
+    assert!(app.wait_for_reviews(BOUND));
+    assert_eq!(reviews.signed.lock().unwrap().len(), 1);
+    assert!(link.take_answers().is_empty());
+}
+
+/// A call that panics inside the program is answered as a failure: the
+/// review is rejected, saying so.
+#[test]
+fn a_call_that_panics_rejects() {
+    let now = Instant::now();
+    let reviews = FakeReviews::panicking();
+    let (mut app, link) = app_with_reviews(now, reviews, None);
+    opened(&mut app, &link, now);
+    link.give(Inbound::Request(
+        RequestId::Number(40),
+        ServerRequest::ExtensionReview(request()),
+    ));
+    drain(&mut app, now);
+    // A short bound: a broken guard leaves the call unanswered.
+    assert!(app.wait_for_reviews(Duration::from_secs(1)));
+    assert_eq!(link.take_answers(), rejected_40());
+    let (_, shown) = inline(&mut app, now);
+    assert!(shown.contains("failed inside the program"), "{shown}");
+}
+
+/// A review still being worded when the turn ends is never shown.
+#[test]
+fn a_review_worded_after_its_turn_ended_is_not_shown() {
+    let now = Instant::now();
+    let reviews = FakeReviews::new(Ok(shown(3, 0)));
+    let (mut app, link) = app_with_reviews(now, reviews.clone(), None);
+    opened(&mut app, &link, now);
+    link.give(Inbound::Request(
+        RequestId::Number(40),
+        ServerRequest::ExtensionReview(request()),
+    ));
+    link.give(event(Event::TurnCompleted(TurnCompleted {
+        outcome: TurnOutcome::Interrupted,
+        stop_reason: None,
+        error: None,
+        usage: cineris_protocol::usage::UsageTotals::default(),
+        verification: None,
+        duration_ms: None,
+    })));
+    drain(&mut app, now);
+    assert!(app.wait_for_reviews(BOUND));
+    assert!(!app.viewing());
+    assert!(app.dialogs.is_empty());
+}
+
+/// Approvals that may not be asked here refuse the yes, saying why, and
+/// the review is rejected with no note.
+#[test]
+fn approvals_refused_here_reject_the_yes_and_say_why() {
+    let now = Instant::now();
+    let reviews = FakeReviews::new(Ok(shown(3, 0)));
+    let approvals = Arc::new(FakeApprovals(
+        ApprovalsState::Locked,
+        Some("the approvals are asked in another window"),
+    )) as Arc<dyn crate::app::Approvals>;
+    let (mut app, link) = asked_with(&reviews, Some(approvals), now);
+    let (at, _) = inline(&mut app, now);
+    press(&mut app, plain(KeyCode::Char('y')), at);
+    assert!(!app.asking_password());
+    assert_eq!(link.take_answers(), rejected_40());
+    let (_, shown) = inline(&mut app, at);
+    assert!(shown.contains("asked in another window"), "{shown}");
+}
+
+/// A note of nothing but white space rejects with no note.
+#[test]
+fn a_blank_note_rejects_with_none() {
+    let now = Instant::now();
+    let reviews = FakeReviews::new(Ok(shown(3, 0)));
+    let (mut app, link) = asked(&reviews, Some(ApprovalsState::Locked), now);
+    let (at, _) = inline(&mut app, now);
+    press(&mut app, plain(KeyCode::Char('e')), at);
+    for _ in 0..3 {
+        press(&mut app, plain(KeyCode::Char(' ')), at);
+    }
+    press(&mut app, plain(KeyCode::Enter), at);
+    assert_eq!(link.take_answers(), rejected_40());
 }
