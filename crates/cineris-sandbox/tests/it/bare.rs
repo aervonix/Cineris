@@ -72,13 +72,12 @@ impl Ran {
     }
 
     fn verdict(&self, name: &str) -> &str {
-        self.said(name)
-            .unwrap_or_else(|| {
-                panic!(
-                    "the child said nothing of `{name}` ({:?}); its output:\n{}\nits errors:\n{}",
-                    self.exit, self.stdout, self.stderr
-                )
-            })
+        self.said(name).unwrap_or_else(|| {
+            panic!(
+                "the child said nothing of `{name}` ({:?}); its output:\n{}\nits errors:\n{}",
+                self.exit, self.stdout, self.stderr
+            )
+        })
     }
 }
 
@@ -262,7 +261,10 @@ fn sys_a_bare_child_that_sheds_can_neither_start_a_program_write_nor_reach_anoth
         assert_ne!(ran.verdict("spawn"), "ok", "{ran:#?}");
         assert_eq!(ran.verdict("console"), "own", "{ran:#?}");
         // The residuals the design states, printed for the record.
-        println!("a connection from the bare child: {}", ran.verdict("connect"));
+        println!(
+            "a connection from the bare child: {}",
+            ran.verdict("connect")
+        );
         println!(
             "the bare child attaching to the test's console: {}",
             ran.verdict("attach")
@@ -344,7 +346,10 @@ mod launched {
 
         assert_eq!(ran.exit, Exit::Code(COULD_NOT_SHED), "{ran:#?}");
         let said = ran.verdict("shed");
-        assert!(said.starts_with("failed") && said.contains("seccomp"), "{ran:#?}");
+        assert!(
+            said.starts_with("failed") && said.contains("seccomp"),
+            "{ran:#?}"
+        );
         // Nothing after the shed ran.
         assert_eq!(ran.said("env"), None, "{ran:#?}");
         assert_eq!(ran.said("done"), None, "{ran:#?}");
@@ -356,9 +361,10 @@ mod launched {
 /// folder has, and, on Linux, which descriptors it has open.
 pub(crate) fn bare_child() -> ! {
     let cwd = std::env::current_dir().expect("a working folder");
-    let entries = std::fs::read_dir(&cwd)
-        .map(Iterator::count)
-        .map_or_else(|error| format!("unreadable: {error}"), |count| count.to_string());
+    let entries = std::fs::read_dir(&cwd).map(Iterator::count).map_or_else(
+        |error| format!("unreadable: {error}"),
+        |count| count.to_string(),
+    );
     say("env", &std::env::vars_os().count().to_string());
     say("cwd", &cwd.display().to_string());
     say("entries", &entries);
@@ -389,7 +395,14 @@ pub(crate) fn shed_child() -> ! {
 
     say("env", &std::env::vars_os().count().to_string());
     let thread = std::thread::spawn(|| 7).join();
-    say("thread", if thread.ok() == Some(7) { "ok" } else { "failed" });
+    say(
+        "thread",
+        if thread.ok() == Some(7) {
+            "ok"
+        } else {
+            "failed"
+        },
+    );
     say(
         "write-new",
         &verdict(std::fs::File::create(user.join("new.txt"))),
