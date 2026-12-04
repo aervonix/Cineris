@@ -1,10 +1,12 @@
-//! Servers and tools handed to a core (`CoreOptions::mcp`): a test's seam,
-//! judged as the lifecycle will judge a running server's, until the
-//! lifecycle starts servers and lists their tools itself.
+//! Servers and tools handed to a core (`CoreOptions::mcp`): a test's seam.
+//! Tools handed in are registered as a running server's would be, judged
+//! the same way, and the lifecycle starts nothing; with none, the
+//! lifecycle starts the servers handed in beside the configuration's, with
+//! the spawner handed in when there is one.
 
 use std::sync::Arc;
 
-use cineris_mcp::{ServerDefinition, ToolDefinition};
+use cineris_mcp::{ServerDefinition, Spawner, ToolDefinition};
 use cineris_tools::Tool;
 
 use super::{held, standing};
@@ -20,8 +22,12 @@ use super::{held, standing};
 pub struct Given {
     /// Server entries, each the user's or a project's by its origin.
     pub servers: Vec<ServerDefinition>,
-    /// Tools a running server listed, each with what runs it.
+    /// Tools a running server listed, each with what runs it. When any is
+    /// given, no server is started.
     pub tools: Vec<GivenTool>,
+    /// What starts the session's local servers in place of the harness's
+    /// own spawner: a test's fake processes.
+    pub spawner: Option<Arc<dyn Spawner>>,
 }
 
 impl std::fmt::Debug for Given {
@@ -29,6 +35,7 @@ impl std::fmt::Debug for Given {
         f.debug_struct("Given")
             .field("servers", &self.servers)
             .field("tools", &self.tools.len())
+            .field("spawner", &self.spawner.is_some())
             .finish()
     }
 }

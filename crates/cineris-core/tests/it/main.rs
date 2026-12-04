@@ -69,6 +69,7 @@ mod knowledge;
 mod lifecycle;
 #[cfg(feature = "mcp")]
 mod mcp_held;
+mod mcp_lifecycle;
 #[cfg(feature = "mcp")]
 mod mcp_servers;
 mod mcp_sources;

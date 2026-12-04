@@ -25,7 +25,7 @@ export interface ClientMethods {
   /** The handshake. It must be the first request on a connection. */
   initialize: { params: InitializeParams; result: InitializeResult };
   /** The state of the MCP servers. */
-  "mcp/status": { params: Empty; result: McpStatusResult };
+  "mcp/status": { params: McpStatusParams; result: McpStatusResult };
   /** Reads the model catalog. */
   "models/list": { params: Empty; result: ModelsListResult };
   /** Lists the approvals in force for a session. */
@@ -1042,6 +1042,12 @@ export interface LimitWindow {
   resets_at?: Timestamp | null;
   /** The speed tier the limit belongs to, when the provider keeps a separate limit for that tier. Absent for the model's ordinary limit. */
   speed?: Speed | null;
+}
+
+/** `mcp/status` */
+export interface McpStatusParams {
+  /** The session whose servers are asked about, which the client has open (since step 30). Absent: the user's own servers, as their entries and approvals stand, none of them started. */
+  session_id?: SessionId | null;
 }
 
 /** The result of `mcp/status`. */

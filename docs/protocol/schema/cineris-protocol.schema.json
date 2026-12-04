@@ -3791,6 +3791,23 @@
       ],
       "type": "object"
     },
+    "McpStatusParams": {
+      "description": "`mcp/status`",
+      "properties": {
+        "session_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The session whose servers are asked about, which the client has\nopen (since step 30). Absent: the user's own servers, as their\nentries and approvals stand, none of them started."
+        }
+      },
+      "type": "object"
+    },
     "McpStatusResult": {
       "description": "The result of `mcp/status`.",
       "properties": {
@@ -9207,7 +9224,7 @@
       "mcp/status": {
         "description": "The state of the MCP servers.",
         "params": {
-          "$ref": "#/$defs/Empty"
+          "$ref": "#/$defs/McpStatusParams"
         },
         "result": {
           "$ref": "#/$defs/McpStatusResult"

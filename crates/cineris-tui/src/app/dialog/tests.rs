@@ -83,3 +83,59 @@ fn ctrl_t_opens_the_rounds_box_from_a_dialog_whenever_it_comes() {
         ))
     );
 }
+
+/// A held MCP tool's definition with `properties` in its schema.
+fn held_tool(properties: usize) -> ApprovalDetail {
+    let properties: serde_json::Map<String, serde_json::Value> = (0..properties)
+        .map(|n| (format!("p{n}"), serde_json::json!({"type": "string"})))
+        .collect();
+    ApprovalDetail::ToolDefinition(Box::new(cineris_protocol::methods::ToolDefinitionDetail {
+        tool: "docs/find".to_owned(),
+        definition: serde_json::json!({"name": "find", "inputSchema": {"properties": properties}}),
+        hash: "ab12cd34".to_owned(),
+        held: cineris_protocol::methods::ToolHold::New,
+        arguments: serde_json::json!({}),
+        pins: Vec::new(),
+    }))
+}
+
+/// A held MCP tool's yes approves the definition shown: it is offered only
+/// once every row of it was seen, in the dialog or in the viewer (step 30).
+#[test]
+fn a_held_tools_yes_waits_for_its_definition_seen_whole() {
+    let request = ApprovalRequest {
+        session_id: SessionId::from("s_1"),
+        turn_id: TurnId::from("t_1"),
+        call_id: CallId::from("c_1"),
+        tool: "tool_call".to_owned(),
+        summary: "Approve the MCP tool `docs/find`".to_owned(),
+        detail: held_tool(40),
+        choices: vec![ApprovalChoice::AllowOnce, ApprovalChoice::Deny],
+        reasons: Vec::new(),
+        adds: Vec::new(),
+        hooks: Vec::new(),
+        replaced: None,
+    };
+    let look = Look::new(Theme::new(ColorDepth::Mono, None), &Glyphs::UNICODE);
+    let now = Instant::now();
+    let yes = Pick::Act(Action::AllowOnce);
+    // Room for all of it: offered.
+    let small = ApprovalRequest {
+        detail: held_tool(4),
+        ..request.clone()
+    };
+    let mut roomy = Dialog::approval(RequestId::Number(1), small, false);
+    roomy.drawn(now);
+    let _ = roomy.view(&KeyMap::defaults(), 80, 100, &look, now + GRACE);
+    assert!(roomy.offered.contains(&yes), "{:?}", roomy.offered);
+    // Cut: not offered, the no is.
+    let mut dialog = Dialog::approval(RequestId::Number(2), request, false);
+    dialog.drawn(now);
+    let _ = dialog.view(&KeyMap::defaults(), 14, 100, &look, now + GRACE);
+    assert!(!dialog.offered.contains(&yes), "{:?}", dialog.offered);
+    assert!(dialog.offered.contains(&Pick::Act(Action::Deny)));
+    // Seen whole in the viewer: offered.
+    dialog.seen_whole();
+    let _ = dialog.view(&KeyMap::defaults(), 14, 100, &look, now + GRACE);
+    assert!(dialog.offered.contains(&yes), "{:?}", dialog.offered);
+}

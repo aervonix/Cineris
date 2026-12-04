@@ -806,8 +806,10 @@ impl Dialog {
     /// session or the project, or trust in the project.
     fn lasts(&self, pick: Pick) -> bool {
         match &self.asks {
-            Asks::Approval { .. } => {
+            // A held MCP tool's yes pins its definition: it lasts.
+            Asks::Approval { request, .. } => {
                 matches!(pick, Pick::Act(Action::AllowSession | Action::AllowProject))
+                    || (pick == Pick::Act(Action::AllowOnce) && defines(request))
             }
             Asks::Trust { .. } => pick == Pick::Act(Action::AllowOnce),
             Asks::Question { .. } => false,
@@ -845,6 +847,18 @@ impl Dialog {
                     let (action, label) = match choice {
                         ApprovalChoice::AllowOnce if self.leaving => {
                             (Action::AllowOnce, "Run once outside the sandbox")
+                        }
+                        // A held MCP tool's yes approves its definition:
+                        // offered only once all of it was seen, here or in
+                        // the viewer (step 30).
+                        ApprovalChoice::AllowOnce if defines(request) => {
+                            if clipped && !self.seen_whole {
+                                continue;
+                            }
+                            (
+                                Action::AllowOnce,
+                                "Approve this definition and run the call",
+                            )
                         }
                         ApprovalChoice::AllowOnce => (Action::AllowOnce, "Allow once"),
                         ApprovalChoice::AllowSession if lasting => {
@@ -951,3 +965,9 @@ fn dialogs(action: Action) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+/// Whether `request` is a held MCP tool's: its yes approves the definition
+/// shown, so it is a lasting answer (step 30).
+fn defines(request: &ApprovalRequest) -> bool {
+    matches!(request.detail, ApprovalDetail::ToolDefinition(_))
+}

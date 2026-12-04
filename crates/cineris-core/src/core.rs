@@ -484,6 +484,10 @@ pub(crate) struct Live {
     pub(crate) interrupts_sent: Mutex<Vec<(ClientId, u64)>>,
     /// The session's hook commands (step 28).
     pub(crate) command_hooks: Arc<crate::ext::SessionHooks>,
+    /// The session's MCP servers (step 30): started once it is open, looked
+    /// at again at each turn's start and reload, shut down with it.
+    #[cfg(feature = "mcp")]
+    pub(crate) mcp: Option<Arc<crate::mcp::lifecycle::Servers>>,
 }
 
 impl Inner {
@@ -969,6 +973,8 @@ impl Core {
             repository,
             extensions,
             command_hooks,
+            #[cfg(feature = "mcp")]
+            mcp,
         } = assembled;
         // The client is listening before the session can say anything.
         sink.subscribe(client.0, queue);
@@ -1032,12 +1038,21 @@ impl Core {
             knowledge,
             extensions,
             command_hooks,
+            #[cfg(feature = "mcp")]
+            mcp,
             turn_start: tokio::sync::Mutex::new(()),
             running_commands: Mutex::new(Vec::new()),
             sent_commands: Mutex::new(Vec::new()),
             interrupts_sent: Mutex::new(Vec::new()),
         });
         lock(&self.inner.sessions).insert(live.handle.id().clone(), Arc::clone(&live));
+        // Its MCP servers, in the background: nothing waits for them (step
+        // 30). A call of a server's tool waits for it, up to its start's
+        // limit.
+        #[cfg(feature = "mcp")]
+        if let Some(mcp) = &live.mcp {
+            mcp.start();
+        }
         // The session's `session.start` hooks, now that it is open: the
         // first turn waits for them (step 28).
         {
@@ -1250,6 +1265,12 @@ impl Core {
         // Who sent its prompts is let go: a prompt waiting as it closes is
         // never told of.
         live.sink.forget_all();
+        // Its MCP servers end together: each one's input closed, its grace,
+        // then the staged kill (step 30).
+        #[cfg(feature = "mcp")]
+        if let Some(mcp) = &live.mcp {
+            mcp.shutdown().await;
+        }
         // What of its hooks still runs is stopped and waited for, then its
         // `session.end` hooks are given up to five seconds, before the
         // close's look at the protected paths (step 28).
@@ -1492,7 +1513,7 @@ impl Core {
                     },
                     capabilities: ServerCapabilities {
                         sessions: true,
-                        mcp: false,
+                        mcp: cfg!(feature = "mcp"),
                         extensions: false,
                         sandbox: self.inner.sandbox.status(),
                         experimental: Vec::new(),
@@ -2178,9 +2199,39 @@ impl Core {
                 .await?;
                 Ok(OpResult::PermissionsRevoke(Empty {}))
             }
-            Op::McpStatus(_) => Ok(OpResult::McpStatus(McpStatusResult {
-                servers: Vec::new(),
-            })),
+            Op::McpStatus(params) => {
+                // A session's servers as they are; with none, the user's own
+                // as their entries and approvals stand (step 30).
+                let servers = match &params.session_id {
+                    Some(session) => {
+                        let live = self.open_for(client, session)?;
+                        #[cfg(feature = "mcp")]
+                        let servers = match &live.mcp {
+                            Some(mcp) => mcp.status(),
+                            None => Vec::new(),
+                        };
+                        #[cfg(not(feature = "mcp"))]
+                        let servers = {
+                            let _ = live;
+                            Vec::new()
+                        };
+                        servers
+                    }
+                    #[cfg(feature = "mcp")]
+                    None => {
+                        let loaded = self.inner.user();
+                        let state = self.state_dir();
+                        let clock = Arc::clone(&self.inner.options.clock);
+                        Self::blocking(move || {
+                            Ok(crate::mcp::lifecycle::configured(&loaded, state, clock))
+                        })
+                        .await?
+                    }
+                    #[cfg(not(feature = "mcp"))]
+                    None => Vec::new(),
+                };
+                Ok(OpResult::McpStatus(McpStatusResult { servers }))
+            }
             Op::ExtensionsStatus(params) => {
                 // A session's, as its finding loaded them and with the gates
                 // it holds; with none, the user's own (since step 28).
@@ -3036,7 +3087,9 @@ fn config_overrides(
 }
 
 /// Runs `futures` together, to the end of every one.
-async fn together<F: std::future::Future<Output = ()>>(futures: impl Iterator<Item = F>) {
+pub(crate) async fn together<F: std::future::Future<Output = ()>>(
+    futures: impl Iterator<Item = F>,
+) {
     let mut running: Vec<_> = futures.map(|future| Some(Box::pin(future))).collect();
     std::future::poll_fn(|context| {
         let mut pending = false;

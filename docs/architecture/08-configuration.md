@@ -354,6 +354,8 @@ Separate from configuration, in the state directory (`$XDG_STATE_HOME/cineris`, 
 | `projects/<project key>/extensions/<source>-<name>.json` | An extension's `project` values (`cineris.state`, since step 28), `<source>` being `user` or `project`: `{"version": 1, "values": {…}}`, read strictly, written owner-only and atomically under `<file>.lock` beside it; a link at its name is neither read through nor written through. The core's ([12-extensions.md](12-extensions.md), "Tier 4: script extensions"; [decision 0041](../decisions/0041-an-extension-s-state-is-kept-in-the-session-s-records-and-a-project-file-read-strictly-within-fixed-bounds.md)). |
 | `stats/` | Local statistics ([14-adaptation.md](14-adaptation.md)). |
 | `approvals/<project key>.toml` | "Always allow in this project" rules. `cineris-policy`'s: one `[[approval]]` table per rule, read strictly, and only ever an allow. |
+| `mcp/eras.json` | Which era of MCP each server spoke, by the hash of its entry: a cache the next start reads to skip the probe, never an approval (since step 30). At most 256 entries; one it cannot read is a probe more. |
+| `mcp/servers/` | Each running local MCP server's own folder, its temporary folder and the empty folder it runs in where it is not given the workspace, removed when it ends (since step 30). |
 | `catalog-overlay.toml` | Results of `cineris models refresh`, in the catalog file's own form: a `version` and `[[model]]` tables. |
 | `history` | Prompt history for the editor, per project. |
 | `logs/` | Log files and crash reports. |

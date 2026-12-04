@@ -436,7 +436,7 @@ caught-by:
 rule: The end of a listing's lifetime (`ttlMs`) bumps the changes.
 file: crates/cineris-mcp/src/session.rs
 in: Session::keep_for
-find: router.bump();
+find: router.lapse();
 replace:
 caught-by:
     cineris-mcp::it modern::the_end_of_a_listings_lifetime_bumps_the_changes

@@ -195,8 +195,8 @@ caught-by:
 rule: A server runs in the workspace only in a trusted project, and otherwise in an empty folder of its own.
 file: crates/cineris-core/src/mcp/spawn.rs
 in: ServerSpawner::working_folder
-find: if inside && !self.options.trusted {
-replace: if inside && self.options.trusted && !self.options.trusted {
+find: if inside && !self.trusted() {
+replace: if inside && self.trusted() && !self.trusted() {
 caught-by:
     cineris-core::it mcp_servers::sys_the_workspace_is_a_servers_folder_only_in_a_trusted_project
 

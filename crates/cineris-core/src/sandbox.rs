@@ -665,6 +665,29 @@ impl SessionSandbox {
         ))
     }
 
+    /// How this session's MCP servers are confined: the launcher it was
+    /// made with and what its commands may read, with the Landlock version
+    /// it counted on. `None` where the sandbox does not enforce, where a
+    /// server runs unconfined, as a hook command does (step 30).
+    #[cfg(feature = "mcp")]
+    pub(crate) fn mcp_confinement(&self) -> Option<crate::mcp::Confinement> {
+        let (program, prefix, landlock) = self.made_with.as_ref()?;
+        let read = self
+            .launcher
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()?
+            .policy()
+            .read
+            .clone();
+        Some(crate::mcp::Confinement {
+            program: program.clone(),
+            prefix: prefix.clone(),
+            read,
+            landlock: *landlock,
+        })
+    }
+
     /// What to start in place of the harness's own `git` with `arguments`:
     /// the reading launcher wherever the sandbox enforces, at every level;
     /// git as it is where it does not, where nothing was confined to write

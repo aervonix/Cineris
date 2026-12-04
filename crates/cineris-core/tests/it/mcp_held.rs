@@ -111,6 +111,7 @@ fn given(server: &ServerDefinition, description: &str) -> Given {
                     .permission(cineris_protocol::lease::RuleAction::Ask),
             }),
         }],
+        spawner: None,
     }
 }
 

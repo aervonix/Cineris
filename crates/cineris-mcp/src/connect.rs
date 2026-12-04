@@ -571,6 +571,16 @@ impl StdioClient {
     pub fn listening(&self) -> bool {
         self.session.router().listen_acked()
     }
+
+    /// A counter of the bumps of [`Client::changes`] that were the end of
+    /// a listing's lifetime, bumped just before `changes` is: when
+    /// `changes` moved by no more than this, the server said nothing, and
+    /// its tools may be listed again lazily (the specification asks a
+    /// client not to poll by a listing's lifetime).
+    #[must_use]
+    pub fn expired(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.session.router().expired()
+    }
 }
 
 impl Client for StdioClient {
