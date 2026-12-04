@@ -1263,7 +1263,11 @@ fn sys_a_bind_of_dev_elsewhere_is_left_out() {
     let bind = place.outside().join("chroot-dev");
     std::fs::create_dir(&bind).expect("a folder to bind /dev on");
     let (_leader, follower_path, _follower) = typed_terminal(b"typed-secret\n");
-    let through = bind.join(follower_path.strip_prefix("/dev").expect("a terminal in /dev"));
+    let through = bind.join(
+        follower_path
+            .strip_prefix("/dev")
+            .expect("a terminal in /dev"),
+    );
     let script = reading_each(std::slice::from_ref(&through));
     let bound = "mount --rbind /dev \"$0\" && exec \"$@\"";
     let bind_text = bind.to_str().expect("text");
@@ -1271,12 +1275,21 @@ fn sys_a_bind_of_dev_elsewhere_is_left_out() {
 
     let launcher = launcher(place.policy(Network::Off, landlock));
     let stdin = launcher.policy().encode();
-    let ran = run_with(&launcher, &stdin, &before, &place.ws(), "/bin/sh", &["-c", &script]);
+    let ran = run_with(
+        &launcher,
+        &stdin,
+        &before,
+        &place.ws(),
+        "/bin/sh",
+        &["-c", &script],
+    );
     assert!(!ran.output.contains("typed"), "{ran:?}");
     assert!(ran.output.contains("Permission denied"), "{ran:?}");
 
     let direct = Command::new("unshare")
-        .args(["-Urm", "sh", "-c", bound, bind_text, "/bin/sh", "-c", &script])
+        .args([
+            "-Urm", "sh", "-c", bound, bind_text, "/bin/sh", "-c", &script,
+        ])
         .stdin(Stdio::null())
         .output()
         .expect("the shell runs");
@@ -1505,12 +1518,12 @@ fn sys_another_processs_scheduling_and_limits_cannot_be_changed() {
         "ioprio",
         "prlimit-set",
     ] {
+        assert_eq!(reach(&place, policy(), name, &[&target]), "EPERM", "{name}");
         assert_eq!(
-            reach(&place, policy(), name, &[&target]),
-            "EPERM",
-            "{name}"
+            reach(&place, None, name, &[&target]),
+            "ok",
+            "{name} outside"
         );
-        assert_eq!(reach(&place, None, name, &[&target]), "ok", "{name} outside");
     }
     // A whole user's, named by an id no process has: refused inside;
     // outside, no process found (`ESRCH`), and nothing changed.
@@ -1537,7 +1550,12 @@ fn sys_a_lease_and_the_file_attribute_requests_are_refused() {
     let place = Place::new("file_requests");
     for name in ["lease", "setflags", "fssetxattr", "verity"] {
         assert_eq!(
-            reach(&place, Some(place.policy(Network::Off, landlock)), name, &[]),
+            reach(
+                &place,
+                Some(place.policy(Network::Off, landlock)),
+                name,
+                &[]
+            ),
             "EPERM",
             "{name}"
         );

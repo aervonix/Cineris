@@ -885,7 +885,7 @@ fn a_projects_sysv_ipc_waits_for_trust() {
     assert_eq!(layer_of(&loaded, "sandbox.sysv_ipc"), "project");
 
     // Off is a preference: it applies untrusted and is held for nothing.
-    let mut machine = Machine::new("trust_sysv_ipc_off");
+    let machine = Machine::new("trust_sysv_ipc_off");
     machine.layer(LayerKind::Project, "[sandbox]\nsysv_ipc = false\n");
     let loaded = machine.load();
     assert!(loaded.withheld.is_empty(), "{:?}", loaded.withheld);

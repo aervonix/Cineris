@@ -21,9 +21,9 @@ mod bare;
 mod confined;
 #[cfg(target_os = "linux")]
 mod helpers;
+mod perf;
 #[cfg(target_os = "linux")]
 mod reach;
-mod perf;
 #[cfg(windows)]
 mod session;
 mod tree;

@@ -76,7 +76,10 @@ pub(super) fn mounts(table: &[u8]) -> Result<Vec<Mount>, String> {
                 (Some(device), Some(point), Some(dash)) if dash >= 6 => Ok(Mount {
                     point: PathBuf::from(unescape(point)),
                     device: text(device),
-                    kind: fields.get(dash + 1).map(|kind| text(kind)).unwrap_or_default(),
+                    kind: fields
+                        .get(dash + 1)
+                        .map(|kind| text(kind))
+                        .unwrap_or_default(),
                 }),
                 _ => Err(format!(
                     "a line of the mount table is not understood: {}",
@@ -93,9 +96,9 @@ fn unescape(bytes: &[u8]) -> OsString {
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;
     while at < bytes.len() {
-        let octal = bytes
-            .get(at + 1..at + 4)
-            .filter(|digits| bytes[at] == b'\\' && digits.iter().all(|d| (b'0'..=b'7').contains(d)));
+        let octal = bytes.get(at + 1..at + 4).filter(|digits| {
+            bytes[at] == b'\\' && digits.iter().all(|d| (b'0'..=b'7').contains(d))
+        });
         match octal {
             Some(digits) => {
                 let value = digits
@@ -344,8 +347,8 @@ mod tests {
     fn a_root_that_holds_no_terminal_is_granted_as_it_is() {
         let fs = tree(&[("/", &["dev", "home"])], &[]);
         assert_eq!(
-            planned("/home/me/work", &[], &fs, NONE),
-            vec![whole("/home/me/work", Origin::Named)]
+            planned("/srv/work", &[], &fs, NONE),
+            vec![whole("/srv/work", Origin::Named)]
         );
         assert_eq!(
             planned("/home", &[], &fs, NONE),
@@ -457,7 +460,10 @@ mod tests {
 24 1 259:2 / / rw,relatime shared:1 - ext4 /dev/sda1 rw
 26 24 0:28 / /dev/pts rw - devpts devpts rw
 ";
-        assert_eq!(closed(&mounts(table.as_bytes()).unwrap()), vec![p("/dev/pts")]);
+        assert_eq!(
+            closed(&mounts(table.as_bytes()).unwrap()),
+            vec![p("/dev/pts")]
+        );
     }
 
     #[test]
@@ -468,7 +474,10 @@ mod tests {
 31 24 0:50 / /media/caf\xe9\\040key rw shared:11 - fuse.sshfs host: rw\n\
 32 24 0:51 / /mnt/x\xff/dev rw shared:12 - devpts devpts rw\n";
         let mounts = mounts(table).unwrap();
-        assert_eq!(mounts[1].point.as_os_str().as_bytes(), b"/media/caf\xe9 key");
+        assert_eq!(
+            mounts[1].point.as_os_str().as_bytes(),
+            b"/media/caf\xe9 key"
+        );
         assert_eq!(
             closed(&mounts)
                 .iter()
