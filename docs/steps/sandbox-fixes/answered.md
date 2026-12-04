@@ -61,6 +61,18 @@ Each tool ran under a session's policy (everything read, the workspace and the t
 
 The 25 failures on both trees are tests that bind a Unix socket or need a terminal, which the network rule already refused.
 
+## Performance
+
+The launcher's start, on one hosted Linux runner (Linux 7.0, Landlock 8), release build, three rounds of 200 runs each side, against `main` (`perf -p cineris-cli` with `against=main`):
+
+| | `main` | The sandbox fixes |
+|---|---|---|
+| `bash` alone | 1.04 ms | 1.03 ms |
+| Through the launcher | 2.64 ms | 3.15 ms |
+| The launcher adds | **1.61 ms** (1.59 to 1.62) | **2.12 ms** (2.12 to 2.17) |
+
+0.5 ms more, about 2.5 ms in all with the runner and the tool against the 5 ms budget. A second run on one runner, with each change turned off by a switch made for it (not merged), put the 0.5 ms on the longer main filter (about 0.3 ms: every call the command makes passes it), the split around `/dev` (about 0.2 ms) and the ceiling's filter (about 0.1 ms); with all three off the launcher added 0.57 ms less than with them on. None is a cheap cut. The rest of `cineris-cli`'s `perf_` tests moved within noise.
+
 ## Reviews
 
 **The early review of the terminal fix**, by an independent reviewer who had not seen the reasoning. It ran probes on the reference machine:
