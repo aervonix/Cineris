@@ -176,6 +176,7 @@ pub(crate) fn run(attach: Attach, name: &'static str) -> u8 {
                 export: Some(crate::export::writer(started_in)),
                 setup: None,
                 approvals: Some(signs),
+                reviews: None,
             };
             (Box::new(link) as Box<dyn Link>, start)
         })
