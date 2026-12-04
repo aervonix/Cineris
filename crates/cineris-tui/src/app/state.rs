@@ -131,6 +131,8 @@ enum Pending {
     Undo(SessionId),
     /// `/permissions`: the list, for its picker.
     Permissions,
+    /// `/mcp`: the servers' status, listed (since step 30).
+    Mcp,
     /// `/status` or `/config` of this session.
     Config(Shown, SessionId),
     /// A change of this session's settings, from a picker.
@@ -294,6 +296,10 @@ const COMMANDS: &[(&str, &str)] = &[
         "Write the session to a file: Markdown, or JSON with json",
     ),
     ("help", "The commands and the keys"),
+    (
+        "mcp",
+        "The MCP servers and how each stands, and how to approve one",
+    ),
     ("mode", "Choose how much is asked before it is done"),
     ("model", "Choose the model"),
     ("new", "Start a new session"),
@@ -327,7 +333,7 @@ const COMMANDS: &[(&str, &str)] = &[
 
 /// The slash commands of 09-tui that this build does not have yet: one is
 /// said to be missing, not sent to the model as a prompt.
-const NOT_YET: &[&str] = &["lease", "extend", "mcp", "extensions"];
+const NOT_YET: &[&str] = &["lease", "extend", "extensions"];
 
 /// The panels' block and the bottom of a frame, and where the cursor goes
 /// in the bottom: a row of it and a column, or none for a dialog.
@@ -1958,6 +1964,9 @@ impl App {
             }
             (Pending::Permissions, Ok(OpResult::PermissionsList(list))) => {
                 self.permissions_listed(list.approvals);
+            }
+            (Pending::Mcp, Ok(OpResult::McpStatus(status))) => {
+                self.mcp_listed(&status.servers);
             }
             (Pending::Profiles(id), _) if !self.is_open(&id) => {}
             (Pending::Artifact { session, .. }, _) if !self.is_open(&session) => {}

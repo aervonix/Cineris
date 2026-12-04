@@ -257,10 +257,9 @@ fn read_mcp_json(file: PathBuf, location: &Location) -> Option<McpJsonRead> {
                 let mut bytes = Vec::new();
                 match opened.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes) {
                     Err(error) => Err(format!("it could not be read: {error}")),
-                    Ok(_) if bytes.len() as u64 > MAX_FILE_BYTES => Err(format!(
-                        "it is larger than {} KiB",
-                        MAX_FILE_BYTES / 1024
-                    )),
+                    Ok(_) if bytes.len() as u64 > MAX_FILE_BYTES => {
+                        Err(format!("it is larger than {} KiB", MAX_FILE_BYTES / 1024))
+                    }
                     Ok(_) => String::from_utf8(bytes)
                         .map_err(|_| "it is not UTF-8 text".to_owned())
                         .and_then(|text| crate::mcp_json::servers_of(&text)),

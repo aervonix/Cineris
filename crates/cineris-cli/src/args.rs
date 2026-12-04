@@ -258,6 +258,7 @@ pub(crate) enum Command {
     /// `cineris ext …`: the user's extensions and the project's (since step
     /// 28).
     Ext(ExtCommand),
+    Mcp(McpCommand),
     /// `cineris setup …`: a choice of the first run's, made again (since
     /// step 28's third pull request).
     Setup(SetupCommand),
@@ -403,6 +404,41 @@ pub(crate) enum ExtCommand {
     Add { path: String, hash: Option<String> },
 }
 
+/// `cineris mcp …`: list, inspect, approve, remove, add and import MCP
+/// servers (since step 30's seventh part).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum McpCommand {
+    /// `list`, or nothing: the user's servers and the project's, each with
+    /// how it stands.
+    List,
+    /// `inspect NAME`: its entry, and an approved one started once to
+    /// show its tools and its standard error's end.
+    Inspect { name: String },
+    /// `approve NAME [--hash H]…`: the entry shown and, on a yes, the
+    /// server started once and its tools shown; on a yes to them, the
+    /// server and every tool shown pinned. Each `--hash` answers the next
+    /// question where there is no terminal to ask at.
+    Approve { name: String, hashes: Vec<String> },
+    /// `remove NAME [--hash H]`: its pins taken away and, for the user's,
+    /// its entry, on one yes.
+    Remove { name: String, hash: Option<String> },
+    /// `add NAME [--url URL] [--header NAME=VAR]… [--env NAME[=VAR]]…
+    /// [--network] [--hash H]… [-- COMMAND ARGS…]`: written into the
+    /// user's file, then approved as `approve` does.
+    Add {
+        name: String,
+        command: Vec<String>,
+        url: Option<String>,
+        headers: Vec<(String, String)>,
+        env: Vec<(String, String)>,
+        network: bool,
+        hashes: Vec<String>,
+    },
+    /// `import [--hash H]`: other clients' servers in the user's own files,
+    /// written into the user's file on a yes, none approved.
+    Import { hash: Option<String> },
+}
+
 /// `cineris setup …`: a choice the first run asks, made again in the
 /// user's own configuration (since step 28's third pull request).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -451,6 +487,7 @@ pub(crate) enum Topic {
     Stats,
     Project,
     Ext,
+    Mcp,
     Setup,
     Serve,
     Attach,
@@ -644,6 +681,7 @@ pub(crate) const SUBCOMMANDS: &[(&str, Topic)] = &[
     ("stats", Topic::Stats),
     ("project", Topic::Project),
     ("ext", Topic::Ext),
+    ("mcp", Topic::Mcp),
     ("setup", Topic::Setup),
     ("serve", Topic::Serve),
     ("attach", Topic::Attach),
@@ -953,6 +991,9 @@ fn subcommand(topic: Topic, parser: &mut Parser) -> Result<Command, UsageError> 
     if topic == Topic::Ext {
         return ext(parser);
     }
+    if topic == Topic::Mcp {
+        return mcp(parser);
+    }
     if topic == Topic::Setup {
         return setup(parser);
     }
@@ -977,6 +1018,7 @@ fn subcommand(topic: Topic, parser: &mut Parser) -> Result<Command, UsageError> 
                 Topic::Stats => "stats",
                 Topic::Project => "project",
                 Topic::Ext => "ext",
+                Topic::Mcp => "mcp",
                 Topic::Setup => "setup",
                 Topic::Serve => "serve",
                 Topic::Attach => "attach",
@@ -1112,6 +1154,7 @@ fn subcommand(topic: Topic, parser: &mut Parser) -> Result<Command, UsageError> 
         | Topic::Stats
         | Topic::Project
         | Topic::Ext
+        | Topic::Mcp
         | Topic::Setup
         | Topic::Serve
         | Topic::Attach => Err(wrong(&action)),
@@ -1299,6 +1342,103 @@ fn ext(parser: &mut Parser) -> Result<Command, UsageError> {
         }
     };
     Ok(Command::Ext(parsed))
+}
+
+/// `NAME=VAR`, or `NAME` alone for `NAME=NAME` where `alone` allows it.
+fn pair(word: &str, flag: &str, alone: bool) -> Result<(String, String), UsageError> {
+    match word.split_once('=') {
+        Some((name, variable)) if !name.is_empty() && !variable.is_empty() => {
+            Ok((name.to_owned(), variable.to_owned()))
+        }
+        None if alone && !word.is_empty() => Ok((word.to_owned(), word.to_owned())),
+        _ => Err(UsageError(format!(
+            "{flag} takes NAME=VARIABLE: the variable of yours its value is read from"
+        ))),
+    }
+}
+
+/// `cineris mcp …`
+fn mcp(parser: &mut Parser) -> Result<Command, UsageError> {
+    let help = Ok(Command::Help(Topic::Mcp));
+    let action = match parser.next()? {
+        None => return Ok(Command::Mcp(McpCommand::List)),
+        Some(Arg::Short('h') | Arg::Long("help")) => return help,
+        Some(Arg::Value(action)) => action.string()?,
+        Some(other) => return Err(unexpected(&other)),
+    };
+    let adding = action == "add";
+    let (mut hashes, mut words) = (Vec::new(), Vec::new());
+    let (mut url, mut headers, mut env, mut network) = (None, Vec::new(), Vec::new(), false);
+    while let Some(argument) = parser.next()? {
+        match argument {
+            Arg::Short('h') | Arg::Long("help") if words.len() < 2 => return help,
+            Arg::Long("hash") if action != "list" && action != "inspect" => {
+                hashes.push(text(parser)?);
+            }
+            Arg::Long("url") if adding => url = Some(text(parser)?),
+            Arg::Long("header") if adding => headers.push(pair(&text(parser)?, "--header", false)?),
+            Arg::Long("env") if adding => env.push(pair(&text(parser)?, "--env", true)?),
+            Arg::Long("network") if adding => network = true,
+            Arg::Value(word) => words.push(word.string()?),
+            other => return Err(unexpected(&other)),
+        }
+    }
+    let one_hash = |hashes: Vec<String>| {
+        if hashes.len() > 1 {
+            Err(UsageError(format!("'mcp {action}' takes one --hash")))
+        } else {
+            Ok(hashes.into_iter().next())
+        }
+    };
+    let one = |what: &str| {
+        <[String; 1]>::try_from(words.clone())
+            .map(|[word]| word)
+            .map_err(|_| UsageError(format!("'mcp {action}' takes {what}")))
+    };
+    let parsed = match action.as_str() {
+        "list" if words.is_empty() => McpCommand::List,
+        "inspect" => McpCommand::Inspect {
+            name: one("a server's name")?,
+        },
+        "approve" => McpCommand::Approve {
+            name: one("a server's name")?,
+            hashes,
+        },
+        "remove" => McpCommand::Remove {
+            name: one("a server's name")?,
+            hash: one_hash(hashes)?,
+        },
+        "import" if words.is_empty() => McpCommand::Import {
+            hash: one_hash(hashes)?,
+        },
+        "add" => {
+            let mut words = words.into_iter();
+            let name = words
+                .next()
+                .ok_or_else(|| UsageError("'mcp add' takes a server's name".to_owned()))?;
+            let command: Vec<String> = words.collect();
+            if command.is_empty() == url.is_none() {
+                return Err(UsageError(
+                    "'mcp add' takes either a command after `--` or --url, and not both".to_owned(),
+                ));
+            }
+            McpCommand::Add {
+                name,
+                command,
+                url,
+                headers,
+                env,
+                network,
+                hashes,
+            }
+        }
+        other => {
+            return Err(UsageError(format!(
+                "'{other}' is not a subcommand of 'mcp'"
+            )));
+        }
+    };
+    Ok(Command::Mcp(parsed))
 }
 
 /// `cineris setup …`
@@ -1743,6 +1883,86 @@ mod tests {
             }))
         );
         assert_eq!(parse_words(&["ext", "-h"]), Ok(Command::Help(Topic::Ext)));
+    }
+
+    #[test]
+    fn mcp_takes_its_subcommands_and_their_hashes() {
+        assert_eq!(parse_words(&["mcp"]), Ok(Command::Mcp(McpCommand::List)));
+        assert_eq!(
+            parse_words(&["mcp", "approve", "docs", "--hash", "e1", "--hash", "t2"]),
+            Ok(Command::Mcp(McpCommand::Approve {
+                name: "docs".to_owned(),
+                hashes: vec!["e1".to_owned(), "t2".to_owned()],
+            }))
+        );
+        assert_eq!(
+            parse_words(&[
+                "mcp",
+                "add",
+                "docs",
+                "--env",
+                "TOKEN",
+                "--env",
+                "A=B",
+                "--network",
+                "--",
+                "docs-mcp",
+                "-y",
+                "--root",
+                "."
+            ]),
+            Ok(Command::Mcp(McpCommand::Add {
+                name: "docs".to_owned(),
+                command: ["docs-mcp", "-y", "--root", "."]
+                    .map(str::to_owned)
+                    .to_vec(),
+                url: None,
+                headers: Vec::new(),
+                env: vec![
+                    ("TOKEN".to_owned(), "TOKEN".to_owned()),
+                    ("A".to_owned(), "B".to_owned())
+                ],
+                network: true,
+                hashes: Vec::new(),
+            }))
+        );
+        assert_eq!(
+            parse_words(&[
+                "mcp",
+                "add",
+                "t",
+                "--url",
+                "https://t.example/mcp",
+                "--header",
+                "Authorization=T_TOKEN"
+            ]),
+            Ok(Command::Mcp(McpCommand::Add {
+                name: "t".to_owned(),
+                command: Vec::new(),
+                url: Some("https://t.example/mcp".to_owned()),
+                headers: vec![("Authorization".to_owned(), "T_TOKEN".to_owned())],
+                env: Vec::new(),
+                network: false,
+                hashes: Vec::new(),
+            }))
+        );
+        for (words, says) in [
+            (&["mcp", "add", "t"][..], "either a command"),
+            (
+                &["mcp", "add", "t", "--header", "Authorization", "--url", "u"],
+                "NAME=VARIABLE",
+            ),
+            (
+                &["mcp", "remove", "t", "--hash", "a", "--hash", "b"],
+                "one --hash",
+            ),
+            (&["mcp", "inspect"], "a server's name"),
+            (&["mcp", "list", "--hash", "a"], "--hash"),
+        ] {
+            let error = parse_words(words).expect_err(says);
+            assert!(error.0.contains(says), "{words:?}: {}", error.0);
+        }
+        assert_eq!(parse_words(&["mcp", "-h"]), Ok(Command::Help(Topic::Mcp)));
         for (words, says) in [
             (&["ext", "inspect"][..], "takes an extension's name"),
             (&["ext", "add"], "takes the folder"),

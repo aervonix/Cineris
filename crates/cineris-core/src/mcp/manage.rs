@@ -1,0 +1,816 @@
+//! What `cineris mcp list`, `inspect`, `approve`, `add`, `import` and
+//! `remove` ask the core (step 30's seventh part;
+//! `docs/architecture/13-mcp.md`, "Managing servers").
+//!
+//! **Approval is two questions, each by the hash shown**
+//! (`docs/architecture/06-permissions-and-sandbox.md`, "C: approval by the
+//! hash shown"):
+//!
+//! 1. the entry, shown as the configuration's views show it
+//!    ([`McpListed::shown`]), with its hash ([`McpListed::hash`]): nothing is
+//!    started before the person's yes to it;
+//! 2. on that yes, [`Core::mcp_probe`] starts the server as a session of
+//!    the project would, confined where its sandbox would enforce, lists
+//!    its tools, and stops it: each tool is shown whole, with one hash of
+//!    the entry and every tool ([`McpProbed::hash`]). The yes to that pins
+//!    the server and every tool shown ([`Core::approve_mcp`]), through the
+//!    stores' one write ([`super::stores`]), in the user's pins for the
+//!    user's server and with the project's trust for a project's.
+//!
+//! A project's server is started or approved only in a trusted project.
+//! Nothing here shows a value of the user's: an entry is shown through the
+//! configuration's redacting view, a variable by its name, and a server's
+//! standard error only as the process keeps it, masked, for the person.
+
+#![allow(
+    clippy::disallowed_methods,
+    reason = "managing servers reads and writes the stores and the user's file, outside a session"
+)]
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use cineris_base::{CancelToken, ContentHash, ContentHasher, in_code};
+use cineris_config::import::ImportedServer;
+use cineris_config::{KeyPath, Loaded};
+use cineris_mcp::{
+    Client, ClientOptions, Launch, Origin, Respawn, ServerDefinition, ServerPipes, ServerProcess,
+    SpawnError, StdioClient, ToolCaller, admit_all, hash,
+};
+use cineris_policy::{Definition, PinStore, TrustStore};
+use cineris_protocol::ErrorKind;
+use cineris_protocol::methods::TrustResourceKind;
+use cineris_tools::Tool;
+
+use super::lifecycle::{Kept, PinsSource};
+use super::standing::{self, ServerStanding, ToolStanding};
+use super::stores::{Change, Proposal, Stores};
+use crate::core::{Core, OpError, error};
+use crate::manage::Project;
+
+/// Whose a server is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpWhose {
+    /// The user's own configuration's.
+    User,
+    /// The project's `.cineris/config.toml`'s.
+    ProjectConfig,
+    /// The project's `.mcp.json`'s.
+    ProjectMcpJson,
+}
+
+impl McpWhose {
+    fn of(origin: Origin) -> Self {
+        match origin {
+            Origin::User => Self::User,
+            Origin::ProjectConfig => Self::ProjectConfig,
+            Origin::ProjectMcpJson => Self::ProjectMcpJson,
+        }
+    }
+
+    /// Whether it is a project's.
+    #[must_use]
+    pub fn is_project(self) -> bool {
+        self != Self::User
+    }
+}
+
+/// One configured server, as `cineris mcp list` and the first question of
+/// `approve` show it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpListed {
+    /// Its name.
+    pub name: String,
+    /// Whose it is.
+    pub whose: McpWhose,
+    /// Its entry and what it is given, in words, no value of the user's in
+    /// them; for a refused one, why.
+    pub shown: String,
+    /// How it stands, in a few words: `approved`, `not approved`, …
+    pub standing: &'static str,
+    /// Whether it may start as it is.
+    pub approved: bool,
+    /// The hash of its entry, which the first question's yes names; `None`
+    /// for one refused, which cannot be approved.
+    pub hash: Option<ContentHash>,
+}
+
+/// One tool a server listed, shown whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpToolShown {
+    /// Its name as the server gives it.
+    pub name: String,
+    /// What is pinned of it, as pretty JSON.
+    pub shown: String,
+    /// Whether it is pinned as it is now.
+    pub approved: bool,
+}
+
+/// A server started once and stopped, and what it listed: what the second
+/// question shows, and what its yes pins.
+#[derive(Debug, Clone)]
+pub struct McpProbed {
+    /// The server's name.
+    pub name: String,
+    /// Whose it is.
+    pub whose: McpWhose,
+    /// Its tools, in its order, each shown whole.
+    pub tools: Vec<McpToolShown>,
+    /// The tools it listed that a session leaves out, a sentence each.
+    pub left_out: Vec<String>,
+    /// The end of its standard error, masked, for the person only.
+    pub stderr: String,
+    /// The hash of its entry and every tool shown, which the second
+    /// question's yes names.
+    pub hash: ContentHash,
+    /// Whether the entry and every tool are pinned as they are already.
+    pub approved: bool,
+    pins: Vec<Definition>,
+    project: Option<Project>,
+}
+
+/// What `cineris mcp remove` takes away, before the person's yes.
+#[derive(Debug, Clone)]
+pub struct McpRemoval {
+    /// The server's name.
+    pub name: String,
+    /// What the yes does, a sentence each.
+    pub summary: Vec<String>,
+    /// The hash of what the summary lists, which the yes names.
+    pub hash: ContentHash,
+    proposals: Vec<Proposal>,
+    file: Option<PathBuf>,
+}
+
+/// One server found in another client's file of the user's own.
+#[derive(Debug, Clone)]
+pub struct McpImportable {
+    /// The server as it was read, its values masked.
+    pub server: ImportedServer,
+    /// The file, as a person reads it (`~/.cursor/mcp.json`).
+    pub from: String,
+    /// Whether the user's configuration has a server of its name already:
+    /// then it is not imported.
+    pub present: bool,
+}
+
+/// What `cineris mcp import` found, before the person's yes.
+#[derive(Debug, Clone)]
+pub struct McpImport {
+    /// Each server found, in the order of the files.
+    pub found: Vec<McpImportable>,
+    /// The files that could not be read, with why.
+    pub unread: Vec<String>,
+    /// The hash of the servers the yes adds, as shown.
+    pub hash: ContentHash,
+}
+
+impl McpImport {
+    /// The servers a yes adds: neither refused nor present already.
+    pub fn added(&self) -> impl Iterator<Item = &McpImportable> {
+        self.found
+            .iter()
+            .filter(|one| one.server.refused.is_none() && !one.present)
+    }
+}
+
+/// A server's entry as `cineris mcp add` takes it: no value of the user's,
+/// each header's and variable's value read from a variable of theirs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct McpEntry {
+    /// Its program and its arguments, for a local server.
+    pub command: Vec<String>,
+    /// Its address, for a remote one.
+    pub url: Option<String>,
+    /// Each header, by the variable its value is read from.
+    pub headers: Vec<(String, String)>,
+    /// Each variable it is given, by the variable of the user's it is read
+    /// from.
+    pub env: Vec<(String, String)>,
+    /// Whether its program may reach the network.
+    pub network: bool,
+}
+
+impl McpEntry {
+    /// The entry as the configuration writes it.
+    fn table(&self) -> toml::Table {
+        use toml::Value;
+        let from = |pairs: &[(String, String)]| {
+            let mut table = toml::Table::new();
+            for (name, variable) in pairs {
+                let mut source = toml::Table::new();
+                source.insert("env".to_owned(), Value::String(variable.clone()));
+                table.insert(name.clone(), Value::Table(source));
+            }
+            table
+        };
+        let mut table = toml::Table::new();
+        if let Some((program, args)) = self.command.split_first() {
+            table.insert("command".to_owned(), Value::String(program.clone()));
+            if !args.is_empty() {
+                table.insert(
+                    "args".to_owned(),
+                    Value::Array(args.iter().cloned().map(Value::String).collect()),
+                );
+            }
+        }
+        if let Some(url) = &self.url {
+            table.insert("url".to_owned(), Value::String(url.clone()));
+        }
+        if !self.headers.is_empty() {
+            table.insert("headers".to_owned(), Value::Table(from(&self.headers)));
+        }
+        if !self.env.is_empty() {
+            table.insert("env".to_owned(), Value::Table(from(&self.env)));
+        }
+        if self.network {
+            table.insert("network".to_owned(), Value::Boolean(true));
+        }
+        table
+    }
+}
+
+/// How long a server stopped after its probe is given to exit.
+const GRACE: Duration = Duration::from_secs(2);
+
+fn failed(code: &'static str, message: impl Into<String>) -> OpError {
+    error(ErrorKind::Usage, code, message.into())
+}
+
+/// The words of a standing.
+fn standing_words(standing: ServerStanding) -> &'static str {
+    match standing {
+        ServerStanding::Approved => "approved",
+        ServerStanding::TurnedOff => "turned off",
+        ServerStanding::Changed => "changed since it was approved",
+        ServerStanding::NeedsApproval => "not approved",
+        ServerStanding::Untrusted => "the project is not trusted",
+        ServerStanding::Unjudged => "its approval could not be read",
+    }
+}
+
+impl Core {
+    /// The project's configuration, trusted as a session of it would be,
+    /// and whether the project is trusted.
+    fn mcp_loaded(&self, project: &Project) -> Result<(Loaded, bool), OpError> {
+        let trusted =
+            self.inner.options.trust_project || self.project_trust(project)?.rules_trusted();
+        // An untrusted project's servers are listed from its files as they
+        // are: nothing of them is used.
+        Ok((
+            self.load(project, cineris_config::ProjectTrust::Trusted)?,
+            trusted,
+        ))
+    }
+
+    fn mcp_pins(&self, project: &Project, trusted: bool) -> super::lifecycle::PinsNow {
+        PinsSource {
+            state: self.state_dir(),
+            clock: Arc::clone(&self.inner.options.clock),
+            project: project.key.clone(),
+            trusted: std::sync::atomic::AtomicBool::new(trusted),
+            for_the_run: Vec::new(),
+        }
+        .read()
+    }
+
+    fn mcp_stores(&self, project: &Project) -> Result<Stores, OpError> {
+        let state = self.state()?;
+        let clock = &self.inner.options.clock;
+        Ok(Stores {
+            user: Some(PinStore::new(state.pins_file(), Arc::clone(clock))),
+            project: Some((
+                TrustStore::new(state.trust_file(), Arc::clone(clock)),
+                project.key.clone(),
+            )),
+        })
+    }
+
+    /// Every server the project's sessions would be offered, the user's and
+    /// the project's, each as it stands, by name. Blocks.
+    ///
+    /// # Errors
+    ///
+    /// When the configuration cannot be loaded or the trust store read.
+    pub fn mcp_servers(&self, project: &Project) -> Result<Vec<McpListed>, OpError> {
+        let (loaded, trusted) = self.mcp_loaded(project)?;
+        let found = super::definitions(&loaded);
+        let now = self.mcp_pins(project, trusted);
+        let pins = now.pins();
+        let root = self.resolver(&project.root)?.root().clone();
+        let confined = crate::assemble::programs_confined(
+            &self.inner,
+            &loaded,
+            &root,
+            self.state_dir().as_ref(),
+        );
+        let proposed = super::trust::proposed(&loaded);
+        let mut listed: Vec<McpListed> = found
+            .servers
+            .iter()
+            .map(|server| {
+                let standing = standing::server_standing(server, &pins);
+                let entry = proposed
+                    .iter()
+                    .find(|one| one.definition.name == server.name && server.origin.is_project())
+                    .map(|one| one.entry.clone())
+                    .or_else(|| loaded.value(&KeyPath::new(["mcp", "servers", &server.name])))
+                    .unwrap_or(toml::Value::Table(toml::Table::new()));
+                let shown = super::trust::detail(
+                    &super::trust::Proposed {
+                        definition: server.clone(),
+                        entry,
+                    },
+                    standing == ServerStanding::Changed,
+                    confined,
+                );
+                McpListed {
+                    name: server.name.clone(),
+                    whose: McpWhose::of(server.origin),
+                    shown,
+                    standing: standing_words(standing),
+                    approved: standing.may_start(),
+                    hash: Some(standing::server_definition(server).hash),
+                }
+            })
+            .collect();
+        listed.extend(found.refused.iter().map(|refused| McpListed {
+            name: refused.name.clone(),
+            whose: McpWhose::of(refused.origin),
+            shown: refused.notice(),
+            standing: "refused",
+            approved: false,
+            hash: None,
+        }));
+        listed.sort_by(|first, second| first.name.cmp(&second.name));
+        Ok(listed)
+    }
+
+    /// The server `name` started once, as a session of `project` would
+    /// start it, its tools listed, and stopped: on the person's yes to its
+    /// entry, whose hash `entry` is (the first question). A project's only
+    /// in a trusted project. Blocks while it starts.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such server, its entry is not at `entry` any more,
+    /// it is a project's and the project is not trusted, or it could not be
+    /// started or its tools listed.
+    pub async fn mcp_probe(
+        &self,
+        project: &Project,
+        name: &str,
+        entry: &ContentHash,
+    ) -> Result<McpProbed, OpError> {
+        let (loaded, trusted) = self.mcp_loaded(project)?;
+        let server = super::definitions(&loaded)
+            .servers
+            .into_iter()
+            .find(|server| server.name == name)
+            .ok_or_else(|| {
+                failed(
+                    "no_such_server",
+                    format!(
+                        "no MCP server that can start is named `{}`: `cineris mcp list` lists them",
+                        in_code(name)
+                    ),
+                )
+            })?;
+        if standing::server_definition(&server).hash != *entry {
+            return Err(failed(
+                "server_changed",
+                format!(
+                    "the entry of `{}` changed since it was shown: nothing was started",
+                    in_code(name)
+                ),
+            ));
+        }
+        if server.origin.is_project() && !trusted {
+            return Err(failed(
+                "project_not_trusted",
+                "this project is not trusted, and none of its servers is started: `cineris \
+                 permissions trust` trusts it",
+            ));
+        }
+        if !server.enabled {
+            return Err(failed(
+                "server_turned_off",
+                format!(
+                    "`{}` is turned off in its entry: nothing was started",
+                    in_code(name)
+                ),
+            ));
+        }
+        let listed = self
+            .mcp_list_tools(&loaded, project, &server, trusted)
+            .await?;
+        let now = self.mcp_pins(project, trusted);
+        let caller: Arc<dyn ToolCaller> = Arc::new(Unreached);
+        let admitted = admit_all(&server, &listed.tools, &caller);
+        let kept: Vec<_> = listed
+            .tools
+            .iter()
+            .filter(|tool| {
+                admitted
+                    .tools
+                    .iter()
+                    .any(|admitted| admitted.spec().name == tool.name)
+            })
+            .cloned()
+            .collect();
+        let judged = standing::tools(&server, &kept, &now.pins());
+        let entry_definition = standing::server_definition(&server);
+        let mut hasher = ContentHasher::new();
+        let mut pins = vec![entry_definition.clone()];
+        for one in std::iter::once(&entry_definition).chain(judged.iter().map(|j| &j.definition)) {
+            hasher.update(one.name.as_bytes());
+            hasher.update(&[0]);
+            hasher.update(one.hash.to_string().as_bytes());
+            hasher.update(&[0]);
+        }
+        let tools: Vec<McpToolShown> = kept
+            .iter()
+            .zip(&judged)
+            .map(|(tool, judged)| McpToolShown {
+                name: tool.name.clone(),
+                shown: serde_json::to_string_pretty(&judged.shown).unwrap_or_default(),
+                approved: judged.standing == ToolStanding::Approved,
+            })
+            .collect();
+        pins.extend(judged.iter().map(|judged| judged.definition.clone()));
+        let approved = standing::server_standing(&server, &now.pins()) == ServerStanding::Approved
+            && tools.iter().all(|tool| tool.approved);
+        Ok(McpProbed {
+            name: server.name.clone(),
+            whose: McpWhose::of(server.origin),
+            tools,
+            left_out: admitted
+                .left_out
+                .iter()
+                .map(|left| left.to_string())
+                .collect(),
+            stderr: listed.stderr,
+            hash: hasher.finish(),
+            approved,
+            pins,
+            project: server.origin.is_project().then(|| project.clone()),
+        })
+    }
+
+    /// Starts `server`, lists its tools and stops it.
+    async fn mcp_list_tools(
+        &self,
+        loaded: &Loaded,
+        project: &Project,
+        server: &ServerDefinition,
+        trusted: bool,
+    ) -> Result<Listed, OpError> {
+        let state = self.state()?;
+        let root = self.resolver(&project.root)?.root().clone();
+        let (spawner, remote) =
+            crate::assemble::mcp_starter(&self.inner, loaded, &root, &state, trusted);
+        let timer = Arc::clone(&self.inner.options.timer);
+        let cancel = CancelToken::new();
+        let not_started = |why: String| {
+            failed(
+                "server_not_started",
+                format!("`{}` {why}", in_code(&server.name)),
+            )
+        };
+        let (client, process): (Box<dyn Client>, Option<Arc<dyn ServerProcess>>) = match &server
+            .launch
+        {
+            Launch::Remote { .. } => {
+                let client =
+                    super::remote::connect(server, &remote, None, timer, ClientOptions::default())
+                        .await
+                        .map_err(|failure| {
+                            not_started(format!("could not be reached: {failure}"))
+                        })?;
+                (Box::new(client), None)
+            }
+            Launch::Local { .. } => {
+                let pipes = spawner
+                    .spawn(server)
+                    .map_err(|failure| not_started(format!("could not be started: {failure}")))?;
+                let process: Arc<dyn ServerProcess> = Arc::from(pipes.process);
+                let pipes = ServerPipes {
+                    input: pipes.input,
+                    output: pipes.output,
+                    process: Box::new(Kept(Arc::clone(&process))),
+                };
+                let respawn: Respawn = Arc::new(|| {
+                    Box::pin(async {
+                        Err(SpawnError::Failed(
+                            "it is started once, to list its tools".to_owned(),
+                        ))
+                    })
+                });
+                let client =
+                    StdioClient::connect(server, pipes, respawn, timer, ClientOptions::default())
+                        .await;
+                match client {
+                    Ok(client) => (Box::new(client), Some(process)),
+                    Err(failure) => {
+                        process.shutdown(GRACE).await;
+                        return Err(not_started(format!(
+                            "did not start: {failure}{}",
+                            tail_said(&process.stderr_tail())
+                        )));
+                    }
+                }
+            }
+        };
+        let tools = client.list_tools(&cancel).await;
+        client.shutdown().await;
+        let stderr = match &process {
+            Some(process) => {
+                process.shutdown(GRACE).await;
+                process.stderr_tail()
+            }
+            None => String::new(),
+        };
+        let tools = tools.map_err(|failure| {
+            not_started(format!(
+                "started, and its tools could not be listed: {failure}{}",
+                tail_said(&stderr)
+            ))
+        })?;
+        Ok(Listed { tools, stderr })
+    }
+
+    /// Pins the server `probed` and every tool it showed, on the person's
+    /// yes to them (the second question): in the user's pins for the
+    /// user's server, with the project's trust for a project's. What was
+    /// written, a sentence each. Blocks.
+    ///
+    /// # Errors
+    ///
+    /// When there is no state directory, or a store could not be written.
+    pub fn approve_mcp(
+        &self,
+        project: &Project,
+        probed: &McpProbed,
+    ) -> Result<Vec<String>, OpError> {
+        let stores = self.mcp_stores(project)?;
+        let change = match &probed.project {
+            Some(_) => Change::PinProjects(probed.pins.clone()),
+            None => Change::PinUsers(probed.pins.clone()),
+        };
+        let proposal = stores.propose(change);
+        stores.commit(&proposal).map_err(|failure| {
+            error(ErrorKind::Internal, "store_failed", format!("{failure:?}"))
+        })?;
+        Ok(proposal.summary.clone())
+    }
+
+    /// What removing the server `name` would take away: for the user's,
+    /// its entry in the user's file and its pins and its tools'; for a
+    /// project's, the project's approval of it and of its tools (its entry
+    /// is the project's, and stays). Blocks.
+    ///
+    /// # Errors
+    ///
+    /// When there is nothing of that name to take away, or a store or the
+    /// configuration cannot be read.
+    pub fn mcp_removal(&self, project: &Project, name: &str) -> Result<McpRemoval, OpError> {
+        let stores = self.mcp_stores(project)?;
+        let (loaded, trusted) = self.mcp_loaded(project)?;
+        let found = super::definitions(&loaded);
+        let whose = found
+            .servers
+            .iter()
+            .find(|server| server.name == name)
+            .map(|server| server.origin)
+            .or_else(|| {
+                found
+                    .refused
+                    .iter()
+                    .find(|refused| refused.name == name)
+                    .map(|refused| refused.origin)
+            });
+        let tool_prefix = hash::tool_pin_name(name, "");
+        let ours = |kind: &TrustResourceKind, pinned: &str| match kind {
+            TrustResourceKind::McpServer => pinned == name,
+            TrustResourceKind::McpTool => pinned.starts_with(&tool_prefix),
+            _ => false,
+        };
+        let mut proposals = Vec::new();
+        let mut file = None;
+        if whose.is_some_and(Origin::is_project) {
+            let now = self.mcp_pins(project, trusted);
+            let pinned: Vec<Definition> = now
+                .pins()
+                .project
+                .map(|trust| {
+                    [TrustResourceKind::McpServer, TrustResourceKind::McpTool]
+                        .into_iter()
+                        .flat_map(|kind| {
+                            trust
+                                .pinned_of(&kind)
+                                .into_iter()
+                                .filter(|(pinned, _)| ours(&kind, pinned))
+                                .map(|(pinned, hash)| Definition {
+                                    kind: kind.clone(),
+                                    name: pinned,
+                                    hash,
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !pinned.is_empty() {
+                proposals.push(stores.propose(Change::UnpinProjects(pinned)));
+            }
+        } else {
+            let user = stores.user.as_ref().and_then(super::stores::user_pins);
+            for pin in user.iter().flat_map(|user| user.list()) {
+                if ours(&pin.kind, &pin.name) {
+                    proposals.push(
+                        stores.propose(Change::UnpinUsers(pin.kind.clone(), pin.name.clone())),
+                    );
+                }
+            }
+            if whose == Some(Origin::User) {
+                file = self.user_config_file();
+            }
+        }
+        let mut summary: Vec<String> = proposals
+            .iter()
+            .flat_map(|proposal| proposal.summary.iter().cloned())
+            .collect();
+        if let Some(file) = &file {
+            summary.push(format!("Take its entry out of `{}`.", self.shown(file)));
+        }
+        if summary.is_empty() {
+            return Err(failed(
+                "nothing_to_remove",
+                format!(
+                    "no MCP server named `{}` is in your configuration or approved: `cineris mcp \
+                     list` lists them",
+                    in_code(name)
+                ),
+            ));
+        }
+        let mut hasher = ContentHasher::new();
+        for line in &summary {
+            hasher.update(line.as_bytes());
+            hasher.update(&[0]);
+        }
+        Ok(McpRemoval {
+            name: name.to_owned(),
+            summary,
+            hash: hasher.finish(),
+            proposals,
+            file,
+        })
+    }
+
+    /// Takes away what `removal` listed, on the person's yes to it: the
+    /// pins first, then the entry. Blocks.
+    ///
+    /// # Errors
+    ///
+    /// When a store or the user's file could not be written.
+    pub fn remove_mcp(&self, project: &Project, removal: &McpRemoval) -> Result<(), OpError> {
+        let stores = self.mcp_stores(project)?;
+        for proposal in &removal.proposals {
+            stores.commit(proposal).map_err(|failure| {
+                error(ErrorKind::Internal, "store_failed", format!("{failure:?}"))
+            })?;
+        }
+        if let Some(file) = &removal.file {
+            cineris_config::write::remove_server(file, &removal.name)
+                .map_err(|failure| error(ErrorKind::Config, "not_written", failure.to_string()))?;
+        }
+        Ok(())
+    }
+
+    /// Writes the server `name`'s `entry` into the user's own file: not
+    /// approved, and started by no session until it is. Blocks.
+    ///
+    /// # Errors
+    ///
+    /// When the user's file is not known, has a server of that name, or
+    /// cannot be written as only this change.
+    pub fn add_mcp(&self, name: &str, entry: &McpEntry) -> Result<String, OpError> {
+        self.add_mcp_table(name, &entry.table())
+    }
+
+    fn add_mcp_table(&self, name: &str, entry: &toml::Table) -> Result<String, OpError> {
+        let file = self.user_config_file().ok_or_else(|| {
+            error(
+                ErrorKind::Config,
+                "no_user_config",
+                "the user's configuration file could not be worked out",
+            )
+        })?;
+        cineris_config::write::add_server(&file, name, entry)
+            .map_err(|failure| error(ErrorKind::Config, "not_written", failure.to_string()))?;
+        Ok(self.shown(&file))
+    }
+
+    /// The servers in other clients' files of the user's own (never a
+    /// project's): what `cineris mcp import` shows before its yes. Blocks.
+    ///
+    /// # Errors
+    ///
+    /// When the user's configuration cannot be loaded.
+    pub fn mcp_import(&self, project: &Project) -> Result<McpImport, OpError> {
+        let (loaded, _) = self.mcp_loaded(project)?;
+        let env = &self.inner.options.env;
+        let present = |name: &str| {
+            loaded
+                .value(&KeyPath::new(["mcp", "servers", name]))
+                .is_some()
+        };
+        let mut found = Vec::new();
+        let mut unread = Vec::new();
+        let mut compat = loaded.settings.compat.clone();
+        compat.mcp = true;
+        for file in cineris_config::discover::discover(env, None, &compat) {
+            if file.kind != cineris_config::discover::FoundKind::McpServers
+                || file.scope != cineris_config::discover::Scope::User
+            {
+                continue;
+            }
+            let from = self.shown(&file.path);
+            match cineris_config::import::read_servers(&file.path) {
+                Ok(servers) => found.extend(servers.into_iter().map(|server| McpImportable {
+                    present: present(&server.name),
+                    server,
+                    from: from.clone(),
+                })),
+                Err(failure) => unread.push(format!("`{from}`: {failure}")),
+            }
+        }
+        let mut import = McpImport {
+            found,
+            unread,
+            hash: ContentHash::of(b""),
+        };
+        let mut hasher = ContentHasher::new();
+        for one in import.added() {
+            hasher.update(one.server.name.as_bytes());
+            hasher.update(&[0]);
+            hasher.update(one.server.shown().as_bytes());
+            hasher.update(&[0]);
+        }
+        import.hash = hasher.finish();
+        Ok(import)
+    }
+
+    /// Writes each server `import` adds into the user's own file, on the
+    /// person's yes to them, none approved: the names written. Blocks.
+    ///
+    /// # Errors
+    ///
+    /// When the user's file could not be written; those before were.
+    pub fn import_mcp(&self, import: &McpImport) -> Result<Vec<String>, OpError> {
+        let mut written = Vec::new();
+        for one in import.added() {
+            let entry = cineris_config::write::imported_entry(&one.server);
+            self.add_mcp_table(&one.server.name, &entry)?;
+            written.push(one.server.name.clone());
+        }
+        Ok(written)
+    }
+}
+
+/// A server's tools as listed, and its standard error's end.
+struct Listed {
+    tools: Vec<cineris_mcp::ToolDefinition>,
+    stderr: String,
+}
+
+/// What a server said on its standard error, after a failure, for the
+/// person.
+fn tail_said(tail: &str) -> String {
+    let tail = tail.trim();
+    if tail.is_empty() {
+        String::new()
+    } else {
+        format!("\nThe end of what it wrote to its standard error:\n{tail}")
+    }
+}
+
+/// The caller the tools of a probe are admitted with: none is ever called.
+struct Unreached;
+
+impl ToolCaller for Unreached {
+    fn call<'a>(
+        &'a self,
+        _tool: &'a str,
+        _arguments: cineris_tools::Json,
+        _cancel: &'a CancelToken,
+    ) -> cineris_tools::BoxFuture<'a, Result<cineris_mcp::CallOutput, cineris_mcp::ClientError>>
+    {
+        Box::pin(async {
+            Err(cineris_mcp::ClientError::Stopped(
+                "the server was started only to list its tools".to_owned(),
+            ))
+        })
+    }
+}

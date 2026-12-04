@@ -766,7 +766,7 @@ impl Core {
             .config
     }
 
-    fn user_config_file(&self) -> Option<PathBuf> {
+    pub(crate) fn user_config_file(&self) -> Option<PathBuf> {
         let options = &self.inner.options;
         options
             .dirs
@@ -775,7 +775,7 @@ impl Core {
             .user_config
     }
 
-    fn shown(&self, path: &Path) -> String {
+    pub(crate) fn shown(&self, path: &Path) -> String {
         let home = self.inner.options.env.home();
         in_code(&shown_path(path, home.as_deref())).into_owned()
     }

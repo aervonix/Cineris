@@ -121,6 +121,14 @@ impl App {
                 }));
                 self.pending.insert(ticket, Pending::Said);
             }
+            "mcp" => {
+                let ticket =
+                    self.link
+                        .send(Op::McpStatus(cineris_protocol::methods::McpStatusParams {
+                            session_id: self.session_id(),
+                        }));
+                self.pending.insert(ticket, Pending::Mcp);
+            }
             "sessions" => {
                 let ticket = self.link.send(Op::SessionList(SessionListParams {
                     workspace: Some(self.workspace.clone()),
@@ -303,6 +311,47 @@ impl App {
             Shown::Status => ("Status:".to_owned(), self.status(&lines)),
         };
         self.transcript.push(Block::Listing { title, lines });
+    }
+
+    /// `/mcp`: each server, how it stands and why, and what to run to
+    /// approve one that waits; read-only (since step 30).
+    pub(super) fn mcp_listed(&mut self, servers: &[cineris_protocol::methods::ComponentStatus]) {
+        use cineris_protocol::methods::ComponentState;
+        if servers.is_empty() {
+            self.say("No MCP server is configured here.");
+            return;
+        }
+        let mut lines: Vec<String> = servers
+            .iter()
+            .map(|server| {
+                let tools = match server.tools {
+                    0 => String::new(),
+                    1 => ", 1 tool".to_owned(),
+                    many => format!(", {many} tools"),
+                };
+                let why = server
+                    .error
+                    .as_deref()
+                    .map(|why| format!(": {why}"))
+                    .unwrap_or_default();
+                format!("{}  {}{tools}{why}", server.name, server.state.as_str())
+            })
+            .collect();
+        if servers
+            .iter()
+            .any(|server| server.state == ComponentState::NeedsApproval)
+        {
+            lines.push(String::new());
+            lines.push(
+                "Run `cineris mcp approve NAME` in your own terminal to see one and its tools, \
+                 and approve it."
+                    .to_owned(),
+            );
+        }
+        self.transcript.push(Block::Listing {
+            title: "MCP servers:".to_owned(),
+            lines,
+        });
     }
 
     /// `/profile`: with a name, the session loaded with that profile; with

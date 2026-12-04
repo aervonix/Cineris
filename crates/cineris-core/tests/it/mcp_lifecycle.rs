@@ -37,14 +37,20 @@ use crate::{Answering, Front, World, calls, says};
 /// harness's spawner does, whether a server started now runs in the
 /// workspace, and notes it at each start.
 #[derive(Default)]
-struct Spawned {
+pub(crate) struct Spawned {
     queues: Mutex<BTreeMap<String, VecDeque<FakeServer>>>,
     workspace: AtomicBool,
     asked: Mutex<Vec<(String, bool)>>,
 }
 
 impl Spawned {
-    fn with(servers: &[(&str, &[&FakeServer])]) -> Arc<Self> {
+    /// The servers started, by name, each with whether it ran in the
+    /// workspace.
+    pub(crate) fn asked(&self) -> Vec<(String, bool)> {
+        self.asked.lock().unwrap().clone()
+    }
+
+    pub(crate) fn with(servers: &[(&str, &[&FakeServer])]) -> Arc<Self> {
         let spawned = Self::default();
         for (name, fakes) in servers {
             spawned.queues.lock().unwrap().insert(
@@ -105,7 +111,7 @@ fn local(name: &str, origin: Origin, program: &str, args: &[&str]) -> ServerDefi
     }
 }
 
-fn tool(name: &str) -> Value {
+pub(crate) fn tool(name: &str) -> Value {
     json!({"name": name, "description": "Finds things.", "inputSchema": {"type": "object"}})
 }
 
@@ -170,7 +176,7 @@ async fn statuses(front: &Front) -> Vec<ComponentStatus> {
 
 /// Lets the session's tasks run until `name` is in `state`, as `mcp/status`
 /// says: no time passes on the session's clock meanwhile.
-async fn until(front: &Front, name: &str, state: ComponentState) -> ComponentStatus {
+pub(crate) async fn until(front: &Front, name: &str, state: ComponentState) -> ComponentStatus {
     for _ in 0..20_000 {
         if let Some(found) = statuses(front)
             .await

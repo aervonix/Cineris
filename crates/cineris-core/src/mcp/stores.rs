@@ -58,25 +58,10 @@ pub(crate) enum Change {
     /// trusted.
     PinProjects(Vec<Definition>),
     /// Takes the user's pin of this kind and name away.
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "`cineris mcp remove`'s, in a later part of step 30"
-        )
-    )]
     UnpinUsers(TrustResourceKind, String),
     /// Takes the session's project's approval of each of these away, each
     /// only while it is still at the hash given (`TrustStore::drop_pins`,
     /// step 28's fixes).
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "`cineris mcp remove`'s of a project's server or tool, in a later part of \
-                      step 30"
-        )
-    )]
     UnpinProjects(Vec<Definition>),
 }
 

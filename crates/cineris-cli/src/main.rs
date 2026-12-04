@@ -43,6 +43,7 @@ mod help;
 mod history;
 mod interactive;
 mod json;
+mod mcp;
 mod nested;
 mod project_view;
 mod report;
@@ -128,6 +129,7 @@ fn dispatch(command: Command, name: &'static str, started: Instant) -> u8 {
         Command::Stats(command) => commands::stats(command, name),
         Command::Project(command) => commands::project(command, name),
         Command::Ext(command) => ext::ext(command, name),
+        Command::Mcp(command) => mcp::mcp(command, name),
         Command::Setup(command) => setup::command(command, name),
         Command::Serve(serve) => serve::run(*serve, name),
         Command::Attach(attach) => attach::run(*attach, name),

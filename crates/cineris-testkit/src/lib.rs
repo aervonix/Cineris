@@ -18,6 +18,7 @@
 //! | [`children`] | Child processes for process tests: the test binary run again as a child, a grandchild or a child that will not stop, and a [`Roll`](children::Roll) that shows each one start and die. |
 //! | [`role`] | The test binary as a child in roles ([`Role`](role::Role)), a [`Report`](role::Report) file of what each child found, and a [`ModeShell`](role::ModeShell) that says whether the terminal's modes came back. For tests of a terminal. |
 //! | [`rerun`] | [`Rerun`](rerun::Rerun): the running test again in a child process, with a `PATH`, a working directory and variables of its own, for tests of how a program is found. |
+//! | [`mcp_server`] | [`SERVER`](mcp_server::SERVER): an MCP server of the project's own, the test binary in a role, for tests that start a real server over standard I/O (since step 30). |
 //! | [`exec`] | [`block_on`], which runs async code with no runtime, and [`join`], which runs two futures together. |
 //! | [`brief`] | [`brief`]: a long text in an assertion's message as its size and its two ends. |
 //! | [`built`] | [`ScriptedProvider::built_as`]: the script behind a real protocol's request builder, failing a request the protocol cannot build. |
@@ -66,6 +67,7 @@ pub mod gate;
 pub mod glyphs;
 pub mod hold;
 pub mod hostile;
+pub mod mcp_server;
 pub mod numbers;
 pub mod phases;
 pub mod profile;

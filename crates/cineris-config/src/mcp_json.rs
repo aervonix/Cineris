@@ -118,17 +118,22 @@ fn entry_of(name: &str, entry: &serde_json::Map<String, Json>) -> (Table, Option
     let code = |text: &str| cineris_base::in_code(text).into_owned();
     for (key, value) in entry {
         if !KEYS.contains(&key.as_str()) {
-            refuse(format!("it has `{}`, which this version does not read", code(key)));
+            refuse(format!(
+                "it has `{}`, which this version does not read",
+                code(key)
+            ));
             continue;
         }
         match (key.as_str(), value) {
             ("type", Json::String(kind)) => match kind.as_str() {
                 "stdio" | "http" | "streamable-http" | "streamableHttp" => {}
                 "sse" => refuse(
-                    "its `type` is `sse`, the old transport this version does not speak"
-                        .to_owned(),
+                    "its `type` is `sse`, the old transport this version does not speak".to_owned(),
                 ),
-                other => refuse(format!("its `type` `{}` is not one this version reads", code(other))),
+                other => refuse(format!(
+                    "its `type` `{}` is not one this version reads",
+                    code(other)
+                )),
             },
             ("command" | "url" | "cwd", Json::String(text)) => {
                 if reference(text) != Reference::None {
@@ -180,7 +185,9 @@ fn entry_of(name: &str, entry: &serde_json::Map<String, Json>) -> (Table, Option
                 for (header, value) in headers {
                     let derived = project_header_variable(name, header);
                     match value {
-                        Json::String(value) if reference(value) == Reference::Whole(derived.clone()) => {
+                        Json::String(value)
+                            if reference(value) == Reference::Whole(derived.clone()) =>
+                        {
                             taken.insert(header.clone(), from_env(derived));
                         }
                         _ => refuse(format!(
@@ -232,10 +239,8 @@ mod tests {
             .parse()
             .unwrap();
         assert_eq!(table, expected);
-        let (table, problem) = one(
-            r#"{"type": "http", "url": "https://t.example/mcp",
-                "headers": {"Authorization": "${CINERIS_MCP_DOCS_AUTHORIZATION}"}}"#,
-        );
+        let (table, problem) = one(r#"{"type": "http", "url": "https://t.example/mcp",
+                "headers": {"Authorization": "${CINERIS_MCP_DOCS_AUTHORIZATION}"}}"#);
         assert_eq!(problem, None);
         assert_eq!(
             table["headers"]["Authorization"]["env"].as_str(),
@@ -252,14 +257,29 @@ mod tests {
     #[test]
     fn a_reference_inside_a_value_or_a_header_of_another_variable_refuses() {
         for (entry, naming) in [
-            (r#"{"command": "s", "args": ["--key", "${SEARCH_KEY}"]}"#, "argument"),
+            (
+                r#"{"command": "s", "args": ["--key", "${SEARCH_KEY}"]}"#,
+                "argument",
+            ),
             (r#"{"command": "s", "args": ["--key=${K}"]}"#, "argument"),
             (r#"{"command": "${HOME}/s"}"#, "`command`"),
             (r#"{"url": "https://h.example/${P}"}"#, "`url`"),
-            (r#"{"command": "s", "env": {"A": "x${B}"}}"#, "part of its value"),
-            (r#"{"command": "s", "env": {"A": "${B:-x}"}}"#, "part of its value"),
-            (r#"{"url": "https://h.example", "headers": {"Authorization": "Bearer x"}}"#, "CINERIS_MCP_DOCS_AUTHORIZATION"),
-            (r#"{"url": "https://h.example", "headers": {"Authorization": "${GITHUB_TOKEN}"}}"#, "CINERIS_MCP_DOCS_AUTHORIZATION"),
+            (
+                r#"{"command": "s", "env": {"A": "x${B}"}}"#,
+                "part of its value",
+            ),
+            (
+                r#"{"command": "s", "env": {"A": "${B:-x}"}}"#,
+                "part of its value",
+            ),
+            (
+                r#"{"url": "https://h.example", "headers": {"Authorization": "Bearer x"}}"#,
+                "CINERIS_MCP_DOCS_AUTHORIZATION",
+            ),
+            (
+                r#"{"url": "https://h.example", "headers": {"Authorization": "${GITHUB_TOKEN}"}}"#,
+                "CINERIS_MCP_DOCS_AUTHORIZATION",
+            ),
             (r#"{"command": "s", "type": "sse"}"#, "`sse`"),
             (r#"{"command": "s", "envFile": ".env"}"#, "`envFile`"),
             (r#"{"command": "s", "args": [1]}"#, "not text"),

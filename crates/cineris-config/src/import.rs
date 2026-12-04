@@ -1346,9 +1346,9 @@ fn json_servers(value: &serde_json::Value) -> Result<serde_json::Value, ImportEr
 fn holds_reference(server: &ImportedServer, entry: &serde_json::Value) -> bool {
     use crate::mcp_json::{Reference, reference};
     let launch = match &server.launch {
-        Launch::Command { program, args } => {
-            std::iter::once(program).chain(args).any(|part| part.contains("${"))
-        }
+        Launch::Command { program, args } => std::iter::once(program)
+            .chain(args)
+            .any(|part| part.contains("${")),
         Launch::Remote { url } => url.contains("${"),
     };
     let env = entry
@@ -1730,7 +1730,11 @@ mod tests {
         // Shown whole, and refused since step 30: the client it came from
         // expands `${IFS}` before the shell sees it, and Cineris does not,
         // so it would not run as it ran there.
-        assert_eq!(sh.refused, Some(Refusal::Reference), "the whole script is shown");
+        assert_eq!(
+            sh.refused,
+            Some(Refusal::Reference),
+            "the whole script is shown"
+        );
         let dotted = by_name(&servers, "dotted");
         assert_eq!(dotted.refused, Some(Refusal::NamedValue));
         assert_eq!(dotted.shown(), format!("db-mcp --key {MASK}"));
@@ -2492,12 +2496,30 @@ mod tests {
         // one (since step 30), unless its value was masked as a credential's
         // first, whose refusal says more.
         for (entry, refused) in [
-            (r#"{"command": "search-mcp", "args": ["--api-key", "${SEARCH_API_KEY}"]}"#, Refusal::NamedValue),
-            (r#"{"command": "search-mcp", "args": ["--root", "${HOME}/src"]}"#, Refusal::Reference),
-            (r#"{"command": "search-mcp", "args": ["--api-key", "$SEARCH_API_KEY"]}"#, Refusal::NamedValue),
-            (r#"{"command": "s", "env": {"KEY": "${OTHER}"}}"#, Refusal::Reference),
-            (r#"{"command": "s", "env": {"KEY": "x-${OTHER}"}}"#, Refusal::Reference),
-            (r#"{"url": "https://h.example.com/${P}"}"#, Refusal::Reference),
+            (
+                r#"{"command": "search-mcp", "args": ["--api-key", "${SEARCH_API_KEY}"]}"#,
+                Refusal::NamedValue,
+            ),
+            (
+                r#"{"command": "search-mcp", "args": ["--root", "${HOME}/src"]}"#,
+                Refusal::Reference,
+            ),
+            (
+                r#"{"command": "search-mcp", "args": ["--api-key", "$SEARCH_API_KEY"]}"#,
+                Refusal::NamedValue,
+            ),
+            (
+                r#"{"command": "s", "env": {"KEY": "${OTHER}"}}"#,
+                Refusal::Reference,
+            ),
+            (
+                r#"{"command": "s", "env": {"KEY": "x-${OTHER}"}}"#,
+                Refusal::Reference,
+            ),
+            (
+                r#"{"url": "https://h.example.com/${P}"}"#,
+                Refusal::Reference,
+            ),
         ] {
             assert_eq!(one(entry).refused, Some(refused), "{entry}");
         }
@@ -2506,7 +2528,10 @@ mod tests {
             format!("search-mcp --api-key {MASK}")
         );
         // Its own name's reference is what the import gives it anyway.
-        assert_eq!(one(r#"{"command": "s", "env": {"KEY": "${KEY}"}}"#).refused, None);
+        assert_eq!(
+            one(r#"{"command": "s", "env": {"KEY": "${KEY}"}}"#).refused,
+            None
+        );
         let server = one(
             r#"{"url": "https://h.example.com/mcp", "env": {"DB_PASS": "VALUE"},
                 "headers": {"Cookie": "session=VALUE", "X-Api-Key": "VALUE"}}"#,

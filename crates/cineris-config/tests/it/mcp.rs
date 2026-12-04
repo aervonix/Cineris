@@ -313,7 +313,12 @@ fn a_projects_literal_never_reaches_a_debug_form() {
 fn a_projects_mcp_json_is_read_as_its_servers() {
     use cineris_config::mcp::ProjectMcpFile;
     let machine = Machine::new("mcp_json");
-    let json = machine.options.workspace.as_ref().unwrap().join(".mcp.json");
+    let json = machine
+        .options
+        .workspace
+        .as_ref()
+        .unwrap()
+        .join(".mcp.json");
     std::fs::write(
         &json,
         r#"{"mcpServers": {
@@ -367,7 +372,10 @@ fn a_projects_mcp_json_is_read_as_its_servers() {
     let loaded = machine.load();
     assert_eq!(loaded.project_mcp_servers.len(), 1, "the config's alone");
     let said = machine.said(&loaded).join("\n");
-    assert!(said.contains("none of its MCP servers is started"), "{said}");
+    assert!(
+        said.contains("none of its MCP servers is started"),
+        "{said}"
+    );
 
     std::fs::write(&json, r#"{"mcpServers": {"docs": {"command": "d"}}}"#).unwrap();
     machine.layer(LayerKind::User, "[compat]\nmcp = false\n");

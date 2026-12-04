@@ -33,6 +33,7 @@ pub(crate) mod eras;
 mod given;
 pub(crate) mod held;
 pub(crate) mod lifecycle;
+mod manage;
 pub(crate) mod names;
 mod process;
 pub(crate) mod remote;
@@ -45,5 +46,8 @@ pub use definitions::{Definitions, Refused, definitions};
 pub use env::{EnvParts, ServerEnv, server_env};
 pub use given::{Given, GivenTool};
 pub(crate) use given::{register_given, servers};
+pub use manage::{
+    McpEntry, McpImport, McpImportable, McpListed, McpProbed, McpRemoval, McpToolShown, McpWhose,
+};
 pub use process::{LINES_QUEUED, MAX_LINE, OUTPUT_QUEUED, QUEUED_BYTES, STAGE_GRACE, STDERR_KEPT};
 pub use spawn::{Confinement, ServerSpawner, SpawnerOptions};

@@ -167,11 +167,17 @@ pub(crate) fn detail(proposed: &Proposed, changed: bool, confined: bool) -> Stri
     let server = &proposed.definition;
     let mut words = vec![
         format!(
-            "The project's MCP server `{}`, from `{}`.{}",
+            "{} `{}`, from {}.{}",
+            if server.origin.is_project() {
+                "The project's MCP server"
+            } else {
+                "Your MCP server"
+            },
             in_code(&server.name),
             match server.origin {
-                Origin::ProjectMcpJson => ".mcp.json",
-                Origin::ProjectConfig | Origin::User => ".cineris/config.toml",
+                Origin::ProjectMcpJson => "`.mcp.json`",
+                Origin::ProjectConfig => "`.cineris/config.toml`",
+                Origin::User => "your own configuration",
             },
             if changed {
                 " It has changed since you approved it."

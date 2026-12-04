@@ -374,6 +374,13 @@ fn table(choices: &FirstRunChoices) -> Result<Table, WriteError> {
 /// address, and each environment variable and header as a reference to a
 /// variable. `network` and `expose` are never written, so the defaults
 /// hold: no network, behind search.
+/// The entry `cineris mcp import` writes for `server`: the first run's
+/// (since step 30).
+#[must_use]
+pub fn imported_entry(server: &ImportedServer) -> Table {
+    server_table(server)
+}
+
 fn server_table(server: &ImportedServer) -> Table {
     let variable = |name: String| {
         let mut reference = Table::new();
