@@ -1439,9 +1439,9 @@ impl EnginePolicy {
             {
                 return match held {
                     crate::mcp::held::HeldCall::Asked(held) => self.ask_held(&call, held).await,
-                    crate::mcp::held::HeldCall::Refused { reason } => {
-                        Verdict::Deny { note: Some(reason) }
-                    }
+                    // The harness's refusal, in its own words: never put
+                    // as the person's.
+                    crate::mcp::held::HeldCall::Refused { reason } => Verdict::Refused { reason },
                 };
             }
             // Decided again: an answer to an earlier question of the round
@@ -1864,12 +1864,12 @@ impl EnginePolicy {
         };
         let Some((response, by_supervisor)) = answered else {
             self.resolved(&id, Resolution::TimedOut);
-            return Verdict::Deny {
-                note: Some(format!(
+            return Verdict::Refused {
+                reason: format!(
                     "Nobody answered in time whether to approve the tool `{}`, so it was not \
                      run.",
                     cineris_base::in_code(&name)
-                )),
+                ),
             };
         };
         self.resolved(&id, Resolution::Answered);
@@ -1902,22 +1902,22 @@ impl EnginePolicy {
             // behind it would let a later call run unasked once the
             // session's table has nothing of the tool to show.
             Ok(crate::mcp::held::Approval::NotKept(why)) => {
-                return Verdict::Deny {
-                    note: Some(format!(
+                return Verdict::Refused {
+                    reason: format!(
                         "The tool `{}` was approved, and its approval could not be kept, so the \
                          call was not run. It is asked about again at its next call: {why}",
                         cineris_base::in_code(&name)
-                    )),
+                    ),
                 };
             }
             Ok(crate::mcp::held::Approval::ChangedMeanwhile) | Err(_) => {
-                return Verdict::Deny {
-                    note: Some(format!(
-                        "The tool `{}` changed while you were asked, so it was not approved and \
-                         the call was not run. It is asked about again, as it is now, at its next \
-                         call.",
+                return Verdict::Refused {
+                    reason: format!(
+                        "The tool `{}` changed while the person was asked, so it was not \
+                         approved and the call was not run. It is asked about again, as it is \
+                         now, at its next call.",
                         cineris_base::in_code(&name)
-                    )),
+                    ),
                 };
             }
         }

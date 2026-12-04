@@ -113,20 +113,33 @@ impl HeldTools {
 
     /// Puts the tools `server` listed, judged: its held ones in place of
     /// what was held of it before. A tool a person approved in this session
-    /// at that very hash is not held again.
-    pub(crate) fn judged(&self, server: &str, origin: Origin, tools: &[JudgedTool]) {
+    /// at that very hash is not held again. Says how each stands as this
+    /// table took it, in the order given: what the registry registers it
+    /// with, so that a tool approved since the stores were read is not held
+    /// there either (the second round of the review of step 30's third
+    /// part).
+    pub(crate) fn judged(
+        &self,
+        server: &str,
+        origin: Origin,
+        tools: &[JudgedTool],
+    ) -> Vec<ToolStanding> {
         let mut state = self.state();
         let prefix = format!("{server}/");
         state.held.retain(|name, _| !name.starts_with(&prefix));
+        let mut standings = Vec::with_capacity(tools.len());
         for tool in tools {
             let ToolStanding::Held(hold) = tool.standing else {
+                standings.push(tool.standing);
                 continue;
             };
             let name = &tool.definition.name;
             let key = (origin.is_project(), name.clone());
             if state.approved.get(&key) == Some(&tool.definition.hash) {
+                standings.push(ToolStanding::Approved);
                 continue;
             }
+            standings.push(tool.standing);
             state.held.insert(
                 name.clone(),
                 HeldTool {
@@ -138,6 +151,7 @@ impl HeldTools {
                 },
             );
         }
+        standings
     }
 
     /// What a yes to `held` writes, proposed for its question: its pin by
@@ -169,14 +183,20 @@ impl HeldTools {
 
     /// How a call of the dynamic tool `name`, planned with `planned` (its
     /// plan's hold, `cineris_tools::Plan::hold`), stands: asked about, when
-    /// this table holds its definition; refused, when the plan or the
-    /// registry holds it and this table has nothing of it to show; `None`
-    /// when nothing holds it.
+    /// this table holds its definition; refused, when the registry holds it
+    /// now and this table has nothing of it to show; `None` when nothing
+    /// holds it. The registry's hold is read as it is now, never the plan's:
+    /// a second call of a tool a person approved since it was planned is
+    /// not held any more (the second round of the review of step 30's third
+    /// part). The plan's counts only once the registry is gone.
     pub(crate) fn held_call(&self, name: &str, planned: Option<Hold>) -> Option<HeldCall> {
         if let Some(held) = self.held(name) {
             return Some(HeldCall::Asked(held));
         }
-        let hold = planned.or_else(|| self.registry.upgrade()?.held(name))?;
+        let hold = match self.registry.upgrade() {
+            Some(registry) => registry.held(name),
+            None => planned,
+        }?;
         Some(HeldCall::Refused {
             reason: hold.refusal(name),
         })
@@ -410,6 +430,40 @@ mod tests {
             held.held_call("docs/search", Some(Hold::New)),
             Some(HeldCall::Asked(_))
         ));
+    }
+
+    /// With the registry there, its hold as it is now decides, never the
+    /// plan's: a call planned held whose tool a person approved since is
+    /// not held, and one the registry holds is refused whatever its plan
+    /// said (the second round of the review of step 30's third part).
+    #[test]
+    fn the_registrys_hold_now_decides_never_the_plans() {
+        let registry = registry();
+        let dummy: Arc<dyn cineris_tools::Tool> = Arc::new(cineris_tools::ToolSearch::new(
+            Arc::new(cineris_tools::ToolRegistry::new()),
+        ));
+        registry
+            .set_source_with_holds(
+                "docs",
+                cineris_tools::SourceKind::Mcp,
+                "",
+                vec![cineris_tools::DynamicTool {
+                    tool: dummy,
+                    hold: Some(Hold::New),
+                }],
+            )
+            .unwrap();
+        let held = HeldTools::new(&registry, Stores::default());
+        let Some(HeldCall::Refused { reason }) = held.held_call("docs/tool_search", None) else {
+            panic!("the registry holds it");
+        };
+        assert!(reason.contains("`cineris mcp approve docs`"), "{reason}");
+        assert!(registry.lift_hold("docs/tool_search"));
+        assert_eq!(
+            held.held_call("docs/tool_search", Some(Hold::New)),
+            None,
+            "approved since it was planned"
+        );
     }
 
     /// A project's tool is pinned with the project's trust, never in the

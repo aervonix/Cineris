@@ -151,7 +151,7 @@ PolicyParts::held: Arc<HeldTools>                    // made in assemble, with t
 | `mcp_tool` is a pin kind of its own | `cineris-policy::it pins::an_mcp_tool_is_pinned_under_its_own_kind` (and the unknown-kind test now uses `mcp_prompt`) |
 | The project's MCP files are protected paths, at every level the table says | `cineris-policy::it bypasses::a_sensitive_path_is_never_written_unasked`, `at_read_only_a_sensitive_path_is_refused`, `at_unrestricted_a_sensitive_path_is_left_to_the_holder_and_rules_still_hold`; `cineris-core ext::protected::tests::every_protected_path_and_what_is_below_it_is_refused_and_nothing_beside_it` |
 
-**The breaks:** `mutations/step-30-pr3-approval.breaks`, 50 of them (14 from the full review, one, of `enabled` in the pin, taken out with it; two from the rebase onto part 2's fix, `a-held-tools-plan-carries-no-hold` and `a-yes-not-kept-runs-the-call`). Part 2's `a-held-tool-is-called` was moved to `tool_call`'s run. Nine breaks of earlier steps were moved to the code as it is now (`step-12-redecide`'s `an-answer-kept-without-its-accesses` and `an-answer-kept-by-the-turn-alone`, `step-13a`'s `denial-not-recorded`, `step-13a`'s `denial-told-as-allow` given its occurrence, `step-28`'s `pinned-trusted-project-not-asked-about-its-extensions`, `pinned-keep-asks-again-in-the-core`, `a-trusted-project-is-not-asked-about-a-new-hook`, `pinned-unkept-yes-says-the-rules-alone` and `the-loops-own-stop-leaves-its-hooks-going`), and two of `step-28`'s to `by_hash.rs` (`hash-given-not-compared`, `hash-does-not-approve-without-a-terminal`).
+**The breaks:** `mutations/step-30-pr3-approval.breaks`, 56 of them (6 from the second round; 14 from the full review, one, of `enabled` in the pin, taken out with it; two from the rebase onto part 2's fix, `a-held-tools-plan-carries-no-hold` and `a-yes-not-kept-runs-the-call`). Part 2's `a-held-tool-is-called` was moved to `tool_call`'s run. Nine breaks of earlier steps were moved to the code as it is now (`step-12-redecide`'s `an-answer-kept-without-its-accesses` and `an-answer-kept-by-the-turn-alone`, `step-13a`'s `denial-not-recorded`, `step-13a`'s `denial-told-as-allow` given its occurrence, `step-28`'s `pinned-trusted-project-not-asked-about-its-extensions`, `pinned-keep-asks-again-in-the-core`, `a-trusted-project-is-not-asked-about-a-new-hook`, `pinned-unkept-yes-says-the-rules-alone` and `the-loops-own-stop-leaves-its-hooks-going`), and two of `step-28`'s to `by_hash.rs` (`hash-given-not-compared`, `hash-does-not-approve-without-a-terminal`).
 
 ## The full review
 
@@ -165,6 +165,36 @@ No pin is written without a person, and every pin is by the hash shown. What it 
 - **Low: docs that disagreed with the code.** `enabled` is out of the pin (a server turned off is not started whatever is pinned, and on again is what was approved), and the break of it is gone. 06 and 13-mcp say that the judgement of servers that no longer stand is built here and wired by the lifecycle (step 30's fifth part).
 - **Breaks no test caught, each now caught:** `permissions trust`'s filter of servers with no terminal (`sys_permissions_trust_approves_a_projects_mcp_server_only_with_the_flag_where_none_can_ask`); `trust_project_with`'s pin of servers (`mcp_held::permissions_trust_pins_the_servers_it_approves`); the held table's approved hash on a new listing and in the `Already` arm (`held::tests::a_yes_pins_by_the_hash_shown_and_only_while_it_is_what_is_held`); `--url`, `--header` and `--mcp-server` in the fallback's list of flags with values (`approving::tests::the_fallback_reads_the_mcp_actions_that_approve_and_those_that_read`).
 - **Carried forward to the lifecycle's part:** the terminal UI must draw `tool_definition` before any server is registered (above).
+
+## The second round
+
+The first round's findings were all closed. What the second found, and what was done:
+
+- **Medium: a second call of one held tool in a response was refused as not approved, in the person's name.** The yes to the first call pinned the tool and lifted the registry's hold, but the second call, decided again, carried its plan's stale `hold`, which `held_call` read before the registry's. **`held_call` now reads the registry's hold as it is now** whenever the registry is there, and the plan's only once it is gone. So the second call is the engine's ordinary question, and `tool_call`'s run still refuses whatever the registry holds. **The harness's own refusals are in its own words:**
+  - The loop's `Verdict` has a new variant, `Refused { reason }`, which it gives as "This call was not allowed to run. Reason: …", as for a decided denial, never as "The user did not allow this call. They wrote: …".
+  - It is used for a held tool with no definition to show, a yes the store cannot keep, a tool changed while the person was asked, and a held question nobody answered in time.
+  - The extension host's verdicts take it as a denial.
+  - The engine's own unanswered question (`Nobody answered the approval request in time`) and the refusal where nobody can be asked are unchanged: they are not this part's.
+  - Tests: `mcp_held::a_second_call_of_a_tool_just_approved_is_the_engines_question`, folded in from the reviewer's scratch test, which now expects both calls to run after the yes and the engine's question; `held::tests::the_registrys_hold_now_decides_never_the_plans`; and the wording checked in `a_yes_the_store_cannot_keep_runs_nothing_and_is_asked_again` and `a_tool_changed_while_it_is_asked_about_is_not_pinned` (a held tool with nothing to show is refused before any question, by `decide`, whose denial was already the harness's: `a_held_tool_stays_held_while_it_is_registered` checks its words; in `ask` it is refused only if the table lost the definition between the two).
+  - Breaks: `a-plans-stale-hold-refuses-a-tool-approved-since`, `the-harnesss-refusal-is-put-as-the-persons`.
+- **Low: `url_problem` took hosts a WHATWG reader turns into another address, and plain `http` to any host.** A host is now one of three forms:
+  - an IPv4 address of four decimal parts with no leading zero;
+  - an IPv6 address in brackets;
+  - a name of letters, digits and `-` in labels joined by dots.
+
+  What is refused, and when `http` is allowed:
+  - `%` is refused, so `%67ood.example` and `%31%32%37.0.0.1` are not percent-decoded into another host.
+  - A host whose last label is a number and that is not four decimal parts is refused, as WHATWG reads it as an IPv4 address: `2130706433`, `0x7f.1`, `0xa.0x1`, `127.1`, `010.0.0.1`.
+  - A port must be a number.
+  - Plain `http` is taken only to `localhost`, `127.0.0.0/8` or `[::1]`.
+
+  So a private address is only ever the literal the trust question shows. The test was folded in from the reviewer's scratch test, each form now refused: `cineris-config mcp::tests::a_url_read_more_than_one_way_refuses_the_server`, which also keeps `cafe.de`, `0x7f.example`, `https://10.0.0.1:8443` and loopback `http`. Breaks: `a-host-ending-in-a-number-is-taken`, `a-percent-in-a-host-is-taken`, `plain-http-to-any-host-is-taken`.
+- **Low: a tool approved in the session, listed again against an older reading of the stores, was registered held and refused.** `HeldTools::judged` now says how it took each tool, and `register_given` registers from that, so a tool approved since the stores were read is not held in the registry either. Test: `given::tests::a_tool_approved_in_the_session_is_not_held_again_by_an_older_reading`. Break: `a-tool-approved-in-the-session-is-registered-held`.
+- **Dropping a pin, for signed approvals' rebase:** every pin this part drops goes through the adapter, at one call site each.
+  - A project's pins are dropped by `TrustStore::drop_pins` in `Stores::commit`'s `UnpinProjects` arm, its one call in this part.
+  - The user's pins are dropped by `PinStore::unpin` in its `UnpinUsers` arm.
+  - When `drop_pins` gives way to one signed change at the listed hash, that arm is the change; `Approving` does not depend on it.
+  - The `drop_pins` calls in `Core::trust_project_dropping` and in the trust question's kept answer are step 28's fixes C's, for removed extensions and hooks.
 
 ## Left open, and decided differently
 

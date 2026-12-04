@@ -202,6 +202,7 @@ impl CallHost<'_> {
             Verdict::Deny { note } => Err(HostError::Denied(
                 note.unwrap_or_else(|| "the user refused it".to_owned()),
             )),
+            Verdict::Refused { reason } => Err(HostError::Denied(reason)),
             Verdict::Stop { reason } => {
                 // The turn stops here, as it would have at a call of
                 // the round's own: every call of it not yet started is

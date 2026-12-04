@@ -116,6 +116,16 @@ pub enum Verdict {
         /// What the person who refused wrote, for the model.
         note: Option<String>,
     },
+    /// The call may not run, refused by the harness itself where a person
+    /// might have been asked, not by them: the loop says so in its own
+    /// words, as for [`Decision::Deny`], never as what the person wrote
+    /// (since step 30: a held MCP tool with no definition to show, a yes
+    /// the harness could not keep or act on). It gets an error result, and
+    /// the round goes on.
+    Refused {
+        /// Why, for the model.
+        reason: String,
+    },
     /// The call may not run, and the turn ends here, with the outcome
     /// `denied`: nobody could be asked, and the session was told to stop
     /// then.

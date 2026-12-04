@@ -344,10 +344,10 @@ caught-by:
 rule: A tool the registry holds, of which the session's table has no definition to show, is refused, needing approval, never run.
 file: crates/cineris-core/src/mcp/held.rs
 in: HeldTools::held_call
-find: let hold = planned.or_else(|| self.registry.upgrade()?.held(name))?;
-replace: let hold: Hold = None?;
+find: Some(registry) => registry.held(name),
+replace: Some(registry) => registry.held(name).filter(|_| false),
 caught-by:
-    cineris-core mcp::held::tests::a_call_is_asked_about_only_with_its_definition_here
+    cineris-core mcp::held::tests::the_registrys_hold_now_decides_never_the_plans
     cineris-core::it mcp_held::a_held_tool_stays_held_while_it_is_registered
 
 [break] an-approval-is-kept-without-its-hash
@@ -479,3 +479,62 @@ find: Ok(crate::mcp::held::Approval::NotKept(why)) => {
 replace: Ok(crate::mcp::held::Approval::NotKept(_)) => {} Ok(crate::mcp::held::Approval::NotKept(why)) if false => {
 caught-by:
     cineris-core::it mcp_held::a_yes_the_store_cannot_keep_runs_nothing_and_is_asked_again
+
+# ------------------------------------------------------------ the second round
+
+[break] a-host-ending-in-a-number-is-taken
+rule: A server's host whose last label is a number, and is not an IPv4 address of four decimal parts, is refused: a WHATWG reader takes it as another address than the trust question shows.
+file: crates/cineris-config/src/mcp.rs
+in: named_host_problem
+find: if labels.last().is_some_and(|label| number(label)) {
+replace: if labels.last().is_some_and(|label| number(label) && label.is_empty()) {
+caught-by:
+    cineris-config mcp::tests::a_url_read_more_than_one_way_refuses_the_server
+
+[break] a-percent-in-a-host-is-taken
+rule: A server's host with `%` is refused: a reader decodes it into another name than the one shown.
+file: crates/cineris-config/src/mcp.rs
+in: url_problem
+find: if authority.contains('%') {
+replace: if authority.contains("%%%") {
+caught-by:
+    cineris-config mcp::tests::a_url_read_more_than_one_way_refuses_the_server
+
+[break] plain-http-to-any-host-is-taken
+rule: Plain `http` is taken only to this machine: `localhost`, `127.0.0.0/8` or `[::1]`.
+file: crates/cineris-config/src/mcp.rs
+in: url_problem
+find: if scheme == "http" && !loopback {
+replace: if scheme == "http" && !loopback && false {
+caught-by:
+    cineris-config mcp::tests::a_url_read_more_than_one_way_refuses_the_server
+
+[break] a-plans-stale-hold-refuses-a-tool-approved-since
+rule: A call is held by the registry's hold as it is now, never by its plan's: a second call of a tool a person approved since it was planned is not refused.
+file: crates/cineris-core/src/mcp/held.rs
+in: HeldTools::held_call
+find: Some(registry) => registry.held(name),
+replace: Some(registry) => registry.held(name).or(planned),
+caught-by:
+    cineris-core mcp::held::tests::the_registrys_hold_now_decides_never_the_plans
+    cineris-core::it mcp_held::a_second_call_of_a_tool_just_approved_is_the_engines_question
+
+[break] the-harnesss-refusal-is-put-as-the-persons
+rule: A refusal of the harness's own where a person might have been asked (a yes it could not keep or act on) is given in its own words, never as what the person wrote.
+file: crates/cineris-agent/src/round.rs
+in: Round::answered
+find: format!("This call was not allowed to run. Reason: {reason}")
+replace: format!("The user did not allow this call. They wrote: {reason}")
+packages: cineris-agent, cineris-core
+caught-by:
+    cineris-core::it mcp_held::a_yes_the_store_cannot_keep_runs_nothing_and_is_asked_again
+    cineris-core::it mcp_held::a_tool_changed_while_it_is_asked_about_is_not_pinned
+
+[break] a-tool-approved-in-the-session-is-registered-held
+rule: The registry registers each tool as the session's table took it: one a person approved since the stores were read is not held.
+file: crates/cineris-core/src/mcp/given.rs
+in: register_given
+find: let standings = held.judged(&server.name, server.origin, &judged);
+replace: let _ = held.judged(&server.name, server.origin, &judged); let standings: Vec<_> = judged.iter().map(|tool| tool.standing).collect();
+caught-by:
+    cineris-core mcp::given::tests::a_tool_approved_in_the_session_is_not_held_again_by_an_older_reading

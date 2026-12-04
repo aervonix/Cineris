@@ -309,7 +309,7 @@ pub(crate) fn no_longer_standing(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -321,7 +321,7 @@ mod tests {
 
     use super::*;
 
-    fn server(name: &str, origin: Origin, program: &str) -> ServerDefinition {
+    pub(crate) fn server(name: &str, origin: Origin, program: &str) -> ServerDefinition {
         ServerDefinition {
             name: name.to_owned(),
             origin,
@@ -343,7 +343,7 @@ mod tests {
         }
     }
 
-    fn tool(name: &str, description: &str) -> ToolDefinition {
+    pub(crate) fn tool(name: &str, description: &str) -> ToolDefinition {
         let raw =
             json!({"name": name, "description": description, "inputSchema": {"type": "object"}});
         ToolDefinition {
