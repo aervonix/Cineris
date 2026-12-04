@@ -326,6 +326,11 @@ pub(crate) struct Assembled {
     /// The session's MCP servers, none started yet (step 30).
     #[cfg(feature = "mcp")]
     pub(crate) mcp: Option<Arc<crate::mcp::lifecycle::Servers>>,
+    /// What a signed yes to a self-written extension does in the session
+    /// (step 29, `ext::approving`): bound to its extensions once their
+    /// finding starts.
+    #[cfg(feature = "scripts")]
+    pub(crate) approve: Arc<crate::ext::approving::SessionApprove>,
 }
 
 /// The root of the workspace at `path`, as a session opened there would
@@ -3520,6 +3525,11 @@ pub(crate) fn assemble(
         Arc::clone(&hook_commands),
         Arc::clone(&resolver),
     ));
+    // What a signed yes to a self-written extension does, beside the
+    // extensions it settles: its pin's signature checked with the core's
+    // key, as the person opened their approvals.
+    #[cfg(feature = "scripts")]
+    let approve = crate::ext::approving::SessionApprove::new(Arc::clone(&inner.person));
     #[cfg(feature = "scripts")]
     for (_, left_out) in crate::ext::register(
         options.extensions.clone(),
@@ -4059,6 +4069,8 @@ pub(crate) fn assemble(
         command_hooks,
         #[cfg(feature = "mcp")]
         mcp,
+        #[cfg(feature = "scripts")]
+        approve,
     })
 }
 
