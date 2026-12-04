@@ -3891,6 +3891,7 @@ fn mcp_servers(session: McpSession<'_>) -> Option<Arc<crate::mcp::lifecycle::Ser
             client: cineris_mcp::ClientOptions::default(),
             given: options.mcp.servers.clone(),
             remote,
+            names,
         },
         planned,
     )))

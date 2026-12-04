@@ -236,3 +236,14 @@ find: one.server.name == server.name && one.offered.is_none()
 replace: false
 caught-by:
     cineris-core::it mcp_manage::the_imports_hash_is_of_what_it_writes
+
+# ------------------------------------------------------------ the lifecycle
+
+[break] what-newly-stands-is-not-started
+rule: At each look, a server the session has not started that stands approved now is started.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Servers::look
+find: self.start_newly_standing(&now, &pins);
+replace: let _ = (&now, &pins);
+caught-by:
+    cineris-core::it mcp_manage::what_newly_stands_starts_at_the_next_look
