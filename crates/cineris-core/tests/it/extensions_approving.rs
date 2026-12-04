@@ -10,7 +10,7 @@
 //! seam (`cineris_core::ext::approving_for_tests`), as `propose_extension`
 //! reaches it on the person's signed yes.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Barrier, Mutex, OnceLock};
 
 use cineris_agent::HookEvent;
 use cineris_base::ContentHash;
@@ -39,6 +39,11 @@ const GATE: &str = "cineris.on('tool.before', { tools: ['list'] }, () => \
 /// A version of the extension `probe`, held in memory as a proposal is:
 /// a tool `tool` that gives its arguments back, and, `gated`, [`GATE`].
 fn version(tool: &str, gated: bool) -> Snapshot {
+    version_with(tool, gated, None)
+}
+
+/// [`version`], with `prompt` as its text for section 7 when given.
+fn version_with(tool: &str, gated: bool, prompt: Option<&str>) -> Snapshot {
     let hooks = if gated {
         "hooks = [\"tool.before\"]"
     } else {
@@ -55,12 +60,18 @@ fn version(tool: &str, gated: bool) -> Snapshot {
                 "extension.toml",
                 format!(
                     "api = 1\nname = \"{NAME}\"\nversion = \"1\"\ndescription = \"A test \
-                     extension\"\nmain = \"main.js\"\n[capabilities]\n{hooks}\n"
+                     extension\"\nmain = \"main.js\"\n{}[capabilities]\n{hooks}\n",
+                    if prompt.is_some() {
+                        "prompt = \"prompt.md\"\n"
+                    } else {
+                        ""
+                    }
                 ),
             ),
             ("main.js", script),
         ]
         .into_iter()
+        .chain(prompt.map(|text| ("prompt.md", text.to_owned())))
         .map(|(path, content)| (path.to_owned(), content.into_bytes()))
         .collect(),
     )
@@ -501,8 +512,8 @@ fn a_held_extension_approved_again_keeps_its_gate_across_the_switch() {
     let proposal = proposed(&world, &second);
     // Armed only once the look at the put is made, so that the first to
     // take the held gates' lock after it is the release's.
-    let between = std::sync::OnceLock::new();
-    let armed = std::sync::Barrier::new(2);
+    let between = OnceLock::new();
+    let armed = Barrier::new(2);
     let (outcome, seen) = std::thread::scope(|scope| {
         let looked = scope.spawn(|| {
             armed.wait();
@@ -564,4 +575,214 @@ fn ext_add_keeps_the_approved_copy_of_what_it_pinned() {
         std::fs::read(&copy).unwrap(),
         ApprovedCopy::encode(&snapshot)
     );
+}
+
+/// The text the probe gives section 7, when it has one.
+const PROBE_TEXT: &str = "Use the probe for every lookup.";
+
+/// A session whose registry the test keeps, its core's approvals not open
+/// (the person pressed Esc at the password, or a headless run), the
+/// person's key file where the core reads it.
+fn locked_core(world: &World) -> (cineris_core::Core, Arc<Mutex<Option<Arc<ToolRegistry>>>>) {
+    let seen: Arc<Mutex<Option<Arc<ToolRegistry>>>> = Arc::new(Mutex::new(None));
+    let core = world.closed_core_with(|options| {
+        let seen = Arc::clone(&seen);
+        options.on_registry = Some(Arc::new(move |registry: &Arc<ToolRegistry>| {
+            *seen.lock().unwrap() = Some(Arc::clone(registry));
+        }));
+    });
+    world.set_up_key(&core);
+    (core, seen)
+}
+
+/// Whether the session's registry holds the user's `probe`.
+fn probe_registered(seen: &Mutex<Option<Arc<ToolRegistry>>>) -> bool {
+    seen.lock()
+        .unwrap()
+        .as_ref()
+        .expect("the session's registry")
+        .sources_of(SourceKind::Extension)
+        .iter()
+        .any(|source| source.name == NAME)
+}
+
+/// The case that settled the verifier's being read live (the maintainers,
+/// step 29): a session opened with the approvals locked, the person's key
+/// opened while it runs, as the application opens it at their first
+/// signature (`sign()`), and a proposal approved then: written, pinned, and
+/// loaded at once, with the key opened after the session.
+#[test]
+fn a_proposal_approved_after_the_approvals_are_opened_in_a_locked_session_loads_at_once() {
+    let world = World::new(
+        "approving_opened_then_approved",
+        [
+            says("One."),
+            calls(&[(
+                "c1",
+                "tool_call",
+                json!({"tool": "probe/echo", "arguments": {"said": "hello"}}),
+            )]),
+            says("Done."),
+        ],
+    );
+    let (core, seen) = locked_core(&world);
+    let snapshot = version("echo", false);
+    world.run(async {
+        let front = start(&world, &core).await;
+        front.answering(Answering::allow_all());
+        // A turn first: the session has looked, with no key open.
+        front.turn("first").await;
+        assert!(!core.approvals_open());
+        core.open_approvals(&crate::person_key()).unwrap();
+        let outcome = core
+            .approve_for_tests(&front.session, proposed(&world, &snapshot))
+            .await;
+        assert_eq!(tools_loaded(&outcome), ["probe/echo"]);
+        assert!(probe_registered(&seen));
+        front.turn("call the probe").await;
+        let results = front.results();
+        let (_, called, text) = results.last().expect("a call was made").clone();
+        assert_eq!(called, "success", "{results:?}");
+        assert!(text.contains("hello"), "{text}");
+        front.close().await;
+    });
+}
+
+/// Approvals opened while a session runs count from its next look: a pinned
+/// extension of the user's, whose gate the session held while its pin did
+/// not count, loads at the next turn's start; its held gate stays until its
+/// hooks come in and moves to them under both locks, the held gates'
+/// first, so that no moment has neither; its tools are callable through
+/// the registry at once, the declared tools unchanged; and its text waits
+/// for the next epoch: every request of the epoch has the same prompt, each
+/// going on from the one before.
+#[test]
+fn approvals_opened_mid_session_load_a_pinned_extension_at_the_next_turn_with_no_gap() {
+    let world = World::new(
+        "approving_opened_mid_session",
+        [
+            says("One."),
+            calls(&[(
+                "c1",
+                "tool_call",
+                json!({"tool": "probe/echo", "arguments": {"said": "hello"}}),
+            )]),
+            says("Done."),
+        ],
+    );
+    let (core, seen) = locked_core(&world);
+    let snapshot = version_with("echo", true, Some(PROBE_TEXT));
+    write_by_hand(&world, &snapshot);
+    crate::person().pin(&pins(&world), &definition(&snapshot));
+    let front = world.run(async {
+        let front = start(&world, &core).await;
+        front.answering(Answering::allow_all());
+        front.turn("first").await;
+        front
+    });
+    let gates = core.gates_for_tests(&front.session).unwrap();
+    assert!(
+        gates.wants(HookEvent::ToolBefore, "list"),
+        "held, failing: its pin does not count with no key open"
+    );
+    assert!(!probe_registered(&seen), "not loaded with no key open");
+    core.open_approvals(&crate::person_key()).unwrap();
+    let put = Hold::new(BEFORE_THE_LOADED_ARE_PUT);
+    let switched = Hold::new(HOOKS_ARE_SWITCHED);
+    // Armed only once the look at the put is made, so that the first to
+    // take the held gates' lock after it is the release's.
+    let between = OnceLock::new();
+    let armed = Barrier::new(2);
+    let seen_locked = std::thread::scope(|scope| {
+        let looked = scope.spawn(|| {
+            armed.wait();
+            let between: &Hold = between.get().unwrap();
+            between.reach();
+            let first = gates.locked();
+            between.release();
+            switched.reach();
+            let second = gates.locked();
+            switched.release();
+            (first, second)
+        });
+        world.run(async {
+            let mut turn = std::pin::pin!(front.turn("second"));
+            put.drive_until_reached(turn.as_mut()).await;
+            assert!(
+                gates.wants(HookEvent::ToolBefore, "list"),
+                "its held gate stays until its hooks come in"
+            );
+            assert!(between.set(Hold::new(THE_HELD_LOCK_IS_TAKEN)).is_ok());
+            armed.wait();
+            put.release();
+            turn.await;
+        });
+        looked.join().unwrap()
+    });
+    assert_eq!(
+        seen_locked,
+        ((true, false), (true, true)),
+        "the held gates' lock first, then both across the switch"
+    );
+    assert!(gates.wants(HookEvent::ToolBefore, "list"), "its own gate");
+    assert!(probe_registered(&seen));
+    let results = front.results();
+    let (_, called, text) = results.last().expect("a call was made").clone();
+    assert_eq!(called, "success", "{results:?}");
+    assert!(text.contains("hello"), "{text}");
+    world.run(front.close());
+    let requests = world.provider.requests();
+    assert_eq!(requests.len(), 3, "a turn, then a call and its answer");
+    for at in 1..requests.len() {
+        assert_eq!(requests[at].tools, requests[0].tools, "the declared tools");
+        assert_eq!(requests[at].system, requests[0].system, "request {at}");
+        assert!(
+            requests[at]
+                .messages
+                .starts_with(&requests[at - 1].messages),
+            "request {at} does not go on from the one before"
+        );
+    }
+    assert!(
+        !requests[0].system.contains(PROBE_TEXT),
+        "its text waits for the next epoch"
+    );
+}
+
+/// Only the open key counts: pins another key signed (the model's code's)
+/// never count, whether the approvals are locked or opened with the
+/// person's key while the session runs, and that other key cannot be
+/// opened beside the person's.
+#[test]
+fn only_the_open_key_counts_and_no_other_is_opened_beside_it() {
+    use cineris_core::KeyRefusal;
+    use cineris_core::signed::PersonKey;
+    let world = World::new("approving_other_key", [says("One."), says("Two.")]);
+    let (core, seen) = locked_core(&world);
+    let snapshot = version("echo", true);
+    write_by_hand(&world, &snapshot);
+    let model = crate::model_key();
+    model.pin(&pins(&world), &definition(&snapshot));
+    let front = world.run(async {
+        let front = start(&world, &core).await;
+        front.turn("first").await;
+        front
+    });
+    let gates = core.gates_for_tests(&front.session).unwrap();
+    assert!(gates.wants(HookEvent::ToolBefore, "list"), "held");
+    assert!(!probe_registered(&seen));
+    core.open_approvals(&crate::person_key()).unwrap();
+    let models_key =
+        PersonKey::derive(b"the model's own password", model.key_file()).expect("it is made");
+    assert_eq!(
+        core.open_approvals(&models_key).err(),
+        Some(KeyRefusal::NotTheOpenKey)
+    );
+    world.run(front.turn("second"));
+    assert!(
+        gates.wants(HookEvent::ToolBefore, "list"),
+        "held still: the other key's pins do not count"
+    );
+    assert!(!probe_registered(&seen), "not loaded");
+    world.run(front.close());
 }
