@@ -1,0 +1,560 @@
+//! The review of a self-written extension in the application (step 29),
+//! with a fake [`Reviews`] and a fake of the program's approvals: shown in
+//! the viewer, approved only once read whole at the window's width, signed
+//! with the password, and rejected with a note.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use cineris_protocol::SessionId;
+use cineris_protocol::event::{Event, RequestResolved, Resolution};
+use cineris_protocol::methods::{ApprovalProposal, ReviewRegistered, ReviewThere, ServerRequest};
+use cineris_term::{Event as TermEvent, Key, KeyCode, Line, Mods};
+
+use super::*;
+use crate::app::Inbound;
+use crate::app::approvals::{Approvals, ApprovalsState};
+use crate::app::reviews::{ShownKind, ShownSection};
+use crate::testkit::{SESSION, Scripted, app_with_reviews, drain, event, opened};
+
+/// A bound on a wait for a call's thread, which only a broken test reaches.
+const BOUND: Duration = Duration::from_secs(10);
+
+const PASSWORD: &str = "correct horse battery";
+
+const SIGNATURE: &str = "5ab1";
+
+/// The flag the fake words.
+const FLAG: &str = "`bash` runs any program or code it is given: in effect, any program";
+
+/// The review the core puts: the one place a test builds one, its
+/// registration left at its default.
+fn request() -> ExtensionReviewRequest {
+    ExtensionReviewRequest {
+        session_id: SessionId::from(SESSION),
+        turn_id: None,
+        name: "words".to_owned(),
+        files: Vec::new(),
+        hash: "ab".repeat(32),
+        destination: "~/.config/cineris/extensions/words".to_owned(),
+        there: ReviewThere::Nothing(cineris_protocol::methods::Empty {}),
+        approved: None,
+        proposal: ApprovalProposal::UserPins {
+            revision: 1,
+            pins: Vec::new(),
+            held: Vec::new(),
+        },
+        summary: Vec::new(),
+        registered: ReviewRegistered::default(),
+        tests: Vec::new(),
+    }
+}
+
+/// What the fake shows: a flag, a file of `lines` lines, and a diff.
+fn shown(lines: usize, unseen: usize) -> ShownReview {
+    ShownReview {
+        name: "`words`".to_owned(),
+        change: false,
+        replaces: "A yes writes it to ~/.config/cineris/extensions/words, where nothing is now."
+            .to_owned(),
+        flags: vec![FLAG.to_owned()],
+        sections: vec![
+            ShownSection {
+                title: "What it may do".to_owned(),
+                kind: ShownKind::Words,
+                lines: vec!["It runs `bash`.".to_owned()],
+                unseen: 0,
+            },
+            ShownSection {
+                title: "main.lua".to_owned(),
+                kind: ShownKind::File,
+                lines: (1..=lines).map(|n| format!("local x{n} = {n}")).collect(),
+                unseen,
+            },
+        ],
+        password_lines: vec!["The extension `words`, as the review showed it.".to_owned()],
+    }
+}
+
+/// A fake of the program's reviews.
+struct FakeReviews {
+    shown: Result<ShownReview, String>,
+    /// What each sign answers, in turn; then a signature.
+    answers: Mutex<VecDeque<Result<String, Refused>>>,
+    /// Each sign: the password as its text, and whether it set up.
+    signed: Mutex<Vec<(String, bool)>>,
+}
+
+impl FakeReviews {
+    fn new(shown: Result<ShownReview, String>) -> Arc<Self> {
+        Arc::new(Self {
+            shown,
+            answers: Mutex::new(VecDeque::new()),
+            signed: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn then(&self, answer: Result<String, Refused>) {
+        self.answers.lock().unwrap().push_back(answer);
+    }
+}
+
+impl Reviews for FakeReviews {
+    fn shown(&self, _request: &ExtensionReviewRequest) -> Result<ShownReview, String> {
+        self.shown.clone()
+    }
+
+    fn sign(
+        &self,
+        password: &Password,
+        _request: &ExtensionReviewRequest,
+        set_up: bool,
+    ) -> Result<String, Refused> {
+        let typed = String::from_utf8(password.expose_bytes().to_vec()).unwrap();
+        self.signed.lock().unwrap().push((typed, set_up));
+        self.answers
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| Ok(SIGNATURE.repeat(32)))
+    }
+}
+
+/// A fake of the program's approvals: only how they stand is read.
+struct FakeApprovals(ApprovalsState);
+
+impl Approvals for FakeApprovals {
+    fn to_use(&self) -> bool {
+        false
+    }
+    fn state(&self) -> ApprovalsState {
+        self.0
+    }
+    fn why_not_asked(&self) -> Option<String> {
+        None
+    }
+    fn unlock(&self, _: &Password) -> Result<(), Refused> {
+        Ok(())
+    }
+    fn set_up(&self, _: &Password) -> Result<(), Refused> {
+        Ok(())
+    }
+    fn sign(&self, _: &Password, _: &ApprovalProposal) -> Result<String, Refused> {
+        Err(Refused::Failed("not this way".to_owned()))
+    }
+}
+
+fn text(lines: &[Line]) -> String {
+    lines
+        .iter()
+        .map(|line| line.text().into_owned())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn press(app: &mut App, key: Key, at: Instant) {
+    app.terminal_pressed(&TermEvent::Key(key), at, at);
+}
+
+fn plain(code: KeyCode) -> Key {
+    Key::plain(code)
+}
+
+/// An application with its session open and a review asked under the id
+/// 40, worded: the viewer shows it.
+fn asked(
+    reviews: &Arc<FakeReviews>,
+    approvals: Option<ApprovalsState>,
+    now: Instant,
+) -> (App, Scripted) {
+    let approvals =
+        approvals.map(|state| Arc::new(FakeApprovals(state)) as Arc<dyn crate::app::Approvals>);
+    let (mut app, link) = app_with_reviews(now, reviews.clone(), approvals);
+    opened(&mut app, &link, now);
+    let _ = link.take_sent();
+    link.give(Inbound::Request(
+        RequestId::Number(40),
+        ServerRequest::ExtensionReview(request()),
+    ));
+    drain(&mut app, now);
+    assert!(app.wait_for_reviews(BOUND));
+    (app, link)
+}
+
+/// The inline dialog at `at` once its answers are due: its live rows, and
+/// the time they were drawn.
+fn inline(app: &mut App, at: Instant) -> (Instant, String) {
+    if app.viewing() {
+        press(app, plain(KeyCode::Esc), at);
+    }
+    let (mut said, _, _) = app.frame(at);
+    app.drawn(at);
+    let at = at + Duration::from_secs(5);
+    let (commit, live, _) = app.frame(at);
+    app.drawn(at);
+    said.extend(commit);
+    said.extend(live);
+    (at, text(&said))
+}
+
+/// Reads the review whole in a viewer tall enough for every row, at
+/// `width`, and goes back to the dialog.
+fn read_whole(app: &mut App, width: usize, at: Instant) -> String {
+    if !app.viewing() {
+        press(app, Key::with(KeyCode::Char('o'), Mods::CTRL), at);
+    }
+    assert!(app.viewing());
+    let shown = text(&app.viewer_frame(2_000, width, at));
+    press(app, plain(KeyCode::Esc), at);
+    assert!(!app.viewing());
+    shown
+}
+
+/// Types `password` and `Enter` at the password's field, once it is due.
+fn type_password(app: &mut App, password: &str, at: Instant) -> (Instant, String) {
+    let _ = app.frame(at);
+    app.drawn(at);
+    let at = app.deadline().unwrap_or(at).max(at);
+    let (_, live, _) = app.frame(at);
+    app.drawn(at);
+    for character in password.chars() {
+        press(app, plain(KeyCode::Char(character)), at);
+    }
+    press(app, plain(KeyCode::Enter), at);
+    (at, text(&live))
+}
+
+/// A review opens in the viewer. Approving is not offered until every row
+/// has been on screen; once read whole it is, and a change of width takes
+/// it away until it is read whole again at the new width.
+#[test]
+fn approving_waits_for_every_row_seen_and_again_after_a_width_change() {
+    let now = Instant::now();
+    let reviews = FakeReviews::new(Ok(shown(200, 0)));
+    let (mut app, _link) = asked(&reviews, Some(ApprovalsState::Locked), now);
+    assert!(app.viewing(), "it opens in the viewer");
+    // A first frame of the viewer, too short for the review.
+    let _ = app.viewer_frame(20, 99, now);
+    press(&mut app, plain(KeyCode::Esc), now);
+    let (at, shown) = inline(&mut app, now);
+    assert!(shown.contains("Reject with a note"), "{shown}");
+    assert!(!shown.contains("Approve and sign"), "{shown}");
+    read_whole(&mut app, 99, at);
+    let (at, shown) = inline(&mut app, at);
+    assert!(shown.contains("Approve and sign"), "{shown}");
+    app.resize(60, 40);
+    let (at, shown) = inline(&mut app, at);
+    assert!(!shown.contains("Approve and sign"), "{shown}");
+    read_whole(&mut app, 60, at);
+    let (_, shown) = inline(&mut app, at);
+    assert!(shown.contains("Approve and sign"), "{shown}");
+}
+
+/// The flags come first, before what a yes replaces and every section; a
+/// file with characters that act unseen is flagged with their count.
+#[test]
+fn the_flags_come_first_and_a_files_unseen_characters_are_counted() {
+    let now = Instant::now();
+    let reviews = FakeReviews::new(Ok(shown(3, 2)));
+    let (mut app, _link) = asked(&reviews, Some(ApprovalsState::Locked), now);
+    let whole = read_whole(&mut app, 99, now);
+    let place = |what: &str| {
+        whole
+            .find(what)
+            .unwrap_or_else(|| panic!("{what}: {whole}"))
+    };
+    assert!(place(FLAG) < place("A yes writes it"), "{whole}");
+    assert!(
+        place("A yes writes it") < place("What it may do"),
+        "{whole}"
+    );
+    assert!(place("What it may do") < place("main.lua"), "{whole}");
+    assert!(
+        whole.contains("2 characters that act unseen are shown as escapes"),
+        "{whole}"
+    );
+}
+
+/// Approving asks for the password with the review's lines, and answers
+/// the yes with the signature; the password goes to the call alone. With
+/// no key set up, a password is chosen, and the call sets it up.
+#[test]
+fn approving_signs_with_the_password_and_chooses_one_when_none_is_set_up() {
+    for (state, set_up) in [
+        (ApprovalsState::Locked, false),
+        (ApprovalsState::NotSetUp, true),
+    ] {
+        let now = Instant::now();
+        let reviews = FakeReviews::new(Ok(shown(3, 0)));
+        let (mut app, link) = asked(&reviews, Some(state), now);
+        let (at, _) = inline(&mut app, now);
+        press(&mut app, plain(KeyCode::Char('y')), at);
+        assert!(app.asking_password());
+        let (at, field) = if set_up {
+            let (at, field) = type_password(&mut app, PASSWORD, at);
+            let (at, _) = type_password(&mut app, PASSWORD, at + Duration::from_secs(2));
+            (at, field)
+        } else {
+            type_password(&mut app, PASSWORD, at)
+        };
+        assert!(
+            field.contains("The extension `words`, as the review showed it."),
+            "{field}"
+        );
+        assert_eq!(field.contains("Choose a password"), set_up, "{field}");
+        assert_eq!(field.contains(SETS_UP.split(':').next().unwrap()), set_up);
+        assert!(app.wait_for_reviews(BOUND));
+        assert_eq!(
+            link.take_answers(),
+            [(
+                RequestId::Number(40),
+                ServerResponse::ExtensionReview(ExtensionReviewResponse {
+                    approved: true,
+                    signature: Some(SIGNATURE.repeat(32)),
+                    note: None,
+                })
+            )]
+        );
+        assert_eq!(
+            *reviews.signed.lock().unwrap(),
+            [(PASSWORD.to_owned(), set_up)]
+        );
+        let (_, after) = inline(&mut app, at);
+        assert!(!after.contains("Approve the extension"), "{after}");
+    }
+}
+
+/// A password that is not the person's asks again, saying so; a failure
+/// is said, and answers a rejection with no note.
+#[test]
+fn a_wrong_password_asks_again_and_a_failure_rejects() {
+    let now = Instant::now();
+    let reviews = FakeReviews::new(Ok(shown(3, 0)));
+    reviews.then(Err(Refused::NotThePassword(
+        "that is not the password of your approvals".to_owned(),
+    )));
+    reviews.then(Err(Refused::Failed(
+        "the key file cannot be read".to_owned(),
+    )));
+    let (mut app, link) = asked(&reviews, Some(ApprovalsState::Locked), now);
+    let (at, _) = inline(&mut app, now);
+    press(&mut app, plain(KeyCode::Char('y')), at);
+    let (at, _) = type_password(&mut app, "not it", at);
+    assert!(app.wait_for_reviews(BOUND));
+    assert!(link.take_answers().is_empty());
+    assert!(app.asking_password(), "asked again");
+    let (at, field) = type_password(&mut app, PASSWORD, at + Duration::from_secs(2));
+    assert!(field.contains("that is not the password"), "{field}");
+    assert!(app.wait_for_reviews(BOUND));
+    assert_eq!(
+        link.take_answers(),
+        [(
+            RequestId::Number(40),
+            ServerResponse::ExtensionReview(ExtensionReviewResponse::default())
+        )]
+    );
+    let (_, after) = inline(&mut app, at);
+    assert!(after.contains("the key file cannot be read"), "{after}");
+}
+
+/// `Esc` at the password goes back to the review, which is answered
+/// nothing; approving it again asks again.
+#[test]
+fn esc_at_the_password_goes_back_to_the_review() {
+    let now = Instant::now();
+    let reviews = FakeReviews::new(Ok(shown(3, 0)));
+    let (mut app, link) = asked(&reviews, Some(ApprovalsState::Locked), now);
+    let (at, _) = inline(&mut app, now);
+    press(&mut app, plain(KeyCode::Char('y')), at);
+    let _ = app.frame(at);
+    app.drawn(at);
+    let at = app.deadline().expect("the field is due").max(at);
+    let _ = app.frame(at);
+    app.drawn(at);
+    press(&mut app, plain(KeyCode::Esc), at);
+    assert!(!app.asking_password());
+    assert!(link.take_answers().is_empty(), "no rejection");
+    let (at, shown) = inline(&mut app, at);
+    assert!(shown.contains("Approve and sign"), "{shown}");
+    press(&mut app, plain(KeyCode::Char('y')), at);
+    assert!(app.asking_password(), "asked again");
+    assert!(reviews.signed.lock().unwrap().is_empty());
+}
+
+/// Rejecting with a note answers the rejection with the note, which goes
+/// to the model as the person's words; `Esc` rejects with none.
+#[test]
+fn a_rejection_carries_the_note_and_esc_rejects_with_none() {
+    let now = Instant::now();
+    let reviews = FakeReviews::new(Ok(shown(3, 0)));
+    let (mut app, link) = asked(&reviews, Some(ApprovalsState::Locked), now);
+    let (at, _) = inline(&mut app, now);
+    press(&mut app, plain(KeyCode::Char('e')), at);
+    for character in "no bash, please".chars() {
+        press(&mut app, plain(KeyCode::Char(character)), at);
+    }
+    press(&mut app, plain(KeyCode::Enter), at);
+    assert_eq!(
+        link.take_answers(),
+        [(
+            RequestId::Number(40),
+            ServerResponse::ExtensionReview(ExtensionReviewResponse {
+                approved: false,
+                signature: None,
+                note: Some("no bash, please".to_owned()),
+            })
+        )]
+    );
+    link.give(Inbound::Request(
+        RequestId::Number(41),
+        ServerRequest::ExtensionReview(request()),
+    ));
+    drain(&mut app, at);
+    assert!(app.wait_for_reviews(BOUND));
+    press(&mut app, plain(KeyCode::Esc), at);
+    let (at, _) = inline(&mut app, at);
+    press(&mut app, plain(KeyCode::Esc), at);
+    assert_eq!(
+        link.take_answers(),
+        [(
+            RequestId::Number(41),
+            ServerResponse::ExtensionReview(ExtensionReviewResponse::default())
+        )]
+    );
+}
+
+/// With no approvals given, approving is not offered, and the review says
+/// why; rejecting still is.
+#[test]
+fn with_no_approvals_approving_is_not_offered_and_it_says_why() {
+    let now = Instant::now();
+    let reviews = FakeReviews::new(Ok(shown(3, 0)));
+    let (mut app, _link) = asked(&reviews, None, now);
+    read_whole(&mut app, 99, now);
+    let (_, shown) = inline(&mut app, now);
+    assert!(shown.contains("cannot ask for"), "{shown}");
+    assert!(!shown.contains("Approve and sign"), "{shown}");
+    assert!(shown.contains("Reject with a note"), "{shown}");
+}
+
+/// With no reviews given (`cineris attach`), a review is rejected at once
+/// with no note; one the program refuses to show is said, and rejected.
+#[test]
+fn no_reviews_or_a_refused_show_rejects_with_no_note() {
+    let now = Instant::now();
+    let (mut app, link) = crate::testkit::app(now);
+    opened(&mut app, &link, now);
+    link.give(Inbound::Request(
+        RequestId::Number(40),
+        ServerRequest::ExtensionReview(request()),
+    ));
+    drain(&mut app, now);
+    let rejected = [(
+        RequestId::Number(40),
+        ServerResponse::ExtensionReview(ExtensionReviewResponse::default()),
+    )];
+    assert_eq!(link.take_answers(), rejected);
+    let reviews = FakeReviews::new(Err("its files do not hash to its hash".to_owned()));
+    let (mut app, link) = asked(&reviews, Some(ApprovalsState::Locked), now);
+    assert_eq!(link.take_answers(), rejected);
+    assert!(!app.viewing());
+    let (_, shown) = inline(&mut app, now);
+    assert!(shown.contains("do not hash to its hash"), "{shown}");
+}
+
+/// A review the core withdraws closes its dialog and its viewer; one
+/// withdrawn while it was being worded is never shown.
+#[test]
+fn a_withdrawn_review_closes_and_one_withdrawn_before_it_is_shown_never_opens() {
+    let now = Instant::now();
+    let reviews = FakeReviews::new(Ok(shown(3, 0)));
+    let (mut app, link) = asked(&reviews, Some(ApprovalsState::Locked), now);
+    assert!(app.viewing());
+    let withdrawn = |id: i64| {
+        event(Event::RequestResolved(RequestResolved {
+            request_id: RequestId::Number(id),
+            resolution: Resolution::Cancelled,
+        }))
+    };
+    link.give(withdrawn(40));
+    drain(&mut app, now);
+    assert!(!app.viewing(), "the viewer went with it");
+    let (at, shown) = inline(&mut app, now);
+    assert!(!shown.contains("Approve the extension"), "{shown}");
+    link.give(Inbound::Request(
+        RequestId::Number(41),
+        ServerRequest::ExtensionReview(request()),
+    ));
+    link.give(withdrawn(41));
+    drain(&mut app, at);
+    assert!(app.wait_for_reviews(BOUND));
+    assert!(!app.viewing());
+    let (_, shown) = inline(&mut app, at);
+    assert!(!shown.contains("Approve the extension"), "{shown}");
+    assert!(link.take_answers().is_empty());
+}
+
+/// A change's review for the snapshots: two flags, a diff, and a file
+/// with a line too long for a narrow window and characters shown as
+/// escapes.
+fn a_change() -> ShownReview {
+    let mut review = shown(0, 0);
+    review.change = true;
+    review
+        .flags
+        .push("the programs it runs may reach any host".to_owned());
+    review.sections.truncate(1);
+    review.sections.push(ShownSection {
+        title: "main.lua, changed".to_owned(),
+        kind: ShownKind::Diff,
+        lines: [
+            "@@ -1,2 +1,2 @@",
+            " local n = 0",
+            "-return n",
+            "+return n + 1",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+        unseen: 0,
+    });
+    review.sections.push(ShownSection {
+        title: "main.lua".to_owned(),
+        kind: ShownKind::File,
+        lines: [
+            "local n = 0",
+            "-- a comment long enough that a narrow window has to wrap it onto the rows below it",
+            "return n + 1 \\u{202e}",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+        unseen: 1,
+    });
+    review
+}
+
+/// The review as the person sees it: at 60 columns, its viewer's first
+/// rows and its dialog not yet read whole; at 120, its dialog once read
+/// whole, with approving offered.
+#[test]
+fn the_review_at_a_narrow_and_a_wide_width() {
+    let now = Instant::now();
+    let reviews = FakeReviews::new(Ok(a_change()));
+    let (mut app, _link) = asked(&reviews, Some(ApprovalsState::Locked), now);
+    app.resize(59, 20);
+    let viewer = app.viewer_frame(20, 59, now);
+    crate::testing::assert_snapshot("app-review-viewer-narrow", &crate::testing::markup(&viewer));
+    let (at, _) = inline(&mut app, now);
+    crate::testing::assert_app_frame("app-review-narrow", &mut app, at, 60, 20);
+    // The long line goes on below its number, the number left blank.
+    let whole = read_whole(&mut app, 59, at);
+    assert!(
+        whole.contains("\n      │ to wrap it onto the rows below it"),
+        "{whole}"
+    );
+    let (at, _) = inline(&mut app, at);
+    app.resize(119, 40);
+    read_whole(&mut app, 119, at);
+    let (at, _) = inline(&mut app, at);
+    crate::testing::assert_app_frame("app-review-wide", &mut app, at, 120, 40);
+}

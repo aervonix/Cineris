@@ -24,6 +24,9 @@ use cineris_protocol::{ModelId, ProviderId, SessionId, Speed};
 use serde_json::Value;
 
 use super::{App, COMMANDS, Effect, Open, Pending};
+
+/// What `/extend` with nothing after it says (step 29).
+const EXTEND_USAGE: &str = "/extend <what it should do> asks the model to write an extension      that does it; you review it, whole, before anything of it runs.";
 use crate::app::ThemeChoice;
 use crate::complete::{Menu, Row, Toggle};
 use crate::keys::{ACTIONS, name};
@@ -120,6 +123,20 @@ impl App {
                     focus: (!rest.is_empty()).then(|| rest.to_owned()),
                 }));
                 self.pending.insert(ticket, Pending::Said);
+            }
+            // With nothing after it: how to use it. With a request, it is
+            // sent as a command before it comes here (`custom_call`).
+            "extend" => self.say(EXTEND_USAGE),
+            "extensions" => {
+                let Some(session) = self.needs_session("list the extensions of") else {
+                    return;
+                };
+                let ticket = self.link.send(Op::ExtensionsStatus(
+                    cineris_protocol::methods::ExtensionsStatusParams {
+                        session_id: Some(session),
+                    },
+                ));
+                self.pending.insert(ticket, Pending::Extensions);
             }
             "mcp" => {
                 let ticket =
@@ -350,6 +367,48 @@ impl App {
         }
         self.transcript.push(Block::Listing {
             title: "MCP servers:".to_owned(),
+            lines,
+        });
+    }
+
+    /// `/extensions`: each extension of the session, how it stands, and
+    /// what could not be read; read-only (step 29). Reviewing one held is
+    /// not offered here.
+    pub(super) fn extensions_listed(
+        &mut self,
+        status: &cineris_protocol::methods::ExtensionsStatusResult,
+    ) {
+        use cineris_protocol::methods::ExtensionSource;
+        if status.extensions.is_empty() && status.problems.is_empty() {
+            self.say("This session has no extension.");
+            return;
+        }
+        let mut lines: Vec<String> = status
+            .extensions
+            .iter()
+            .map(|extension| {
+                let standing = extension.standing.as_ref().map_or_else(
+                    || extension.state.as_str().replace('_', " "),
+                    |standing| standing.as_str().replace('_', " "),
+                );
+                let whose = match &extension.source {
+                    Some(ExtensionSource::Project) => " (project's)",
+                    _ => "",
+                };
+                let why = extension
+                    .error
+                    .as_deref()
+                    .map(|why| format!(": {why}"))
+                    .unwrap_or_default();
+                format!("{}{whose}  {standing}{why}", extension.name)
+            })
+            .collect();
+        if !status.problems.is_empty() {
+            lines.push(String::new());
+            lines.extend(status.problems.iter().cloned());
+        }
+        self.transcript.push(Block::Listing {
+            title: "Extensions:".to_owned(),
             lines,
         });
     }
