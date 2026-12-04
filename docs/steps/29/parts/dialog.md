@@ -55,3 +55,21 @@ The design is the step's ([../answered.md](../answered.md), sections 3, 4 and 6,
 - **Where the second part's bytes went,** from the symbols of the Linux `dist` build (unstripped, `x86_64-unknown-linux-musl`), `main` against the second part's head: of `serde_json`'s +45.4 KiB, almost all is a `Vec` of each new type read from a JSON value, one inlined copy per type (`checks::Test` 8.6 KiB, `ReviewTest` 8.6 KiB, `ReviewCall` 5.0 KiB, `ReviewHook` 4.5 KiB, `ReviewNamed` 4.1 KiB, `checks::Answer` 3.9 KiB, `ReviewFile` 3.7 KiB). It is the cost of each type the method and the tool's input carry, and the tool's tests and the review's tests differ in shape, so neither cut is cheap.
 - **Taken in this part:** the tool's argument schema, 10.8 KiB of code as `json!` built it, is JSON text read with `serde_json::from_str`, which the binary has already. A unit test holds the value read to the one `json!` wrote (`the_schema_is_the_text_read`).
 - **Left open:** the built-in tools build their schemas with `json!` too, about 40 KiB on Linux ([../../../outstanding/the-built-in-tools-schemas-are-built-with-code.md](../../../outstanding/the-built-in-tools-schemas-are-built-with-code.md)).
+
+## Where this part stands (2026-12-04)
+
+Paused at the maintainers' request, with the pull request not opened yet.
+
+- **Built, reviewed and fixed:**
+  - the dialog, `/extend`, `/extensions` and the review's signing, with the unlock before a locked review;
+  - the full independent review's findings: the answer's `failed` field, the terminal tests, a locked change put again with its diff, and `/extend` offered only where a review can be put.
+- **The fault the terminal tests found** is fixed on `main` in the third small fixes.
+- **Tested:**
+  - this part on top of the second part, rebased onto `main` after it: `cargo xtask check`, every break's `caught-by`, the core's dependents (1229) and `cineris-tui` (889);
+  - stressed on both systems before that rebase: the TUI 300 times, the core's proposing tests 300, the program's review tests 50, and the terminal tests 20.
+- **Still to do before it opens:**
+  1. the stress again at this head;
+  2. `cargo xtask ci`;
+  3. the final sizes on both systems, with the Windows tiers against `main`;
+  4. the step's size estimate raised;
+  5. "Measured" above filled in, with what is untested on Windows.
