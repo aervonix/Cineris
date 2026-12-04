@@ -12,6 +12,10 @@ Windows' tier 2 is the tier nearest its budget (40 s), so each of the step's pul
 
 **A step in `main`'s own baseline after #143:** #144 (43afde1c) runs Windows' tiers 1 and 2 one at a time, not together, which took tier 2 6.2 s lower and tier 1 6.0 s lower on one 7 ms runner (Linux unchanged). The rows above were measured before it, and those below after it: compare each row's change, not its totals across the line.
 
+| Pull request | Run, and the runner's start of a process | Tier 2, the PR | Tier 2, `main` | Change | Of it, the step's own tests |
+|---|---|---|---|---|---|
+| #146, hashing and approval | `try --final` 47256993988, 7 ms | 52.6 s | 51.5 s | +1.1 s | `cineris-core` +0.87 s, the 12 held-tool tests about 0.05 s each; the paired median round by round +0.8 s |
+
 ## The first pull request: the client
 
 <!-- written by cargo xtask ci-times, section "The first pull request: the client": it replaces this up to the end mark -->
@@ -89,3 +93,29 @@ The PR's run is 47244504455, at `9e32f09`.
 | Tier 3, system (60 s on Linux, 90 s on Windows) | 40.7 s | 46.6 s | 82.4 s | 83.4 s |
 
 <!-- end of what cargo xtask ci-times wrote, section "The third pull request: the registry and the tool" -->
+
+## The fourth pull request: hashing and approval
+
+<!-- written by cargo xtask ci-times, section "The fourth pull request: hashing and approval": it replaces this up to the end mark -->
+Pull request 146, on `main` at `8c25f9e`. "Main" is main's own run at `8c25f9e` (run 47263012663).
+The PR's run is 47265393362, at `7b1ba57`.
+
+| Job | Main, `8c25f9e` | The PR at `7b1ba57` |
+|---|---|---|
+| `lint-linux` | 100 s | 96 s |
+| `test-linux` | 162 s | 147 s |
+| `lint-windows` | 119 s | 80 s |
+| `build-windows` | 254 s | 150 s |
+| `test-windows-tiers` | 108 s | 132 s |
+| `test-windows-system` | 99 s | 86 s |
+| `pr-size-linux` (blocks nothing) | — | 373 s |
+| `ts-client` (blocks nothing) | 0 s | 83 s |
+| `pr-size-windows` (blocks nothing) | — | 372 s |
+
+| Time above process start, against the budget | Linux, main (4 ms) | Linux, `7b1ba57` (3 ms) | Windows, main (5 ms; tier 3 6 ms) | Windows, `7b1ba57` (6 ms; tier 3 5 ms) |
+|---|---|---|---|---|
+| Tier 1, unit (20 s on Linux, 25 s on Windows) | 13.3 s | 10.2 s | 12.8 s | 15.6 s |
+| Tier 2, integration (40 s) | 39.1 s | 19.4 s | 31.3 s | 39.6 s |
+| Tier 3, system (60 s on Linux, 90 s on Windows) | 41.1 s | 33.8 s | 82.4 s | 82.2 s |
+
+<!-- end of what cargo xtask ci-times wrote, section "The fourth pull request: hashing and approval" -->
