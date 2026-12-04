@@ -1,0 +1,113 @@
+# Signed approvals: step 30's MCP pins, signed as they merged (the rebase
+# onto step 30's third part). A held tool's allow is kept only as the
+# person's signature over the store's proposal, checked with the person's
+# key as their approvals are open at the time (read at each proposal,
+# commit and look, never kept); an allow with none, or another key's, keeps
+# nothing, runs nothing, and leaves the tool held. The reads take the same
+# key, and the application signs at the allow, saying the tool stays held
+# when the password is not given.
+
+[break] an-unsigned-allow-pins-the-tool
+rule: An allow of a held tool with no signature writes nothing: the yes is kept only as the person's signature over the pin proposed.
+file: crates/cineris-core/src/mcp/stores.rs
+packages: cineris-core
+in: commit
+find: Worked::User(_) | Worked::Project(_) => Err(NotCommitted::Unsigned)
+replace: Worked::User(_) | Worked::Project(_) => Ok(())
+caught-by:
+    cineris-core mcp::stores::tests::a_proposal_writes_what_it_names_once_committed_signed
+    cineris-core mcp::held::tests::an_unsigned_allow_pins_nothing_and_the_tool_stays_held
+
+[break] an-unsigned-allow-runs-the-call
+rule: An allow that is not signed is no approval: the call is not run, and the tool stays held, here and in the registry.
+file: crates/cineris-core/src/mcp/held.rs
+packages: cineris-core
+in: approve
+find: Err(NotCommitted::Unsigned) => return Approval::Unsigned,
+replace: Err(NotCommitted::Unsigned) => {}
+caught-by:
+    cineris-core mcp::held::tests::an_unsigned_allow_pins_nothing_and_the_tool_stays_held
+    cineris-core::it mcp_held::an_unsigned_allow_runs_nothing_and_the_tool_stays_held
+
+[break] the-signature-is-not-passed-on
+rule: The policy hands the store the signature the person's allow carried, and nothing else signs for it.
+file: crates/cineris-core/src/policy.rs
+packages: cineris-core
+in: ask_held
+find: table.approve(&shown, &proposal, signature.as_ref())
+replace: table.approve(&shown, &proposal, None)
+caught-by:
+    cineris-core::it mcp_held::a_held_tool_is_asked_of_a_person_and_pinned_by_the_hash_shown
+    cineris-core::it mcp_held::an_unsigned_allow_runs_nothing_and_the_tool_stays_held
+
+[break] the-users-pins-are-read-without-the-key
+rule: A session reads the user's pins for its MCP servers with the person's key: read without it, no pin counts and the user's approved server does not start.
+file: crates/cineris-core/src/mcp/stores.rs
+packages: cineris-core
+in: user_pins
+find: store.pins(verifier).ok()
+replace: store.pins(None).ok()
+caught-by:
+    cineris-core::it mcp_held::a_held_tool_is_asked_of_a_person_and_pinned_by_the_hash_shown
+
+[break] the-question-carries-no-proposal
+rule: A held tool's question carries the store's proposal, which is what the person signs: without it the application has nothing to sign and no allow is kept.
+file: crates/cineris-core/src/policy.rs
+packages: cineris-core
+in: ask_held
+find: proposal: proposal.view()
+replace: proposal: None
+caught-by:
+    cineris-core::it mcp_held::a_held_tool_is_asked_of_a_person_and_pinned_by_the_hash_shown
+
+[break] the-application-sends-a-held-allow-unsigned
+rule: The application asks for the password at an allow of a held tool that proposes its pin, and answers with the signature: never the allow alone.
+file: crates/cineris-tui/src/app/state.rs
+packages: cineris-tui
+in: answer
+find: .is_some_and(|detail| detail.proposal.is_some())
+replace: .is_some_and(|detail| detail.proposal.is_none())
+caught-by:
+    cineris-tui app::state::approvals::tests::a_held_tools_allow_signs_its_pin_with_the_password
+
+[break] esc-at-a-held-tools-password-says-nothing
+rule: When the password is not given at a held tool's allow, the application says plainly that the tool stays held and is asked about again.
+file: crates/cineris-tui/src/app/state/approvals.rs
+packages: cineris-tui
+in: not_signed
+find: self.say(&held_not_signed(&signing.held_tool(), why));
+replace: let _ = why;
+caught-by:
+    cineris-tui app::state::approvals::tests::esc_at_a_held_tools_password_says_it_stays_held
+
+[break] the-stores-keep-a-key-of-their-own
+rule: A session's MCP stores read the person's key from the core's opened approvals at each proposal, commit and look, so that approvals opened in the middle of a session count from then on (the maintainers' ask, for step 29's live key).
+file: crates/cineris-core/src/mcp/stores.rs
+packages: cineris-core
+in: Stores::new
+find:
+        Self {
+            user,
+            project,
+            person,
+        }
+replace:
+        let _ = person;
+        Self {
+            user,
+            project,
+            person: Arc::default(),
+        }
+caught-by:
+    cineris-core mcp::held::tests::approvals_opened_in_the_middle_of_a_session_count_from_then_on
+    cineris-core::it mcp_held::an_unsigned_allow_runs_nothing_and_the_tool_stays_held
+
+[break] the-lifecycle-reads-the-pins-without-the-key
+rule: Step 30's lifecycle reads the user's pins and the project's trust checked with the person's key as their approvals are open at each read: a server the person signed stands, and starts.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+packages: cineris-core
+in: PinsSource::read
+find: let verifier = self.person.verifier();
+replace: let verifier = self.person.verifier().filter(|_| false);
+caught-by:
+    cineris-core::it mcp_lifecycle::servers_start_in_the_background_keep_their_era_and_end_with_the_session

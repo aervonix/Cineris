@@ -1,0 +1,96 @@
+# Signed approvals, part: the rebase onto step 28's fixes C
+# (docs/steps/signed-approvals/parts/rebase-onto-fixes-c.md).
+#
+# Step 28's fixes took a removed extension's or hook's approval away with an
+# unsigned writer, after the approval, in a second write. Under signed
+# approvals a removal is the person's signed change of the whole entry: the
+# trust question's yes and `cineris permissions trust` approve what is listed
+# and drop what is listed as removed in one proposal, each pin only at the
+# hash listed, signed or held. These break that, the gates a pin that does
+# not count holds, and the reload's look at trust that stops counting.
+
+# ------------------------------------------------- the removal, signed
+
+[break] an-approval-drops-nothing-it-lists
+rule: An approval of a trusted project drops what was listed as removed in the same signed change, at one revision.
+file: crates/cineris-policy/src/trust.rs
+in: TrustStore::propose
+find: dropped = drop_listed(&mut next, &dropping, &mut summary);
+occurrence: 2
+replace: dropped = drop_listed(&mut next, &[], &mut summary);
+packages: cineris-policy, cineris-core
+caught-by:
+    cineris-policy trust::tests::an_approval_drops_what_was_removed_in_the_same_signed_change
+    cineris-core::it hook_trust::an_approved_projects_gate_holds_whatever_its_file_does_to_it
+    cineris-core::it hook_trust::trusting_a_project_again_takes_away_the_approvals_shown_as_removed
+
+[break] the-questions-yes-drops-nothing
+rule: The trust question's yes over a trusted project takes away what it listed as removed, in the one change it signs.
+file: crates/cineris-core/src/assemble.rs
+in: TrustQuestion::change
+find: dropping: self.removed.clone()
+occurrence: 1
+replace: dropping: Vec::new()
+caught-by:
+    cineris-core::it hook_trust::an_approved_projects_gate_holds_whatever_its_file_does_to_it
+
+[break] permissions-trust-drops-nothing
+rule: `cineris permissions trust` takes away the approvals shown as removed, in the one change the password signs.
+file: crates/cineris-core/src/manage.rs
+in: Core::trust_project_dropping
+find: removed.iter().map(|one| one.definition.clone()).collect()
+replace: Vec::new()
+caught-by:
+    cineris-core::it hook_trust::trusting_a_project_again_takes_away_the_approvals_shown_as_removed
+    cineris-core::it hook_trust::what_a_core_with_no_key_lists_as_removed_is_taken_out_only_as_listed
+
+[break] a-drop-at-another-hash
+rule: A pin is dropped only at the hash it was listed with: one approved again since stays.
+file: crates/cineris-policy/src/trust.rs
+in: drop_listed
+find: pin.kind == gone.kind.as_str() && pin.name == gone.name && pin.hash == gone.hash
+replace: pin.kind == gone.kind.as_str() && pin.name == gone.name
+caught-by:
+    cineris-policy trust::tests::a_drop_takes_away_only_the_approvals_listed_as_they_were_read
+    cineris-policy trust::tests::a_drop_lets_go_of_a_held_pin_only_at_the_hash_listed
+
+[break] a-held-hook-that-is-gone-is-not-listed
+rule: A trusted project's hook held unsigned and gone is listed as removed, so that the person's signed yes can let it go.
+file: crates/cineris-core/src/ext/hooks.rs
+in: removable
+find: pins.extend(stored.unsigned(kind).into_iter().map(told(Told::Held)));
+replace: pins.extend(stored.unsigned(kind).into_iter().take(0).map(told(Told::Held)));
+caught-by:
+    cineris-core ext::hooks::tests::a_held_hook_that_is_gone_is_listed_as_removed
+
+# ------------------------------------------ what a pin that does not count holds
+
+[break] an-uncounted-changed-hook-holds-its-event-as-it-is-now
+rule: A hook a pin that does not count names, changed since, holds both gates on every call: what it gated is not known.
+file: crates/cineris-core/src/ext/hooks.rs
+in: uncounted_gates
+find: && hook.definition().hash == *hash
+replace: && (hook.definition().hash == *hash || hook.event == Event::ToolAfter)
+caught-by:
+    cineris-core ext::hooks::tests::a_hook_an_entry_that_does_not_count_pins_holds_its_event
+
+[break] an-uncounted-gone-hook-holds-nothing
+rule: A hook a pin that does not count names, taken out of the project's file, still holds both gates on every call.
+file: crates/cineris-core/src/ext/hooks.rs
+in: uncounted_gates
+find: gates.push((name.clone(), every_call(name, &reason).to_vec()));
+replace: let _ = every_call(name, &reason);
+caught-by:
+    cineris-core ext::hooks::tests::a_hook_an_entry_that_does_not_count_pins_holds_its_event
+    cineris-core ext::hooks::tests::a_held_hook_that_is_gone_is_listed_as_removed
+
+# ------------------------------------------ trust that stops counting
+
+[break] a-reload-keeps-the-hooks-of-trust-that-stopped-counting
+rule: A reload's look that finds the project's entry unsigned, or signed by another key, judges it as the open does: not trusted, its hooks held back with every gate the entry names (since the third review, finding 2: it took them off the session, as trust taken away).
+file: crates/cineris-core/src/assemble.rs
+in: judge_pins
+find: if !stored.is_trusted() {
+replace: if !stored.has_entry() {
+caught-by:
+    cineris-core::it hook_trust::a_projects_held_gates_hold_when_its_trust_stops_counting

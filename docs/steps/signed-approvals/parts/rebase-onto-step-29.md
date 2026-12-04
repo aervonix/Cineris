@@ -1,0 +1,27 @@
+# Signed approvals, part: the rebase onto step 29's first pull request
+
+Step 29's first pull request (#145) merged into `main` before the signed approvals' first pull request opened. It adds `cineris-ext`'s proposal and checks, `Entry::hash`, the hidden subcommand `cineris __ext-check`, and `cineris ext add` evaluating the folder in that bare child instead of in its own process. The branch's 30 commits were rebased onto it one by one. The branch as it was is kept as `backup-signed-approvals-pre-145` until the pull request merges.
+
+## The conflicts that were not mechanical
+
+| Where | Both sides | How it was settled |
+|---|---|---|
+| `Core::add_extension` (`ext::manage`) | Main evaluates the folder in the checks' child when the command has not, and caches the entry the child reported (`ToAdd::entry`), checked again in the core. The branch takes the person's key, refuses a key that may not sign before anything is written, pins with a signed change, opens the core's approvals with the key, and returns the summary of the signed pins. | Main's evaluation and cache, with the branch's signing around them: the key is refused first, before anything is evaluated, written or pinned; the pin is the signed change, still `registration: None`. Binding the registration hash to the pin is the second pull request's, which takes `Entry::hash` as step 29 made it ([answered.md](../answered.md), the review's finding 8). The branch's own build of the entry from the registration in the command's process is gone with main's. |
+| `cineris-cli`'s `ext::core` | Main gives the core the guard of process trees, which the checks' child is started under. The branch loads the configuration first and takes the terminal for the password before the core starts. | Both: the terminal is taken first, and the core gets the launcher and the guard. |
+| `cineris-cli`'s `main` | Main starts the checks' child before anything else, as the guard and the launcher are. The branch says once, after those, that the process could not close itself. | Both, in that order: the hardening itself is still the first thing every process does. |
+| `nested.rs`'s import | Main's `EXT_CHECK`, the branch's `ApprovalsCommand`. | Both. |
+| `xtask`'s `shipped.rs` | Main's mark of a core that runs the checks in its own process (`CINERIS_TEST_CHECKS_IN_PROCESS`), the branch's of the traced hook (`CINERIS_TEST_TRACED`). | Both: a shipped binary may hold neither. |
+| `cineris-cli`'s `Cargo.toml` | Main's dev-dependency on `cineris-core` with `test-hooks` and the Windows features of its integrity-level test; the branch's on `cineris-sandbox` with `test-hooks` and `Win32_System_Diagnostics_ToolHelp`. | Both. |
+| `cineris-sandbox`'s `tree::windows::Inner::spawn_bare` (no conflict in git; found by the Windows lint) | Main starts the checks' bare child in a job and a console of its own. The branch gave every tree the guard as the helper that sends its console event from inside its console (`helper`). | The bare child has no helper: it is ended, never interrupted, so no program of the harness's attaches to the console of code nobody approved. |
+| `cineris-core`'s test `signed::an_unrelated_yes_keeps_the_gate_of_a_pin_it_did_not_show` (no conflict; found by `mutate`'s baseline, which builds the core's tests alone) | Since step 29 the core evaluates a folder only in the checks' child, or in its own process with its `test-hooks` feature, which only another crate's tests turn on (`cineris-cli`'s, `cineris-rpc`'s). The test added `other` through `Core::add_extension`, so it passed in the workspace's build and failed in the core's alone. | The test makes the yes as `add_extension` makes it once the folder is written and its registration cached: `other` written and cached, then its pin proposed against the pins with the person's key, signed and committed (`yes_over_the_pins`). Every break it catches is in the pin store or in the core's reading of held pins, and it catches them as before. `add_extension` handing the proposal's summary on to the front end is no longer checked by a test of the core. The command line's saying of that summary is still checked (`approvals::tests`). |
+| `docs/dependencies.md`, `docs/security.md` | Main's rows of the checks' child (`bare.rs`, `ext add`'s evaluation), the branch's of the signing, the hardening and the Ctrl-Break helper. | Both, each row as its side wrote it. |
+
+Guard A's grammar refuses `cineris __ext-check` to a command as one of the harness's internal subcommands, with the guard and the sandbox launcher (`nested::grammar`, main's). Step 29 added no subcommand that approves, so guard B's list is unchanged.
+
+## What ran
+
+On the rebased head, on the reference machine:
+- `cargo xtask regen`: nothing changed.
+- `cargo xtask ci`: every check passes but two. One was formatting: an import the rebase left long, fixed in a commit of its own. The other was tier 3: 464 tests, 93.9 s above the start of their processes against a budget of 60 s. That run is no measure: the disk stalled through it (every task waited on I/O for 29% of the run, and 62% over the worst 10 s). Tier 3 on Linux 22.04's runner before the rebase was 50.9 s (85%). The runner's numbers on the rebased head are in [prompt-tests.md](prompt-tests.md), "Measured".
+- Tiers 1 and 2: 6020 tests, all pass; tier 3: 464 tests, all pass.
+- The Windows lint (`cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets --locked -- -D warnings`): it found `spawn_bare`'s missing field (above), and is clean with it.

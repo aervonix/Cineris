@@ -219,9 +219,9 @@ caught-by:
 [break] the-trust-questions-yes-pins-no-server
 rule: The trust question's yes pins each server listed, by the hash of the entry shown.
 file: crates/cineris-core/src/assemble.rs
-in: kept_answer
-find: pin.extend(question.servers.iter().cloned());
-replace: let _ = &question.servers;
+in: TrustQuestion::approved
+find: pin.extend(self.servers.iter().cloned());
+replace: let _ = &self.servers;
 caught-by:
     cineris-core::it mcp_held::a_projects_server_is_in_the_trust_question_and_pinned_by_its_yes
 
@@ -406,24 +406,31 @@ replace: if false {
 caught-by:
     cineris-config mcp::tests::a_url_read_more_than_one_way_refuses_the_server
 
-[break] permissions-trust-approves-every-server-without-the-flag
-rule: With no terminal to ask at, `permissions trust` approves a project's MCP server only when `--mcp-server NAME=HASH` names it.
+[break] permissions-trust-approves-no-server-on-a-yes
+rule: `permissions trust` approves a project's MCP servers shown on a yes at a terminal, the trust signed with the person's password; with no terminal it approves none, whatever `--mcp-server` names (since the signed approvals step, whose `pinned-permissions-trust-asks-nobody` in `step-28.breaks` breaks the terminal's check; by `--mcp-server NAME=HASH` before it).
 file: crates/cineris-cli/src/commands.rs
-find: .filter(|one| is_named(&named_servers, &one.name))
-replace: .filter(|_| true)
+in: permissions
+find:
+                            hooks,
+                            servers,
+                        };
+replace:
+                            hooks,
+                            servers: Vec::new(),
+                        };
 caught-by:
-    cineris-cli::system commands::sys_permissions_trust_approves_a_projects_mcp_server_only_with_the_flag_where_none_can_ask
+    cineris-cli::system commands::sys_permissions_trust_approves_a_projects_extensions_and_mcp_servers_on_a_signed_yes
 
 [break] permissions-trust-pins-no-server
 rule: `permissions trust` pins each MCP server it approves with the project's trust.
 file: crates/cineris-core/src/manage.rs
-in: Core::trust_project_with
+in: Core::trust_project_dropping
 find: pin.extend(servers.iter().map(|server| server.definition.clone()));
 replace:
 packages: cineris-core, cineris-cli
 caught-by:
     cineris-core::it mcp_held::permissions_trust_pins_the_servers_it_approves
-    cineris-cli::system commands::sys_permissions_trust_approves_a_projects_mcp_server_only_with_the_flag_where_none_can_ask
+    cineris-cli::system commands::sys_permissions_trust_approves_a_projects_extensions_and_mcp_servers_on_a_signed_yes
 
 [break] a-yes-leaves-the-registrys-hold
 rule: A person's yes to a held tool lifts its hold in the registry too, so that its next call is the engine's ordinary question.

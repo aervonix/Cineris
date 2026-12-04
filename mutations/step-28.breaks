@@ -3481,9 +3481,9 @@ caught-by:
 [break] pinned-yes-pins-no-extension
 rule: A yes to the trust question pins each extension it listed, as it was read, with the project's other definitions.
 file: crates/cineris-core/src/assemble.rs
-in: kept_answer
-find: pin.extend(question.extensions.iter().cloned());
-replace: pin.extend(question.extensions.iter().take(0).cloned());
+in: TrustQuestion::approved
+find: pin.extend(self.extensions.iter().cloned());
+replace: pin.extend(self.extensions.iter().take(0).cloned());
 caught-by:
     extensions_found::a_projects_extension_walks_through_its_trust
 
@@ -3695,8 +3695,8 @@ caught-by:
 rule: When the pin store cannot be read, nothing is pruned from the cache.
 file: crates/cineris-core/src/ext/found/pipeline.rs
 in: pinned
-find: .pins().ok()?
-replace: .pins().unwrap_or_default()
+find: .pins(None).ok()?
+replace: .pins(None).unwrap_or_default()
 caught-by:
     extensions_trust::an_unreadable_pin_store_loads_none_of_the_users_says_why_and_prunes_nothing
 
@@ -3704,8 +3704,8 @@ caught-by:
 rule: A pin store that cannot be read is said to be why the user's extensions are not loaded, not that they were never approved.
 file: crates/cineris-core/src/ext/found/pipeline.rs
 in: user_pins
-find: match PinStore::new(&file, Arc::clone(&inputs.clock)).pins() {
-replace: match PinStore::new(&file, Arc::clone(&inputs.clock)).pins().or_else(|_| Ok::<_, cineris_policy::PinError>(UserPins::default())) {
+find: match PinStore::new(&file, Arc::clone(&inputs.clock)).pins(inputs.verifier.as_ref()) {
+replace: match PinStore::new(&file, Arc::clone(&inputs.clock)).pins(inputs.verifier.as_ref()).or_else(|_| Ok::<_, cineris_policy::PinError>(UserPins::default())) {
 caught-by:
     extensions_trust::an_unreadable_pin_store_loads_none_of_the_users_says_why_and_prunes_nothing
 
@@ -3822,22 +3822,22 @@ caught-by:
 [break] pinned-permissions-trust-pins-no-extension
 rule: `cineris permissions trust`, with the extensions approved, pins each as it was shown.
 file: crates/cineris-core/src/manage.rs
-in: Core::trust_project_with
+in: Core::trust_project_dropping
 find: pin.extend(extensions.iter().map(|extension| extension.definition.clone()));
 replace: pin.extend(extensions.iter().take(0).map(|extension| extension.definition.clone()));
 packages: cineris-cli
 caught-by:
-    cineris-cli::system commands::sys_permissions_trust_approves_a_projects_extensions_only_with_the_flag_where_none_can_ask
+    cineris-cli::system commands::sys_permissions_trust_approves_a_projects_extensions_and_mcp_servers_on_a_signed_yes
 
 [break] pinned-permissions-trust-asks-nobody
-rule: `cineris permissions trust` approves a project's extensions on a yes at a terminal, and with no terminal only those named with the hash they are shown with (by hash since the owner's answer to the early review of the third pull request).
+rule: `cineris permissions trust` approves a project's extensions on a yes at a terminal, the trust signed with the person's password; with no terminal it trusts nothing, whatever is named (since the signed approvals step; by hash before it, as the owner answered the early review of the third pull request).
 file: crates/cineris-cli/src/commands.rs
 in: permissions
 occurrence: 1
-find: if at_terminal {
-replace: if !at_terminal {
+find: if !at_terminal {
+replace: if at_terminal {
 caught-by:
-    cineris-cli::system commands::sys_permissions_trust_approves_a_projects_extensions_only_with_the_flag_where_none_can_ask
+    cineris-cli::system commands::sys_permissions_trust_approves_a_projects_extensions_and_mcp_servers_on_a_signed_yes
 
 [break] pinned-closed-session-goes-on
 rule: A session's end ends its extensions' finding: a closed session's registration does not go on.
@@ -4280,7 +4280,7 @@ find: .map(|exe| (exe, vec![std::ffi::OsString::from(crate::args::SANDBOX)]));
 replace: .map(|exe| (exe, vec![std::ffi::OsString::from(crate::args::SANDBOX)])).filter(|_| false);
 os: linux
 caught-by:
-    commands::sys_permissions_trust_approves_a_projects_extensions_only_with_the_flag_where_none_can_ask
+    commands::sys_permissions_trust_approves_a_projects_extensions_and_mcp_servers_on_a_signed_yes
 
 [break] pinned-sandbox-off-unwarned
 rule: The trust question warns, before the yes, of a write root of the project's own configuration that holds the harness's files, which trusting it leaves out of the grant (it turned the sandbox off before the third security fix).
@@ -4365,8 +4365,8 @@ caught-by:
 rule: A pin store of a version this build does not read (a newer one) refuses the whole file.
 file: crates/cineris-policy/src/trust/pins.rs
 in: PinStore::read
-find: if file.version != VERSION {
-replace: if file.version < VERSION {
+find: if !(UNSIGNED_VERSION..=VERSION).contains(&file.version) {
+replace: if file.version < UNSIGNED_VERSION {
 caught-by:
     pins::a_pin_store_that_is_not_understood_pins_nothing_and_is_left_as_it_is
 
@@ -4392,8 +4392,8 @@ caught-by:
 rule: A missing pin store pins nothing, and is not an error: the first pin makes it.
 file: crates/cineris-policy/src/trust/pins.rs
 in: PinStore::read
-find: Err(OpenError::NotFound) => {
-replace: Err(OpenError::NotFound) if false => {
+find: Err(OpenError::NotFound) => return
+replace: Err(OpenError::NotFound) if false => return
 caught-by:
     pins::a_missing_file_pins_nothing_and_the_first_pin_makes_it
 
@@ -4433,40 +4433,39 @@ caught-by:
 [break] pins-lock-let-go-at-once
 rule: A change to the pin store holds its lock from the read to the write; a lock taken and let go at once keeps no second writer out.
 file: crates/cineris-policy/src/trust/pins.rs
-in: PinStore::update
+in: PinStore::commit
 find: let _lock = store_lock::hold(&self.file)
 replace: let _ = store_lock::hold(&self.file)
 caught-by:
-    trust::pins::tests::every_change_to_the_pins_is_made_under_their_lock
-    pins::a_writer_between_anothers_read_and_write_waits_and_both_keep_their_pins
+    pins::a_writer_between_anothers_read_and_write_waits_and_loses_no_pin
 
 [break] pins-lock-let-go-before-the-write
 rule: The lock is held until the write is done: a second writer that reads before the first one's write and writes after it loses the first one's pin.
 file: crates/cineris-policy/src/trust/pins.rs
-in: PinStore::update
-find: if changed {
-replace: drop(_lock); if changed {
+in: PinStore::commit
+find: cineris_base::hook::point(BEFORE_THE_PINS_ARE_WRITTEN);
+replace: drop(_lock); cineris_base::hook::point(BEFORE_THE_PINS_ARE_WRITTEN);
 caught-by:
-    pins::a_writer_between_anothers_read_and_write_waits_and_both_keep_their_pins
+    pins::a_writer_between_anothers_read_and_write_waits_and_loses_no_pin
 
 [break] pins-no-lock-taken
 rule: Every change takes the lock, and a lock that cannot be taken stops the change.
 file: crates/cineris-policy/src/trust/pins.rs
-in: PinStore::update
+in: PinStore::commit
 find: store_lock::hold(&self.file).map_err
 replace: Ok::<Option<std::fs::File>, io::Error>(None).map_err
 caught-by:
     pins::a_lock_that_cannot_be_taken_stops_every_change_and_no_read
-    pins::a_writer_between_anothers_read_and_write_waits_and_both_keep_their_pins
+    pins::a_writer_between_anothers_read_and_write_waits_and_loses_no_pin
 
 # ------------------------------------------------------------ one pin for each kind and name
 
 [break] pins-pin-added-beside-the-old
 rule: Pinning a definition again replaces the pin of the same kind and name; it never adds a second.
 file: crates/cineris-policy/src/trust/pins.rs
-in: PinStore::pin
-find: Some(index) => file.pins[index] = pin
-replace: Some(_) => file.pins.push(pin)
+in: PinStore::propose
+find: Some(index) => pins[index] = pin
+replace: Some(_) => pins.push(pin)
 caught-by:
     pins::pinning_again_replaces_the_pin_of_the_same_kind_and_name
 
@@ -6354,8 +6353,8 @@ caught-by:
 [break] a-yes-pins-no-hook
 rule: A yes to the trust question pins the hooks it listed, as they were shown.
 file: crates/cineris-core/src/assemble.rs
-in: kept_answer
-find: pin.extend(question.hooks.iter().cloned());
+in: TrustQuestion::approved
+find: pin.extend(self.hooks.iter().cloned());
 replace:
 caught-by:
     cineris-core::it hook_wiring::a_projects_hooks_reach_a_session_only_through_trust
@@ -6807,16 +6806,16 @@ caught-by:
 [break] trust-for-the-run-reads-no-pin-of-a-hook
 rule: Under `--trust-project` a project's hook pinned as it is runs, the store read for it.
 file: crates/cineris-core/src/assemble.rs
-in: assemble
-find: None if options.trust_project && !configured.project.is_empty() => {
-replace: None if false && !configured.project.is_empty() => {
+in: trust
+find: let stored = state.and_then(|state| {
+replace: let stored = state.filter(|_| false).and_then(|state| {
 caught-by:
     cineris-core::it hook_wiring::a_projects_hooks_reach_a_session_only_through_trust
 
 [break] permissions-trust-pins-no-hook
 rule: `cineris permissions trust`, with the hooks approved, pins each as it was shown.
 file: crates/cineris-core/src/manage.rs
-in: Core::trust_project_with
+in: Core::trust_project_dropping
 find: pin.extend(hooks.iter().map(|hook| hook.definition.clone()));
 replace:
 caught-by:
@@ -8606,8 +8605,8 @@ caught-by:
 rule: While the store of its approval cannot be read, an extension the session loaded and that is gone keeps the gates it registered: nothing else can say it was approved (the re-check of the full review, M1').
 file: crates/cineris-core/src/ext/found/pipeline.rs
 in: Held::settle
-find: for (source, file) in &unread {
-replace: for (source, file) in unread.iter().take(0) {
+find: for (source, file, checked) in &unread {
+replace: for (source, file, checked) in unread.iter().take(0) {
 caught-by:
     cineris-core::it extensions_hooks::a_store_that_cannot_be_read_holds_the_gates_known_of_an_extension
 
@@ -9856,9 +9855,9 @@ caught-by:
 [break] add-question-hides-the-replacement
 rule: An existing folder of another hash at the destination is replaced only on a yes to a question that names it.
 file: crates/cineris-cli/src/ext.rs
-in: add_question
-find: Some(what) => format!("Approve `{code}` as shown, and replace {what} with it?"),
-replace: Some(_) => format!("Approve `{code}` as shown?"),
+in: add_signed
+find: Some(what) => format!("`{code}` as shown, replacing {what}")
+replace: Some(_) => format!("`{code}` as shown")
 caught-by:
     cineris-cli::bin/cineris ext::tests::what_cannot_be_added_or_removed_is_refused_first
 
@@ -10268,8 +10267,8 @@ caught-by:
 rule: A line of parents that reaches a process of Cineris that runs sessions is under a session's command.
 file: crates/cineris-sandbox/src/session.rs
 in: walk
-find: Seen::Of { harness: true, .. } => {
-replace: Seen::Of { harness: true, .. } if false => {
+find: Seen::Of { harness: true, .. } | Seen::HiddenHarness => {
+replace: Seen::Of { harness: true, .. } | Seen::HiddenHarness if false => {
 packages: cineris-sandbox,cineris-cli
 caught-by:
     cineris-sandbox session::tests::a_line_of_parents_reaches_a_harness_ends_elsewhere_or_is_not_known
@@ -10426,7 +10425,7 @@ find: (Some(given), Some(shown)) if !given.trim().eq_ignore_ascii_case(shown) =>
 replace: (Some(given), Some(shown)) if false && !given.trim().eq_ignore_ascii_case(shown) => {
 caught-by:
     cineris-cli::bin/cineris by_hash::tests::a_yes_is_the_persons_at_a_terminal_and_the_shown_hash_without_one
-    cineris-cli::system commands::sys_ext_add_disable_and_remove_act_only_on_the_hash_shown
+    cineris-cli::system commands::sys_ext_add_disable_and_remove_act_only_on_what_is_shown
 
 [break] hash-does-not-approve-without-a-terminal
 rule: With no terminal to ask at, the hash of what was shown approves it.
@@ -10436,16 +10435,16 @@ find: (Some(_), Some(_)) => Answer::Yes
 replace: (Some(_), Some(_)) => Answer::No
 caught-by:
     cineris-cli::bin/cineris by_hash::tests::a_yes_is_the_persons_at_a_terminal_and_the_shown_hash_without_one
-    cineris-cli::system commands::sys_ext_add_disable_and_remove_act_only_on_the_hash_shown
+    cineris-cli::system commands::sys_ext_add_disable_and_remove_act_only_on_what_is_shown
 
 [break] remove-without-a-yes
-rule: `ext remove` unpins and deletes only on its one yes, or the hash shown with no terminal.
+rule: `ext remove` of a folder nothing pins deletes it only on its one yes, or the hash shown with no terminal (a pinned one's yes is the person's password since the signed approvals step).
 file: crates/cineris-cli/src/ext.rs
 occurrence: 2
 find: if answer != Answer::Yes {
 replace: if false {
 caught-by:
-    cineris-cli::system commands::sys_ext_add_disable_and_remove_act_only_on_the_hash_shown
+    cineris-cli::system commands::sys_ext_add_disable_and_remove_act_only_on_what_is_shown
 
 [break] disable-of-a-gate-not-asked
 rule: `ext disable` of an extension that holds gates asks first, naming them, and with no terminal needs its pinned version's hash.
@@ -10453,7 +10452,7 @@ file: crates/cineris-cli/src/ext.rs
 find: if !gates.held.is_empty() || gates.unknown {
 replace: if false {
 caught-by:
-    cineris-cli::system commands::sys_ext_add_disable_and_remove_act_only_on_the_hash_shown
+    cineris-cli::system commands::sys_ext_add_disable_and_remove_act_only_on_what_is_shown
 
 [break] add-not-evaluated-before-the-question
 rule: `ext add` evaluates the extension before its question, and shows what it registers.
@@ -10461,7 +10460,7 @@ file: crates/cineris-cli/src/ext.rs
 find: .block_on(core.evaluate_extension(&mut to_add))
 replace: .block_on(async { Ok::<(), OpError>(()) })
 caught-by:
-    cineris-cli::system commands::sys_ext_add_disable_and_remove_act_only_on_the_hash_shown
+    cineris-cli::system commands::sys_ext_add_disable_and_remove_act_only_on_what_is_shown
 
 [break] tilde-not-expanded
 rule: A leading `~` of `ext add`'s path is the home directory.
@@ -10480,15 +10479,7 @@ find: Some((_, shown)) if !hash.trim().eq_ignore_ascii_case(shown) => Some(forma
 replace: Some((_, shown)) if false && !hash.trim().eq_ignore_ascii_case(shown) => Some(format!(
 caught-by:
     cineris-cli::bin/cineris commands::tests::a_projects_extensions_are_named_by_the_hashes_shown
-    cineris-cli::system commands::sys_permissions_trust_approves_a_projects_extensions_only_with_the_flag_where_none_can_ask
-
-[break] trust-approves-what-is-not-named
-rule: With no terminal, `permissions trust` approves only the extensions and hooks named with their hashes.
-file: crates/cineris-cli/src/commands.rs
-find: .filter(|one| is_named(&named_extensions, &one.name))
-replace: .filter(|_| true)
-caught-by:
-    cineris-cli::system commands::sys_permissions_trust_approves_a_projects_extensions_only_with_the_flag_where_none_can_ask
+    cineris-cli::system commands::sys_permissions_trust_approves_a_projects_extensions_and_mcp_servers_on_a_signed_yes
 
 [break] gates-not-told
 rule: An extension's hooks on a gating event are the gates turning it off lets go.
@@ -10498,7 +10489,7 @@ find: .is_some_and(cineris_ext::event::Event::gates)
 replace: .is_some_and(|_| false)
 packages: cineris-cli
 caught-by:
-    cineris-cli::system commands::sys_ext_add_disable_and_remove_act_only_on_the_hash_shown
+    cineris-cli::system commands::sys_ext_add_disable_and_remove_act_only_on_what_is_shown
 
 [break] add-tools-not-shown
 rule: What `ext add` shows names each tool and its description, evaluated before the question.
@@ -10509,7 +10500,7 @@ replace: to_add.tools = Vec::new(); let _: Vec<(String, String)> = registration
 packages: cineris-cli
 caught-by:
     cineris-cli::bin/cineris ext::tests::ext_add_shows_what_it_registers_and_its_prompt_before_the_question
-    cineris-cli::system commands::sys_ext_add_disable_and_remove_act_only_on_the_hash_shown
+    cineris-cli::system commands::sys_ext_add_disable_and_remove_act_only_on_what_is_shown
 
 [break] add-prompt-not-shown
 rule: What `ext add` shows holds the whole text the extension adds to the system prompt.
@@ -10617,6 +10608,7 @@ caught-by:
 [break] nested-run-not-said-held
 rule: A headless run held to `read-only` says so on standard error and in its result.
 file: crates/cineris-cli/src/headless.rs
+in: write_result
 find: if front.plan.capped {
 replace: if false {
 caught-by:
@@ -10892,13 +10884,13 @@ caught-by:
 rule: A headless run under a session's command with a variable that moves its stores is refused.
 file: crates/cineris-cli/src/main.rs
 in: nested_run
-find: if let Some(moved) = cineris_sandbox::session::moved_stores() {
-replace: if let Some(moved) = None::<String> {
+find: match cineris_sandbox::session::moved_stores() {
+replace: match None::<cineris_sandbox::session::Moved> {
 caught-by:
     cineris-cli::system nested::sys_cineris_run_by_a_sessions_command_is_held_or_refused
 
 [break] session-linux-moved-store-same
-rule: A store's variable set otherwise than the session's own (on Linux in its environment, on Windows as it told what it starts) is moved; one comparison serves both systems since the second review of step 28's fixes.
+rule: A store's variable set otherwise than the session's own (on Linux as each harness of its line said in its word, on Windows as it told what it starts) is moved; one comparison serves both systems since the second review of step 28's fixes.
 file: crates/cineris-sandbox/src/session.rs
 in: moved_from
 find: value_in(mine, name, fold_case) != value_in(theirs, name, fold_case)
@@ -11056,8 +11048,8 @@ caught-by:
 rule: On Linux a process is Cineris by this very file, or by its name and its file's name together, never by its name alone.
 os: linux
 file: crates/cineris-sandbox/src/session.rs
-find: let cineris = same_binary(own, pid) || (named(own, name) && file_named(own, pid));
-replace: let cineris = same_binary(own, pid) || named(own, name);
+find: (named(own, name) && file_named(own, pid))
+replace: named(own, name)
 caught-by:
     cineris-sandbox session::sys::tests::sys_a_program_named_cin_that_is_another_is_not_cineris
 

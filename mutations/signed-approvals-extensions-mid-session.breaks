@@ -1,0 +1,36 @@
+# Signed approvals, part: a project's extensions when its trust stops
+# counting (docs/steps/signed-approvals/parts/extensions-mid-session.md).
+#
+# A trusted project's entry that stops counting while a session runs
+# (unsigned, signed by another key) holds the gates of each extension it
+# names at the extensions' re-check, as a session opened with that entry
+# holds them: the extension is withdrawn, its gate refusing what it gates,
+# the session told once, and the extension not forgotten. Only a trust
+# revoked or forgotten, or a never, lets the gates go.
+
+[break] an-entry-that-stops-counting-is-not-read-again
+rule: At the extensions' re-check, the project's entry as it is read now, still in the store and no longer counting, holds the gates of each extension it names, as one that did not count as the session opened (the part on a project's extensions when its trust stops counting).
+file: crates/cineris-core/src/ext/found/pipeline.rs
+in: decide
+find: let uncounted = match Uncounted::of(&trust_read) {
+replace: let uncounted = match None::<Uncounted> {
+caught-by:
+    cineris-core::it hook_trust::a_projects_extension_holds_its_gates_when_its_trust_stops_counting
+
+[break] an-uncounted-entrys-extension-is-forgotten
+rule: An extension an entry that does not count names has not left the session: it is not forgotten, and its gate is held as the session saw it register, not both gates on every prompt and call (the part on a project's extensions when its trust stops counting).
+file: crates/cineris-core/src/ext/found/pipeline.rs
+in: decide
+find: .flat_map(|uncounted| &uncounted.extensions).map(|(name, _)| (Source::Project, name.clone()))
+replace: .flat_map(|uncounted| &uncounted.extensions).filter(|_| false).map(|(name, _)| (Source::Project, name.clone()))
+caught-by:
+    cineris-core::it hook_trust::a_projects_extension_holds_its_gates_when_its_trust_stops_counting
+
+[break] an-entry-that-stopped-counting-is-not-said
+rule: The session is told once why a project's extension is not loaded when its entry stopped counting after the session opened, which the session was not told as it opened (the part on a project's extensions when its trust stops counting).
+file: crates/cineris-core/src/ext/found/pipeline.rs
+in: decide
+find: held || !uncounted_told
+replace: held
+caught-by:
+    cineris-core::it hook_trust::a_projects_extension_holds_its_gates_when_its_trust_stops_counting

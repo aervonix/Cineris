@@ -1,0 +1,166 @@
+# Signed approvals, part: fixes from the second review round
+# (docs/steps/signed-approvals/parts/round-two-fixes.md).
+#
+# A held entry is named by a store and approved by nothing the person's key
+# signed: it is signed with its entry, so that one taken out makes the entry
+# stop counting, and nothing says it was approved. A trust signs whether git
+# is trusted as it was shown. A thread gone at the read is not a tracer. A
+# name the user owns holds no gate without the engine. What was typed and
+# never asked for is thrown away before the terminal is put back, and never
+# reaches the input box.
+
+# ------------------------------------------------ the held list, signed
+
+[break] the-user-pins-held-list-is-left-unsigned
+rule: The user's pins are signed with their held list, so that a held entry taken out of the file makes the set stop counting (the second review, finding 3).
+file: crates/cineris-policy/src/trust/pins.rs
+find: user_pins_statement(revision, &mut signed(pins), &mut signed(held))
+replace: user_pins_statement(revision, &mut signed(pins), &mut Vec::new())
+caught-by:
+    cineris-policy trust::pins::tests::a_held_entry_taken_out_of_a_signed_set_makes_it_stop_counting
+
+[break] the-project-held-list-is-left-unsigned
+rule: A project's entry is signed with its held list, so that a held entry taken out of the store makes the entry stop counting (the second review, finding 3).
+file: crates/cineris-policy/src/trust.rs
+in: Project::statement
+find: &mut signed(&self.held)
+replace: &mut Vec::new()
+caught-by:
+    cineris-policy trust::tests::a_held_entry_taken_out_of_a_signed_entry_makes_it_stop_counting
+
+# ------------------------------------------------ never said to be approved
+
+[break] a-held-entry-is-said-approved-earlier
+rule: A held entry is said to be named by the store and approved by nothing the person's key signed, never to have been approved earlier (the second review, finding 1).
+file: crates/cineris-policy/src/trust.rs
+in-string: named by the store and approved by nothing your key signed
+replace: approved earlier and not signed by your key
+packages: cineris-core
+caught-by:
+    cineris-core::it signed::an_unrelated_yes_keeps_the_gate_of_a_pin_it_did_not_show
+    cineris-core::it signed::a_trust_that_leaves_an_extension_out_keeps_the_gate_an_unsigned_entry_pinned
+
+[break] a-held-entry-name-is-not-escaped
+rule: A held entry's name is shown as code, its backticks and backslashes escaped, in the summary signed (the second review, finding 7).
+file: crates/cineris-policy/src/trust.rs
+in: held_line
+find: cineris_base::in_code(name)
+replace: name
+caught-by:
+    cineris-policy trust::tests::a_held_entry_taken_out_of_a_signed_entry_makes_it_stop_counting
+    cineris-policy trust::pins::tests::a_held_entry_taken_out_of_a_signed_set_makes_it_stop_counting
+
+[break] a-held-extension-is-changed-on-the-wire
+rule: An extension only a held entry names is not approved on the wire, never one approved at another hash (the second review, finding 1).
+file: crates/cineris-core/src/ext/manage.rs
+in: wire_standing
+find: ExtensionStanding::Held => Wire::NotApproved
+replace: ExtensionStanding::Held => Wire::Changed
+caught-by:
+    cineris-core ext::manage::tests::a_held_extension_is_never_said_to_have_been_approved
+
+[break] the-held-list-is-counted-as-approved
+rule: `cineris approvals status` counts the pins of the signed set alone, and shows the held list apart (the second review, finding 1).
+file: crates/cineris-core/src/person.rs
+find: pins: pins.named().len()
+replace: pins: pins.held().len()
+caught-by:
+    cineris-core::it signed::a_held_entry_alone_approves_loads_and_adds_prompt_text_for_nothing
+
+[break] a-removed-held-hook-is-said-approved
+rule: A removed hook the store names only as held is never said to have been approved (the second review, finding 1).
+file: crates/cineris-core/src/ext/hooks.rs
+in: removed_detail
+find: if told == Told::Held {
+replace: if false {
+caught-by:
+    cineris-core ext::hooks::tests::a_removed_held_hook_is_never_said_to_have_been_approved
+
+[break] a-removed-held-extension-is-said-approved
+rule: A removed extension the store names only as held is never said to have been approved (the second review, findings 1 and 6).
+file: crates/cineris-core/src/ext/found.rs
+in: removed
+find: } else if told == Told::Held {
+replace: } else if false {
+caught-by:
+    cineris-core::it signed::a_held_extension_whose_folder_is_gone_is_listed_as_removed_and_never_as_approved
+
+# ------------------------------------------------ what a trust signs
+
+[break] git-changed-after-the-reading-is-signed
+rule: `cineris permissions trust` refuses, writing nothing, when the folder became a repository, or stopped being one, after the reading was shown (the second review, finding 2).
+file: crates/cineris-core/src/manage.rs
+in: Core::trust_project_dropping
+find: || now.git != reading.git
+replace: || false
+caught-by:
+    cineris-core::it trusting::a_trust_is_refused_when_the_rules_changed_after_they_were_shown
+
+[break] the-password-lines-leave-git-out
+rule: The password's lines of `cineris permissions trust` say that git is trusted, when it is (the second review, finding 2).
+file: crates/cineris-cli/src/commands.rs
+in: trust_signed
+in-string: letting git read the repository's own configuration
+replace: trusting the repository
+caught-by:
+    cineris-cli::bin/cineris commands::tests::the_passwords_lines_say_what_a_trust_signs
+
+[break] the-password-lines-say-settings-are-pinned
+rule: The password's lines of `cineris permissions trust` say the settings apply while trusted and are not asked about again, never that they are pinned (the second review, finding 8).
+file: crates/cineris-cli/src/commands.rs
+in: trust_signed
+in-string: are not asked about again
+replace: are pinned
+caught-by:
+    cineris-cli::bin/cineris commands::tests::the_passwords_lines_say_what_a_trust_signs
+
+# ------------------------------------------------ a tracer, and the engine
+
+[break] a-thread-gone-is-read-as-traced
+rule: A thread that ended between the listing and the read is not read as traced (the second review, finding 4).
+file: crates/cineris-sandbox/src/harden.rs
+in: ended
+find: || error.raw_os_error() == Some(libc::ESRCH)
+replace: || false
+os: linux
+caught-by:
+    cineris-sandbox harden::sys::tests::a_thread_that_ended_is_not_read_as_traced
+
+[break] an-owned-name-holds-gates-without-the-engine
+rule: Without the engine, a pin that does not count, of a name the user's own extension owns, holds no gate (the second review, finding 9).
+file: crates/cineris-core/src/ext/without_engine.rs
+in: uncounted_gates
+find: if owns(name) {
+replace: if false && owns(name) {
+caught-by:
+    cineris-core ext::without_engine::tests::an_uncounted_pin_whose_name_the_user_owns_holds_nothing_without_the_engine
+
+# ------------------------------------------------ what was typed early
+
+[break] what-was-typed-is-left-in-the-terminal
+rule: What was typed while the terminal was taken, and never asked for, is read and thrown away before the terminal is put back (the second review, finding 5).
+file: crates/cineris-tui/src/secret/password.rs
+in: drain_on
+find: while terminal.now().saturating_duration_since(began) < DROP_MOST {
+replace: while false && terminal.now().saturating_duration_since(began) < DROP_MOST {
+packages: cineris-tui,cineris-cli
+# The system test's run asks nothing, so nothing reads the terminal before it
+# is left: the leave's own wait for the capability replies
+# (`Terminal::drain_replies`) reads what was typed with the replies and drops
+# it whenever it comes in the same read as the replies, so the system test
+# catches this break only sometimes (missed on the runners in run
+# 47282776581, caught in run 47290873331). A terminal that answered before
+# the typing has no such wait.
+caught-by:
+    cineris-tui secret::password::tests::what_was_typed_and_never_asked_for_is_thrown_away_before_the_terminal_is_left
+
+[break] what-was-typed-reaches-the-input-box
+rule: What was typed before a first open that asks no password, while one is set up, is thrown away and never reaches the input box (the second review, finding 5).
+file: crates/cineris-tui/src/app/state/approvals.rs
+in: App::approvals_look
+find: here.drop_typed = true;
+replace: here.drop_typed = false;
+packages: cineris-tui,cineris-cli
+caught-by:
+    cineris-tui app::state::approvals::tests::what_was_typed_before_an_open_that_asks_nothing_is_thrown_away
+    cineris-cli::system approvals::sys_a_password_typed_before_a_subcommand_or_a_run_asks_is_never_echoed
