@@ -382,7 +382,7 @@ impl McpLink {
                 .unwrap_or_else(|| "nowhere it said".to_owned());
             return Err(McpHttpError::Refused(format!(
                 "it redirected (HTTP {status}) to {}, and a server's redirect is never followed",
-                cineris_base::text::truncate_bytes(&location, 256)
+                cineris_base::text::truncate_bytes(&location, OTHER_BODY_CAP)
             )));
         }
         let headers: Vec<(String, String)> = response

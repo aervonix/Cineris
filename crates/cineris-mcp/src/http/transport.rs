@@ -175,22 +175,7 @@ impl HttpTransport {
             text = text.replace(part.as_str(), "[redacted]");
         }
         let text = (self.redact)(&text);
-        let mut cut = cineris_base::text::truncate_bytes(&text, ERROR_BODY_CAP).to_owned();
-        if cut.len() < text.len() {
-            // A value's start left at the end of the cut is taken off.
-            let tail = parts
-                .iter()
-                .filter_map(|part| {
-                    (1..part.len())
-                        .rev()
-                        .filter(|end| part.is_char_boundary(*end))
-                        .find(|end| cut.ends_with(&part[..*end]))
-                })
-                .max()
-                .unwrap_or(0);
-            cut.truncate(cut.len() - tail);
-        }
-        cut
+        cineris_base::text::truncate_bytes(&text, ERROR_BODY_CAP).to_owned()
     }
 
     /// Ends the connection with `why`: every request waiting fails.
@@ -476,7 +461,11 @@ impl HttpTransport {
         } = &message
             && answered.ours() == Some(id)
         {
-            return Ok(Some(answer.clone()));
+            // An error's words are the server's, and may echo a credential.
+            return Ok(Some(answer.clone().map_err(|error| RpcError {
+                message: self.shown(&error.message),
+                ..error
+            })));
         }
         self.route(message, bytes)?;
         Ok(None)
@@ -545,7 +534,7 @@ impl HttpTransport {
             .link
             .send(request)
             .await
-            .map_err(|error| failed(error.to_string()))?;
+            .map_err(|error| failed(self.shown(&error.to_string())))?;
         self.note_session(&response);
         if !(200..300).contains(&response.status) {
             return Err(failed(format!("HTTP {}", response.status)));
@@ -605,6 +594,12 @@ impl HttpTransport {
                 if !woke {
                     return;
                 }
+                // Each attempt to open it again is counted: a server that
+                // drops its stream, or fails the GET, at once is not asked
+                // again for nothing.
+                if self.spend(0).is_err() {
+                    return;
+                }
             }
             let session = self.session();
             let request = Request {
@@ -616,6 +611,10 @@ impl HttpTransport {
                 Ok(response) => response,
                 Err(HttpError::Refused(words)) => {
                     self.end(ClientError::Stopped(self.shown(&words)));
+                    return;
+                }
+                Err(HttpError::TooLarge(words)) => {
+                    self.too_large(&words);
                     return;
                 }
                 Err(_) => {
@@ -637,11 +636,6 @@ impl HttpTransport {
                 return;
             }
             if again {
-                // Each reopening is counted: a server that drops its
-                // stream at once is not listed again for nothing.
-                if self.spend(0).is_err() {
-                    return;
-                }
                 // Changes made while no stream was open were missed.
                 let missed = Message::Notification {
                     method: "notifications/tools/list_changed".to_owned(),

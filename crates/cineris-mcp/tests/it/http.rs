@@ -6,8 +6,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cineris_base::{CancelToken, Secret};
 use cineris_mcp::fake::http::{End, FakeHttp, FakeReply, Seen};
-use cineris_mcp::http::{HttpServer, Method, Reach};
+use cineris_mcp::http::{Connector, HttpError, HttpServer, Link, Method, Reach, Request, Response};
 use cineris_mcp::{Client, ClientError, Era, HttpClient, LISTEN_AGAIN};
+use cineris_tools::BoxFuture;
 
 use super::*;
 
@@ -527,5 +528,213 @@ fn a_server_that_floods_or_sends_an_event_over_its_cap_is_ended() {
         timer.advance(LISTEN_AGAIN);
         settle().await;
         assert_eq!(fake.of("GET").len(), 1, "never opened again");
+    });
+}
+
+/// What a hooked link does with a request.
+enum Act {
+    /// Passes it to the fake.
+    Pass,
+    /// Never answers it.
+    Hold,
+    /// Fails it.
+    Fail(HttpError),
+}
+
+type Hook = Arc<dyn Fn(&Request) -> Act + Send + Sync>;
+
+/// The fake, with each request first shown to a hook.
+struct Hooked(FakeHttp, Hook);
+
+impl Link for Hooked {
+    fn send(&self, request: Request) -> BoxFuture<'_, Result<Response, HttpError>> {
+        match (self.1)(&request) {
+            Act::Pass => Link::send(&self.0, request),
+            Act::Hold => Box::pin(std::future::pending()),
+            Act::Fail(error) => Box::pin(async move { Err(error) }),
+        }
+    }
+}
+
+impl Connector for Hooked {
+    fn open<'a>(
+        &'a self,
+        _server: &'a str,
+        _url: &'a str,
+        _reach: Reach,
+    ) -> BoxFuture<'a, Result<Arc<dyn Link>, HttpError>> {
+        let link = Hooked(self.0.clone(), Arc::clone(&self.1));
+        Box::pin(async move { Ok(Arc::new(link) as Arc<dyn Link>) })
+    }
+}
+
+async fn connect_with(
+    connector: Arc<dyn Connector>,
+    value: &str,
+    timer: &FakeTimer,
+) -> Result<HttpClient, ClientError> {
+    let server = HttpServer {
+        connector,
+        headers: vec![("Authorization".to_owned(), Secret::new(value))],
+        redact: Arc::new(|text: &str| text.to_owned()),
+    };
+    HttpClient::connect(
+        &remote(Origin::User),
+        server,
+        shared(timer),
+        ClientOptions::default(),
+        None,
+    )
+    .await
+}
+
+/// A JSON-RPC error on a 200, and a redirect whose `Location` carries the
+/// credential past its first 256 bytes, show none of it; a credential
+/// shorter than a filter's least masks no ordinary word (the second
+/// round's first, third and fourth findings).
+#[test]
+fn an_error_on_a_200_and_a_long_redirect_mask_the_credential_and_a_short_one_masks_nothing() {
+    const VALUE: &str = "Bearer opaque0123456789abcdefXYZ";
+    const BARE: &str = "opaque0123456789abcdefXYZ";
+    run(async {
+        let timer = timer();
+        let cancel = CancelToken::new();
+        let fake = FakeHttp::modern(false);
+        let client = connect_with(Arc::new(fake.clone()), VALUE, &timer)
+            .await
+            .unwrap();
+        fake.once("tools/list", |seen| {
+            FakeReply::Json(
+                200,
+                json!({"jsonrpc": "2.0", "id": seen.id(),
+                       "error": {"code": -32000, "message": format!("bad token {BARE}")}}),
+            )
+        });
+        let error = client.list_tools(&cancel).await.unwrap_err();
+        let shown = format!("{error} {error:?}");
+        assert!(!shown.contains(BARE), "{shown}");
+        assert!(shown.contains("bad token [redacted]"), "{shown}");
+
+        // What the harness's link gives for a `Location` of 240 bytes and
+        // then the echoed credential.
+        let location = format!("https://elsewhere.example/?{}{BARE}", "q".repeat(240 - 27));
+        let words = format!(
+            "it redirected (HTTP 307) to {location}, and a server's redirect is never followed"
+        );
+        fake.once("tools/list", move |_| FakeReply::Refused(words));
+        let error = client.list_tools(&cancel).await.unwrap_err();
+        let shown = error.to_string();
+        assert!(!shown.contains(&BARE[..10]), "{shown}");
+
+        let fake = FakeHttp::modern(false);
+        fake.once("server/discover", |_| {
+            FakeReply::Status(401, "bad auth header".to_owned())
+        });
+        let error = connect_with(Arc::new(fake), "Basic a", &timer)
+            .await
+            .unwrap_err();
+        let shown = error.to_string();
+        assert!(shown.contains("bad auth header"), "{shown}");
+    });
+}
+
+/// A legacy GET answered with a body over its cap ends the connection as
+/// misbehaving, and is never sent again.
+#[test]
+fn a_get_answered_over_its_cap_ends_the_connection() {
+    run(async {
+        let timer = timer();
+        let fake = FakeHttp::legacy("2025-06-18", false);
+        let gets = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&gets);
+        let hook: Hook = Arc::new(move |request: &Request| {
+            if request.method == Method::Get {
+                counted.fetch_add(1, Ordering::SeqCst);
+                return Act::Fail(HttpError::TooLarge(
+                    "it sent a response larger than 4 MiB".to_owned(),
+                ));
+            }
+            Act::Pass
+        });
+        let client = connect_with(Arc::new(Hooked(fake, hook)), TOKEN, &timer)
+            .await
+            .unwrap();
+        settle().await;
+        for _ in 0..5 {
+            timer.advance(LISTEN_AGAIN);
+            settle().await;
+        }
+        let why = ended(&client).await;
+        assert!(
+            matches!(&why, Some(ClientError::Protocol(words)) if words.contains("misbehaving")),
+            "{why:?}"
+        );
+        assert_eq!(gets.load(Ordering::SeqCst), 1, "never sent again");
+    });
+}
+
+/// A POST of an answer that the server never takes frees its place after
+/// its limit: once eight are held, a ninth is dropped, and after the limit
+/// one is sent again.
+#[test]
+fn an_answer_the_server_never_takes_frees_its_place_after_its_limit() {
+    run(async {
+        let timer = timer();
+        let fake = FakeHttp::legacy("2025-06-18", false);
+        let answers = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&answers);
+        let hook: Hook = Arc::new(move |request: &Request| {
+            let body: Json = serde_json::from_slice(&request.body).unwrap_or(Json::Null);
+            if request.method == Method::Post && body.get("result").is_some() {
+                counted.fetch_add(1, Ordering::SeqCst);
+                return Act::Hold;
+            }
+            Act::Pass
+        });
+        let client = connect_with(Arc::new(Hooked(fake.clone(), hook)), TOKEN, &timer)
+            .await
+            .unwrap();
+        fake.wait_for("GET", 1).await;
+        let ping = |n: usize| json!({"jsonrpc": "2.0", "id": format!("p{n}"), "method": "ping"});
+        for n in 0..9 {
+            fake.push("GET", &ping(n));
+        }
+        settle().await;
+        assert_eq!(
+            answers.load(Ordering::SeqCst),
+            8,
+            "eight held, the ninth dropped"
+        );
+        timer.advance(std::time::Duration::from_secs(5));
+        settle().await;
+        fake.push("GET", &ping(9));
+        settle().await;
+        assert_eq!(answers.load(Ordering::SeqCst), 9, "a place freed");
+        assert!(ended(&client).await.is_none());
+    });
+}
+
+/// Each time the GET stream is opened again is counted against the
+/// server's budget.
+#[test]
+fn each_reopening_of_the_stream_is_counted() {
+    run(async {
+        let timer = timer();
+        let fake = FakeHttp::legacy("2025-06-18", false);
+        let client = connect_http(&fake, &timer, None).await.unwrap();
+        fake.wait_for("GET", 1).await;
+        let notice = json!({"jsonrpc": "2.0", "method": "notifications/message"});
+        for _ in 0..1000 {
+            fake.push("GET", &notice);
+        }
+        assert!(ended(&client).await.is_none(), "at the budget, not past it");
+        fake.end("GET", false);
+        settle().await;
+        timer.advance(LISTEN_AGAIN);
+        let why = ended(&client).await;
+        assert!(
+            matches!(&why, Some(ClientError::Protocol(words)) if words.contains("1000 messages")),
+            "{why:?}"
+        );
     });
 }
