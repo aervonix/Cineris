@@ -482,12 +482,11 @@ impl Core {
                 .ok()
             })
             .is_some_and(|(_, signed)| signed);
-        let (learned_carrying, learned_carries) =
-            crate::knowledge::ledgers_held(
-                state.root(),
-                project.map(|project| &project.key),
-                &self.inner.options.clock,
-            );
+        let (learned_carrying, learned_carries) = crate::knowledge::ledgers_held(
+            state.root(),
+            project.map(|project| &project.key),
+            &self.inner.options.clock,
+        );
         Ok(ApprovalsHeld {
             stored_carrying,
             stored_not_carrying,
@@ -896,7 +895,8 @@ impl Core {
                 )),
             }
         }
-        let (learned, left) = crate::knowledge::strip_ledgers(state.root(), &self.inner.options.clock);
+        let (learned, left) =
+            crate::knowledge::strip_ledgers(state.root(), &self.inner.options.clock);
         report.learned = learned;
         report
             .left
