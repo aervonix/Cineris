@@ -88,8 +88,8 @@ caught-by:
 [break] the-words-show-what-acts-unseen
 rule: Every text of the child's reaches the model with every character that acts unseen escaped, variation selectors included.
 file: crates/cineris-ext/src/checks/report.rs
-find: let shown = visible_to_the_model(text);
-replace: let shown = std::borrow::Cow::Borrowed(text);
+find: cut(&visible_to_the_model(text), WORDS_ITEM_BYTES)
+replace: cut(text, WORDS_ITEM_BYTES)
 caught-by:
     cineris-ext::it checks::the_words_for_the_model_are_visible_and_bounded
 

@@ -1151,17 +1151,35 @@ impl Core {
             .run(&input, &to_add.manifest, &to_add.snapshot)
             .await
             .map_err(|refused| {
-                let code_of = match refused {
-                    super::checks::Refused::Failed(_) => "extension_not_registered",
-                    _ => "extension_not_checked",
+                // The script's own fault is the person's to fix, as when it
+                // was evaluated in this process. A report that lied, or checks
+                // that did not run, are the harness's: as a registration
+                // unequal to what was shown always was.
+                let (kind, code_of, what) = match refused {
+                    super::checks::Refused::Failed(_) => (
+                        ErrorKind::Usage,
+                        "extension_not_registered",
+                        "its script could not be evaluated",
+                    ),
+                    super::checks::Refused::Untrusted(_) => (
+                        ErrorKind::Internal,
+                        "extension_not_added",
+                        "what its evaluation reported could not be trusted",
+                    ),
+                    super::checks::Refused::NotRun(_) => (
+                        ErrorKind::Internal,
+                        "extension_not_checked",
+                        "its script's evaluation did not run to its end",
+                    ),
                 };
+                // The words are made visible and cut already.
                 error(
-                    ErrorKind::Usage,
+                    kind,
                     code_of,
                     format!(
-                        "The extension `{code}` was not added: its script could not be \
-                         evaluated, so nothing was written or pinned: {}",
-                        visible(&refused.words())
+                        "The extension `{code}` was not added: {what}, so nothing was written \
+                         or pinned: {}",
+                        refused.words()
                     ),
                 )
             })?;

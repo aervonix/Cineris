@@ -19,7 +19,9 @@
 //! (by its arguments, by the clock, by what the stub answers), so a passing
 //! test is evidence, never a guarantee.
 //!
-//! **Limits.** The evaluation has [`EVALUATION_TIME`], each test
+//! **Limits.** A proposal's evaluation has [`EVALUATION_TIME`], and a
+//! folder's the engine's own [`FOLDER_EVALUATION_TIME`], so that a folder a
+//! session would load is never refused for its time here; each test
 //! [`TEST_TIME`], under the engine's interrupt, and all the checks together
 //! [`TOTAL_TIME`]; the parent also ends the child's process at that. At most
 //! [`MAX_TESTS`] tests.
@@ -49,16 +51,24 @@ use crate::folder::Snapshot;
 
 pub use encoding::MAX_INPUT_BYTES;
 pub use report::{
-    CallRecord, Evaluation, ITEM_BYTES, MAX_BYTES, MAX_REGISTRATION_BYTES, Report, TestOutcome,
-    WORDS_BYTES, WORDS_ITEM_BYTES,
+    CallRecord, Evaluation, ITEM_BYTES, MAX_BYTES, MAX_CALLS, MAX_REGISTRATION_BYTES, Report,
+    TestOutcome, WORDS_BYTES, WORDS_ITEM_BYTES, shown_to_the_model,
 };
 #[cfg(feature = "scripts")]
 pub use stub::{NO_ANSWER, RECORD_BYTES, StubHost};
 
 /// The most tests a proposal carries.
 pub const MAX_TESTS: usize = 32;
-/// The main module's time in the checks.
+/// The main module's time in the checks of a proposal.
 pub const EVALUATION_TIME: Duration = Duration::from_secs(2);
+/// The main module's time in the checks of a folder: the engine's own, the
+/// time a session gives it when it loads the folder.
+pub const FOLDER_EVALUATION_TIME: Duration = Duration::from_secs(10);
+#[cfg(feature = "scripts")]
+const _: () = assert!(
+    FOLDER_EVALUATION_TIME.as_millis() == crate::engine::EVALUATION_TIME.as_millis(),
+    "a folder's checks give it the engine's own time"
+);
 /// The most time one test may take.
 pub const TEST_TIME: Duration = Duration::from_secs(5);
 /// The most time all the checks together take.
@@ -144,7 +154,10 @@ impl Input {
             files: BTreeMap::new(),
             tests: Vec::new(),
             workspace: workspace.into(),
-            limits: Limits::default(),
+            limits: Limits {
+                evaluation_ms: millis(FOLDER_EVALUATION_TIME),
+                ..Limits::default()
+            },
             folder: Some(snapshot),
         }
     }
@@ -155,7 +168,8 @@ impl Input {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
-    /// The main module's evaluation: at most [`EVALUATION_TIME`].
+    /// The main module's evaluation: at most [`EVALUATION_TIME`] for a
+    /// proposal, and [`FOLDER_EVALUATION_TIME`] for a folder.
     pub evaluation_ms: u64,
     /// Each test: at most [`TEST_TIME`].
     pub test_ms: u64,
@@ -178,10 +192,14 @@ fn millis(duration: Duration) -> u64 {
 }
 
 impl Limits {
-    /// The main module's time.
+    /// The main module's time, in the checks of a `kind`.
     #[must_use]
-    pub fn evaluation(&self) -> Duration {
-        Duration::from_millis(self.evaluation_ms).min(EVALUATION_TIME)
+    pub fn evaluation(&self, kind: Kind) -> Duration {
+        let most = match kind {
+            Kind::Proposal => EVALUATION_TIME,
+            Kind::Folder => FOLDER_EVALUATION_TIME,
+        };
+        Duration::from_millis(self.evaluation_ms).min(most)
     }
 
     /// Each test's time.
@@ -310,6 +328,20 @@ pub enum Expect {
     Result(Json),
     /// An error whose text contains this.
     ErrorContains(String),
+}
+
+/// Why the checks' `what` (their input, or their report) is not one this
+/// build reads, from the JSON reader's `error`: only where it stopped. The
+/// reader's own words quote what it was given (a field's name, a word of
+/// an enum), which may be the child's, at any length and with anything in
+/// it.
+pub(crate) fn where_it_stops(what: &str, error: &serde_json::Error) -> String {
+    format!(
+        "the checks' {what} is not one this build reads (it stops being one at line {}, column \
+         {})",
+        error.line(),
+        error.column()
+    )
 }
 
 /// `text` cut to at most `most` bytes, at a character's edge, with `…`

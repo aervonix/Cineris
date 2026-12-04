@@ -9,8 +9,8 @@
 //! | A program that runs other code | an `exec` entry whose program is a shell, an interpreter or a runner of other programs, as guard A reads lines by them (`cineris_policy::approving::runs_other_code`), or Cineris's own names |
 //! | Programs on the network | `exec_network = true` |
 //! | Any host | a `net` entry that is a pattern (`*`, `*.example.com`) |
-//! | This machine or its network | a `net` entry that is `localhost` or a loopback, private or link-local address |
-//! | The whole workspace | a `read` glob that matches every file of the workspace (`**`, `*`, `**/*`) |
+//! | This machine or its network | a `net` entry that is `localhost` or a loopback, private or link-local address, in IPv4's form or IPv6's |
+//! | The whole workspace | a `read` glob that matches every file of the workspace, or every one with a `.` in its name (`**`, `*`, `**/*`, `**/*.*`) |
 //! | Writes anywhere | a `write` glob whose programs' write root is the whole workspace |
 //! | Everything you send or every call | a hook on `prompt.submit`, or on `tool.before` or `tool.after` with no filter of tools |
 
@@ -160,12 +160,17 @@ pub fn shown(flags: &[Flag]) -> Vec<String> {
 
 /// Whether a `net` entry names this machine or a local network: `localhost`
 /// or a name under it, a `.local` name, or a loopback, private, link-local,
-/// unique-local or unspecified address.
+/// unique-local or unspecified address. A name may end in the root's `.`,
+/// and an IPv6 address may be an IPv4 one in IPv6's form
+/// (`::ffff:127.0.0.1`), which is read as that IPv4 address. An IPv4
+/// address in a short or other form (`127.1`, `0x7f.1`) is no host a fetch
+/// reaches: [`crate::host::url_host`] refuses it.
 fn is_local(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
     if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") {
         return true;
     }
-    match host.parse::<IpAddr>() {
+    match host.parse::<IpAddr>().map(|address| address.to_canonical()) {
         Ok(IpAddr::V4(address)) => {
             address.is_loopback()
                 || address.is_private()
@@ -185,17 +190,22 @@ fn is_local(host: &str) -> bool {
     }
 }
 
-/// Whether a `read` glob matches every file of the workspace: every name of
-/// it made of `*` alone (`**`, `*`, `**/*`), a `./` at its start aside.
+/// Whether a `read` glob matches every file of the workspace, or all but
+/// those with no `.` in their names: every name of it made of `*` and `.`
+/// alone and starting with a `*` (`**`, `*`, `**/*`, `**/*.*`), a `./` at
+/// its start aside.
 fn matches_everything(glob: &str) -> bool {
     let names: Vec<&str> = glob
         .split(['/', '\\'])
         .filter(|name| !name.is_empty() && *name != ".")
         .collect();
     !names.is_empty()
-        && names
-            .iter()
-            .all(|name| name.chars().all(|character| character == '*'))
+        && names.iter().all(|name| {
+            name.starts_with('*')
+                && name
+                    .chars()
+                    .all(|character| character == '*' || character == '.')
+        })
 }
 
 /// Whether a `write` glob's write root is the whole workspace: no named
@@ -354,16 +364,50 @@ mod tests {
         }
     }
 
+    /// The forms of this machine's addresses a fetch could reach, or a
+    /// pattern could hold, are local; the same forms of a public address
+    /// are not. A short form is refused by the fetch, so it reaches
+    /// nothing.
+    #[test]
+    fn this_machine_in_another_form_is_broad() {
+        for local in [
+            "::ffff:127.0.0.1",
+            "[::ffff:10.0.0.1]",
+            "::ffff:192.168.1.1",
+        ] {
+            assert_eq!(
+                kinds(&format!("net = [{local:?}]")),
+                [Kind::LocalNetwork],
+                "{local}"
+            );
+        }
+        for local in [
+            "localhost.",
+            "printer.local.",
+            "::ffff:127.0.0.1",
+            "::ffff:7f00:1",
+        ] {
+            assert!(is_local(local), "{local}");
+        }
+        for public in ["::ffff:8.8.8.8", "example.com.", "localhost.example.com."] {
+            assert!(!is_local(public), "{public}");
+        }
+        assert!(kinds("net = [\"::ffff:8.8.8.8\"]").is_empty());
+        for short in ["http://127.1/", "http://0x7f.1/", "http://2130706433/"] {
+            assert!(crate::host::url_host(short).is_err(), "{short}");
+        }
+    }
+
     #[test]
     fn reading_the_whole_workspace_is_broad() {
-        for every in ["**", "*", "**/*", "**/**"] {
+        for every in ["**", "*", "**/*", "**/**", "**/*.*", "*.*"] {
             assert_eq!(
                 kinds(&format!("read = [{every:?}]")),
                 [Kind::WholeWorkspace],
                 "{every}"
             );
         }
-        for some in ["src/**", "**/*.rs", "*.md", "docs/*"] {
+        for some in ["src/**", "**/*.rs", "*.md", "docs/*", "src/*.*", "**/.*"] {
             assert!(kinds(&format!("read = [{some:?}]")).is_empty(), "{some}");
         }
     }

@@ -31,7 +31,8 @@ const NOT_RUN: &str = "not run: the checks' time ran out";
 /// Runs the checks of `input`, on `timer` and `clock`: the proposal's rules
 /// ([`crate::proposal`]); its manifest, read strictly and with its `name`
 /// the proposal's; its main module evaluated once, within
-/// [`super::EVALUATION_TIME`], and what it registered checked; then each
+/// [`super::EVALUATION_TIME`] (a folder's within the engine's own
+/// [`super::FOLDER_EVALUATION_TIME`]), and what it registered checked; then each
 /// test, within [`super::TEST_TIME`], all of it within
 /// [`super::TOTAL_TIME`]. The report is cut to fit [`super::MAX_BYTES`].
 pub async fn run(input: &Input, timer: &dyn Timer, clock: &dyn Clock) -> Report {
@@ -89,7 +90,7 @@ async fn checks(
         Source::Snapshot(Arc::clone(&snapshot)),
         None,
         timer,
-        limits.evaluation(),
+        limits.evaluation(input.kind),
     )
     .await;
     let mut runtime = match started {
@@ -115,7 +116,7 @@ async fn checks(
                 Source::Snapshot(Arc::clone(&snapshot)),
                 Some(registration.clone()),
                 timer,
-                limits.evaluation(),
+                limits.evaluation(input.kind),
             )
             .await
             {

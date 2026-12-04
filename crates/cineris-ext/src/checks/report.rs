@@ -30,6 +30,10 @@ pub const ITEM_BYTES: usize = 2048;
 pub const WORDS_ITEM_BYTES: usize = 2048;
 /// The most bytes of the words for the model in all.
 pub const WORDS_BYTES: usize = 16 * 1024;
+/// The most calls one test's outcome counts, those left out included: more
+/// than a test's script can make in its time within the child's memory, so
+/// a report that counts more is a forgery.
+pub const MAX_CALLS: usize = 1 << 24;
 
 /// What the checks found.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -152,8 +156,25 @@ impl Report {
                 bytes.len()
             ));
         }
-        serde_json::from_slice(bytes)
-            .map_err(|error| format!("the checks' report is not one this build reads: {error}"))
+        let report: Self = serde_json::from_slice(bytes)
+            .map_err(|error| super::where_it_stops("report", &error))?;
+        if report.tests.len().saturating_add(report.tests_left_out) > super::MAX_TESTS {
+            return Err(format!(
+                "the checks' report counts more tests than the {} a proposal carries",
+                super::MAX_TESTS
+            ));
+        }
+        if report
+            .tests
+            .iter()
+            .any(|test| test.calls.len().saturating_add(test.calls_left_out) > MAX_CALLS)
+        {
+            return Err(format!(
+                "the checks' report counts more calls of one test than the {MAX_CALLS} a test \
+                 can make"
+            ));
+        }
+        Ok(report)
     }
 
     /// The report written as JSON, within [`MAX_BYTES`]: what
@@ -301,7 +322,7 @@ impl Report {
             let passed = self.tests.iter().filter(|test| test.passed).count();
             words.line(&format!(
                 "The tests, as the checks report them: {passed} of {} passed.",
-                self.tests.len() + self.tests_left_out
+                self.tests.len().saturating_add(self.tests_left_out)
             ));
         }
         let failed = !self.passed();
@@ -367,6 +388,14 @@ impl Report {
     }
 }
 
+/// A text of the child's as the words for the model show it: each
+/// character that acts unseen escaped, variation selectors included, and
+/// cut at [`WORDS_ITEM_BYTES`].
+#[must_use]
+pub fn shown_to_the_model(text: &str) -> String {
+    cut(&visible_to_the_model(text), WORDS_ITEM_BYTES)
+}
+
 /// Words for the model, kept within [`WORDS_BYTES`].
 #[derive(Default)]
 struct Words {
@@ -382,8 +411,7 @@ impl Words {
     /// A label of this build's, then a text of the child's, made visible
     /// and cut.
     fn item(&mut self, label: &str, text: &str) {
-        let shown = visible_to_the_model(text);
-        self.push(&format!("{label}{}", cut(&shown, WORDS_ITEM_BYTES)));
+        self.push(&format!("{label}{}", shown_to_the_model(text)));
     }
 
     fn push(&mut self, line: &str) {
