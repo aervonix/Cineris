@@ -175,3 +175,12 @@ caught-by:
     cineris-cli::system approvals::sys_the_application_asks_for_the_password_when_a_session_has_approvals_to_use
     cineris-cli::system serve::sys_serve_socket_asks_at_its_terminal_and_the_signing_scenarios_pass_over_it
     cineris-cli::system serve::sys_serve_with_no_terminal_runs_without_approvals_and_refuses_a_signed_yes
+
+[break] the-dialog-shows-the-questions-listing
+rule: A trust question a front end lists on its own side is shown with that listing in place of the question's resources (the second review of the serve and attach part's fixes, N2).
+file: crates/cineris-tui/src/app/state/approvals.rs
+in: approvals_answer
+find: request.resources = resources;
+replace: let _ = resources;
+caught-by:
+    cineris-tui app::state::approvals::tests::a_front_end_that_lists_its_own_shows_its_listing_not_the_questions
