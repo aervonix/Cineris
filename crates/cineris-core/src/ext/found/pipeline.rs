@@ -2682,6 +2682,8 @@ mod tests {
             for_the_run: Vec::new(),
             trust_project: false,
             verifier: Some(person.verifier()),
+            trust_verifier: Some(person.verifier()),
+            person: crate::person::Opened::with(person.verifier()),
             uncounted: None,
             disabled: Vec::new(),
             skills: Vec::new(),
