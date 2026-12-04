@@ -66,6 +66,7 @@ fn sys_the_hidden_subcommand_confines_the_command_it_becomes() {
         read: Reach::All,
         write: vec![ws.clone(), tmp.clone()],
         network: Network::Off,
+        sysv_ipc: cineris_sandbox::policy::SysvIpc::Refused,
         temp: Some(tmp.clone()),
         landlock,
     };
@@ -133,6 +134,7 @@ fn perf_starting_a_command_through_the_launcher() {
         read: Reach::All,
         write: vec![ws.clone(), tmp.clone()],
         network: Network::Off,
+        sysv_ipc: cineris_sandbox::policy::SysvIpc::Refused,
         temp: Some(tmp),
         landlock,
     };

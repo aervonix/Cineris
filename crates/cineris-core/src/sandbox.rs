@@ -262,6 +262,7 @@ impl SessionSandbox {
                     read: policy.read.clone(),
                     write: Vec::new(),
                     network: Network::Off,
+                    sysv_ipc: cineris_sandbox::policy::SysvIpc::Refused,
                     temp: None,
                     landlock,
                 };
@@ -659,6 +660,7 @@ impl SessionSandbox {
                 read,
                 write,
                 network: if network { Network::Full } else { Network::Off },
+                sysv_ipc: cineris_sandbox::policy::SysvIpc::Refused,
                 temp,
                 landlock: *landlock,
             },
@@ -1339,6 +1341,7 @@ fn policy_of(grant: &SandboxPolicy, temp: &Temp, landlock: u8) -> Policy {
             NetworkAccess::Off => Network::Off,
             NetworkAccess::Full => Network::Full,
         },
+        sysv_ipc: cineris_sandbox::policy::SysvIpc::Refused,
         temp: temp.made.then_some(temp_path),
         landlock,
     }
@@ -1618,6 +1621,7 @@ mod tests {
                 read: Reach::All,
                 write: Vec::new(),
                 network: Network::Off,
+                sysv_ipc: cineris_sandbox::policy::SysvIpc::Refused,
                 temp: None,
                 landlock: 8,
             }

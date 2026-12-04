@@ -457,6 +457,7 @@ fn explained(code: i32, output: &str) -> Option<String> {
         read: cineris_sandbox::policy::Reach::All,
         write: vec![std::path::PathBuf::from("/work/app")],
         network: cineris_sandbox::policy::Network::Off,
+        sysv_ipc: cineris_sandbox::policy::SysvIpc::Refused,
         temp: None,
         landlock: 3,
     };

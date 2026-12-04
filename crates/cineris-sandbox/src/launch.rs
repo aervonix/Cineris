@@ -70,7 +70,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::explain;
-use crate::policy::{MAX_BYTES, MAX_INPUT, Network, Policy, PolicyError, Reach};
+use crate::policy::{MAX_BYTES, MAX_INPUT, Network, Policy, PolicyError, Reach, SysvIpc};
 
 /// What every line the launcher writes about itself begins with.
 pub const MARK: &str = "cineris-sandbox:";
@@ -145,6 +145,7 @@ impl Launcher {
             read: Reach::Only(start_reads(&program)),
             write: Vec::new(),
             network: Network::Off,
+            sysv_ipc: SysvIpc::Refused,
             temp: None,
             landlock,
         };
@@ -662,7 +663,7 @@ fn close_on_exec() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::policy::{Network, Reach};
+    use crate::policy::{Network, Reach, SysvIpc};
 
     #[test]
     fn a_wrapped_command_keeps_every_argument_after_the_marker() {
@@ -670,6 +671,7 @@ mod tests {
             read: Reach::All,
             write: Vec::new(),
             network: Network::Off,
+            sysv_ipc: SysvIpc::Refused,
             temp: None,
             landlock: 6,
         };
@@ -693,6 +695,7 @@ mod tests {
             read: Reach::All,
             write: Vec::new(),
             network: Network::Off,
+            sysv_ipc: SysvIpc::Refused,
             temp: None,
             landlock: 6,
         }

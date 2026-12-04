@@ -145,13 +145,14 @@ fn paths_in(line: &str) -> impl Iterator<Item = PathBuf> + '_ {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::policy::Reach;
+    use crate::policy::{Reach, SysvIpc};
 
     fn policy(network: Network) -> Policy {
         Policy {
             read: Reach::All,
             write: vec![PathBuf::from("/work"), PathBuf::from("/tmp/cin-s1")],
             network,
+            sysv_ipc: SysvIpc::Refused,
             temp: Some(PathBuf::from("/tmp/cin-s1")),
             landlock: 6,
         }
