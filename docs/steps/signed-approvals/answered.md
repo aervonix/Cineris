@@ -203,6 +203,8 @@ In the protocol, a question whose yes is stored carries the proposal in structur
    - Between this and the second pull request, `attach`'s yes holds for its session alone, as an answer that cannot be kept does today.
    - The tests are listed below.
 2. **Headless and the RPC server:** `-p` at a terminal; `serve` and `attach` (the unlock, and signatures in answers); the protocol's additions and the regenerated schema.
+   - Built in two pull requests, on the calls in [parts/second-pr-calls.md](parts/second-pr-calls.md).
+   - **2b:** the registration cache bound to the registration each pin signs ([parts/registration.md](parts/registration.md), which settles finding 8). Calls 8, 9 and B are built in [parts/serve-attach.md](parts/serve-attach.md): `serve --socket` asks for the password at a terminal, `ServerCapabilities.approvals_open` and `TrustResource.hash` are added, and `attach` signs only a proposal it builds itself and finds equal to the server's, byte for byte. The summary it shows is derived from the proposal's content, because the stores cannot be read for a proposal before the password (finding 10), and the check after makes what was shown exactly what is signed.
 3. **What the owner chooses of:** the user's configuration pinned (call 3); an administrator's anchor (call 1); Windows Hello (call 7).
 
 Each pull request carries its own docs: `docs/security.md` sections 1 and 3 and the new mitigation's named test; [06](../../architecture/06-permissions-and-sandbox.md), [08](../../architecture/08-configuration.md), [11](../../architecture/11-rpc-protocol.md) and [12](../../architecture/12-extensions.md). The decision record is in the first. The two items are closed or narrowed by the last.
