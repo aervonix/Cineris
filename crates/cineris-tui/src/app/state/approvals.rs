@@ -51,8 +51,9 @@ use super::Pending;
 use crate::app::Open;
 use crate::app::approvals::{
     Answer, Approvals, ApprovalsState, CANNOT_SIGN, HELD_CANNOT_SIGN, HELD_SKIPPED,
-    KNOWLEDGE_CANNOT_SIGN, KNOWLEDGE_SKIPPED, ProposedBy, Proposing, Refused, SETS_UP, Signing,
-    STORED_CANNOT_SIGN, UNLOCKS, UNLOCKS_TO_CHANGE, WITHOUT, held_not_signed, stored_not_signed,
+    KNOWLEDGE_CANNOT_SIGN, KNOWLEDGE_SKIPPED, ProposedBy, Proposing, Refused, SETS_UP,
+    STORED_CANNOT_SIGN, Signing, UNLOCKS, UNLOCKS_TO_CHANGE, WITHOUT, held_not_signed,
+    stored_not_signed,
 };
 use crate::secret::{PasswordAsk, Purpose};
 
