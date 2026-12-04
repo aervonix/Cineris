@@ -1349,3 +1349,34 @@ fn every_refusal_writes_its_names_as_escapes() {
         );
     }
 }
+
+/// A path resolved by its text alone: against the root, `..` as text, `~`
+/// as the home given, and nothing said to exist (step 29's checks).
+#[test]
+fn a_path_resolved_by_its_text_looks_at_nothing_on_disk() {
+    for style in [Posix, Windows] {
+        let (root, home) = match style {
+            Posix => (abs("/nowhere/work", Posix), abs("/nowhere/home", Posix)),
+            Windows => (
+                abs(r"Q:\nowhere\work", Windows),
+                abs(r"Q:\nowhere\home", Windows),
+            ),
+        };
+        let inside = ResolvedPath::by_text(&root, None, "src/../notes/a.md").unwrap();
+        assert_eq!(inside.relative().unwrap().as_str(), "notes/a.md");
+        assert!(!inside.exists());
+        let outside = ResolvedPath::by_text(&root, None, "../other/x").unwrap();
+        assert!(outside.relative().is_none());
+        let homed = ResolvedPath::by_text(&root, Some(&home), "~/x").unwrap();
+        assert_eq!(homed.abs(), &home.join("x").unwrap());
+        assert!(matches!(
+            ResolvedPath::by_text(&root, None, "~/x"),
+            Err(PathError::NoHome { .. })
+        ));
+        assert!(
+            ResolvedPath::by_text(&root, None, "out/")
+                .unwrap()
+                .names_a_directory()
+        );
+    }
+}
