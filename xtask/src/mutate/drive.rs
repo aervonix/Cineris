@@ -519,11 +519,17 @@ impl CargoRunner {
         Ok((status.code(), String::from_utf8_lossy(&output).into_owned()))
     }
 
+    /// `-p` for each of `packages`, and the features a build of them alone
+    /// must turn on ([`workspace::implied_features`]): without them a break
+    /// of `cineris-sandbox`'s confinement is judged against tests that
+    /// confine nothing, so caught or missed for the wrong reason.
     fn package_arguments(packages: &[String]) -> Vec<String> {
-        packages
+        let mut arguments: Vec<String> = packages
             .iter()
             .flat_map(|package| ["-p".to_owned(), package.clone()])
-            .collect()
+            .collect();
+        arguments.extend(workspace::implied_features(packages));
+        arguments
     }
 }
 
@@ -1831,6 +1837,24 @@ pub(crate) mod tests {
     };
     use crate::Result;
     use crate::junit::TestCase;
+
+    #[test]
+    fn a_break_of_the_sandbox_is_built_with_the_features_its_tests_need() {
+        let sandbox = CargoRunner::package_arguments(&["cineris-sandbox".to_owned()]);
+        let features = sandbox
+            .iter()
+            .position(|argument| argument == "--features")
+            .map(|at| sandbox[at + 1].as_str());
+        if cfg!(target_os = "linux") {
+            assert_eq!(features, Some("cineris-sandbox/backends"), "{sandbox:?}");
+        } else {
+            assert_eq!(features, None, "{sandbox:?}");
+        }
+        assert_eq!(
+            CargoRunner::package_arguments(&["cineris-tools".to_owned()]),
+            ["-p", "cineris-tools"]
+        );
+    }
 
     /// A tree of the test's own, made new, outside any repository.
     pub(crate) fn tree(test: &str, files: &[(&str, &str)]) -> PathBuf {

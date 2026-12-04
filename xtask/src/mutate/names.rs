@@ -256,6 +256,9 @@ pub(crate) fn nextest_list(root: &Path, packages: &[String]) -> Result<Listed> {
     for package in packages {
         command.args(["-p", package]);
     }
+    // The tests a feature compiles in are listed only with it, as `mutate`
+    // builds them.
+    command.args(workspace::implied_features(packages));
     let output = command
         .output()
         .map_err(|error| format!("could not run cargo nextest list: {error}"))?;

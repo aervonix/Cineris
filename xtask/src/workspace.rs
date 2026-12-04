@@ -176,7 +176,8 @@ pub(crate) fn take_root_option(arguments: &mut Vec<String>) -> Result<Option<Pat
 /// (through `cineris-core`); a build of the crate alone does not, and its
 /// tests then pass having confined nothing. Two sessions were misled by
 /// such a green run, so `test`, `stress` and `ci --tiers` of the crate turn
-/// it on themselves, and say so.
+/// it on themselves, and say so, and `mutate` turns it on for every break
+/// it judges.
 pub(crate) fn implied_features(packages: &[String]) -> Vec<String> {
     if cfg!(target_os = "linux") && packages.iter().any(|package| package == "cineris-sandbox") {
         vec!["--features".to_owned(), SANDBOX_BACKENDS.to_owned()]
