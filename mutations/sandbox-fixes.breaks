@@ -12,7 +12,7 @@ rule: A root that holds `/dev` is split around it, so no terminal under it is gr
 file: crates/cineris-sandbox/src/confine/reach.rs
 in: split
 find: if !holds(dev) && !closed.iter().any(|tree| holds(tree)) {
-replace: if !closed.iter().any(|tree| holds(tree)) {
+replace: if path == Path::new("/") || (!holds(dev) && !closed.iter().any(|tree| holds(tree))) {
 # The backends are built only with cineris-core beside it.
 packages: cineris-sandbox, cineris-core
 caught-by:
