@@ -1,0 +1,102 @@
+# Step 29, the program's side of a self-written extension's review in the
+# application: what the review shows is worked out from its files and
+# checked against what is signed, a review put while the approvals are
+# locked is proposed by the core at the yes and only there, and `/extend`.
+# Broken one at a time, with the tests that must fail
+# (`docs/steps/29/parts/dialog.md`).
+
+[break] the-files-hash-is-not-checked
+rule: A review whose files do not hash to its hash is refused: what would be approved is not what is shown.
+file: crates/cineris-cli/src/review.rs
+in: checked
+find: if read.hash != request.hash {
+replace: if false {
+caught-by:
+    cineris-cli::bin/cineris review::tests::a_review_whose_files_do_not_hash_to_its_hash_is_refused
+
+[break] the-pin-is-not-held-to-the-files-shown
+rule: The proposal signed pins the extension at exactly the hash of the files shown.
+file: crates/cineris-cli/src/review.rs
+in: pins_exactly
+find: if pin.hash != read.hash {
+replace: if false {
+caught-by:
+    cineris-cli::bin/cineris review::tests::a_proposal_pinning_other_files_or_another_registration_is_refused
+    cineris-cli::bin/cineris review::tests::the_locked_paths_proposal_is_checked_before_it_is_signed
+
+[break] the-pin-is-not-held-to-the-registration-shown
+rule: The proposal signed carries the registration's hash rebuilt from what the review shows it registered.
+file: crates/cineris-cli/src/review.rs
+in: pins_exactly
+find: if pin.registration.as_deref() != Some(read.registration.as_str()) {
+replace: if false {
+caught-by:
+    cineris-cli::bin/cineris review::tests::a_proposal_pinning_other_files_or_another_registration_is_refused
+
+[break] sign-does-not-check-what-it-signs
+rule: The yes signs only a proposal that passes the one check `shown` makes, the core's proposal for a locked review among them.
+file: crates/cineris-cli/src/review.rs
+in: sign_with
+find: pins_exactly(request, &read, &proposal).map_err(Refused::Failed)?;
+replace: let _ = &read;
+caught-by:
+    cineris-cli::bin/cineris review::tests::the_locked_paths_proposal_is_checked_before_it_is_signed
+
+[break] a-bidirectional-control-is-left-as-it-is
+rule: Every character of a file or a diff that would act unseen is written as its escape, and counted.
+file: crates/cineris-cli/src/review.rs
+in: shown_line
+find: let (shown, count) = visible_counted(&expanded, &[]);
+replace: let (shown, count) = visible_counted(&expanded, &['\u{202e}']);
+caught-by:
+    cineris-cli::bin/cineris review::tests::every_character_that_acts_unseen_is_an_escape_counted_per_file
+    cineris-cli::bin/cineris review::tests::a_change_is_shown_as_each_changed_files_diff
+
+[break] a-locked-review-is-put-without-unlocks
+rule: While the person's approvals are locked, a core whose front end cannot open them (over `serve`) refuses the tool at once, before any check.
+file: crates/cineris-core/src/ext/propose.rs
+find: if core.person.verifier().is_none() && !self.parts.unlocks {
+replace: if core.person.verifier().is_none() && !self.parts.unlocks && false {
+caught-by:
+    cineris-core::it proposing::while_the_approvals_are_locked_it_is_refused_before_any_check
+
+[break] a-yes-is-taken-before-the-core-proposes
+rule: A yes to a review put with no proposal is refused, as an unsigned yes is, until the core has proposed the pins for it.
+file: crates/cineris-core/src/clients.rs
+find: let Some(proposal) = &asked.proposal else {
+replace: let Some(proposal) = &asked.proposal else { return None;
+caught-by:
+    cineris-core::it proposing::a_yes_before_the_core_proposes_is_refused
+
+[break] the-open-question-is-not-given-the-proposal
+rule: The proposal the core makes for a locked review is given to its open question, against which the yes is checked.
+file: crates/cineris-core/src/ext/propose.rs
+find: if !give(view.clone()) {
+replace: if false {
+caught-by:
+    cineris-core::it proposing::while_locked_a_review_with_no_proposal_is_signed_once_the_core_proposes_it
+
+[break] propose-review-runs-while-locked
+rule: The core proposes the pins for a review only with the approvals open, by the key the person's password made, never the key file's.
+file: crates/cineris-core/src/core.rs
+in: propose_review
+find: let Some(verifier) = self.inner.person.verifier() else {
+replace: let Some(verifier) = self.inner.person.verifier().or_else(|| self.approval_key().ok().flatten().map(|file| file.verifier())) else {
+caught-by:
+    cineris-core::it proposing::propose_review_is_refused_while_locked_for_another_hash_or_session
+
+[break] extend-is-available-where-the-tool-is-not
+rule: `/extend` is available only in a session that declares `propose_extension`.
+file: crates/cineris-core/src/commands.rs
+find: return extend(proposes(live), call);
+replace: return extend(true, call);
+caught-by:
+    cineris-core::it commands::extend_is_not_available_where_the_tool_is_not
+
+[break] the-application-does-not-declare-reviews
+rule: The application connects as a client that declares `reviews`, since it is given `Start.reviews`: without it every proposal is refused before any check.
+file: crates/cineris-cli/src/interactive.rs
+find: info.capabilities.reviews = cfg!(feature = "scripts");
+replace: info.capabilities.reviews = false;
+caught-by:
+    cineris-cli::bin/cineris interactive::tests::the_application_declares_reviews_and_unlocks
