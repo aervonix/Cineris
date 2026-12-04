@@ -105,9 +105,8 @@ caught-by:
 rule: Revoking an approval stored for the project counts as a narrowing.
 file: crates/cineris-policy/src/engine.rs
 in: Engine::revoke
-find: self.narrow();
-occurrence: 2
-replace:
+find: if session + stored > 0 {
+replace: if session > 0 {
 caught-by:
     cineris-policy::it narrowed::revoking_an_approval_stored_for_the_project_narrows
 

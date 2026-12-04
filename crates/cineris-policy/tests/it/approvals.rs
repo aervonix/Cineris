@@ -669,6 +669,9 @@ fn a_version_1_file_counts_for_nothing_and_the_next_signed_write_drops_it() {
         )
         .unwrap();
     assert_eq!(said(&shell(&engine, "make")), Ask, "never signed in bulk");
+    let later = session(&scratch, &Opened::with(&person));
+    assert_eq!(said(&shell(&later, "make")), Ask, "never signed in bulk");
+    assert_eq!(said(&shell(&later, "cargo build")), Allow);
     assert_eq!(said(&shell(&engine, "cargo build")), Allow);
     assert!(engine.not_counting().is_empty(), "dropped");
 }

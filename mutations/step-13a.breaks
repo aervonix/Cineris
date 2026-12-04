@@ -323,8 +323,8 @@ caught-by:
 [break] stored-approvals-not-loaded
 rule: Approvals stored for the project are in force when a session starts.
 file: crates/cineris-core/src/assemble.rs
-find: Some(Ok(approved)) => approved
-replace: Some(Ok(_)) => Vec::new()
+find: set.counting().to_vec()
+replace: Vec::new()
 caught-by:
     cineris-core::it approvals::allowed_for_the_project_is_stored_outlives_the_run_and_can_be_revoked
 

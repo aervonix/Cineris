@@ -134,7 +134,7 @@ caught-by:
 [break] the-leave-form-with-the-sandbox-off
 rule: The leave-the-sandbox form is for a session whose sandbox is enforcing: with it off every command runs outside it, and is asked as any other call.
 file: crates/cineris-tui/src/app/state.rs
-in: App::request
+in: App::approval_dialog
 find: .is_some_and(|session| session.sandbox == SandboxStatus::Enforcing)
 replace: .is_some()
 caught-by:
