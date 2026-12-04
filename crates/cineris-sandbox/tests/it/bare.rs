@@ -49,7 +49,7 @@ static SECRET: [u8; 16] = *b"harness-secret!!";
 
 /// The lines of what a shed child tries on Linux that reach past its own
 /// process, each refused by its filter (`EPERM`), with or without Landlock.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "backends"))]
 const REFUSED: [&str; 26] = [
     "xattrat",
     "removexattrat",
@@ -125,7 +125,9 @@ impl Ran {
         })
     }
 
-    /// That everything a script engine needs still worked after it shed.
+    /// That everything a script engine needs still worked after it shed,
+    /// where the system holds a filter to shed into.
+    #[cfg(any(not(target_os = "linux"), feature = "backends"))]
     fn worked(&self) {
         assert_eq!(self.exit, Exit::Code(0), "{self:#?}");
         assert_eq!(self.verdict("shed"), "ok", "{self:#?}");
@@ -137,8 +139,8 @@ impl Ran {
     }
 
     /// That everything a shed child tries on Linux was refused by its
-    /// filter.
-    #[cfg(target_os = "linux")]
+    /// filter, which only a build with the backends has.
+    #[cfg(all(target_os = "linux", feature = "backends"))]
     fn refused_everything(&self) {
         for refused in [
             "write-new",
@@ -417,6 +419,9 @@ fn sys_a_bare_child_has_no_environment_and_works_in_an_empty_folder_of_its_own()
     );
 }
 
+/// Where the system holds the filter: on Linux only a build with the
+/// backends has one; without them the next test holds.
+#[cfg(any(not(target_os = "linux"), feature = "backends"))]
 #[test]
 fn sys_a_bare_child_that_sheds_can_neither_start_a_program_write_nor_reach_another_process() {
     let place = Place::new("shed");
@@ -452,6 +457,35 @@ fn sys_a_bare_child_that_sheds_can_neither_start_a_program_write_nor_reach_anoth
             ran.verdict("connect")
         );
     }
+}
+
+/// A Linux build of the crate without its backends (as a build of it alone
+/// is) has no system-call filter to shed into: the child says so and runs
+/// nothing after it, rather than run unconfined.
+#[cfg(all(target_os = "linux", not(feature = "backends")))]
+#[test]
+fn sys_a_build_without_the_filter_runs_nothing_in_a_child_that_must_shed() {
+    let place = Place::new("no_filter");
+    let listener = listener();
+    let targets = Targets::new();
+    let bare = Bare::new(exe(), role(SHED), MEMORY).within(place.children());
+    let ran = run(&bare, &place.input(&listener, &targets));
+    targets.finish();
+
+    assert_eq!(ran.exit, Exit::Code(COULD_NOT_SHED), "{ran:#?}");
+    let said = ran.verdict("shed");
+    assert!(
+        said.starts_with("failed") && said.contains("no system-call filter"),
+        "{ran:#?}"
+    );
+    // Nothing after the shed ran.
+    assert_eq!(ran.said("env"), None, "{ran:#?}");
+    assert_eq!(ran.said("done"), None, "{ran:#?}");
+    place.untouched();
+    listener
+        .set_nonblocking(true)
+        .expect("a listener that does not wait");
+    assert!(listener.accept().is_err(), "{ran:#?}");
 }
 
 /// Every UI limit the bare child's job must have.

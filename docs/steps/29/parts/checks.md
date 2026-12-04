@@ -57,3 +57,7 @@ On hosted Windows runners:
 ## Open items
 
 Added: [the-checks-child-on-windows-is-held-by-its-integrity-and-its-job-alone](../../../outstanding/the-checks-child-on-windows-is-held-by-its-integrity-and-its-job-alone.md) (reads, the network, the low places and the screen, for step 49), and [approving-a-self-written-extension-for-a-project](../../../outstanding/approving-a-self-written-extension-for-a-project.md) (the maintainers' call 6).
+
+## After it merged
+
+`sys_a_bare_child_that_sheds_can_neither_start_a_program_write_nor_reach_another_process` failed `cargo xtask mutate`'s baseline on hosted Linux runners, wherever a break's list names `cineris-sandbox` alone. Such a build has no `backends`, so no system-call filter: `bare::shed` refuses, as it must, and the child ran nothing. The test assumed a filter, where its x32 neighbour was already built only with the backends. It is now built where the system holds the filter, and a new test, `sys_a_build_without_the_filter_runs_nothing_in_a_child_that_must_shed`, holds a Linux build without the backends to running nothing in a child that must shed. Breaking that refusal (the build without a filter answering `Ok(())`) was caught by it, run once with `cargo xtask mutate --break` on the crate alone; it has no entry in a list, because it holds only while `mutate` builds the crate alone without its backends, which `test` and `stress` turn on for it, and with them on that code is not built.
