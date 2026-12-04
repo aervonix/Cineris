@@ -3909,8 +3909,8 @@ caught-by:
 rule: An extension that no longer stands approved as it was loaded is withdrawn: its tools leave the registry.
 file: crates/cineris-core/src/ext/found/pipeline.rs
 in: Held::settle
-find: self.registry.remove_source(&gone.1, cineris_tools::SourceKind::Extension);
-replace: let _ = &gone.1;
+find: self.registry.remove_source(gone, cineris_tools::SourceKind::Extension);
+replace: let _ = gone;
 caught-by:
     extensions_reload::an_extension_approved_and_changed_in_a_session_is_loaded_and_withdrawn_at_the_next_turns
     extensions_found::a_projects_extension_walks_through_its_trust
@@ -5483,7 +5483,14 @@ caught-by:
 rule: A withdrawn extension leaves the source's snapshot before its tools leave the registry, so that a text leaves no later than its tools. Survives: the session's finding settles the snapshot again before the lock that withdraws is let go, and no test asks the source in between; the order is held by the code and the unit test of `withdraw`.
 file: crates/cineris-core/src/ext/found/pipeline.rs
 in: Held::settle
-find: self.prompt.withdraw(&gone);
+find:
+    self.prompt.withdraw(
+        &gone
+            .iter()
+            .cloned()
+            .chain(reloaded.iter().map(|(_, name)| name.clone()))
+            .collect::<Vec<_>>(),
+    );
 replace:
 expect: survives
 
@@ -8105,7 +8112,7 @@ caught-by:
 [break] an-extensions-hooks-are-put-on-no-event
 rule: Registering a loaded extension puts the hooks it registered on their events.
 file: crates/cineris-core/src/ext/tools.rs
-find: hooks.add(&loaded)
+find: hooks.put(&loaded)
 replace: { let _ = (hooks, &loaded); }
 caught-by:
     cineris-core::it extensions_hooks::an_extensions_hooks_are_on_their_events_and_the_loop_reads_them
@@ -8204,8 +8211,8 @@ caught-by:
 [break] a-withdrawn-extensions-hooks-stay
 rule: An extension withdrawn from the session takes its hooks off their events with it: one that only adds (`tool.after`) adds nothing more, while its gates (`tool.before`, `prompt.submit`) are held in their place, failing, as long as it stands approved (the early review of the script hooks, M1).
 file: crates/cineris-core/src/ext/found/pipeline.rs
-find: self.scripts.withdraw(&gone.1);
-replace: let _ = &gone.1;
+find: self.scripts.withdraw(gone);
+replace: let _ = gone;
 caught-by:
     cineris-core::it extensions_hooks::an_extensions_hooks_are_on_their_events_and_the_loop_reads_them
     cineris-core::it extensions_hooks::an_extensions_gates_hold_while_it_does_not_stand_approved
@@ -8273,7 +8280,7 @@ caught-by:
 [break] a-changed-extensions-gates-lapse
 rule: An extension that stands approved and is not found as approved has its gating hooks held on their events, failing, with why and what approves it or turns it off.
 file: crates/cineris-core/src/ext/script_hooks.rs
-in: ScriptHooks::hold
+in: ScriptHooks::hold_keeping
 find: *held = next;
 replace: drop(next);
 caught-by:
@@ -8339,7 +8346,7 @@ caught-by:
 [break] a-never-registered-extension-holds-no-gate
 rule: Where what an extension registers was never known (its first registration failed), each gating event its manifest lists holds a failing gate, on every call or prompt, naming the extension, why and the way out (the maintainers' call).
 file: crates/cineris-core/src/ext/script_hooks.rs
-in: ScriptHooks::hold
+in: ScriptHooks::hold_keeping
 find: if (made.is_empty() || manifest_too) && let Some(events) = events {
 replace: if false && (made.is_empty() || manifest_too) && let Some(events) = events {
 caught-by:
@@ -8375,7 +8382,7 @@ caught-by:
 [break] a-held-gates-notice-is-not-told
 rule: The user is told of an extension's held gates, in words: what holds them, what they refuse, and the way out.
 file: crates/cineris-core/src/ext/found/pipeline.rs
-in: Held::hold_gates
+in: Held::hold_gates_keeping
 find: self.tell(told);
 replace: let _ = told;
 caught-by:
@@ -8530,7 +8537,7 @@ caught-by:
 [break] a-loaded-extensions-registration-is-forgotten
 rule: What an extension the session loaded registered at its approved hash is known, hooks or none, after it is withdrawn: a change of one that registered no gate holds none.
 file: crates/cineris-core/src/ext/script_hooks.rs
-in: ScriptHooks::hold
+in: ScriptHooks::hold_keeping
 find: cached.or(seen.cloned())
 replace: cached
 caught-by:
@@ -8615,7 +8622,7 @@ caught-by:
 [break] a-held-gates-filter-is-every-call
 rule: A changed extension's gate held from the registration the cache keeps is on the tools that registration names: a `read` beside the gated `list` runs (the full review, L10).
 file: crates/cineris-core/src/ext/script_hooks.rs
-in: ScriptHooks::hold
+in: ScriptHooks::hold_keeping
 find: filter: Filter::new(definition.tools.clone())
 replace: filter: Ok(Filter::default())
 caught-by:
@@ -8769,7 +8776,7 @@ caught-by:
 [break] a-cache-entry-lifts-a-gate
 rule: Where the registration cache stands in for an unreadable pin store, it only ever adds: the manifest's gating events hold beside its hooks, since its entries say nothing of whose they are (the fourth look at the script hooks, L1).
 file: crates/cineris-core/src/ext/script_hooks.rs
-in: ScriptHooks::hold
+in: ScriptHooks::hold_keeping
 find: let manifest_too = gate.by_name && seen.is_none();
 replace: let manifest_too = false;
 caught-by:
@@ -8791,7 +8798,7 @@ caught-by:
 [break] a-cache-gate-is-not-known
 rule: A gate held from the cache's registration at the hash approved is known by it, so that a store that cannot be read later keeps it, though the session never loaded the extension (the fifth look at the script hooks, L1).
 file: crates/cineris-core/src/ext/script_hooks.rs
-in: ScriptHooks::hold
+in: ScriptHooks::hold_keeping
 find: if !gate.by_name && let Some(hooks) = &gate.hooks {
 replace: if false && let Some(hooks) = &gate.hooks {
 caught-by:

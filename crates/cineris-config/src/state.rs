@@ -117,6 +117,16 @@ impl StateDir {
         self.root.join("mcp")
     }
 
+    /// `extensions/approved/`: the approved copy of each version of an
+    /// extension the person approved, one file named by its folder's hash
+    /// (since step 29), the base of a later change's diff. Pruned with the
+    /// registration cache, of the hashes no pin names; never loaded as an
+    /// extension.
+    #[must_use]
+    pub fn approved_copies_dir(&self) -> PathBuf {
+        self.root.join("extensions").join("approved")
+    }
+
     /// `projects/<key>/`: what is kept about one project. `None` when the
     /// key could not be a single directory name.
     #[must_use]
@@ -294,6 +304,10 @@ mod tests {
         assert_eq!(
             state.registration_cache_file(),
             at("/state/cineris/extensions/registered.json")
+        );
+        assert_eq!(
+            state.approved_copies_dir(),
+            at("/state/cineris/extensions/approved")
         );
         assert_eq!(
             state.knowledge_file(&project),

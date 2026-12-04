@@ -86,3 +86,11 @@ pub(crate) trait Approve: Send + Sync {
     /// Writes, pins, and loads `approval` in the session.
     fn approve(&self, approval: Approval) -> BoxFuture<'_, Result<Approved, NotApproved>>;
 }
+
+pub(crate) mod copies;
+#[cfg(feature = "test-hooks")]
+pub mod seam;
+mod session;
+
+pub use session::{BEFORE_THE_FOLDER_IS_WRITTEN, BEFORE_THE_PIN_IS_COMMITTED};
+pub(crate) use session::{Places, SessionApprove, write};

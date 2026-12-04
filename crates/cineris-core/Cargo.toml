@@ -66,6 +66,10 @@ cineris-tools = { workspace = true, features = ["test-hooks"] }
 # A server's tools registered as its lifecycle registers them, from the MCP
 # client's fake server (`test-kit`), in every build of the tests.
 cineris-mcp = { workspace = true, features = ["test-kit"] }
+# This crate's own integration tests reach the session's approval of a
+# self-written extension, and its gates, through what only its `test-hooks`
+# builds (`ext::approving_for_tests`, step 29).
+cineris-core = { path = ".", default-features = false, features = ["test-hooks"] }
 
 [lints]
 workspace = true
