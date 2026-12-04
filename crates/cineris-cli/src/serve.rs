@@ -27,8 +27,9 @@
 //! request; `docs/steps/signed-approvals/parts/second-pr-calls.md`, call 8).
 //! `serve --socket` at a terminal takes it before anything slow, as a
 //! headless run does, and once its core has started asks for the
-//! approvals' password there when it has approvals to use
-//! (`approvals::serves_with`): typed, every session of the server checks
+//! approvals' password there whenever a key is set up, with something
+//! signed or not (`approvals::serves_with`): typed, every session of the
+//! server checks
 //! the stores with the key it makes; `Esc` goes on without them, and
 //! `Ctrl+C` ends the server, 130, before it serves. With no terminal, and
 //! always over `--stdio`, whose standard input and output are the
