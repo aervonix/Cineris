@@ -1855,11 +1855,25 @@ impl App {
                 Dialog::approval(id, approval, confined)
             }
             // Asked while the session is being opened, before anything of
-            // it is shown.
+            // it is shown. A program that builds its own lists it first,
+            // and it is shown with that listing (`Approvals::list`).
+            ServerRequest::Trust(trust) if self.approvals_list_trust() => {
+                self.approvals_list(id, trust);
+                return;
+            }
             ServerRequest::Trust(trust) => Dialog::trust(id, trust),
             ServerRequest::Question(question) => Dialog::question(id, question),
         };
         self.show_dialog(dialog);
+    }
+
+    /// The trust question `id`, to be answered after those before it.
+    pub(super) fn show_trust(
+        &mut self,
+        id: RequestId,
+        request: cineris_protocol::methods::TrustRequest,
+    ) {
+        self.show_dialog(Dialog::trust(id, request));
     }
 
     /// A dialog is to be answered, after those before it.

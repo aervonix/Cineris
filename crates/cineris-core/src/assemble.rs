@@ -682,18 +682,40 @@ fn place(inner: &Inner, wanted: &Wanted) -> Result<Place, Box<ErrorData>> {
     })
 }
 
+/// What the trust question would list, with no proposal: [`look`] with the
+/// project's entry read as if its signature were checked
+/// (`ProjectTrust::listing_unchecked`), for a front end with no key yet
+/// (`Core::own_trust_resources`). It approves nothing.
+pub(crate) fn listed(
+    inner: &Inner,
+    wanted: &Wanted,
+) -> Result<Option<TrustQuestion>, Box<ErrorData>> {
+    look(inner, wanted, true).map(|(_, question)| question)
+}
+
 /// The project's trust as a session would be put together with it, and
 /// the question to ask a person who can answer it, if there is one: a
 /// project not trusted, or trusted with its rules changed since, that the
 /// person has not said never to, nor not now to in this core's life, and
 /// that has something to trust (git, in a repository; a rule; a setting
 /// held back). Blocks.
+///
+/// `listing`: for [`listed`] alone, the project's entry read as if its
+/// signature were checked, and no proposal worked out; a session's is
+/// `false`.
 pub(crate) fn look(
     inner: &Inner,
     wanted: &Wanted,
+    listing: bool,
 ) -> Result<(Trust, Option<TrustQuestion>), Box<ErrorData>> {
     let place = place(inner, wanted)?;
-    let mut trust = trust(inner, place.state.as_ref(), &place.root, &place.load)?;
+    let mut trust = trust(
+        inner,
+        place.state.as_ref(),
+        &place.root,
+        &place.load,
+        listing,
+    )?;
     if inner.options.trust_project {
         return Ok((trust, None));
     }
@@ -953,6 +975,9 @@ pub(crate) fn look(
         servers: servers.pins,
         proposal: None,
     };
+    if listing {
+        return Ok((trust, Some(question)));
+    }
     // What a yes writes, worked out now against the entry as it is, for the
     // person to sign: a first question's trust with or without their
     // approvals open, what is new in a trusted project with them (it is
@@ -975,7 +1000,8 @@ pub(crate) fn look(
                 question.proposal = proposal;
             }
             Ok(_) | Err(_) => {
-                let now = self::trust(inner, place.state.as_ref(), &place.root, &place.load)?;
+                let now =
+                    self::trust(inner, place.state.as_ref(), &place.root, &place.load, false)?;
                 return Ok((now, None));
             }
         }
@@ -1114,7 +1140,7 @@ fn kept_answer(
                 })
     };
     let gone_trust = || -> Result<Trust, Box<ErrorData>> {
-        let mut now = self::trust(inner, place.state.as_ref(), &place.root, &place.load)?;
+        let mut now = self::trust(inner, place.state.as_ref(), &place.root, &place.load, false)?;
         now.problem = Some(
             "This project's trust changed while you were asked, so your answer was not used and \
              nothing of the project that needs trust is used in this session. A session opened \
@@ -1145,6 +1171,7 @@ fn kept_answer(
                     place.state.as_ref(),
                     &place.root,
                     &place.load,
+                    false,
                 )),
                 // The entry changed while the question was open: nothing
                 // was written, and the person is asked again about what it
@@ -1188,6 +1215,7 @@ fn kept_answer(
                         place.state.as_ref(),
                         &place.root,
                         &place.load,
+                        false,
                     ))
                 }
                 Err(failure) if gone(&failure) => kept(gone_trust()),
@@ -1214,6 +1242,7 @@ fn kept_answer(
                 place.state.as_ref(),
                 &place.root,
                 &place.load,
+                false,
             )),
             Err(failure) => {
                 not_now();
@@ -1240,7 +1269,7 @@ fn kept_answer(
 /// the question was put again without end).
 pub(crate) fn moved_each_time(inner: &Inner, wanted: &Wanted) -> Result<Trust, Box<ErrorData>> {
     let place = place(inner, wanted)?;
-    let mut now = trust(inner, place.state.as_ref(), &place.root, &place.load)?;
+    let mut now = trust(inner, place.state.as_ref(), &place.root, &place.load, false)?;
     let said = "This project's trust changed in the store each time you answered its question, \
                 so your answer was not used, and this session opens with the project's trust as \
                 it stands. Something other than Cineris may be changing the trust store: a \
@@ -1424,11 +1453,15 @@ fn for_the_run_uncounted(checked: cineris_policy::Checked) -> String {
 
 /// Works out whether the project is trusted, and loads its configuration
 /// with that answer.
+///
+/// `listing`: the project's entry read as if its signature were checked,
+/// for [`listed`] alone; everywhere else `false`.
 fn trust(
     inner: &Inner,
     state: Option<&StateDir>,
     root: &AbsPath,
     options: &LoadOptions,
+    listing: bool,
 ) -> Result<Trust, Box<ErrorData>> {
     // Loaded with its files stamped as they are read, for the session's
     // reloads to look at later: no load of its own.
@@ -1488,6 +1521,7 @@ fn trust(
         Some(state) => {
             let store = TrustStore::new(state.trust_file(), Arc::clone(&inner.options.clock));
             match store.project(&root.project_key(), inner.person.verifier().as_ref()) {
+                Ok(trust) if listing => (trust.listing_unchecked(), None),
                 Ok(trust) => (trust, None),
                 // A trust store that cannot be read trusts nothing.
                 Err(error) => (
@@ -2820,7 +2854,7 @@ pub(crate) fn assemble(
         ..
     } = match looked {
         Some(trust) => trust,
-        None => trust(inner, state.as_ref(), &root, &load)?,
+        None => trust(inner, state.as_ref(), &root, &load, false)?,
     };
     if wanted.no_raise {
         // The level the session would start at without what the client

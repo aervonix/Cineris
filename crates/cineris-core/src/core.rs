@@ -1131,7 +1131,8 @@ impl Core {
         for _ in 0..TRUST_ASKED_AT_MOST {
             let inner = Arc::clone(&self.inner);
             let look = wanted.clone();
-            let (trust, question) = Self::blocking(move || assemble::look(&inner, &look)).await?;
+            let (trust, question) =
+                Self::blocking(move || assemble::look(&inner, &look, false)).await?;
             let Some(question) = question else {
                 return Ok(Some(trust));
             };

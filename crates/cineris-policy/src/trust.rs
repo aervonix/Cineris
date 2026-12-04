@@ -619,6 +619,24 @@ impl ProjectTrust {
             .filter(|_| self.checked == Checked::Signed)
     }
 
+    /// For a listing of what the trust question would ask and nothing
+    /// else: an entry that carries a signature, read with no key
+    /// ([`Checked::NoKey`]), taken as if its signature were checked, so
+    /// that a front end with no key yet lists what a core with the key
+    /// lists (`cineris attach`, before the password: the signed approvals'
+    /// second pull request). It approves nothing: what a yes writes is
+    /// worked out again with the key, and a front end compares the two. An
+    /// entry whose signature is not the person's is listed as trusted here
+    /// and as not trusted by the core with the key, and the two listings
+    /// differ: the yes is refused.
+    #[must_use]
+    pub fn listing_unchecked(mut self) -> Self {
+        if self.checked == Checked::NoKey {
+            self.checked = Checked::Signed;
+        }
+        self
+    }
+
     /// Whether the user has trusted the project at all: its entry is signed
     /// by the session's key.
     #[must_use]

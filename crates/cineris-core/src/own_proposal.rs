@@ -34,6 +34,24 @@ use cineris_protocol::methods::ApprovalProposal;
 use crate::assemble::{Wanted, Which};
 use crate::core::{Core, OpError, error};
 
+/// A new session's opening in `workspace`, as the front end's own
+/// question is worked out: an ephemeral session with the default settings.
+fn own_wanted(workspace: &Path) -> Wanted {
+    Wanted {
+        which: Which::New {
+            id: cineris_protocol::SessionId::from("own-proposal"),
+            title: None,
+            ephemeral: true,
+            cwd: None,
+        },
+        fork: None,
+        workspace: workspace.to_path_buf(),
+        settings: cineris_protocol::session::SessionSettings::default(),
+        overrides: Vec::new(),
+        no_raise: false,
+    }
+}
+
 /// A proposal built on the signer's own side: what a yes writes, and the
 /// same in words, as this core works them out.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +61,11 @@ pub struct OwnProposal {
     /// What it changes, a line each, for the person to read before they
     /// sign: this core's words, never the server's.
     pub summary: Vec<String>,
+    /// What the trust question lists, as this core reads the workspace with
+    /// the key, each with its detail and hash: what a front end checks,
+    /// after the password, is exactly what it showed (the security review
+    /// of the serve and attach part, M1). None for a held tool's pin.
+    pub resources: Vec<cineris_protocol::methods::TrustResource>,
 }
 
 impl Core {
@@ -57,6 +80,28 @@ impl Core {
         }
         self.open_approvals(key)
             .map_err(|refusal| refused(&refusal))
+    }
+
+    /// What the trust question a session opening in `workspace` would put
+    /// lists, each resource with its detail and hash as this core reads the
+    /// workspace's files: for a front end to show before the person's
+    /// password, in place of a server's words (`cineris attach`; the
+    /// security review of the serve and attach part, M1). Read with no key:
+    /// the project's entry is taken as if its signature were checked
+    /// (`ProjectTrust::listing_unchecked`), so a trusted project lists
+    /// only what is new in it, as a core with the key lists it. `None` when
+    /// it would put no question. It approves nothing. Blocks.
+    ///
+    /// # Errors
+    ///
+    /// When the workspace cannot be one, or its configuration does not
+    /// load.
+    pub fn own_trust_resources(
+        &self,
+        workspace: &Path,
+    ) -> Result<Option<Vec<cineris_protocol::methods::TrustResource>>, OpError> {
+        let question = crate::assemble::listed(&self.inner, &own_wanted(workspace))?;
+        Ok(question.map(|question| question.resources))
     }
 
     /// The trust question a session opening in `workspace` would put, with
@@ -75,26 +120,15 @@ impl Core {
         key: &PersonKey,
     ) -> Result<Option<OwnProposal>, OpError> {
         self.own_key(key)?;
-        let wanted = Wanted {
-            which: Which::New {
-                id: cineris_protocol::SessionId::from("own-proposal"),
-                title: None,
-                ephemeral: true,
-                cwd: None,
-            },
-            fork: None,
-            workspace: workspace.to_path_buf(),
-            settings: cineris_protocol::session::SessionSettings::default(),
-            overrides: Vec::new(),
-            no_raise: false,
-        };
-        let (_, question) = crate::assemble::look(&self.inner, &wanted)?;
-        Ok(question
-            .and_then(|question| question.proposal)
-            .map(|proposal| OwnProposal {
+        let (_, question) = crate::assemble::look(&self.inner, &own_wanted(workspace), false)?;
+        Ok(question.and_then(|question| {
+            let resources = question.resources;
+            question.proposal.map(|proposal| OwnProposal {
                 proposal: proposal.view(),
                 summary: proposal.summary().to_vec(),
-            }))
+                resources,
+            })
+        }))
     }
 
     /// What a yes to the held MCP tool `tool` (`server/tool`) would write,
@@ -158,6 +192,7 @@ impl Core {
             let own = proposal.view().map(|view| OwnProposal {
                 proposal: view,
                 summary: proposal.signed_summary(),
+                resources: Vec::new(),
             });
             Ok((hash, own))
         }

@@ -907,7 +907,7 @@ caught-by:
 rule: Never is in force in the session it was said in, as at a later start.
 file: crates/cineris-core/src/assemble.rs
 in: kept_answer
-find: self::trust(inner, place.state.as_ref(), &place.root, &place.load)
+find: self::trust(inner, place.state.as_ref(), &place.root, &place.load, false)
 occurrence: 4
 replace: Ok(trust)
 packages: cineris-core

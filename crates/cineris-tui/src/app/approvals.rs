@@ -174,6 +174,29 @@ pub trait Approvals: Send + Sync {
         ))
     }
 
+    /// What the trust question `request` lists, as the program reads the
+    /// workspace on its own side, each resource with its own detail and
+    /// hash: shown in the question's place, never the question's words of
+    /// them. Asked on a thread of its own when the question comes, before
+    /// it is shown, only of a program that [builds its
+    /// own](Self::builds_its_own) (the security review of the serve and
+    /// attach part, M1). Reads files, and asks for no password.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Failed`], with why the question cannot be answered here
+    /// (what the question lists is not what the program reads): said, and
+    /// the question is answered not now, before anything is asked.
+    fn list(
+        &self,
+        request: &TrustRequest,
+    ) -> Result<Vec<cineris_protocol::methods::TrustResource>, Refused> {
+        let _ = request;
+        Err(Refused::Failed(
+            "this interface does not list what it signs".to_owned(),
+        ))
+    }
+
     /// Signs `yes` with the key `password` makes. By default the question's
     /// proposal, as [`sign`](Self::sign) signs it; a program that [builds
     /// its own](Self::builds_its_own) signs only what it built, and only
@@ -205,6 +228,14 @@ pub(crate) enum Answer {
         id: cineris_protocol::jsonrpc::RequestId,
         signing: Signing,
         result: Result<Vec<String>, Refused>,
+    },
+    /// What the program listed of the trust question `id` on its own side,
+    /// to show in its place, or why it cannot be answered
+    /// ([`Approvals::list`]).
+    Listed {
+        id: cineris_protocol::jsonrpc::RequestId,
+        request: Box<TrustRequest>,
+        result: Result<Vec<cineris_protocol::methods::TrustResource>, Refused>,
     },
     /// The question `id` was signed, or not: what was signed, for asking
     /// again.
