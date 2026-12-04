@@ -1159,7 +1159,8 @@ impl Core {
             file,
             project.key.clone(),
             Arc::clone(&self.inner.options.clock),
-        ))
+        )
+        .sharing_floor(self.inner.person.stored_floor(&project.key)))
     }
 
     pub(crate) fn load(&self, project: &Project, trust: ConfigTrust) -> Result<Loaded, OpError> {

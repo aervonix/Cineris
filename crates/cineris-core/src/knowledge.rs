@@ -318,9 +318,13 @@ pub(crate) fn judged(person: &Opened, key: &ProjectKey, snapshot: &Snapshot) -> 
     let Some(verifier) = person.verifier() else {
         return Accepted::nothing();
     };
-    let accepted = snapshot.judge(key, |view, signature| signed_by(&verifier, view, signature));
-    if accepted.is_signed() && !person.saw_ledger(key, accepted.revision()) {
-        return Accepted::nothing();
+    // The rule of every signed write too (`Accepted::at_floor`): what the
+    // read refuses, no change and no fold builds on.
+    let accepted = snapshot
+        .judge(key, |view, signature| signed_by(&verifier, view, signature))
+        .at_floor(person.ledger_floor(key));
+    if accepted.is_signed() {
+        person.saw_ledger(key, accepted.revision());
     }
     accepted
 }

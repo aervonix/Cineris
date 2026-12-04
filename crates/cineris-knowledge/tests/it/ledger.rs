@@ -490,3 +490,91 @@ fn every_signed_write_is_at_a_revision_past_every_earlier_one() {
         .unwrap();
     assert_eq!(again.revision(), 5);
 }
+
+/// A ledger below the caller's floor, the highest revision found signed in
+/// the process, is one put back from before a later signed write (the
+/// review of the second pull request's first part): no change carries it,
+/// what the person reads first says why, and a fold builds nothing on it.
+#[test]
+fn a_ledger_below_the_floor_is_no_base_for_a_change_or_a_fold() {
+    let world = World::new(scratch!("ledger_put_back"));
+    world.write_store(&MIXED.replacen("version = 1", "version = 2", 1));
+    world.sign_store_as(PERSON, 4);
+    let project = world.project();
+    // At its own revision it counts, and is carried.
+    let counted = project
+        .prepare(&[change("k_2", EntryAction::Accept)], &[], &key(), check, 4)
+        .unwrap();
+    assert!(counted.verified().is_signed());
+    // Below the floor, nothing of it is.
+    let put_back = project
+        .prepare(&[change("k_2", EntryAction::Accept)], &[], &key(), check, 9)
+        .unwrap();
+    assert!(!put_back.verified().is_signed());
+    assert!(put_back.verified().is_put_back());
+    assert_eq!(put_back.revision(), 10);
+    let summary = put_back.summary().join("\n");
+    assert!(summary.contains("put back"), "{summary}");
+    project
+        .commit(&put_back, &sign(PERSON, &put_back.view()), None)
+        .unwrap();
+    assert_eq!(unasked(&world, &world.load()), ["cargo build"]);
+
+    // A fold over a ledger put back folds nothing.
+    let world = World::new(scratch!("ledger_put_back_fold"));
+    world.write_store(&MIXED.replacen("version = 1", "version = 2", 1));
+    world.sign_store_as(PERSON, 4);
+    let project = world.project();
+    project
+        .update(&[change("k_1", EntryAction::Disable)], &[], None)
+        .unwrap();
+    assert!(project.prepare_fold(&key(), check, 9).unwrap().is_none());
+    assert!(project.prepare_fold(&key(), check, 4).unwrap().is_some());
+}
+
+/// A withdrawal another program plants at the hash of the entry the person
+/// accepts does not cancel the yes: the fold of the withdrawals comes
+/// before the change, so what the person signs holds what they accepted.
+#[test]
+fn a_planted_withdrawal_does_not_cancel_the_persons_yes() {
+    let world = World::new(scratch!("ledger_planted_withdrawal"));
+    world.write_signed(MIXED);
+    let hash = hash_of(&world, "k_2");
+    let text = world.store_text();
+    let at = text.find("[[entry]]").unwrap();
+    let mut planted = text.clone();
+    planted.insert_str(
+        at,
+        &format!("[[withdrawn]]\nid = \"k_2\"\nhash = \"{hash}\"\n\n"),
+    );
+    std::fs::write(world.store_file(), planted).unwrap();
+    assert_eq!(world.load().withdrawals().len(), 1);
+    let updated = world
+        .grant(&[change("k_2", EntryAction::Accept)], &[], None)
+        .unwrap();
+    assert_eq!(
+        unasked(&world, &updated.snapshot),
+        ["cargo test", "cargo build"]
+    );
+    assert!(accepted(&world.load()).names(&id("k_2"), &hash));
+}
+
+/// A ledger at the last revision a store may hold refuses the next signed
+/// write with a reason, and writes nothing, where the next would not be
+/// read back.
+#[test]
+fn a_ledger_at_its_last_revision_refuses_the_next_write_cleanly() {
+    let world = World::new(scratch!("ledger_last_revision"));
+    world.write_store(&MIXED.replacen("version = 1", "version = 2", 1));
+    world.sign_store_as(PERSON, cineris_knowledge::file::MAX_NUMBER);
+    let before = world.store_text();
+    let error = refused(
+        world
+            .project()
+            .prepare(&[change("k_2", EntryAction::Accept)], &[], &key(), check, 0)
+            .unwrap_err(),
+    );
+    assert!(matches!(error, ChangeError::Full(_)), "{error}");
+    assert!(error.to_string().contains("last revision"), "{error}");
+    assert_eq!(world.store_text(), before);
+}

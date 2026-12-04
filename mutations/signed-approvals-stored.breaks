@@ -110,3 +110,13 @@ find: Signing::Stored(request) => app.back_to_question(id, (**request).clone())
 replace: Signing::Stored(_) => {}
 caught-by:
     cineris-tui app::state::approvals::tests::esc_at_always_allows_password_goes_back_to_the_question
+
+[break] a-fold-with-no-session-has-a-floor-of-its-own
+rule: Every store of the project's stored approvals the core makes shares one floor, so that a fold at the password with no session open signs nothing over a set put back from before a later signed write.
+file: crates/cineris-core/src/person.rs
+packages: cineris-core
+in: fold_at_password
+find: .sharing_floor(self.inner.person.stored_floor(&project.key))
+replace: .sharing_floor(Default::default())
+caught-by:
+    cineris-core::it signed::stored_approvals_put_back_are_not_signed_again_by_a_fold

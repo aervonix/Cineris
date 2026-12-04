@@ -93,8 +93,8 @@ caught-by:
 rule: A ledger below the highest revision found signed in this process counts for nothing.
 file: crates/cineris-core/src/knowledge.rs
 in: judged
-find: if accepted.is_signed() && !person.saw_ledger(key, accepted.revision()) {
-replace: if false {
+find: .at_floor(person.ledger_floor(key));
+replace: .at_floor(0);
 caught-by:
     cineris-core::it signed::what_was_learned_grants_only_what_the_persons_key_signed
 
@@ -185,3 +185,68 @@ find: (entry.kind == EntryKind::Command)
 replace: (entry.kind == EntryKind::Command || !entry.text.is_empty())
 caught-by:
     cineris-tui app::tests::project::a_commands_y_is_offered_only_where_the_approvals_can_sign
+
+# ------------------------- the security review of the second pull request's first part
+
+[break] nothing-is-below-the-floor
+rule: A ledger signed at a revision below the highest the process found signed for the project counts for nothing, read or written: no change carries it, and no fold builds on it.
+file: crates/cineris-knowledge/src/ledger.rs
+packages: cineris-knowledge, cineris-core
+in: at_floor
+find: if self.signed && self.revision < floor {
+replace: if false {
+caught-by:
+    cineris-knowledge::it ledger::a_ledger_below_the_floor_is_no_base_for_a_change_or_a_fold
+    cineris-core::it signed::a_ledger_put_back_is_not_signed_again_by_a_fold
+    cineris-core::it signed::a_signed_change_over_a_ledger_put_back_carries_none_of_it
+
+[break] a-change-carries-a-ledger-put-back
+rule: A signed change over a ledger put back from before a later signed write carries none of it.
+file: crates/cineris-knowledge/src/project.rs
+packages: cineris-knowledge, cineris-core
+in: prepare
+find: let verified = judge(state, key, check).at_floor(floor);
+occurrence: 1
+replace: let verified = judge(state, key, check);
+caught-by:
+    cineris-knowledge::it ledger::a_ledger_below_the_floor_is_no_base_for_a_change_or_a_fold
+    cineris-core::it signed::a_signed_change_over_a_ledger_put_back_carries_none_of_it
+
+[break] the-fold-builds-on-a-ledger-put-back
+rule: The fold at the password folds nothing over a ledger put back from before a later signed write, so that it never signs again what was taken away.
+file: crates/cineris-knowledge/src/project.rs
+packages: cineris-knowledge, cineris-core
+in: prepare_fold
+find: let verified = judge(state, key, check).at_floor(floor);
+replace: let verified = judge(state, key, check);
+caught-by:
+    cineris-knowledge::it ledger::a_ledger_below_the_floor_is_no_base_for_a_change_or_a_fold
+    cineris-core::it signed::a_ledger_put_back_is_not_signed_again_by_a_fold
+
+[break] an-edit-carries-an-entry-that-does-not-count
+rule: An edit of an entry whose acceptance does not count is shown as a fresh acceptance, at what the entry now says (finding H1).
+file: crates/cineris-knowledge/src/project.rs
+packages: cineris-knowledge
+find: let carried = verified.is_some_and(|verified| verified.names(id, &old));
+replace: let carried = verified.is_some();
+caught-by:
+    cineris-knowledge::it ledger::an_edit_of_an_entry_that_does_not_count_is_shown_as_a_fresh_acceptance
+
+[break] a-promote-takes-the-files-acceptance
+rule: A command is promoted with its acceptance only where the person's key accepted it at what it says now, never on the file's unsigned accepted field (finding H1).
+file: crates/cineris-knowledge/src/project.rs
+packages: cineris-knowledge
+find: Some(verified) if !verified.names(id, &entry.content_hash()) => {
+replace: Some(verified) if verified.names(id, &entry.content_hash()) && false => {
+caught-by:
+    cineris-knowledge::it ledger::a_command_accepted_only_in_the_file_is_not_promoted
+
+[break] a-planted-withdrawal-cancels-the-yes
+rule: The withdrawals are folded before the change, so that a withdrawal another program plants cannot cancel the person's yes.
+file: crates/cineris-knowledge/src/project.rs
+packages: cineris-knowledge
+in: prepare_ledger
+find: private.insert((id.clone(), *hash));
+replace: if !after.withdrawals.iter().any(|withdrawn| matches!(withdrawn, Withdrawal::Private { id: named, hash: at } if named == id && at == hash)) { private.insert((id.clone(), *hash)); }
+caught-by:
+    cineris-knowledge::it ledger::a_planted_withdrawal_does_not_cancel_the_persons_yes

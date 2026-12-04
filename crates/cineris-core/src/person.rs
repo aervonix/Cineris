@@ -65,6 +65,12 @@ pub(crate) struct Opened {
     /// The highest revision of each project's ledger of what was learned
     /// that the key found signed in this process.
     ledgers: std::sync::Mutex<std::collections::BTreeMap<ProjectKey, u64>>,
+    /// The same of each project's stored approvals: the floor every
+    /// `ApprovalStore` the core makes of the project shares
+    /// ([`Self::stored_floor`]), so that one made afresh, with no session
+    /// open, refuses a set put back as a session's would.
+    stored:
+        std::sync::Mutex<std::collections::BTreeMap<ProjectKey, Arc<std::sync::atomic::AtomicU64>>>,
 }
 
 impl Opened {
@@ -98,26 +104,25 @@ impl Opened {
         folded.extend(lines.iter().map(|line| (project.clone(), line.clone())));
     }
 
-    /// Notes that the key found `project`'s ledger signed at `revision`:
-    /// `false`, and nothing noted, when a later one was found signed in this
-    /// process already, so that the ledger is one put back from before a
-    /// later signed write (a replay), which grants nothing.
-    pub(crate) fn saw_ledger(
-        &self,
-        project: &cineris_protocol::ids::ProjectKey,
-        revision: u64,
-    ) -> bool {
+    /// Notes that the key found `project`'s ledger signed at `revision`,
+    /// counted or written: the floor ([`Self::ledger_floor`]) rises to it.
+    pub(crate) fn saw_ledger(&self, project: &cineris_protocol::ids::ProjectKey, revision: u64) {
         let mut marks = self.ledgers.lock().unwrap_or_else(PoisonError::into_inner);
         let mark = marks.entry(project.clone()).or_insert(0);
-        if revision < *mark {
-            return false;
-        }
-        *mark = revision;
-        true
+        *mark = (*mark).max(revision);
+    }
+
+    /// The floor of `project`'s stored approvals in this process, for an
+    /// `ApprovalStore` of it to share (`ApprovalStore::sharing_floor`).
+    pub(crate) fn stored_floor(&self, project: &ProjectKey) -> Arc<std::sync::atomic::AtomicU64> {
+        let mut floors = self.stored.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(floors.entry(project.clone()).or_default())
     }
 
     /// The highest revision of `project`'s ledger found signed in this
-    /// process: a new one is signed past it.
+    /// process: a ledger below it is one put back from before a later
+    /// signed write, and counts for nothing, read or written
+    /// (`cineris_knowledge::Accepted::at_floor`); a new one is signed past it.
     pub(crate) fn ledger_floor(&self, project: &cineris_protocol::ids::ProjectKey) -> u64 {
         self.ledgers
             .lock()
@@ -625,6 +630,7 @@ impl Core {
                         project.key.clone(),
                         Arc::clone(&self.inner.options.clock),
                     )
+                    .sharing_floor(self.inner.person.stored_floor(&project.key))
                     .fold(key),
                     None => Ok(Vec::new()),
                 },
