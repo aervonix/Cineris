@@ -281,14 +281,16 @@ impl std::fmt::Debug for Step {
 /// the person's front end signs it (since the signed approvals step): the
 /// signature, in hexadecimal, of the statement rebuilt from the proposal.
 /// The carrier's test gives it, with a key whose approvals its core has
-/// open: this crate cannot see the policy crate, which makes both.
+/// open (in process with the key, or the real binary's `serve --socket` with
+/// the password typed at its terminal): this crate cannot see the policy
+/// crate, which makes both.
 pub type Signer<'a> = &'a dyn Fn(&cineris_protocol::methods::ApprovalProposal) -> String;
 
 /// The scenarios whose yes the person's key must sign, a trust question's
 /// or a held tool's allow: a carrier whose core cannot have its approvals
-/// opened (the real binary's `serve --stdio`, until the signed approvals'
-/// second pull request lets a server open them) runs every scenario but
-/// these.
+/// opened (the real binary's `serve --stdio`, which asks for no password,
+/// its standard input and output being the protocol) runs every scenario
+/// but these, and `serve --socket` started at a terminal runs them.
 const SIGNING: [&str; 4] = [
     "trusting the project when asked",
     PLANTED,

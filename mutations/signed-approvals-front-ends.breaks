@@ -44,7 +44,7 @@ caught-by:
 [break] a-headless-run-at-a-terminal-does-not-open-the-approvals
 rule: A headless run at a terminal that has approvals to use opens them with the key the typed password makes, before its session opens.
 file: crates/cineris-cli/src/approvals.rs
-in: unlock_at_start
+in: unlock_with
 find: .open_approvals(&key)
 replace: .approval_key().map(|_| ())
 caught-by:

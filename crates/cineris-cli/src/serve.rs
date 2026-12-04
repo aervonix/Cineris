@@ -1,4 +1,5 @@
-//! `cineris serve --stdio`: the RPC server, for the process that started it
+//! `cineris serve --stdio` and `--socket`: the RPC server, for the process
+//! that started it or for clients of a local socket
 //! (`docs/architecture/11-rpc-protocol.md`, "Transports";
 //! `docs/steps/27/answered.md`, point 4).
 //!
