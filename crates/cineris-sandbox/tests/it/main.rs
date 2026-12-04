@@ -19,6 +19,9 @@
 mod bare;
 #[cfg(all(target_os = "linux", feature = "backends"))]
 mod confined;
+#[cfg(windows)]
+mod console;
+mod harden;
 #[cfg(target_os = "linux")]
 mod helpers;
 mod perf;
@@ -103,6 +106,10 @@ fn child_entry() {
         run_guard();
         return;
     }
+    #[cfg(windows)]
+    if arguments.iter().any(|argument| argument == console::REPORT) {
+        console::report();
+    }
     // The first of these words is this process's role: what follows it may
     // hold another, which is the role of the process it starts.
     let role = arguments.iter().position(|argument| {
@@ -133,6 +140,12 @@ fn child_entry() {
         #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         Some((_, X32)) => bare::x32_child(),
         _ => {}
+    }
+    if arguments
+        .iter()
+        .any(|argument| argument == harden::STANDING)
+    {
+        harden::say_standing();
     }
     let harness = arguments
         .iter()
