@@ -115,11 +115,13 @@ impl InProcess {
         options.cancel = CancelToken::new();
         // As the binary makes its core: the sandbox's launcher and the
         // guard of process trees are the binary's hidden subcommands, and
-        // an answer may stop the turn.
+        // an answer may stop the turn, and a session declares
+        // `propose_extension`.
         let binary = std::path::PathBuf::from(crate::CINERIS);
         options.launcher = Some((binary.clone(), vec!["__sandbox".into()]));
         options.guard = Some((binary, vec!["__tree-guard".into()]));
         options.answers_may_stop = true;
+        options.reviews = true;
         let (handed, handle) = std::sync::mpsc::channel();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         std::thread::spawn(move || {
