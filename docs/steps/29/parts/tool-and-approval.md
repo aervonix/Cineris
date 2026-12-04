@@ -109,6 +109,32 @@ Four of step 28's breaks whose code the second part moved (`pinned-missing-entry
   - **Kept, as the maintainers settled (call 13):** a shorter text would cost more in proposals that fail their checks than it saves.
   - **To repeat:** `cargo xtask test -p cineris-core -E 'test(=proposing::a_signed_proposal_is_written_pinned_and_called_in_the_same_turn)' --no-capture` prints it.
 
+- **The binary's size,** the `dist` build, against `main` at the same commit:
+
+  | System | Size | Budget | Against `main` |
+  |---|---|---|---|
+  | Linux (`x86_64-unknown-linux-musl`) | 18.72 MiB | 20 MiB | +228.0 KiB: `cineris_core` +62.3 KiB, `serde_json` +45.1 KiB, `cineris_protocol` +27.7 KiB |
+  | Windows | 22.96 MiB | 25 MiB | +327.5 KiB |
+
+  - **Against the estimate:** with the first part's (+304 KiB and +417 KiB), the step has added about 532 KiB on Linux and 745 KiB on Windows. The raised estimate is about 0.6 to 0.9 MB for the whole step ([../answered.md](../answered.md), section 9). Windows is near its top with two parts to come, among them the third part's dialog, which the design counted as most of the step's size, so the estimate is likely to be passed. The budgets hold with room (Windows 2.04 MiB under its own), and the maintainers have been told.
+  - **To repeat:** `cargo xtask size --check --against-main`.
+- **The tiers on Windows,** both trees on one hosted runner (6.0 ms a process start), the median of 5 runs each:
+
+  | Tier | This part | `main` | Change | Budget |
+  |---|---|---|---|---|
+  | 1, unit | 16.4 s (3,928 tests) | 17.9 s (3,920) | −1.5 s | 25 s |
+  | 2, integration | 45.7 s (2,141 tests) | 45.8 s (2,103) | −0.1 s | 40 s |
+  | 3, system | 86.5 s (310 tests) | 87.2 s (310) | −0.7 s | 90 s |
+
+  The 38 new integration tests cost nothing measurable in tier 2. Tier 2 is over its budget on `main` as well. To repeat: `gh workflow run try --ref <branch> -f os=windows -f command=test -f against=main`.
+- **Start-up and the first frame:** untouched by design, not measured. Nothing of this part runs before the first frame. At a session's first look the finding adds one hash of each of the user's cache entries whose pin holds a signed registration, off the first frame, and the application does not declare `propose_extension` yet.
+
+## What Windows showed
+
+The dependents' tests of `cineris-ext`, every test of this part among them, passed on a hosted Windows runner at the commit that settled the full review. The Windows tiers above passed. Nothing failed there that passed on Linux.
+
+- **Not tested on Windows:** what is at the destination when it is a link. The test (`a_link_at_the_destination_is_named_as_a_link`) is Linux-only, since making a link on Windows needs a right a runner's account may lack. The code reads it the same way on both systems: `symlink_metadata`, which on Windows also takes a junction as a link.
+
 ## Open items
 
 - [script-hooks-keyed-by-an-extensions-name-alone](../../../outstanding/script-hooks-keyed-by-an-extensions-name-alone.md), for step 32, from the early review.
