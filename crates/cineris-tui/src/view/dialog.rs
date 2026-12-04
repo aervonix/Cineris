@@ -914,11 +914,18 @@ pub struct ReviewView<'a> {
     pub detail_rows: usize,
     /// The note being written, after "reject with a note".
     pub note: Option<&'a str>,
-    /// Why a yes cannot be signed here, when it cannot: said under the
-    /// flags, and no approving is offered.
-    pub cannot_sign: Option<&'a str>,
-    /// The yes is being signed: the password was asked, or the call made.
-    pub signing: bool,
+}
+
+/// A review's rows at one width: its question and the lines under it
+/// ([`review_head`]), a few made at each drawing, and its sections
+/// ([`review_sections`]), made once for the width. A proposal at its cap
+/// is thousands of rows, which no frame makes again.
+#[derive(Debug, Clone, Default)]
+pub struct ReviewRows {
+    /// The question and the lines under it.
+    pub head: Vec<Line>,
+    /// The sections' rows.
+    pub sections: std::sync::Arc<Vec<Line>>,
 }
 
 /// The review of a self-written extension (step 29), `width` columns wide
@@ -944,13 +951,61 @@ pub struct ReviewView<'a> {
 /// the drawing says it was clipped: the caller then offers approving only
 /// once the review has been seen whole in the viewer.
 #[must_use]
-pub fn review(
+pub fn review(rows: &ReviewRows, view: &ReviewView<'_>, width: usize, look: &Look) -> Drawn {
+    let muted = look.theme.style(Token::Muted);
+    let prose = look.prose_width.min(width);
+    let sections = rows.sections.as_slice();
+    let mut lines = rows.head.clone();
+    let room = view.detail_rows.max(2);
+    let clipped = sections.len() > room;
+    let detail_rows = if clipped {
+        let hidden = sections.len() - (room - 1);
+        lines.extend_from_slice(&sections[..room - 1]);
+        let said = indented(
+            &format!(
+                "{} {hidden} more lines are not shown: approving is offered once the review \
+                 has been seen whole",
+                look.glyphs.ellipsis
+            ),
+            muted,
+            4,
+            prose,
+        );
+        let rows = room - 1 + said.len();
+        lines.extend(said);
+        rows
+    } else {
+        lines.extend_from_slice(sections);
+        sections.len()
+    };
+    lines.push(Line::new());
+    let (answer_lines, whole) = match view.note {
+        Some(note) => (vec![note_row("Your note: ", note, width, look)], Vec::new()),
+        None => answer_rows(&view.answers, view.answers_hidden, width, look),
+    };
+    let answer_rows = answer_lines.len();
+    lines.extend(answer_lines);
+    Drawn {
+        lines,
+        clipped,
+        question: rows.head.len(),
+        detail: detail_rows,
+        answer_rows,
+        whole,
+    }
+}
+
+/// The head of [`review`] at `width`: its question, the flags and what a
+/// yes replaces; `cannot_sign` says why a yes cannot be signed here, and
+/// `signing` that it is being signed.
+#[must_use]
+pub fn review_head(
     shown: &crate::app::reviews::ShownReview,
-    view: &ReviewView<'_>,
+    cannot_sign: Option<&str>,
+    signing: bool,
     width: usize,
     look: &Look,
-) -> Drawn {
-    use crate::app::reviews::ShownKind;
+) -> Vec<Line> {
     let theme = &look.theme;
     let muted = theme.style(Token::Muted);
     let warning = theme.style(Token::Warning);
@@ -971,14 +1026,28 @@ pub fn review(
         ));
     }
     lines.extend(indented(&sanitize(&shown.replaces), muted, 2, prose));
-    if let Some(why) = view.cannot_sign {
+    if let Some(why) = cannot_sign {
         lines.extend(indented(why, warning, 2, prose));
     }
-    if view.signing {
+    if signing {
         lines.extend(indented("Signing your approval…", muted, 2, prose));
     }
-    let question_rows = lines.len();
-    let mut detail: Vec<Line> = Vec::new();
+    lines
+}
+
+/// The sections of [`review`] at `width`, each under its heading: made
+/// once for the width.
+#[must_use]
+pub fn review_sections(
+    shown: &crate::app::reviews::ShownReview,
+    width: usize,
+    look: &Look,
+) -> std::sync::Arc<Vec<Line>> {
+    use crate::app::reviews::ShownKind;
+    let theme = &look.theme;
+    let warning = theme.style(Token::Warning);
+    let prose = look.prose_width.min(width);
+    let mut detail = Vec::new();
     for section in &shown.sections {
         detail.push(Line::new());
         detail.extend(indented(
@@ -1013,40 +1082,10 @@ pub fn review(
             }
         }
     }
-    let room = view.detail_rows.max(2);
-    let mut clipped = false;
-    if detail.len() > room {
-        clipped = true;
-        let hidden = detail.len() - (room - 1);
-        detail.truncate(room - 1);
-        detail.extend(indented(
-            &format!(
-                "{} {hidden} more lines are not shown: approving is offered once the review \
-                 has been seen whole",
-                look.glyphs.ellipsis
-            ),
-            muted,
-            4,
-            prose,
-        ));
+    while detail.last().is_some_and(|line| line.width() == 0) {
+        detail.pop();
     }
-    let detail_rows = detail.len();
-    lines.extend(detail);
-    lines.push(Line::new());
-    let (answer_lines, whole) = match view.note {
-        Some(note) => (vec![note_row("Your note: ", note, width, look)], Vec::new()),
-        None => answer_rows(&view.answers, view.answers_hidden, width, look),
-    };
-    let answer_rows = answer_lines.len();
-    lines.extend(answer_lines);
-    Drawn {
-        lines,
-        clipped,
-        question: question_rows,
-        detail: detail_rows,
-        answer_rows,
-        whole,
-    }
+    std::sync::Arc::new(detail)
 }
 
 /// A file's or a diff's lines, each under its number: a line too long for
