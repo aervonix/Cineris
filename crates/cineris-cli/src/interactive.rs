@@ -282,6 +282,17 @@ pub(crate) fn run(run: Run, name: &'static str, _started: Instant) -> u8 {
     code
 }
 
+/// The client the application connects as: the person's own, which can
+/// review and sign a self-written extension (it declares `reviews`) where
+/// the build has the script engine, since it gives the application
+/// `Start.reviews` there. Without it the core would refuse every proposal
+/// before any check, as it does where no client can sign.
+pub(crate) fn app_client() -> ClientInfo {
+    let mut info = ClientInfo::user();
+    info.capabilities.reviews = cfg!(feature = "scripts");
+    info
+}
+
 /// The person's approvals as the application uses them (the signed
 /// approvals step; `cineris_tui::app::approvals`): the key made from the
 /// password the application's dialog read, on the call's own thread, and
@@ -963,7 +974,7 @@ impl CoreThread {
                             return;
                         }
                     };
-                    let client = core.connect(ClientInfo::user());
+                    let client = core.connect(app_client());
                     let _ = started.send(Ok((core.clone(), client.id, Arc::clone(&client.queue))));
                     // The lane: what changes a session runs on a task of
                     // its own, one at a time in the order sent, and reads
@@ -1549,6 +1560,23 @@ mod tests {
         answer.insert("tui.prose_width".to_owned(), "wide".into());
         let error = restyle(&answer).unwrap_err();
         assert!(error.contains("stay as they were"), "{error}");
+    }
+
+    /// The application connects as the person's client that can review
+    /// and sign a self-written extension, as it is given `Start.reviews`,
+    /// and its core puts such a review to it while the approvals are locked
+    /// (step 29).
+    #[cfg(feature = "scripts")]
+    #[test]
+    fn the_application_declares_reviews_and_unlocks() {
+        let info = super::app_client();
+        assert_eq!(info.role, cineris_protocol::methods::ClientRole::User);
+        assert!(info.capabilities.reviews);
+        let run = crate::args::Run::default();
+        let env = cineris_config::Env::empty(cineris_config::Platform::CURRENT);
+        let loaded = cineris_config::load(&cineris_config::LoadOptions::new(env.clone())).unwrap();
+        let options = super::core_options(&run, &env, &loaded, None).unwrap();
+        assert!(options.reviews && options.unlocks);
     }
 
     /// The application's approvals (`CoreApprovals`), on a core in this

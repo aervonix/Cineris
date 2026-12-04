@@ -117,10 +117,11 @@ fn checked(core: &Core, request: &ExtensionReviewRequest) -> Result<ReviewRead, 
     let read = core
         .review_read(request)
         .map_err(|why| format!("the proposal does not read: {why}"))?;
+    if read.hash != request.hash {
+        return Err(hash_differs(&read));
+    }
     if let Some(proposal) = &request.proposal {
         pins_exactly(request, &read, proposal)?;
-    } else if read.hash != request.hash {
-        return Err(hash_differs(&read));
     }
     Ok(read)
 }
