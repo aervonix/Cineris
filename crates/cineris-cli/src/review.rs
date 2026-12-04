@@ -9,22 +9,34 @@
 //!   authors' descriptions are quoted and escaped as theirs
 //!   (`cineris_core::ext::review`, the core's and `cineris ext add`'s own
 //!   functions).
-//! - **One check of what is signed** ([`pins_exactly`]): the files hash to
-//!   the request's hash, and the proposal pins exactly that extension at
-//!   that hash, with the registration's hash rebuilt from what the review
-//!   shows it registered. [`Reviews::shown`] refuses a review that fails it,
-//!   and [`Reviews::sign`] checks it again on what it signs, the proposal
-//!   the core made for a review put while the approvals were locked among
-//!   them.
+//! - **One check of what is signed** ([`pins_exactly`], [`same_as_now`]):
+//!   the files hash to the request's hash, the proposal pins exactly that
+//!   extension at that hash, with the registration's hash rebuilt from what
+//!   the review shows it registered, and it is exactly what the person's
+//!   pins' store proposes now for that one approval, worked out afresh with
+//!   their open key ([`Core::pins_now`]): no other pin, held list or
+//!   revision than the store's. What else it changes (pins carried as
+//!   held) is shown in the store's words, and a version diffed against is
+//!   the one the pins approve. [`Reviews::shown`] refuses a review that
+//!   fails it, and [`Reviews::sign`] checks it again on what it signs, the
+//!   proposal the core made for a review put while the approvals were
+//!   locked among them.
+//! - **What was not shown is not signed.** A review put while the
+//!   approvals were locked could not show what else a yes changes. When
+//!   the password opens them and the approval would change more than this
+//!   one pin, nothing is signed: the core puts the review again with what
+//!   it changes (`Core::review_again`), and the person types their password
+//!   once more. Neither the key nor the password is kept between the two.
 //! - **Every character that would act unseen is an escape** in every line
 //!   of a file or a diff, with a count per file ([`file_lines`]).
 //! - **The password and the key never leave [`Reviews::sign`]'s call.**
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Mutex, PoisonError};
 
 use cineris_base::{Password, in_code, visible, visible_counted};
 use cineris_core::Core;
-use cineris_core::ext::review::{ReviewRead, authors_words, hook_sees};
+use cineris_core::ext::review::{PinsNow, ReviewRead, authors_words, hook_sees};
 use cineris_protocol::methods::{
     ApprovalProposal, ExtensionReviewRequest, ReviewFile, ReviewThere, TrustResourceKind,
 };
@@ -34,15 +46,26 @@ use cineris_tui::app::reviews::{Reviews, ShownKind, ShownReview, ShownSection};
 /// How many unchanged lines a diff shows around each change.
 const CONTEXT: usize = 3;
 
-/// The columns a tab of a file is drawn to: a tab is no escape, since it
-/// starts no line and hides nothing, and is drawn as spaces to the next of
-/// these.
+/// The columns a tab of a line's indentation is drawn to: there it is no
+/// escape, since it only indents, and is drawn as spaces to the next of
+/// these. Any other tab is its escape.
 const TAB_STOP: usize = 4;
 
 /// What a review put while the approvals were locked says first: there is
 /// no diff, since what the approvals approve could not be counted.
 pub(crate) const LOCKED: &str = "Your approvals were locked when this was proposed, so the \
      version they approve is not known here: every file is shown whole.";
+
+/// What a review says under [`LOCKED`] while the approvals are still
+/// locked as it is shown: what else a yes changes is not known either.
+pub(crate) const LOCKED_ALSO: &str = "What else a yes would change in your approvals is not \
+     known either. If it would change anything besides this approval, nothing is signed: the \
+     review is put to you again with what it changes, and you are asked for your password once \
+     more.";
+
+/// The heading of what a yes changes in the person's approvals, in the
+/// store's words.
+pub(crate) const CHANGES: &str = "What a yes changes in your approvals";
 
 /// What a review says of the tests, above them.
 pub(crate) const SIMULATED: &str = "The tests ran with the host's functions simulated: they \
@@ -56,12 +79,40 @@ pub(crate) struct CoreReviews {
     /// Whether the password may be asked now: `crate::approvals::may_ask`,
     /// or a test's answer.
     pub(crate) may_ask: crate::approvals::MayAsk,
+    /// What each review shown was shown to change in the approvals (the
+    /// store's lines), by session and hash: a review put while the
+    /// approvals were locked is signed only over what it showed.
+    pub(crate) changes_shown: Mutex<HashMap<(String, String), Vec<String>>>,
+}
+
+impl CoreReviews {
+    /// The reviews of `core`, asking the password when `may_ask` lets it.
+    pub(crate) fn new(core: Core, may_ask: crate::approvals::MayAsk) -> Self {
+        Self {
+            core,
+            may_ask,
+            changes_shown: Mutex::default(),
+        }
+    }
+
+    fn shown_key(request: &ExtensionReviewRequest) -> (String, String) {
+        (request.session_id.as_str().to_owned(), request.hash.clone())
+    }
 }
 
 impl Reviews for CoreReviews {
     fn shown(&self, request: &ExtensionReviewRequest) -> Result<ShownReview, String> {
-        let read = checked(&self.core, request)?;
-        Ok(shown(request, &read))
+        let checked = checked(&self.core, request)?;
+        let key = Self::shown_key(request);
+        let mut shown_changes = self
+            .changes_shown
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match &checked.now {
+            Some(now) => shown_changes.insert(key, now.summary.clone()),
+            None => shown_changes.remove(&key),
+        };
+        Ok(shown(request, &checked))
     }
 
     fn sign(
@@ -70,24 +121,53 @@ impl Reviews for CoreReviews {
         request: &ExtensionReviewRequest,
         set_up: bool,
     ) -> Result<String, Refused> {
-        sign_with(&self.core, self.may_ask, password, request, set_up, || {
-            self.core.propose_review(&request.session_id, &request.hash)
-        })
+        let shown_changes = self
+            .changes_shown
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&Self::shown_key(request))
+            .cloned();
+        sign_with(
+            &self.core,
+            self.may_ask,
+            password,
+            request,
+            set_up,
+            Signing {
+                shown_changes,
+                propose: &|| self.core.propose_review(&request.session_id, &request.hash),
+                again: &|| self.core.review_again(&request.session_id, &request.hash),
+            },
+        )
     }
 }
 
+/// What [`sign_with`] is given besides the password, for a review put while
+/// the approvals were locked.
+pub(crate) struct Signing<'a> {
+    /// What the review was shown to change in the approvals, if it was
+    /// shown that (the approvals were open as it was shown).
+    pub(crate) shown_changes: Option<Vec<String>>,
+    /// Has the core propose the pins, once the approvals are open.
+    pub(crate) propose: &'a dyn Fn() -> Result<ApprovalProposal, String>,
+    /// Has the core put the review again at its answer: whether it waits.
+    pub(crate) again: &'a dyn Fn() -> bool,
+}
+
 /// [`Reviews::sign`], with the proposal for a review that carries none
-/// from `propose`, called once the approvals are open.
+/// from `signing.propose`, called once the approvals are open. The key is
+/// made from `password` here and dropped on return: nothing of it is kept
+/// for a review put again.
 pub(crate) fn sign_with(
     core: &Core,
     may_ask: crate::approvals::MayAsk,
     password: &Password,
     request: &ExtensionReviewRequest,
     set_up: bool,
-    propose: impl FnOnce() -> Result<ApprovalProposal, String>,
+    signing: Signing<'_>,
 ) -> Result<String, Refused> {
     may_ask().map_err(Refused::Failed)?;
-    let read = checked(core, request).map_err(Refused::Failed)?;
+    let read = checked(core, request).map_err(Refused::Failed)?.read;
     let key = if set_up {
         core.set_up_approvals(password.expose_bytes())
     } else {
@@ -96,24 +176,70 @@ pub(crate) fn sign_with(
     .map_err(crate::interactive::refused)?;
     core.open_approvals(&key)
         .map_err(crate::interactive::refused)?;
+    // What the store proposes now, with the key just opened: what is signed
+    // must be exactly that.
+    let now = core
+        .pins_now(request, &read)
+        .map_err(Refused::Failed)?
+        .ok_or_else(|| Refused::Failed("your approvals did not open".to_owned()))?;
     let proposal = match &request.proposal {
         Some(proposal) => proposal.clone(),
-        None => propose().map_err(|why| {
-            Refused::Failed(format!("nothing could be proposed for you to sign: {why}"))
-        })?,
+        None => {
+            // Put while the approvals were locked: what else the approval
+            // changes was shown only if they were open as it was shown.
+            if !now.also().is_empty() && signing.shown_changes.as_ref() != Some(&now.summary) {
+                return Err(Refused::Failed(not_shown(&now, (signing.again)())));
+            }
+            (signing.propose)().map_err(|why| {
+                Refused::Failed(format!("nothing could be proposed for you to sign: {why}"))
+            })?
+        }
     };
     // What the core proposed is checked as the request's is: exactly the
-    // files shown, and what they registered.
+    // files shown, and what they registered, and what the store proposes.
     pins_exactly(request, &read, &proposal).map_err(Refused::Failed)?;
+    same_as_now(&proposal, &now).map_err(Refused::Failed)?;
     let statement = cineris_core::signed::statement_of(&proposal)
         .map_err(|why| Refused::Failed(format!("what the review proposes does not read: {why}")))?;
     Ok(key.sign(&statement).to_string())
 }
 
+/// Why a yes to a review put while the approvals were locked signs
+/// nothing: the approval would also change `now.also()`, which it did not
+/// show; and whether it is put again (`again`).
+fn not_shown(now: &PinsNow, again: bool) -> String {
+    let also = now
+        .also()
+        .iter()
+        .map(|line| line.trim_end_matches('.'))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let then = if again {
+        "It is put to you again, with what it changes, and you will be asked for your password \
+         once more."
+    } else {
+        "It is no longer waiting, so nothing was signed or written."
+    };
+    format!(
+        "your approvals were locked when it was proposed, so the review could not show that \
+         approving it also changes this: {also}. {then}"
+    )
+}
+
+/// A review worked out and checked ([`checked`]): what its files are, and
+/// what the person's pins say of it now, while their approvals are open.
+pub(crate) struct Checked {
+    pub(crate) read: ReviewRead,
+    pub(crate) now: Option<PinsNow>,
+}
+
 /// `request` worked out by the core's functions, and checked: its files
 /// hash to its hash, and the proposal it carries, if any, pins exactly
-/// them ([`pins_exactly`]).
-fn checked(core: &Core, request: &ExtensionReviewRequest) -> Result<ReviewRead, String> {
+/// them ([`pins_exactly`]) and is what the store proposes now
+/// ([`same_as_now`]), and the version it is diffed against is the one the
+/// pins approve. A proposal can be checked only with the approvals open,
+/// as the core that put it had them.
+fn checked(core: &Core, request: &ExtensionReviewRequest) -> Result<Checked, String> {
     let read = core
         .review_read(request)
         .map_err(|why| format!("the proposal does not read: {why}"))?;
@@ -123,7 +249,59 @@ fn checked(core: &Core, request: &ExtensionReviewRequest) -> Result<ReviewRead, 
     if let Some(proposal) = &request.proposal {
         pins_exactly(request, &read, proposal)?;
     }
-    Ok(read)
+    let now = core.pins_now(request, &read)?;
+    match (&now, &request.proposal) {
+        (Some(now), Some(proposal)) => {
+            same_as_now(proposal, now)?;
+            let named = request.approved.as_ref().map(|approved| &approved.hash);
+            if named != now.approved.as_ref() {
+                return Err(match named {
+                    Some(named) => format!(
+                        "it is shown as a change of the version {}, and your pins approve {}",
+                        short(named),
+                        now.approved
+                            .as_deref()
+                            .map_or_else(|| "none of it".to_owned(), short)
+                    ),
+                    None => "it is shown as new, and your pins approve a version of it".to_owned(),
+                });
+            }
+        }
+        (None, Some(_)) => {
+            return Err(
+                "it carries a proposal, and your approvals are locked here, so what it \
+                        would sign cannot be checked"
+                    .to_owned(),
+            );
+        }
+        (_, None) if request.approved.is_some() => {
+            return Err(
+                "it was put while your approvals were locked, and names a version they \
+                        approve, which could not be known then"
+                    .to_owned(),
+            );
+        }
+        (_, None) => {}
+    }
+    Ok(Checked { read, now })
+}
+
+/// Holds `proposal` to what the person's pins' store proposes now for the
+/// one approval (`now`): every pin, the held list and the revision, so that
+/// a yes signs no change the review does not show.
+///
+/// # Errors
+///
+/// What differs, as a sentence.
+pub(crate) fn same_as_now(proposal: &ApprovalProposal, now: &PinsNow) -> Result<(), String> {
+    if *proposal == now.proposal {
+        return Ok(());
+    }
+    Err(
+        "what the review proposes is not what your pins' store proposes for this approval now, \
+         so a yes would sign changes that are not shown"
+            .to_owned(),
+    )
 }
 
 fn hash_differs(read: &ReviewRead) -> String {
@@ -202,13 +380,43 @@ fn sentence(words: &str) -> String {
     out
 }
 
-/// What the dialog shows of `request`, worked out as `read`.
-pub(crate) fn shown(request: &ExtensionReviewRequest, read: &ReviewRead) -> ShownReview {
+/// What the dialog shows of `request`, worked out and checked as
+/// `checked`.
+pub(crate) fn shown(request: &ExtensionReviewRequest, checked: &Checked) -> ShownReview {
+    let read = &checked.read;
+    let now = checked.now.as_ref();
     let name = in_code(&request.name).into_owned();
     let flags: Vec<String> = read.flags.iter().map(|flag| sentence(flag)).collect();
+    // The version the pins approve of the name, where it is known: from
+    // the request's proposal, checked against the pins, or the pins now.
+    let approved: Option<Option<&str>> = if request.proposal.is_some() {
+        Some(
+            request
+                .approved
+                .as_ref()
+                .map(|approved| approved.hash.as_str()),
+        )
+    } else {
+        now.map(|now| now.approved.as_deref())
+    };
     let mut sections = Vec::new();
     if request.proposal.is_none() {
-        sections.push(words("The version you approved", vec![LOCKED.to_owned()]));
+        let mut lines = vec![LOCKED.to_owned()];
+        match now {
+            None => lines.push(LOCKED_ALSO.to_owned()),
+            Some(PinsNow {
+                approved: Some(hash),
+                ..
+            }) => lines.push(format!(
+                "Your approvals are open now: they approve the version {} of it, which a yes \
+                 replaces.",
+                short(hash)
+            )),
+            Some(_) => {
+                lines.push("Your approvals are open now: they approve no version of it.".to_owned())
+            }
+        }
+        sections.push(words("The version you approved", lines));
     }
     sections.push(words(
         "What it may do",
@@ -223,6 +431,12 @@ pub(crate) fn shown(request: &ExtensionReviewRequest, read: &ReviewRead) -> Show
         },
     ));
     sections.push(words("Its tests", tests(request)));
+    if let Some(now) = now {
+        sections.push(words(
+            CHANGES,
+            now.summary.iter().map(|line| sentence(line)).collect(),
+        ));
+    }
     if let Some(approved) = &request.approved {
         match &approved.files {
             Some(before) => sections.extend(diffs(before, &request.files, &read.main)),
@@ -245,16 +459,19 @@ pub(crate) fn shown(request: &ExtensionReviewRequest, read: &ReviewRead) -> Show
             unseen,
         });
     }
-    let replaces = replaces(request);
+    let replaces = replaces(request, approved);
     let mut password_lines = flags.clone();
     password_lines.push(format!(
         "Approves the extension `{name}` as shown, its hash {}.",
         short(&read.hash)
     ));
+    if let Some(now) = now {
+        password_lines.extend(now.also().iter().map(|line| sentence(line)));
+    }
     password_lines.push(replaces.clone());
     ShownReview {
         name,
-        change: request.approved.is_some(),
+        change: approved.is_some_and(|approved| approved.is_some()),
         replaces,
         flags,
         sections,
@@ -281,16 +498,24 @@ fn in_order<'a>(files: &'a [ReviewFile], main: &str) -> Vec<&'a ReviewFile> {
 }
 
 /// What a yes replaces at the destination, and where it is written, as one
-/// sentence.
-fn replaces(request: &ExtensionReviewRequest) -> String {
+/// sentence. `approved` is the version the pins approve of the name, where
+/// it is known (`None` while the approvals are locked): a folder there is
+/// said to be or not to be that version only where it is.
+fn replaces(request: &ExtensionReviewRequest, approved: Option<Option<&str>>) -> String {
     if request.destination.is_empty() {
         return "No folder could be worked out to write it in, so a yes writes nothing.".to_owned();
     }
     let at = format!("`{}`", in_code(&request.destination));
-    let approved = request
-        .approved
-        .as_ref()
-        .map(|approved| approved.hash.as_str());
+    let Some(approved) = approved else {
+        if let ReviewThere::Folder(folder) = &request.there {
+            return format!(
+                "A yes writes it to {at}, replacing the folder there now ({}). Your approvals \
+                 are locked, so whether it is a version you approved is not known here.",
+                short(&folder.hash)
+            );
+        }
+        return replaces(request, Some(None));
+    };
     match &request.there {
         ReviewThere::Nothing(_) => format!("A yes writes it to {at}, where there is nothing now."),
         ReviewThere::Link(_) => {
@@ -448,22 +673,27 @@ pub(crate) fn file_lines(text: &str) -> (Vec<String>, usize) {
     (lines, unseen)
 }
 
-/// One line of a file: tabs drawn as spaces, then made visible, counted.
+/// One line of a file: the tabs of its indentation drawn as spaces, then
+/// the rest made visible, counted. A tab after the indentation is its
+/// escape and counted, since drawn as spaces it would make `"a\tb"` read
+/// as `"a    b"`.
 fn shown_line(line: &str) -> (String, usize) {
+    let rest = line.trim_start_matches([' ', '\t']);
+    let indentation = &line[..line.len() - rest.len()];
     let mut expanded = String::with_capacity(line.len());
     let mut column = 0;
-    for character in line.chars() {
-        if character == '\t' {
-            let to = TAB_STOP - column % TAB_STOP;
-            expanded.extend(std::iter::repeat_n(' ', to));
-            column += to;
+    for character in indentation.chars() {
+        let to = if character == '\t' {
+            TAB_STOP - column % TAB_STOP
         } else {
-            expanded.push(character);
-            column += 1;
-        }
+            1
+        };
+        expanded.extend(std::iter::repeat_n(' ', to));
+        column += to;
     }
-    let (shown, count) = visible_counted(&expanded, &[]);
-    (shown.into_owned(), count)
+    let (shown, count) = visible_counted(rest, &[]);
+    expanded.push_str(&shown);
+    (expanded, count)
 }
 
 /// A text's lines: split at line feeds, without the carriage return of a
@@ -509,7 +739,10 @@ fn diffs(before: &[ReviewFile], after: &[ReviewFile], main: &str) -> Vec<ShownSe
             (_, None) => "taken away",
             _ => "changed",
         };
-        let (lines, unseen) = diff_lines(was.unwrap_or(""), is.unwrap_or(""));
+        let (mut lines, unseen) = diff_lines(was.unwrap_or(""), is.unwrap_or(""));
+        if lines.is_empty() {
+            lines.push(only_endings(was.unwrap_or(""), is.unwrap_or("")));
+        }
         sections.push(ShownSection {
             title: format!("`{}`, {what}", in_code(path)),
             kind: ShownKind::Diff,
@@ -518,6 +751,29 @@ fn diffs(before: &[ReviewFile], after: &[ReviewFile], main: &str) -> Vec<ShownSe
         });
     }
     sections
+}
+
+/// What changed of a file whose lines are all the same: only how its lines
+/// end, which no line of a diff shows.
+fn only_endings(old: &str, new: &str) -> String {
+    let crlf = |text: &str| text.matches("\r\n").count();
+    let (before, after) = (crlf(old), crlf(new));
+    if before != after {
+        return format!(
+            "Only its line endings changed: {before} of its lines ended with a carriage return \
+             and a line feed before, and {after} do now."
+        );
+    }
+    let (ended, ends) = (old.ends_with('\n'), new.ends_with('\n'));
+    if ended != ends {
+        return if ends {
+            "Only its end changed: its last line ends with a line break now, and did not before."
+                .to_owned()
+        } else {
+            "Only its end changed: its last line no longer ends with a line break.".to_owned()
+        };
+    }
+    "Its lines are the same, and only how they end changed.".to_owned()
 }
 
 /// The unified diff of `old` against `new`, its lines escaped and counted

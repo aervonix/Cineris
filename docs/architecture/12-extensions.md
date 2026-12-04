@@ -453,6 +453,8 @@ They run as one test on both systems (`cineris-cli`'s `examples::sys_the_example
 
 The agent writes extensions with no more power than the user grants at review: the manifest shown in the dialog is exactly what the runtime enforces.
 
+**What a yes signs is what the review showed** (step 29's third pull request; [steps/29/parts/dialog.md](../steps/29/parts/dialog.md)). The application works the review out from its files with the core's functions, and holds the proposal it signs to exactly what the person's pins' store proposes now for that one approval, worked out afresh with their open key: no other pin, held list or revision. What else the approval changes (a pin not signed by their key, carried as held) is shown in the store's words, and a change is diffed only against the version their pins approve. **A review put while the approvals are locked** (in the application only, whose dialog can open them at the yes; `serve` and `attach` never put one) has no proposal, no diff and nothing of what else a yes changes: the password opens the approvals, and the core proposes then. When that would change more than this one approval, nothing is signed: the core puts the review to the person again, now with what it changes, and they type their password once more, since neither the key nor the password is kept between the two. The rejection the first dialog answers with is not counted as theirs.
+
 ## Hot-reload
 
 Covered with configuration in [08-configuration.md](08-configuration.md). For extensions: a changed file is noticed at the next check, the extension's hash is compared with the approved one, and either the runtime is recreated (hash unchanged or change approved) or the extension is disabled pending review.

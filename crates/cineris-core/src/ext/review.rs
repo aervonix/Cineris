@@ -14,11 +14,17 @@
 //! what the request reports it registered, which the front end shows.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use cineris_base::ContentHash;
 use cineris_ext::cache::Entry;
+use cineris_ext::folder::Snapshot;
 use cineris_ext::manifest::Manifest;
 use cineris_ext::registration::{CommandDef, HookDef, Registration, ToolDef};
-use cineris_protocol::methods::{ExtensionReviewRequest, ReviewRegistered};
+use cineris_policy::{Approved as Pinned, Definition, PinChange, PinStore};
+use cineris_protocol::methods::{
+    ApprovalProposal, ExtensionReviewRequest, ReviewFile, ReviewRegistered, TrustResourceKind,
+};
 
 use super::found::{in_words_where, prompt_shown};
 
@@ -91,16 +97,26 @@ pub fn registration_of(registered: &ReviewRegistered) -> Registration {
 /// path given twice, too many, too large), its manifest does not read, or
 /// it names another extension than the request does.
 pub fn read(request: &ExtensionReviewRequest, confined: bool) -> Result<ReviewRead, String> {
-    let mut files = BTreeMap::new();
-    for file in &request.files {
-        if files.insert(file.path.clone(), file.text.clone()).is_some() {
+    let snapshot = snapshot_of(&request.files)?;
+    // The version a change is diffed against is the one it names: its
+    // files hash to the approved hash, or the diff would show a change from
+    // something the person never approved.
+    if let Some(approved) = &request.approved
+        && let Some(before) = &approved.files
+    {
+        let hash = snapshot_of(before)
+            .map_err(|why| format!("the version it is diffed against does not read: {why}"))?
+            .hash()
+            .to_hex();
+        if hash != approved.hash {
             return Err(format!(
-                "the file `{}` is given twice",
-                cineris_base::in_code(&file.path)
+                "the version it is diffed against hashes to {}, not to the approved version it \
+                 names ({}), so the diff would not be from what you approved",
+                short(&hash),
+                short(&approved.hash)
             ));
         }
     }
-    let snapshot = cineris_ext::proposal::snapshot(&files).map_err(|error| error.to_string())?;
     let manifest = Manifest::of(&snapshot).map_err(|error| error.to_string())?;
     if manifest.name != request.name {
         return Err(format!(
@@ -131,7 +147,153 @@ pub fn read(request: &ExtensionReviewRequest, confined: bool) -> Result<ReviewRe
     })
 }
 
+/// `files` as the folder they would make: a path given twice is refused.
+fn snapshot_of(files: &[ReviewFile]) -> Result<Snapshot, String> {
+    let mut by_path = BTreeMap::new();
+    for file in files {
+        if by_path
+            .insert(file.path.clone(), file.text.clone())
+            .is_some()
+        {
+            return Err(format!(
+                "the file `{}` is given twice",
+                cineris_base::in_code(&file.path)
+            ));
+        }
+    }
+    cineris_ext::proposal::snapshot(&by_path).map_err(|error| error.to_string())
+}
+
+/// The first twelve digits of a hash, as the pins' summaries show one.
+fn short(hash: &str) -> String {
+    cineris_base::visible(hash.get(..12).unwrap_or(hash)).into_owned()
+}
+
+/// What the person's pins say of a review now, worked out with their open
+/// key ([`crate::core::Core::pins_now`]): the version they approve of its
+/// name, and what the store proposes for a yes, with what that changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinsNow {
+    /// The hash the pins approve of the extension's name now, lowercase
+    /// hexadecimal: `None` when they approve none.
+    pub approved: Option<String>,
+    /// What the store proposes now for this one approval, as a front end
+    /// is given a proposal to sign.
+    pub proposal: ApprovalProposal,
+    /// What it changes, one line each, in the store's words: the approval
+    /// first, then each pin it carries as held.
+    pub summary: Vec<String>,
+}
+
+impl PinsNow {
+    /// What the approval changes besides the approval itself: what a yes
+    /// would also sign.
+    #[must_use]
+    pub fn also(&self) -> &[String] {
+        self.summary.get(1..).unwrap_or_default()
+    }
+}
+
 impl crate::core::Core {
+    /// What the person's pins say now of the approval of `request` as
+    /// `read` works it out: what they approve of its name, and what the
+    /// store proposes for this one pin, worked out afresh with the open key
+    /// and never taken from the request. `None` while the approvals are
+    /// locked, when none of it can be known. In this process only; blocks.
+    ///
+    /// # Errors
+    ///
+    /// Why not, as a sentence: there is no state directory, the pins could
+    /// not be read, or approving it would change nothing.
+    pub fn pins_now(
+        &self,
+        request: &ExtensionReviewRequest,
+        read: &ReviewRead,
+    ) -> Result<Option<PinsNow>, String> {
+        let Some(verifier) = self.verifier() else {
+            return Ok(None);
+        };
+        let state = self
+            .state_dir()
+            .ok_or_else(|| "no state directory is known, so your pins cannot be read".to_owned())?;
+        let (Some(hash), Some(registration)) = (
+            ContentHash::from_hex(&read.hash),
+            ContentHash::from_hex(&read.registration),
+        ) else {
+            return Err("its hash does not read".to_owned());
+        };
+        let store = PinStore::new(state.pins_file(), Arc::clone(&self.inner.options.clock));
+        let unread =
+            |error: cineris_policy::PinError| format!("your pins could not be read: {error}");
+        let approved = store
+            .pins(Some(&verifier))
+            .map_err(unread)?
+            .get(&TrustResourceKind::Extension, &request.name)
+            .map(|pin| pin.hash.to_hex());
+        let change = [PinChange::Pin(Pinned {
+            definition: Definition {
+                kind: TrustResourceKind::Extension,
+                name: request.name.clone(),
+                hash,
+            },
+            registration: Some(registration),
+        })];
+        let proposed = store
+            .propose(&change, &verifier)
+            .map_err(unread)?
+            .ok_or_else(|| "approving it would change nothing of your pins".to_owned())?;
+        Ok(Some(PinsNow {
+            approved,
+            proposal: proposed.view(),
+            summary: proposed.summary().to_vec(),
+        }))
+    }
+
+    /// For a test: pins the user's extension `name` at `hash` with
+    /// `registration` (both lowercase hexadecimal), signed with `key`, as a
+    /// yes to its approval would, writing no folder. Gives the summary the
+    /// store worked out for it.
+    ///
+    /// # Errors
+    ///
+    /// When a hash does not read, there is no state directory, or the pins
+    /// cannot be read or written, or would not change.
+    #[cfg(feature = "test-hooks")]
+    pub fn pin_extension_for_tests(
+        &self,
+        key: &cineris_policy::signed::PersonKey,
+        name: &str,
+        hash: &str,
+        registration: &str,
+    ) -> Result<Vec<String>, String> {
+        let state = self.state_dir().ok_or("no state directory")?;
+        let store = PinStore::new(state.pins_file(), Arc::clone(&self.inner.options.clock));
+        let (Some(hash), Some(registration)) = (
+            ContentHash::from_hex(hash),
+            ContentHash::from_hex(registration),
+        ) else {
+            return Err("a hash does not read".to_owned());
+        };
+        let change = [PinChange::Pin(Pinned {
+            definition: Definition {
+                kind: TrustResourceKind::Extension,
+                name: name.to_owned(),
+                hash,
+            },
+            registration: Some(registration),
+        })];
+        let verifier = key.verifier();
+        let proposal = store
+            .propose(&change, &verifier)
+            .map_err(|error| error.to_string())?
+            .ok_or("nothing changes")?;
+        let signature = key.sign(proposal.statement());
+        store
+            .commit(&proposal, &signature, &verifier)
+            .map_err(|error| error.to_string())?;
+        Ok(proposal.summary().to_vec())
+    }
+
     /// [`read`], with whether programs are confined worked out as `cineris
     /// ext add` works it out, for the workspace of the session the review
     /// is of; as not confined when that session is not open here, which

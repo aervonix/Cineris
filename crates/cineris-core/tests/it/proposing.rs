@@ -1165,12 +1165,146 @@ fn propose_review_is_refused_while_locked_for_another_hash_or_session() {
             .propose_review(&other.session, &request.hash)
             .unwrap_err();
         assert!(theirs.contains("no review"), "{theirs}");
+        // Put again only for the review of that hash in that session.
+        assert!(!core.review_again(&front.session, &"0".repeat(64)));
+        assert!(!core.review_again(&other.session, &request.hash));
         answer(&front, &id, ExtensionReviewResponse::default()).unwrap();
         front.turns(1).await;
+        // Neither marked it: the no is the person's.
+        let (outcome, text) = last_result(&front);
+        assert_eq!(outcome, "denied", "{text}");
+        assert_eq!(reviews_in(&front.seen.borrow()).len(), 1, "put again");
         // Settled, its review is gone.
         let gone = core
             .propose_review(&front.session, &request.hash)
             .unwrap_err();
         assert!(gone.contains("no review"), "{gone}");
+        assert!(!core.review_again(&front.session, &request.hash));
+    });
+}
+
+/// While the approvals were locked, the review could not show what else a
+/// yes changes. Here the user's pins hold a pin another key signed, which
+/// the approval carries as held: the front end, once the password opened
+/// the approvals, has the core put the review again and answers with a
+/// rejection, which is not the person's. The review is put again with its
+/// proposal and a summary that names the held pin, and a second yes, over
+/// that, writes and pins it; no rejection is recorded.
+#[test]
+fn a_locked_review_that_would_change_more_than_shown_is_put_again() {
+    let world = World::new(
+        "propose_locked_again",
+        proposing("c1", proposal_of(ONE_TOOL)),
+    );
+    let core = unlocking_core(&world);
+    world.run(async {
+        let front = open(&world, &core).await;
+        front.prompt("Write me a probe.").await;
+        let (id, request) = review(&front, 0).await;
+        assert_eq!(request.proposal, None);
+        // The user's pins hold, by the yes, a pin another key signed.
+        let store = PinStore::new(
+            crate::extensions_found::state(&world).pins_file(),
+            crate::extensions_found::clock(&world),
+        );
+        cineris_policy::test_support::Person::with_password("somebody else's password").pin(
+            &store,
+            &cineris_policy::Definition {
+                kind: cineris_protocol::methods::TrustResourceKind::Extension,
+                name: "other".to_owned(),
+                hash: cineris_base::ContentHash::of(b"other"),
+            },
+        );
+        core.open_approvals(crate::person().key()).unwrap();
+        assert!(core.review_again(&front.session, &request.hash));
+        answer(&front, &id, ExtensionReviewResponse::default()).unwrap();
+
+        let (again, asked_again) = review(&front, 1).await;
+        assert_ne!(again, id);
+        assert!(asked_again.proposal.is_some(), "put again with no proposal");
+        assert!(
+            asked_again
+                .summary
+                .iter()
+                .any(|line| line.starts_with("the extension `other`, kept as held")),
+            "{:?}",
+            asked_again.summary
+        );
+        answer(
+            &front,
+            &again,
+            yes_by(crate::person(), &asked_again.proposal),
+        )
+        .unwrap();
+        front.turns(1).await;
+        let (outcome, text) = last_result(&front);
+        assert_eq!(outcome, "success", "{text}");
+        let folder = crate::extensions_found::users(&world);
+        let definition = crate::extensions_found::definition(&folder);
+        assert_eq!(definition.hash.to_hex(), request.hash);
+        let pins = store.pins(Some(&crate::person().verifier())).unwrap();
+        assert_eq!(pins.standing(&definition), Standing::Approved);
+    });
+}
+
+/// A plain rejection of a review put while the approvals were locked, with
+/// nothing marked to put it again, is the person's: it is rejected, and the
+/// same proposal is not put to them again.
+#[test]
+fn a_locked_reviews_plain_rejection_is_recorded() {
+    let mut script: Vec<Response> = proposing("c1", proposal_of(ONE_TOOL)).into();
+    script.extend(proposing("c2", proposal_of(ONE_TOOL)));
+    let world = World::new("propose_locked_rejected", script);
+    let core = unlocking_core(&world);
+    world.run(async {
+        let front = open(&world, &core).await;
+        front.prompt("Write me a probe.").await;
+        let (id, request) = review(&front, 0).await;
+        assert_eq!(request.proposal, None);
+        answer(&front, &id, ExtensionReviewResponse::default()).unwrap();
+        front.turns(1).await;
+        let (outcome, text) = last_result(&front);
+        assert_eq!(outcome, "denied", "{text}");
+
+        front.prompt("Try again.").await;
+        front.turns(2).await;
+        let (outcome, text) = last_result(&front);
+        assert_eq!(outcome, "denied", "{text}");
+        assert!(text.contains("rejected this same proposal"), "{text}");
+        assert_eq!(reviews_in(&front.seen.borrow()).len(), 1, "asked again");
+    });
+}
+
+/// The mark to put a review again is for the one answer it was made for:
+/// the review put again, here still while the approvals are locked, is
+/// marked by nothing, and a plain no to it is the person's, rejected and
+/// recorded.
+#[test]
+fn the_mark_to_put_a_review_again_is_for_one_answer() {
+    let mut script: Vec<Response> = proposing("c1", proposal_of(ONE_TOOL)).into();
+    script.extend(proposing("c2", proposal_of(ONE_TOOL)));
+    let world = World::new("propose_locked_again_once", script);
+    let core = unlocking_core(&world);
+    world.run(async {
+        let front = open(&world, &core).await;
+        front.prompt("Write me a probe.").await;
+        let (id, request) = review(&front, 0).await;
+        assert!(core.review_again(&front.session, &request.hash));
+        answer(&front, &id, ExtensionReviewResponse::default()).unwrap();
+        let (again, asked_again) = review(&front, 1).await;
+        assert_eq!(asked_again.proposal, None, "the approvals are still locked");
+        answer(&front, &again, ExtensionReviewResponse::default()).unwrap();
+        front.turns(1).await;
+        let (outcome, text) = last_result(&front);
+        assert_eq!(outcome, "denied", "{text}");
+        assert_eq!(reviews_in(&front.seen.borrow()).len(), 2);
+
+        front.prompt("Try again.").await;
+        front.turns(2).await;
+        let (outcome, text) = last_result(&front);
+        assert!(
+            text.contains("rejected this same proposal"),
+            "{outcome}: {text}"
+        );
     });
 }
