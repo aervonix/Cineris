@@ -29,6 +29,7 @@ use crate::document::{self, Document};
 use crate::env::Env;
 use crate::key::KeyPath;
 use crate::layer::{Diagnostic, LayerKind, Origin, Severity, Withheld};
+use crate::mcp::ProjectMcpFile;
 use crate::merge::{self, LayerView, Merger, Source};
 use crate::schema::{self, Effect, EnvText, Lookup, Meta, Setting, Settings};
 use crate::validate::{self, Checked};
@@ -163,6 +164,20 @@ impl LoadOptions {
         .collect()
     }
 
+    /// The project's `.mcp.json` (since step 30), as named and where it is
+    /// really read from, when there is a workspace.
+    pub(crate) fn mcp_json_location(
+        &self,
+        locator: Option<&ProjectLocator>,
+    ) -> Option<(PathBuf, Location)> {
+        let file = ProjectFiles::at(self.workspace.as_deref()?).mcp_json;
+        let location = match locator {
+            Some(locator) => Location::of(locator, &file),
+            None => Location::At(file.clone()),
+        };
+        Some((file, location))
+    }
+
     /// The means to find the project's files, when there is a workspace.
     pub(crate) fn project_locator(&self) -> Option<ProjectLocator> {
         self.workspace.as_deref().map(ProjectLocator::new)
@@ -209,6 +224,51 @@ impl Location {
             Err(why) => Self::Refused(why),
         }
     }
+}
+
+/// A project's `.mcp.json` as it was read (since step 30): its servers, or
+/// why it is not read. Its `Debug` form names the file alone: an entry's
+/// `env` may hold a literal.
+#[derive(Clone, PartialEq)]
+pub(crate) struct McpJsonRead {
+    pub(crate) file: PathBuf,
+    pub(crate) servers: Result<Vec<(String, toml::Table, Option<String>)>, String>,
+}
+
+impl fmt::Debug for McpJsonRead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("McpJsonRead")
+            .field("file", &self.file)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Reads the project's `.mcp.json` named `file`, at `location`: `None` when
+/// there is none. A file that cannot be reached safely, read or understood
+/// is read as why, and none of its servers is started; the rest of the
+/// configuration loads.
+fn read_mcp_json(file: PathBuf, location: &Location) -> Option<McpJsonRead> {
+    let servers = match location {
+        Location::Refused(why) => Err(format!("it is not opened: {why}")),
+        Location::At(path) => match std::fs::File::open(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(error) => Err(format!("it could not be read: {error}")),
+            Ok(opened) => {
+                let mut bytes = Vec::new();
+                match opened.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes) {
+                    Err(error) => Err(format!("it could not be read: {error}")),
+                    Ok(_) if bytes.len() as u64 > MAX_FILE_BYTES => Err(format!(
+                        "it is larger than {} KiB",
+                        MAX_FILE_BYTES / 1024
+                    )),
+                    Ok(_) => String::from_utf8(bytes)
+                        .map_err(|_| "it is not UTF-8 text".to_owned())
+                        .and_then(|text| crate::mcp_json::servers_of(&text)),
+                }
+            }
+        },
+    };
+    Some(McpJsonRead { file, servers })
 }
 
 /// Why configuration could not be loaded: every error found, with the
@@ -350,6 +410,9 @@ pub struct Loaded {
     /// each entry's approval decide whether one runs. One whose name the
     /// managed file locks is left out.
     pub project_mcp_servers: Vec<crate::mcp::ProjectMcpServer>,
+    /// The project's `.mcp.json` as it was read with the layers, for a
+    /// merge again without reading it (since step 30).
+    pub(crate) mcp_json: Option<std::sync::Arc<McpJsonRead>>,
     values: toml::Table,
     origins: BTreeMap<KeyPath, Origin>,
     entry_origins: BTreeMap<KeyPath, Vec<Origin>>,
@@ -438,7 +501,11 @@ pub(crate) fn load_layers(options: &LoadOptions) -> Result<(Loaded, Vec<FileLaye
             });
         }
     }
-    let loaded = merge_layers(options, &layers, files, diagnostics)?;
+    let mcp_json = options
+        .mcp_json_location(locator.as_ref())
+        .and_then(|(file, location)| read_mcp_json(file, &location))
+        .map(std::sync::Arc::new);
+    let loaded = merge_layers(options, &layers, files, diagnostics, mcp_json)?;
     Ok((loaded, layers))
 }
 
@@ -451,6 +518,7 @@ pub(crate) fn merge_layers(
     layers: &[FileLayer],
     files: Vec<(LayerKind, PathBuf, bool)>,
     mut diagnostics: Vec<Diagnostic>,
+    mcp_json: Option<std::sync::Arc<McpJsonRead>>,
 ) -> Result<Loaded, LoadFailure> {
     let failed = |diagnostics: &[Diagnostic]| {
         diagnostics
@@ -538,6 +606,7 @@ pub(crate) fn merge_layers(
         &merger,
         &mut settings,
         profile.as_deref(),
+        mcp_json.as_deref(),
         &mut diagnostics,
     );
     Ok(Loaded {
@@ -553,6 +622,7 @@ pub(crate) fn merge_layers(
         project_hooks,
         project_hooks_locked,
         project_mcp_servers,
+        mcp_json,
         values: merger.values,
         origins: merger.origins,
         entry_origins: merger.entry_origins,
@@ -649,6 +719,7 @@ fn mcp_servers(
     merger: &Merger,
     settings: &mut Settings,
     profile: Option<&str>,
+    mcp_json: Option<&McpJsonRead>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<crate::mcp::ProjectMcpServer> {
     refuse_unread(settings, diagnostics, profile);
@@ -693,7 +764,7 @@ fn mcp_servers(
         })
         .collect();
 
-    let mut entries: BTreeMap<String, (toml::Table, Origin)> = BTreeMap::new();
+    let mut entries: BTreeMap<String, (toml::Table, Origin, ProjectMcpFile)> = BTreeMap::new();
     for layer in layers.iter().filter(|layer| layer.kind.is_project()) {
         let Some(Value::Table(servers)) = layer
             .document
@@ -724,14 +795,67 @@ fn mcp_servers(
                 });
                 continue;
             }
-            let (merged, _) = entries
+            let (merged, _, _) = entries
                 .entry(name.clone())
-                .or_insert_with(|| (toml::Table::new(), origin));
+                .or_insert_with(|| (toml::Table::new(), origin, ProjectMcpFile::Config));
             // An entry that is not a table is a problem of its own, which
             // the check said already.
             if let Value::Table(entry) = entry {
                 for (field, value) in entry {
                     merged.insert(field.clone(), value.clone());
+                }
+            }
+        }
+    }
+    // The project's `.mcp.json`, while `compat.mcp` is on: each server
+    // whose name `.cineris/config.toml` does not have, which wins, the
+    // other named in a note.
+    let mut json_problems: BTreeMap<String, String> = BTreeMap::new();
+    if let Some(read) = mcp_json.filter(|_| settings.compat.mcp) {
+        let origin = Origin {
+            layer: LayerKind::Project,
+            defined_in: None,
+            file: Some(read.file.clone()),
+            line: None,
+            detail: None,
+        };
+        let note = |severity: Severity, message: String| Diagnostic {
+            severity,
+            layer: Some(LayerKind::Project),
+            file: Some(read.file.clone()),
+            line: None,
+            key: None,
+            message,
+        };
+        match &read.servers {
+            Err(why) => diagnostics.push(note(
+                Severity::Warning,
+                format!("is not read, and none of its MCP servers is started: {why}"),
+            )),
+            Ok(servers) => {
+                for (name, table, problem) in servers {
+                    let key = KeyPath::new(["mcp", "servers", name.as_str()]);
+                    if entries.contains_key(name) {
+                        diagnostics.push(note(
+                            Severity::Note,
+                            format!(
+                                "its MCP server `{}` is not used: `.cineris/config.toml` has a \
+                                 server of that name, which is",
+                                cineris_base::in_code(name)
+                            ),
+                        ));
+                        continue;
+                    }
+                    if merger.is_locked(&key) {
+                        continue;
+                    }
+                    if let Some(problem) = problem {
+                        json_problems.insert(name.clone(), problem.clone());
+                    }
+                    entries.insert(
+                        name.clone(),
+                        (table.clone(), origin.clone(), ProjectMcpFile::McpJson),
+                    );
                 }
             }
         }
@@ -750,9 +874,10 @@ fn mcp_servers(
     };
     let mut servers = Vec::with_capacity(entries.len());
     let mut said = Vec::new();
-    for (name, (entry, origin)) in entries {
+    for (name, (entry, origin, file)) in entries {
         let read = schema::McpServerSettings::read(&Value::Table(entry.clone()));
-        let (settings, problem) = match (unread(&name), read) {
+        let unread = unread(&name).or_else(|| json_problems.get(&name).cloned());
+        let (settings, problem) = match (unread, read) {
             (Some(why), read) => (read.unwrap_or_default(), Some(why)),
             (None, Err(why)) => (schema::McpServerSettings::default(), Some(why)),
             (None, Ok(settings)) => {
@@ -790,7 +915,7 @@ fn mcp_servers(
             }
         };
         servers.push(crate::mcp::ProjectMcpServer::new(
-            name, settings, origin, problem, entry,
+            name, settings, origin, problem, entry, file,
         ));
     }
     diagnostics.append(&mut said);
@@ -1501,6 +1626,7 @@ impl Loaded {
             project_hooks_locked: self.project_hooks_locked.clone(),
             // A project's servers are read live (13-mcp): the newer ones.
             project_mcp_servers: newer.project_mcp_servers.clone(),
+            mcp_json: newer.mcp_json.clone(),
             values,
             origins,
             entry_origins,

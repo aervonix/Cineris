@@ -740,3 +740,26 @@ fn a_section_is_read_from_dotted_keys_and_json_values() {
     let error = read_section::<TuiSettings>(&answer, "tui").unwrap_err();
     assert!(error.contains("prose_width"), "{error}");
 }
+
+/// The project's `.mcp.json` is watched as the files of the layers are: a
+/// change to it is seen by the next check, and its servers are the newer
+/// ones (since step 30).
+#[test]
+fn a_change_to_the_projects_mcp_json_is_seen_and_read() {
+    let machine = Machine::new("reload_mcp_json");
+    let json = machine.options.workspace.as_ref().unwrap().join(".mcp.json");
+    fs::write(&json, r#"{"mcpServers": {"old": {"command": "o"}}}"#).unwrap();
+    set_time(&json, 60);
+    let (mut live, _clock) = start(&machine);
+    assert!(live.check().is_none(), "nothing has changed yet");
+    fs::write(&json, r#"{"mcpServers": {"new": {"command": "n"}}}"#).unwrap();
+    set_time(&json, 30);
+    assert!(live.check().is_some(), "the change is seen");
+    let names: Vec<String> = live
+        .current()
+        .project_mcp_servers
+        .iter()
+        .map(|server| server.name.clone())
+        .collect();
+    assert_eq!(names, ["new"]);
+}

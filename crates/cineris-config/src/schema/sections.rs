@@ -841,7 +841,10 @@ settings! {
         /// in the configuration directory are read either way.
         [UserOnly, NextSession]
         pub instructions: bool = true,
-        /// MCP server definitions of other clients, offered for import.
+        /// MCP server definitions of other clients, offered for import,
+        /// and the project's `.mcp.json`, read as the project's own
+        /// servers: each proposed in the trust question and started only
+        /// once the project is trusted and the server approved.
         [UserOnly, NextSession]
         pub mcp: bool = true,
         /// Agent Skills folders: `.agents/skills` and `.claude/skills`.

@@ -287,7 +287,13 @@ impl LiveConfig {
             .iter()
             .flat_map(|layer| layer.notes.iter().cloned())
             .collect();
-        match merge_layers(&options, &self.layers, self.current.files.clone(), notes) {
+        match merge_layers(
+            &options,
+            &self.layers,
+            self.current.files.clone(),
+            notes,
+            self.current.mcp_json.clone(),
+        ) {
             Ok(loaded) => {
                 self.options = options;
                 self.rejected = Some(failure.clone());
@@ -322,6 +328,14 @@ fn look_before(options: &LoadOptions, watch: &WatchList) -> Before {
         if kind.is_project() {
             places.push((file, location));
         }
+    }
+    // The project's `.mcp.json`, read as its servers (since step 30): a
+    // change to it is a change to them.
+    if let Some((file, location)) = options.mcp_json_location(locator.as_ref()) {
+        if let Location::At(path) = &location {
+            stamps.push((path.clone(), watch.stamp(path)));
+        }
+        places.push((file, location));
     }
     Before {
         stamps,

@@ -302,3 +302,74 @@ fn a_projects_literal_never_reaches_a_debug_form() {
         assert!(!printed.contains(KEY), "{printed}");
     }
 }
+
+/// The project's `.mcp.json` is read as the project's servers, kept apart
+/// and judged as `[mcp.servers]` entries are: one whose name
+/// `.cineris/config.toml` has is that file's, the other named in a note; a
+/// `${…}` inside a value, or a header not from its derived variable,
+/// refuses that server alone; a file that does not read starts none of its
+/// servers and loads the rest; and with `compat.mcp` off it is not read.
+#[test]
+fn a_projects_mcp_json_is_read_as_its_servers() {
+    use cineris_config::mcp::ProjectMcpFile;
+    let machine = Machine::new("mcp_json");
+    let json = machine.options.workspace.as_ref().unwrap().join(".mcp.json");
+    std::fs::write(
+        &json,
+        r#"{"mcpServers": {
+            "docs": {"command": "docs-mcp", "args": ["--root", "."], "env": {"T": "${DOCS_TOKEN}"}},
+            "both": {"command": "from-json"},
+            "argued": {"command": "s", "args": ["--key", "${SEARCH_KEY}"]},
+            "keyed": {"command": "s", "env": {"K": "${ANTHROPIC_API_KEY}"}},
+            "tracker": {"url": "https://t.example/mcp",
+                        "headers": {"Authorization": "${TRACKER_TOKEN}"}}
+        }}"#,
+    )
+    .unwrap();
+    machine.layer(
+        LayerKind::Project,
+        "[mcp.servers.both]\ncommand = \"from-config\"\n",
+    );
+    let loaded = machine.load();
+    let by_name = |name: &str| {
+        loaded
+            .project_mcp_servers
+            .iter()
+            .find(|server| server.name == name)
+            .unwrap_or_else(|| panic!("{name}: {:?}", loaded.project_mcp_servers))
+    };
+    let docs = by_name("docs");
+    assert_eq!(docs.file, ProjectMcpFile::McpJson);
+    assert_eq!(docs.problem, None);
+    let consent = docs.for_consent().to_string();
+    assert!(consent.contains("env = \"DOCS_TOKEN\""), "{consent}");
+    let both = by_name("both");
+    assert_eq!(both.file, ProjectMcpFile::Config);
+    assert_eq!(
+        both.settings
+            .command
+            .as_ref()
+            .map(|program| program.0.as_str()),
+        Some("from-config")
+    );
+    for (name, naming) in [
+        ("argued", "expands no `${…}`"),
+        ("keyed", "ANTHROPIC_API_KEY"),
+        ("tracker", "${CINERIS_MCP_TRACKER_AUTHORIZATION}"),
+    ] {
+        let problem = by_name(name).problem.clone().unwrap_or_default();
+        assert!(problem.contains(naming), "{name}: {problem}");
+    }
+    let said = machine.said(&loaded).join("\n");
+    assert!(said.contains("`both` is not used"), "{said}");
+
+    std::fs::write(&json, "{ not json").unwrap();
+    let loaded = machine.load();
+    assert_eq!(loaded.project_mcp_servers.len(), 1, "the config's alone");
+    let said = machine.said(&loaded).join("\n");
+    assert!(said.contains("none of its MCP servers is started"), "{said}");
+
+    std::fs::write(&json, r#"{"mcpServers": {"docs": {"command": "d"}}}"#).unwrap();
+    machine.layer(LayerKind::User, "[compat]\nmcp = false\n");
+    assert_eq!(machine.load().project_mcp_servers.len(), 1, "not read");
+}

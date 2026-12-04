@@ -168,22 +168,33 @@ pub fn discover(env: &Env, workspace: Option<&Path>, compat: &CompatSettings) ->
     if let Some(home) = env.home() {
         look(&home, Scope::User, IN_HOME);
     }
-    // One more per-user file, whose folder differs by OS.
+    // Per-user files whose folder differs by OS: Claude Desktop's, and VS
+    // Code's own `mcp.json` (since step 30).
     if compat.mcp {
-        let desktop = match env.platform() {
+        let base = match env.platform() {
             Platform::Unix => env
                 .absolute_path("XDG_CONFIG_HOME")
                 .or_else(|| env.home().map(|home| home.join(".config"))),
             Platform::Windows => env.absolute_path("APPDATA"),
-        }
-        .map(|base| base.join("Claude").join("claude_desktop_config.json"));
-        if let Some(path) = desktop.filter(|path| exists_as(path, Shape::File)) {
-            found.push(Found {
-                kind: FoundKind::McpServers,
-                scope: Scope::User,
-                from: "Claude Desktop",
-                path,
+        };
+        let candidates: [(&'static str, &[&str]); 2] = [
+            ("Claude Desktop", &["Claude", "claude_desktop_config.json"]),
+            ("VS Code", &["Code", "User", "mcp.json"]),
+        ];
+        for (from, parts) in candidates {
+            let path = base.as_ref().map(|base| {
+                let mut path = base.clone();
+                path.extend(parts);
+                path
             });
+            if let Some(path) = path.filter(|path| exists_as(path, Shape::File)) {
+                found.push(Found {
+                    kind: FoundKind::McpServers,
+                    scope: Scope::User,
+                    from,
+                    path,
+                });
+            }
         }
     }
     found
