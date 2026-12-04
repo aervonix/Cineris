@@ -1,0 +1,143 @@
+# Step 30's eighth part: direct exposure of an MCP server's tools, an
+# outside tool running alone in the loop (docs/architecture/13-mcp.md, "How
+# MCP tools reach the model"; docs/steps/30/parts/pr8-close.md). Each rule
+# broken one at a time.
+
+# ------------------------------------------------------- what is declared
+
+[break] a-held-tool-is-declared-directly
+rule: Only the tools the person approved are declared directly: a held tool is not.
+file: crates/cineris-tools/src/registry/direct.rs
+in: exposed
+find: if entry.hold.is_some() {
+replace: if entry.hold.is_some() && false {
+caught-by:
+    cineris-tools registry::direct::tests::exposed_declares_the_approved_tools_of_exposed_sources_and_refuses_the_names_it_cannot
+    cineris-core::it mcp_sources::a_direct_servers_tools_are_declared_at_an_epochs_start_and_fixed_for_it
+
+[break] a-server-not-exposed-is-declared
+rule: Only a server whose entry says `expose = "direct"` has its tools declared.
+file: crates/cineris-tools/src/registry/direct.rs
+in: exposed
+find: if !source.direct {
+replace: if source.direct && false {
+caught-by:
+    cineris-tools registry::direct::tests::exposed_declares_the_approved_tools_of_exposed_sources_and_refuses_the_names_it_cannot
+
+[break] a-name-holding-the-separator-is-declared
+rule: A server whose name holds `__` is not declared directly, and the user is told.
+file: crates/cineris-tools/src/registry/direct.rs
+in: direct_name
+find: if source.contains(SEPARATOR) {
+replace: if source.is_empty() {
+caught-by:
+    cineris-tools registry::direct::tests::exposed_declares_the_approved_tools_of_exposed_sources_and_refuses_the_names_it_cannot
+    cineris-core::it mcp_sources::a_direct_servers_tools_are_declared_at_an_epochs_start_and_fixed_for_it
+
+[break] a-name-past-64-characters-is-declared
+rule: A declared name is at most 64 characters: a longer one is not declared, and the user is told.
+file: crates/cineris-tools/src/registry/direct.rs
+in: direct_name
+find: if name.len() > MAX_DIRECT_NAME {
+replace: if name.len() > MAX_DIRECT_NAME * 4 {
+caught-by:
+    cineris-tools registry::direct::tests::exposed_declares_the_approved_tools_of_exposed_sources_and_refuses_the_names_it_cannot
+
+[break] a-declared-description-is-not-cut
+rule: A declared tool's description is cut at 2 KiB, as a search shows it.
+file: crates/cineris-tools/src/registry/direct.rs
+in: exposed
+find: truncate_bytes(spec.description.trim(), MAX_DESCRIPTION_BYTES);
+replace: truncate_bytes(spec.description.trim(), usize::MAX);
+caught-by:
+    cineris-tools registry::direct::tests::exposed_declares_the_approved_tools_of_exposed_sources_and_refuses_the_names_it_cannot
+
+[break] a-servers-direct-entry-is-registered-for-search-alone
+rule: A server registered from its entry is exposed directly when the entry says so.
+file: crates/cineris-mcp/src/tool.rs
+in: register
+find: server.expose == crate::definition::Expose::Direct,
+replace: server.expose != server.expose,
+caught-by:
+    cineris-core::it mcp_sources::a_direct_servers_tools_are_declared_at_an_epochs_start_and_fixed_for_it
+
+# --------------------------------------------------- fixed for the epoch
+
+[break] an-epoch-declares-nothing-exposed
+rule: An epoch that begins declares the tools exposed directly then, after the session's own.
+file: crates/cineris-agent/src/context/mod.rs
+in: expose
+find: self.tools.extend(exposed.iter().map(definition));
+replace: let _ = exposed;
+caught-by:
+    cineris-core::it mcp_sources::a_direct_servers_tools_are_declared_at_an_epochs_start_and_fixed_for_it
+    cineris-agent context::tests::an_epochs_exposed_tools_are_its_own_across_a_resume
+
+[break] a-name-the-epoch-did-not-declare-is-called
+rule: A round finds a tool exposed directly only by a name its epoch declared: one new during the epoch waits for the next.
+file: crates/cineris-agent/src/toolset.rs
+in: get
+find: .contains(name)
+replace: .contains(name) || true
+caught-by:
+    cineris-core::it mcp_sources::a_direct_servers_tools_are_declared_at_an_epochs_start_and_fixed_for_it
+
+[break] a-removed-declared-tool-is-not-refused-as-gone
+rule: A declared tool its server no longer offers is refused as gone, naming `tool_search`.
+file: crates/cineris-tools/src/registry/direct.rs
+in: plan
+find: if self.registry.entry(&self.full).is_none() {
+replace: if self.full.is_empty() {
+caught-by:
+    cineris-core::it mcp_sources::a_direct_servers_tools_are_declared_at_an_epochs_start_and_fixed_for_it
+
+[break] a-resume-compares-the-exposed-tools-too
+rule: A resume goes on in its epoch while the session's own tools are as they were, whatever is exposed now: the epoch's are its own.
+file: crates/cineris-agent/src/context/mod.rs
+in: same_base
+find: tools.len() >= self.base.len()
+replace: tools.len() == self.base.len()
+caught-by:
+    cineris-agent context::tests::an_epochs_exposed_tools_are_its_own_across_a_resume
+
+[break] a-resumed-epochs-names-are-not-found
+rule: The names a resumed epoch declared are found by its rounds.
+file: crates/cineris-agent/src/context/mod.rs
+in: load
+find:
+    self.epoch_number = opened.epochs.len() as u64;
+    self.fix_declared();
+replace: self.epoch_number = opened.epochs.len() as u64;
+caught-by:
+    cineris-agent context::tests::an_epochs_exposed_tools_are_its_own_across_a_resume
+
+# ------------------------------------------------------- what is told
+
+[break] the-share-is-never-warned-of
+rule: Definitions past `mcp.direct_share` of the window are warned of as the epoch begins.
+file: crates/cineris-agent/src/turn/epochs.rs
+in: expose
+find: if tokens.saturating_mul(100) > window.saturating_mul(share) {
+replace: if tokens.saturating_mul(100) > window.saturating_mul(share.max(100)) {
+caught-by:
+    cineris-core::it mcp_sources::a_direct_servers_tools_are_declared_at_an_epochs_start_and_fixed_for_it
+
+[break] a-name-not-declared-is-not-told
+rule: What cannot be declared is told to the user as each epoch begins.
+file: crates/cineris-agent/src/turn/epochs.rs
+in: expose
+find: for why in &exposed.refused {
+replace: for why in exposed.refused.iter().take(0) {
+caught-by:
+    cineris-core::it mcp_sources::a_direct_servers_tools_are_declared_at_an_epochs_start_and_fixed_for_it
+
+# --------------------------------------------------------- running alone
+
+[break] an-exclusive-call-runs-beside-another
+rule: A call that runs alone conflicts with every other: an outside tool's call does not start beside another call of its response.
+file: crates/cineris-tools/src/contract.rs
+in: conflicts_with
+find: (Concurrency::Exclusive, _) | (_, Concurrency::Exclusive) => true,
+replace: (Concurrency::Exclusive, _) | (_, Concurrency::Exclusive) => false,
+caught-by:
+    cineris-core::it mcp_sources::an_outside_tools_call_runs_alone_beside_another_call_of_its_response

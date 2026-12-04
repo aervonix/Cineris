@@ -557,3 +557,55 @@ fn a_direct_servers_tools_are_declared_at_an_epochs_start_and_fixed_for_it() {
         .count();
     assert_eq!((refused, share), (2, 2), "{notices:?}");
 }
+
+/// A server's tool runs alone in the loop (the open item an extension's
+/// tool running alone had, settled with step 30's MCP tools): of one
+/// response's two calls of outside tools, the second does not start while
+/// the first, held at its server, runs; it starts once the first has
+/// ended. Both reach their server in the model's order.
+#[test]
+fn an_outside_tools_call_runs_alone_beside_another_call_of_its_response() {
+    let both = crate::calls(&[
+        (
+            "c1",
+            "tool_call",
+            json!({"tool": "docs/find_0", "arguments": {}}),
+        ),
+        (
+            "c2",
+            "tool_call",
+            json!({"tool": "docs/find_1", "arguments": {}}),
+        ),
+    ]);
+    let world = World::new("mcp_alone", [both, says("Done.")]);
+    let seen: Arc<Mutex<Option<Arc<ToolRegistry>>>> = Arc::new(Mutex::new(None));
+    let server = FakeClient::new(Vec::new());
+    let core = world.core_with(|options| {
+        let seen = Arc::clone(&seen);
+        options.on_registry = Some(Arc::new(move |registry: &Arc<ToolRegistry>| {
+            *seen.lock().unwrap() = Some(Arc::clone(registry));
+        }));
+    });
+    let gate = server.hold("find_0");
+    let mut while_held = Vec::new();
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        let registry = seen.lock().unwrap().clone().expect("the registry");
+        serve(&registry, &server, 2);
+        front.answering(crate::Answering::allow_all());
+        cineris_testkit::join(front.turn("both"), async {
+            gate.reached().await;
+            // Whatever could start beside it has had its chance.
+            crate::settle().await;
+            while_held = server.calls();
+            gate.open();
+        })
+        .await;
+        front.close().await;
+    });
+    let names = |calls: &[(String, serde_json::Value)]| -> Vec<String> {
+        calls.iter().map(|(name, _)| name.clone()).collect()
+    };
+    assert_eq!(names(&while_held), ["find_0"], "nothing beside it");
+    assert_eq!(names(&server.calls()), ["find_0", "find_1"]);
+}

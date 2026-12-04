@@ -103,6 +103,43 @@ impl crate::Core {
     }
 }
 
+impl crate::Core {
+    /// Pins the user's server `name` as the configuration in `directory`
+    /// defines it now, and none of its tools: a test's way to a server the
+    /// person approved whose tools are held, such as the conformance
+    /// scenario's (`cineris_testkit::conformance`). What `cineris mcp
+    /// approve` would ask a person first, written with no question. Blocks.
+    ///
+    /// # Errors
+    ///
+    /// When the configuration defines no server of the user's of that
+    /// name, or the user's pins cannot be written.
+    #[doc(hidden)]
+    pub fn mcp_pin_entry(
+        &self,
+        directory: &std::path::Path,
+        name: &str,
+    ) -> Result<(), crate::OpError> {
+        let project = self.project(directory)?;
+        let loaded = self.load(&project, cineris_config::ProjectTrust::Untrusted)?;
+        let failed = |message: String| {
+            crate::core::error(cineris_protocol::ErrorKind::Config, "mcp_pin", message)
+        };
+        let server = super::definitions(&loaded)
+            .servers
+            .into_iter()
+            .find(|server| server.name == name && server.origin == cineris_mcp::Origin::User)
+            .ok_or_else(|| failed(format!("no server of the user's named `{name}`")))?;
+        cineris_policy::PinStore::new(
+            self.state()?.pins_file(),
+            Arc::clone(&self.inner.options.clock),
+        )
+        .pin(&standing::server_definition(&server))
+        .map_err(|failure| failed(failure.to_string()))?;
+        Ok(())
+    }
+}
+
 /// The servers a configuration defines, the user's and a project's apart
 /// by their origin ([`super::definitions`], which leaves out the entries it
 /// refuses), with those handed in (`given.servers`): what a session judges.

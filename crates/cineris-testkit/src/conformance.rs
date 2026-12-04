@@ -255,6 +255,11 @@ pub enum Step {
     /// Waits until a scripted reply has marked a gate: the model's request
     /// has reached the server.
     Reached(crate::Gate),
+    /// Asks `mcp/status` for the session until the MCP server of this name
+    /// is `ready`, keeping nothing: a server starts in the background, as
+    /// a real process does, and a prompt before it is ready would not find
+    /// its tools.
+    Ready(&'static str),
 }
 
 impl std::fmt::Debug for Step {
@@ -267,6 +272,7 @@ impl std::fmt::Debug for Step {
             Self::Until(event) => write!(f, "Until({event})"),
             Self::Open(_) => f.write_str("Open"),
             Self::Reached(_) => f.write_str("Reached"),
+            Self::Ready(server) => write!(f, "Ready({server})"),
         }
     }
 }
@@ -282,6 +288,45 @@ pub struct Scenario {
     pub model: Vec<ServerReply>,
     /// The steps.
     pub steps: Vec<Step>,
+    /// An MCP server of the user's that its sessions have, which the
+    /// carrier's configuration names and the user's pins approve, its
+    /// tools not pinned.
+    pub mcp: Option<McpServer>,
+}
+
+/// An MCP server a scenario's sessions have: the test binary that runs the
+/// scenario, in the test kit's server role ([`crate::mcp_server::SERVER`]),
+/// so that no third-party code runs. Its path is each carrier's own, so
+/// each carrier writes it into its own configuration ([`McpServer::config`])
+/// and pins its entry as the user's, as `cineris mcp approve` would on a
+/// person's yes, before the scenario runs, and takes it away after. Its
+/// tools are not pinned: each is held until a person approves it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct McpServer {
+    /// Its name.
+    pub name: &'static str,
+    /// Its tools' names, joined by commas.
+    pub tools: &'static str,
+}
+
+impl McpServer {
+    /// Its table for the user's configuration file: this binary, with the
+    /// arguments of the role.
+    #[must_use]
+    pub fn config(&self) -> String {
+        let quoted = |text: &str| serde_json::to_string(text).unwrap_or_default();
+        let args: Vec<String> = crate::mcp_server::SERVER
+            .arguments(self.tools)
+            .iter()
+            .map(|argument| quoted(argument))
+            .collect();
+        format!(
+            "\n[mcp.servers.{}]\ncommand = {}\nargs = [{}]\n",
+            self.name,
+            quoted(&crate::role::this_binary()),
+            args.join(", ")
+        )
+    }
 }
 
 fn call(make: impl Fn(&Ctx) -> Op + Send + Sync + 'static) -> Step {
@@ -374,6 +419,7 @@ pub fn scenarios() -> Vec<Scenario> {
     vec![
         Scenario {
             name: "a turn that thinks and answers",
+            mcp: None,
             files: vec![("README.md", "# app\n")],
             model: vec![anthropic::thinking_then_text(
                 "The user greets.",
@@ -389,6 +435,7 @@ pub fn scenarios() -> Vec<Scenario> {
         },
         Scenario {
             name: "a call approved once",
+            mcp: None,
             files: vec![],
             model: vec![
                 anthropic::tool(
@@ -414,6 +461,7 @@ pub fn scenarios() -> Vec<Scenario> {
         },
         Scenario {
             name: "a call denied with a note",
+            mcp: None,
             files: vec![],
             model: vec![
                 anthropic::tool(
@@ -439,6 +487,7 @@ pub fn scenarios() -> Vec<Scenario> {
         },
         Scenario {
             name: "an interrupt mid-stream",
+            mcp: None,
             files: vec![],
             model: vec![anthropic::text_that_stalls("Let me")],
             steps: vec![
@@ -453,6 +502,7 @@ pub fn scenarios() -> Vec<Scenario> {
         },
         Scenario {
             name: "a rewind to the first prompt",
+            mcp: None,
             files: vec![],
             model: vec![anthropic::text(&["One."]), anthropic::text(&["Two."])],
             steps: vec![
@@ -478,6 +528,7 @@ pub fn scenarios() -> Vec<Scenario> {
             // `before` (since the review of step 25's second pull request):
             // a rewind, its plan and a fork name their point by one form.
             name: "a rewind and a fork to before a prompt",
+            mcp: None,
             files: vec![],
             model: vec![anthropic::text(&["One."]), anthropic::text(&["Two."])],
             steps: vec![
@@ -509,6 +560,7 @@ pub fn scenarios() -> Vec<Scenario> {
         },
         Scenario {
             name: "the reads of the method table",
+            mcp: None,
             files: vec![("src/main.rs", "fn main() {}\n")],
             model: vec![],
             steps: vec![
@@ -571,6 +623,7 @@ pub fn scenarios() -> Vec<Scenario> {
             let (arrived, held) = (crate::Gate::new(), crate::Gate::new());
             Scenario {
                 name: "steering a running turn",
+                mcp: None,
                 files: vec![],
                 model: vec![
                     anthropic::held(&["First."], &arrived, &held),
@@ -595,6 +648,7 @@ pub fn scenarios() -> Vec<Scenario> {
             let (arrived, held) = (crate::Gate::new(), crate::Gate::new());
             Scenario {
                 name: "a prompt queued behind a turn",
+                mcp: None,
                 files: vec![],
                 model: vec![
                     anthropic::held(&["First."], &arrived, &held),
@@ -614,6 +668,7 @@ pub fn scenarios() -> Vec<Scenario> {
         },
         Scenario {
             name: "compacting an idle session",
+            mcp: None,
             files: vec![],
             model: vec![
                 anthropic::text(&["One."]),
@@ -634,6 +689,7 @@ pub fn scenarios() -> Vec<Scenario> {
         },
         Scenario {
             name: "trusting the project when asked",
+            mcp: None,
             files: vec![(
                 ".cineris/config.toml",
                 "[[permissions.rules]]\neffect = \"exec\"\nmatch = \"cargo *\"\naction = \"allow\"\n",
@@ -664,6 +720,7 @@ pub fn scenarios() -> Vec<Scenario> {
         },
         Scenario {
             name: "the writes of the method table",
+            mcp: None,
             files: vec![],
             model: vec![anthropic::text(&["Done."])],
             steps: vec![
@@ -703,6 +760,7 @@ pub fn scenarios() -> Vec<Scenario> {
         // Last, so that the scenarios before keep their folders' numbers.
         Scenario {
             name: "a session read for an export",
+            mcp: None,
             files: vec![],
             model: vec![anthropic::text(&["Noted."])],
             steps: vec![
@@ -717,6 +775,7 @@ pub fn scenarios() -> Vec<Scenario> {
         // folders' numbers.
         Scenario {
             name: "a project's commands and extensions",
+            mcp: None,
             files: RELEASE.to_vec(),
             model: vec![anthropic::text(&["Notes."])],
             steps: vec![
@@ -769,6 +828,7 @@ pub fn scenarios() -> Vec<Scenario> {
         // none, the user's own servers, of which there are none.
         Scenario {
             name: "a project's MCP server in mcp/status",
+            mcp: None,
             files: vec![(
                 ".cineris/config.toml",
                 "[mcp.servers.docs]\ncommand = \"docs-mcp\"\nargs = [\"--root\", \".\"]\n",
@@ -804,7 +864,85 @@ pub fn scenarios() -> Vec<Scenario> {
                 close(),
             ],
         },
+        // A held MCP tool's question over RPC (step 30): the user's server,
+        // approved, whose tool is not; its call asks the `user` client
+        // about the tool's definition before anything else decides it, and
+        // a yes pins it and runs the call. Last: its server is the user's,
+        // which every session would start.
+        Scenario {
+            name: "a held MCP tool asked about over RPC",
+            mcp: Some(McpServer {
+                name: "echo",
+                tools: "echo",
+            }),
+            files: vec![],
+            model: vec![
+                anthropic::tool(
+                    "c1",
+                    "tool_call",
+                    &json!({"tool": "echo/echo", "arguments": {"say": "hello"}}),
+                ),
+                anthropic::text(&["It said hello."]),
+            ],
+            steps: vec![
+                new_session(),
+                Step::Ready("echo"),
+                prompt("say hello through the server"),
+                answer(|request| {
+                    assert!(
+                        matches!(
+                            request,
+                            ServerRequest::Approval(asked)
+                                if matches!(
+                                    asked.detail,
+                                    cineris_protocol::methods::ApprovalDetail::ToolDefinition(_)
+                                )
+                        ),
+                        "not the held tool's question: {request:?}"
+                    );
+                    ServerResponse::Approval(ApprovalResponse {
+                        choice: ApprovalChoice::AllowOnce,
+                        note: None,
+                    })
+                }),
+                Step::Until("session.idle"),
+                read(),
+                close(),
+            ],
+        },
     ]
+}
+
+/// What the held MCP tool's scenario shows of its own, on one carrier's
+/// transcript, so that a change that broke every carrier alike would not
+/// pass for agreement: the question is about the tool's definition, new,
+/// with the definition the server sent; and the call's result is the
+/// server's answer.
+///
+/// # Panics
+///
+/// When the transcript does not show it.
+pub fn the_held_tool_scenario_says_what_it_does(transcript: &Transcript) {
+    let entries = &transcript.0;
+    let asked = entries
+        .iter()
+        .find(|entry| entry["request"] == "approval/request")
+        .unwrap_or_else(|| panic!("no question: {entries:#?}"));
+    let detail = &asked["params"]["detail"];
+    assert_eq!(detail["kind"], "tool_definition", "{asked:#}");
+    assert_eq!(detail["tool"], "echo/echo", "{asked:#}");
+    assert_eq!(detail["held"], "new", "{asked:#}");
+    assert_eq!(
+        detail["definition"]["description"], "Says back `echo` and its arguments.",
+        "{asked:#}"
+    );
+    let ran = entries.iter().any(|entry| {
+        let item = &entry["event"]["item"];
+        item["kind"] == "tool_result"
+            && item["outcome"] == "success"
+            && item.to_string().contains(r#"echo: {\"say\":\"hello\"}"#)
+    });
+    assert!(ran, "no result of the server's: {entries:#?}");
 }
 
 /// The `release` example's project (`examples/release`, run as its README
@@ -1021,6 +1159,31 @@ pub fn run(
                 "{}: the model's request never reached the server",
                 scenario.name
             ),
+            Step::Ready(server) => {
+                let began = std::time::Instant::now();
+                loop {
+                    let status = carrier.call(Op::McpStatus(
+                        cineris_protocol::methods::McpStatusParams {
+                            session_id: Some(ctx.session()),
+                        },
+                    ));
+                    let value = status.ok().and_then(|status| status.result().ok());
+                    let state = value.as_ref().and_then(|value| {
+                        value["servers"].as_array()?.iter().find_map(|found| {
+                            (found["name"] == *server).then(|| found["state"].clone())
+                        })
+                    });
+                    if state.as_ref().and_then(Value::as_str) == Some("ready") {
+                        break;
+                    }
+                    assert!(
+                        began.elapsed() < std::time::Duration::from_secs(30),
+                        "{}: the MCP server `{server}` never became ready: {value:?}",
+                        scenario.name
+                    );
+                    std::thread::yield_now();
+                }
+            }
             Step::Answer(make) => loop {
                 if let Some((_, Some((id, request)))) = take(carrier, &mut ctx, &mut kept) {
                     carrier.respond(id, make(&request));

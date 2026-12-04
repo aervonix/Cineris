@@ -47,6 +47,14 @@ use cineris_tools::process::Runner;
 
 /// A machine of the test's own: a home, a workspace, a scripted model
 /// server, a clock and a timer.
+/// The entry of this binary in a role (`cineris_testkit::role`): the test
+/// kit's MCP server (`cineris_testkit::mcp_server`), which the conformance
+/// scenario of a held tool starts. Passes at once otherwise.
+#[test]
+fn child_entry() {
+    cineris_testkit::mcp_server::serve_if_asked();
+}
+
 pub struct World {
     pub root: PathBuf,
     pub home: PathBuf,
