@@ -1,0 +1,54 @@
+# Step 29, the checks wired into a child process: `cineris __ext-check`
+# (`cineris_core::ext::checks::child_main`), the parent that starts it and
+# reads its report as a claim (`Checks`), and `cineris ext add`'s evaluation
+# moved into it. Broken one at a time, with the tests that must fail (step
+# 29's design, section 2).
+
+[break] the-child-runs-without-shedding
+rule: The checks' child sheds what it can before it reads its input or runs anything.
+file: crates/cineris-core/src/ext/checks.rs
+find: if let Err(error) = cineris_sandbox::bare::shed() {
+replace: if let Err(error) = Ok::<(), cineris_sandbox::bare::ShedError>(()) {
+caught-by:
+    cineris-cli::system ext_check::sys_ext_check_runs_a_proposal_in_a_child_that_has_shed
+
+[break] the-report-is-taken-without-the-recheck
+rule: The core checks the child's report again against its own manifest and snapshot, and builds the entry itself.
+file: crates/cineris-core/src/ext/checks.rs
+find: let checked = report.checked(manifest, snapshot);
+replace: let checked = Ok::<_, String>(Entry::new(manifest, report.registration.clone().unwrap_or_default(), None));
+caught-by:
+    cineris-core ext::checks::tests::a_forged_report_is_refused_or_fails_closed_at_load
+
+[break] the-report-is-read-without-a-cap
+rule: The child's output is read to at most 256 KiB, and no further.
+file: crates/cineris-core/src/ext/checks.rs
+find: read_capped(read, MAX_BYTES, false)
+replace: read_capped(read, usize::MAX, false)
+caught-by:
+    cineris-core ext::checks::tests::a_report_is_read_to_its_cap_and_no_further
+
+[break] the-deadline-is-not-held
+rule: The parent ends the checks' child at the deadline, on the core's timer.
+file: crates/cineris-core/src/ext/checks.rs
+find: if deadline.as_mut().poll(context).is_ready() {
+replace: if false && deadline.as_mut().poll(context).is_ready() {
+caught-by:
+    cineris-core ext::checks::tests::a_child_that_never_answers_is_ended_at_the_deadline
+
+[break] ext-add-evaluates-in-its-own-process
+rule: `cineris ext add` evaluates the folder in the checks' child, never in its own process.
+file: crates/cineris-core/src/ext/checks.rs
+find: let how = match inner.sandbox.program() {
+replace: let how = match inner.sandbox.program().filter(|_| false) {
+caught-by:
+    cineris-cli::system ext_check::sys_ext_add_evaluates_a_folder_in_the_checks_child
+os: linux
+
+[break] ext-check-is-not-internal
+rule: The CLI's grammar names `__ext-check` an internal subcommand, refused to a session's commands as what it is.
+file: crates/cineris-cli/src/nested.rs
+find: && (first == SANDBOX || first == GUARD || first == EXT_CHECK)
+replace: && (first == SANDBOX || first == GUARD)
+caught-by:
+    cineris-cli::bin/cineris nested::tests::each_command_is_refused_by_the_engine_exactly_when_its_standing_says

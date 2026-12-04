@@ -23,7 +23,16 @@
 //! [`TEST_TIME`], under the engine's interrupt, and all the checks together
 //! [`TOTAL_TIME`]; the parent also ends the child's process at that. At most
 //! [`MAX_TESTS`] tests.
+//!
+//! **A proposal or a folder.** The checks are given either a proposal of
+//! the model's ([`Kind::Proposal`]: its files as text, under the proposal's
+//! rules, and its tests) or a folder a person names to `cineris ext add`
+//! ([`Kind::Folder`]: its files as bytes, under the folder's caps, and no
+//! tests), which may be one the model wrote. A folder's checks are its
+//! manifest, its parse and its registration. How an input is written for
+//! the child is [`Input::to_bytes`]'s documentation.
 
+mod encoding;
 mod report;
 // The stub serves the engine's calls: without the engine there are none.
 #[cfg(feature = "scripts")]
@@ -36,6 +45,9 @@ use cineris_base::text::truncate_bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
+use crate::folder::Snapshot;
+
+pub use encoding::MAX_INPUT_BYTES;
 pub use report::{
     CallRecord, Evaluation, ITEM_BYTES, MAX_BYTES, MAX_REGISTRATION_BYTES, Report, TestOutcome,
     WORDS_BYTES, WORDS_ITEM_BYTES,
@@ -52,16 +64,21 @@ pub const TEST_TIME: Duration = Duration::from_secs(5);
 /// The most time all the checks together take.
 pub const TOTAL_TIME: Duration = Duration::from_secs(30);
 
-/// What the checks are given: the proposal, its tests, the workspace's
-/// path, and the limits. Read strictly: a field this build does not know
-/// refuses it.
+/// What the checks are given: the proposal (or the folder), its tests, the
+/// workspace's path, and the limits. Read strictly: a field this build does
+/// not know refuses it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Input {
     /// The extension's name, as the proposal gives it: its manifest's
     /// `name` must be it.
     pub name: String,
-    /// The proposal's files, by path, each a file's text.
+    /// Whose files these are: a proposal's, or a folder's.
+    #[serde(default)]
+    pub kind: Kind,
+    /// The proposal's files, by path, each a file's text. Empty for a
+    /// folder, whose files are in [`folder`](Self::folder).
+    #[serde(default)]
     pub files: BTreeMap<String, String>,
     /// Its tests, at most [`MAX_TESTS`].
     #[serde(default)]
@@ -72,6 +89,65 @@ pub struct Input {
     /// The limits, each at most its default.
     #[serde(default)]
     pub limits: Limits,
+    /// A folder's files ([`Kind::Folder`]), as they were read. Not a field
+    /// of the JSON: they follow it as bytes ([`Input::to_bytes`]).
+    #[serde(skip)]
+    pub folder: Option<Snapshot>,
+}
+
+/// Whose files the checks are given.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// A proposal of the model's: its files as text, under the proposal's
+    /// rules ([`crate::proposal`]), with its tests.
+    #[default]
+    Proposal,
+    /// A folder a person names to `cineris ext add`: its files as bytes,
+    /// under the folder's caps ([`crate::folder`]), and no tests. Its checks
+    /// are its manifest, its parse and its registration.
+    Folder,
+}
+
+impl Input {
+    /// The input of a proposal of `name`, with `files` and `tests`, in the
+    /// workspace at `workspace`, with the default limits.
+    #[must_use]
+    pub fn proposal(
+        name: impl Into<String>,
+        files: BTreeMap<String, String>,
+        tests: Vec<Test>,
+        workspace: impl Into<String>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            kind: Kind::Proposal,
+            files,
+            tests,
+            workspace: workspace.into(),
+            limits: Limits::default(),
+            folder: None,
+        }
+    }
+
+    /// The input of the folder read as `snapshot`, whose manifest names
+    /// `name`, in the workspace at `workspace`, with the default limits.
+    #[must_use]
+    pub fn folder(
+        name: impl Into<String>,
+        snapshot: Snapshot,
+        workspace: impl Into<String>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            kind: Kind::Folder,
+            files: BTreeMap::new(),
+            tests: Vec::new(),
+            workspace: workspace.into(),
+            limits: Limits::default(),
+            folder: Some(snapshot),
+        }
+    }
 }
 
 /// The checks' limits, in milliseconds. Each is at most its default: an

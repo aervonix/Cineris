@@ -84,6 +84,14 @@ fn main() -> ExitCode {
         let code = cineris_sandbox::launch::run(rest.into_iter().skip(1).collect());
         return ExitCode::from(u8::try_from(code).unwrap_or(1));
     }
+    // The checks of an extension nobody has approved yet: the child sheds
+    // what it can before anything else, and takes no argument.
+    if rest.first().is_some_and(|first| first == args::EXT_CHECK) {
+        if rest.len() > 1 {
+            return ExitCode::from(cineris_core::ext::checks::NOT_RUN);
+        }
+        return ExitCode::from(cineris_core::ext::checks::child_main());
+    }
 
     let command = match args::parse(rest) {
         Ok(command) => command,

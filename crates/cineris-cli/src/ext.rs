@@ -58,12 +58,15 @@ fn fail(name: &str, error: &OpError) -> Done {
 
 /// A core as the other subcommands start one, with the launcher a session
 /// is given, so that what an extension's programs are said to be able to do
-/// is what a session would let them do.
+/// is what a session would let them do, and the guard of process trees,
+/// which the checks' child of `ext add` is started under.
 fn core(name: &str) -> Result<Core, Done> {
     let mut options = CoreOptions::new(Env::from_process(), Arc::new(TokioTimer));
-    options.launcher = std::env::current_exe()
-        .ok()
+    let exe = std::env::current_exe().ok();
+    options.launcher = exe
+        .clone()
         .map(|exe| (exe, vec![std::ffi::OsString::from(crate::args::SANDBOX)]));
+    options.guard = exe.map(|exe| (exe, vec![std::ffi::OsString::from(crate::args::GUARD)]));
     Core::start(options).map_err(|error| fail(name, &error))
 }
 

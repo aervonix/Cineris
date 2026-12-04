@@ -46,6 +46,18 @@ scripts = ["cineris-core/scripts"]
 
 [dev-dependencies]
 cineris-testkit.workspace = true
+# The unit tests of `ext add` check an extension in the test's process: the
+# core they make is given no program to start the checks' child with.
+cineris-core = { workspace = true, features = ["test-hooks"] }
+
+# The system test of `__ext-check` reads the integrity level of the child's
+# token through the handle it holds, which only the Windows API reaches.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Threading",
+] }
 
 [lints]
 workspace = true

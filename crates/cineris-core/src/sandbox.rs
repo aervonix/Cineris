@@ -129,6 +129,27 @@ impl CoreSandbox {
         self.program.as_ref().map(|(program, _)| program.as_path())
     }
 
+    /// The launcher the checks' bare child is started through outside a
+    /// session (`cineris ext add`), found as a session's sandbox finds
+    /// Landlock with `sandbox.enabled` set as given
+    /// ([`SandboxLauncher::bare`]). `None` where a session's would not
+    /// enforce, where the child's own shedding still holds. Blocks: each
+    /// path it reads is found where it really is.
+    #[cfg_attr(
+        not(feature = "scripts"),
+        expect(dead_code, reason = "without the script engine no extension is added")
+    )]
+    pub(crate) fn bare_launcher(&self, enabled: bool) -> Option<SandboxLauncher> {
+        let (_, enforcing) = self.state(enabled);
+        let (landlock, _) = enforcing?;
+        let (program, prefix) = self.program.as_ref()?;
+        Some(SandboxLauncher::bare(
+            program.clone(),
+            prefix.clone(),
+            landlock,
+        ))
+    }
+
     /// What the `initialize` result reports: whether a session with the
     /// sandbox enabled would be confined.
     pub(crate) fn status(&self) -> SandboxStatus {
@@ -414,6 +435,26 @@ impl SessionSandbox {
     /// made, whatever the level.
     pub(crate) fn enforces(&self) -> bool {
         self.made_with.is_some()
+    }
+
+    /// The launcher the checks' bare child is started through
+    /// ([`SandboxLauncher::bare`]), wherever the session's sandbox
+    /// enforces, at every level: no write root, no network, and reads of
+    /// what the harness's own program needs to start. `None` where it does
+    /// not enforce, where the child's own shedding still holds. Blocks:
+    /// each path it reads is found where it really is.
+    #[expect(
+        dead_code,
+        reason = "the `propose_extension` tool, step 29's next pull request, starts its checks \
+                  through it"
+    )]
+    pub(crate) fn bare_launcher(&self) -> Option<SandboxLauncher> {
+        let (program, prefix, landlock) = self.made_with.as_ref()?;
+        Some(SandboxLauncher::bare(
+            program.clone(),
+            prefix.clone(),
+            *landlock,
+        ))
     }
 
     /// Whether a command that runs now is confined.

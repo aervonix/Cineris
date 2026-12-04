@@ -477,8 +477,17 @@ pub struct ToAdd {
         expect(dead_code, reason = "without the script engine no extension is added")
     )]
     manifest: Manifest,
+    /// The registration cache's entry its checks gave, checked again in
+    /// the core.
     #[cfg(feature = "scripts")]
-    registration: Option<cineris_ext::registration::Registration>,
+    entry: Option<Entry>,
+    /// The workspace's path, which its checks resolve paths against.
+    #[cfg(feature = "scripts")]
+    workspace: String,
+    /// The launcher its checks' child is started through, where the
+    /// sandbox enforces.
+    #[cfg(feature = "scripts")]
+    launcher: Option<cineris_sandbox::launch::Launcher>,
     #[cfg_attr(
         not(feature = "scripts"),
         expect(dead_code, reason = "without the script engine no extension is added")
@@ -1074,7 +1083,16 @@ impl Core {
             commands: Vec::new(),
             evaluated: false,
             #[cfg(feature = "scripts")]
-            registration: None,
+            entry: None,
+            #[cfg(feature = "scripts")]
+            workspace: resolver.root().to_string(),
+            // Found as a session finds Landlock, with the configuration's
+            // `sandbox.enabled`: the folder may be one the model wrote.
+            #[cfg(feature = "scripts")]
+            launcher: self
+                .inner
+                .sandbox
+                .bare_launcher(loaded.settings.sandbox.enabled),
             files: snapshot
                 .paths()
                 .map(|path| {
@@ -1106,10 +1124,16 @@ impl Core {
     /// shown with the rest, its tools' and commands' descriptions among it,
     /// and a yes keeps what was evaluated. Nothing is written or pinned.
     ///
+    /// The folder may be one the model wrote, so its script is evaluated in
+    /// the checks' child, as a proposal's is (step 29's design, section 2:
+    /// parse and registration, no tests), never in this process, and what
+    /// the child reports is checked again here against the snapshot shown
+    /// ([`super::checks::Checks`]).
+    ///
     /// # Errors
     ///
-    /// When its script cannot be evaluated, or what was evaluated is not
-    /// what was read.
+    /// When its script cannot be evaluated, or the checks' report cannot be
+    /// trusted, or the checks did not run to their end.
     #[cfg(feature = "scripts")]
     pub async fn evaluate_extension(&self, to_add: &mut ToAdd) -> Result<(), OpError> {
         let code = in_code(&to_add.name).into_owned();
@@ -1117,32 +1141,31 @@ impl Core {
         // start it again until it is approved anew: this is that approval,
         // asked for.
         cineris_ext::engine::forget_abandoned(&to_add.hash);
-        let (manifest, registration) = cineris_ext::engine::register(
-            Arc::clone(&to_add.snapshot),
-            self.inner.options.timer.as_ref(),
-        )
-        .await
-        .map_err(|failure| {
-            error(
-                ErrorKind::Usage,
-                "extension_not_registered",
-                format!(
-                    "The extension `{code}` was not added: its script could not be evaluated, \
-                     so nothing was written or pinned: {}",
-                    visible(&failure.to_string())
-                ),
-            )
-        })?;
-        if manifest != to_add.manifest {
-            return Err(error(
-                ErrorKind::Internal,
-                "extension_not_added",
-                format!(
-                    "The extension `{code}` was not added: what was evaluated is not what was \
-                     shown."
-                ),
-            ));
-        }
+        let checks = super::checks::Checks::new(&self.inner, to_add.launcher.clone());
+        let input = cineris_ext::checks::Input::folder(
+            to_add.name.clone(),
+            Snapshot::clone(&to_add.snapshot),
+            to_add.workspace.clone(),
+        );
+        let passed = checks
+            .run(&input, &to_add.manifest, &to_add.snapshot)
+            .await
+            .map_err(|refused| {
+                let code_of = match refused {
+                    super::checks::Refused::Failed(_) => "extension_not_registered",
+                    _ => "extension_not_checked",
+                };
+                error(
+                    ErrorKind::Usage,
+                    code_of,
+                    format!(
+                        "The extension `{code}` was not added: its script could not be \
+                         evaluated, so nothing was written or pinned: {}",
+                        visible(&refused.words())
+                    ),
+                )
+            })?;
+        let registration = &passed.entry.registration;
         to_add.tools = registration
             .tools
             .iter()
@@ -1164,7 +1187,7 @@ impl Core {
             })
             .collect();
         to_add.evaluated = true;
-        to_add.registration = Some(registration);
+        to_add.entry = Some(passed.entry);
         Ok(())
     }
 
@@ -1185,15 +1208,14 @@ impl Core {
     pub async fn add_extension(&self, mut to_add: ToAdd) -> Result<Added, OpError> {
         let failed = |message: String| error(ErrorKind::Internal, "extension_not_added", message);
         let code = in_code(&to_add.name).into_owned();
-        if to_add.registration.is_none() {
+        if to_add.entry.is_none() {
             self.evaluate_extension(&mut to_add).await?;
         }
-        let Some(registration) = to_add.registration.take() else {
+        let Some(entry) = to_add.entry.take() else {
             return Err(failed(format!(
                 "The extension `{code}` was not added: it was not evaluated."
             )));
         };
-        let manifest = to_add.manifest.clone();
         let holds_it = Snapshot::read_unfollowed(&to_add.target)
             .0
             .is_ok_and(|there| there.hash() == to_add.hash);
@@ -1232,12 +1254,10 @@ impl Core {
                     to_add.destination
                 ))
             })?;
-        let prompt = manifest
-            .prompt
-            .as_deref()
-            .and_then(|file| to_add.snapshot.file(file))
-            .map(|bytes| String::from_utf8_lossy(bytes).into_owned());
-        let entry = Entry::new(&manifest, registration, prompt);
+        // Built in the core from the manifest and snapshot shown and the
+        // registration the checks reported, checked again
+        // (`Report::checked`): a registration other than the script's
+        // fails closed at a session's load.
         let registered = Registered::of(&entry);
         let not_cached = self.state().ok().and_then(|state| {
             RegistrationCache::new(state.registration_cache_file())

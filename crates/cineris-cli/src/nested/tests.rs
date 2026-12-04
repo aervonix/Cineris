@@ -124,7 +124,7 @@ fn each_command_is_refused_by_the_engine_exactly_when_its_standing_says() {
     }
     // The internal subcommands, read before the parser, are refused too,
     // as what they are.
-    for internal in [SANDBOX, GUARD] {
+    for internal in [SANDBOX, GUARD, EXT_CHECK] {
         assert!(
             matches!(
                 grammar(&Invocation {

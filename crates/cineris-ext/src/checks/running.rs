@@ -12,7 +12,9 @@ use serde_json::Value as Json;
 
 use super::report::{Evaluation, ITEM_BYTES, Report, TestOutcome, shown_expectation};
 use super::stub::{StubHost, prepare};
-use super::{Expect, Input, Limits, MAX_REGISTRATION_BYTES, MAX_TESTS, Test, TestTarget, cut};
+use super::{
+    Expect, Input, Kind, Limits, MAX_REGISTRATION_BYTES, MAX_TESTS, Test, TestTarget, cut,
+};
 use crate::capability::Capabilities;
 use crate::engine::{
     CallContext, LoadError, ScriptRuntime, Source, SyntaxError, Target, parse_modules,
@@ -151,8 +153,9 @@ async fn checks(
     }
 }
 
-/// The proposal made into a snapshot, its manifest read and linted, and its
-/// capabilities compiled for the workspace; or what was wrong, in `report`.
+/// The proposal made into a snapshot (or the folder's taken as it was
+/// read), its manifest read and linted, and its capabilities compiled for
+/// the workspace; or what was wrong, in `report`.
 fn prepared(input: &Input, report: &mut Report) -> Option<(Manifest, Snapshot, Capabilities)> {
     if input.tests.len() > MAX_TESTS {
         report.evaluation = Evaluation::Proposal {
@@ -163,10 +166,22 @@ fn prepared(input: &Input, report: &mut Report) -> Option<(Manifest, Snapshot, C
         };
         return None;
     }
-    let snapshot = match proposal::snapshot(&input.files) {
+    let made = match (input.kind, &input.folder) {
+        (Kind::Proposal, None) => proposal::snapshot(&input.files).map_err(|error| error.0),
+        // A folder's files were read within the folder's caps; its checks
+        // have no tests.
+        (Kind::Folder, Some(folder)) if input.files.is_empty() && input.tests.is_empty() => {
+            Ok(folder.clone())
+        }
+        (Kind::Folder, _) => {
+            Err("a folder's checks carry its files as bytes, and no tests".to_owned())
+        }
+        (Kind::Proposal, Some(_)) => Err("a proposal's checks carry no folder".to_owned()),
+    };
+    let snapshot = match made {
         Ok(snapshot) => snapshot,
-        Err(error) => {
-            report.evaluation = Evaluation::Proposal { reason: error.0 };
+        Err(reason) => {
+            report.evaluation = Evaluation::Proposal { reason };
             return None;
         }
     };

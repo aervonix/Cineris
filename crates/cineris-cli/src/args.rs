@@ -27,6 +27,12 @@ pub(crate) const GUARD: &str = "__tree-guard";
 /// after `--`. It is not in the help.
 pub(crate) const SANDBOX: &str = "__sandbox";
 
+/// The hidden subcommand whose body is the checks of an extension nobody
+/// has approved yet (`cineris_core::ext::checks::child_main`): the core
+/// starts the harness's own executable with it, bare, the checks' input on
+/// its standard input. It is not in the help.
+pub(crate) const EXT_CHECK: &str = cineris_core::ext::checks::EXT_CHECK;
+
 /// A flag of a run, as the help shows it.
 pub(crate) struct Flag {
     /// The names: `-p, --print`.

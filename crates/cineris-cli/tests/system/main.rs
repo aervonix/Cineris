@@ -20,6 +20,7 @@
 //! | `commands` | The subcommands, and a project trusted through one. |
 //! | `guards` | The guards of the harness's own approvals where the review of step 28 found a way past: a harness that is process 1 (Linux), and another harness's command at `serve --socket`. |
 //! | `examples` | The three examples under `examples/`, added and run as their READMEs say. |
+//! | `ext_check` | The hidden subcommand `__ext-check` as the checks' child: a proposal checked whole in a process that has shed, and how it shed. |
 //! | `live` | The one run against a real model, ignored: `cargo xtask live` starts it. |
 //! | `tools` | The real toolbox as a strict variant declares it. |
 //! | `sandbox` | The hidden subcommand `__sandbox` as the sandbox launcher, and what it adds to starting a command (Linux). |
@@ -89,6 +90,7 @@ macro_rules! parts {
 
 mod commands;
 mod examples;
+mod ext_check;
 mod first_run;
 mod guards;
 mod live;
