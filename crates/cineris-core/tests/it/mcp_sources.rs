@@ -582,6 +582,11 @@ fn an_outside_tools_call_runs_alone_beside_another_call_of_its_response() {
         ),
     ]);
     let world = World::new("mcp_alone", [both, says("Done.")]);
+    // Allowed by a rule, so that no question holds the second call back
+    // while the first runs: only the scheduling can.
+    world.user_config(
+        "[[permissions.rules]]\neffect = \"ext\"\nmatch = \"docs/*\"\naction = \"allow\"\n",
+    );
     let seen: Arc<Mutex<Option<Arc<ToolRegistry>>>> = Arc::new(Mutex::new(None));
     let server = FakeClient::new(Vec::new());
     let core = world.core_with(|options| {
@@ -596,7 +601,6 @@ fn an_outside_tools_call_runs_alone_beside_another_call_of_its_response() {
         let front = Front::start(&world, &core).await;
         let registry = seen.lock().unwrap().clone().expect("the registry");
         serve(&registry, &server, 2);
-        front.answering(crate::Answering::allow_all());
         cineris_testkit::join(front.turn("both"), async {
             gate.reached().await;
             // Whatever could start beside it has had its chance.
