@@ -1,0 +1,309 @@
+# Step 30's sixth part: remote MCP servers over Streamable HTTP, with
+# static credentials (docs/steps/30/answered.md, points 3.4, 3.7 and 3.8;
+# docs/steps/30/parts/pr6-http.md). Each rule broken one at a time.
+
+# ------------------------------------------------------------ the headers
+
+[break] a-tool-with-a-broken-annotation-is-kept
+rule: A tool whose `x-mcp-header` breaks the specification's rules is left out of a modern listing over HTTP.
+file: crates/cineris-mcp/src/http/connect.rs
+in: HttpClient::list
+find:
+    left.push((tool.name.clone(), why));
+    false
+replace:
+    left.push((tool.name.clone(), why));
+    true
+caught-by:
+    cineris-mcp::it http::a_modern_exchange_carries_its_headers_and_leaves_out_a_tool_with_a_broken_annotation
+
+[break] an-annotation-on-a-number-is-taken
+rule: An `x-mcp-header` is taken only on a string, an integer or a boolean.
+file: crates/cineris-mcp/src/http/headers.rs
+in: walk
+find: if !matches!(kind, Some("string" | "integer" | "boolean")) {
+replace: if !matches!(kind, Some("string" | "integer" | "boolean" | "number")) {
+caught-by:
+    cineris-mcp http::headers::tests::annotations_are_read_and_a_broken_one_leaves_the_tool_out
+    cineris-mcp::it http::a_modern_exchange_carries_its_headers_and_leaves_out_a_tool_with_a_broken_annotation
+
+[break] the-sentinel-is-never-used
+rule: A value that is not printable ASCII, has white space at an end or looks like the sentinel is sent as `=?base64?…?=`.
+file: crates/cineris-mcp/src/http/headers.rs
+in: encode
+find: if plain {
+replace: if true {
+caught-by:
+    cineris-mcp http::headers::tests::a_value_is_sent_plain_or_in_the_sentinels_form
+    cineris-mcp::it http::a_modern_exchange_carries_its_headers_and_leaves_out_a_tool_with_a_broken_annotation
+
+[break] no-param-header-is-sent
+rule: A call carries a `Mcp-Param-*` header for each annotated property present.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::call_headers
+find: if let Some(value) = headers::value_at(arguments, &param.path) {
+replace: if let Some(value) = None::<String> {
+caught-by:
+    cineris-mcp::it http::a_modern_exchange_carries_its_headers_and_leaves_out_a_tool_with_a_broken_annotation
+
+[break] no-mcp-method-header
+rule: Every modern request carries `Mcp-Method`.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::headers
+find: headers.push(("Mcp-Method".to_owned(), method.to_owned()));
+replace: let _ = method;
+caught-by:
+    cineris-mcp::it http::a_modern_exchange_carries_its_headers_and_leaves_out_a_tool_with_a_broken_annotation
+
+[break] no-revision-header-after-initialize
+rule: A legacy request after `initialize` carries the revision agreed, from `2025-06-18` on.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::headers
+find: && version.as_str() >= VERSION_HEADER_SINCE
+replace: && version.as_str() >= "9999"
+caught-by:
+    cineris-mcp::it http::a_legacy_exchange_keeps_its_session_answers_requests_and_begins_again_after_a_404
+
+[break] no-session-id-is-sent
+rule: A legacy session's id goes on every request after `initialize`.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::headers
+find: headers.push(("Mcp-Session-Id".to_owned(), session.clone()));
+replace: let _ = session;
+caught-by:
+    cineris-mcp::it http::a_legacy_exchange_keeps_its_session_answers_requests_and_begins_again_after_a_404
+
+# ----------------------------------------------------------------- the era
+
+[break] credentials-refused-are-not-said
+rule: A 401 or 403 to the first request fails the start, saying the credentials were refused, and is no evidence of an era.
+file: crates/cineris-mcp/src/http/connect.rs
+in: probe
+find: status: status @ (401 | 403)
+replace: status: status @ (1 | 3)
+caught-by:
+    cineris-mcp::it http::the_era_is_found_by_the_status_and_credentials_refused_are_no_evidence
+
+[break] a-400-is-not-the-legacy-era
+rule: A 400 to `server/discover` without a modern error is a legacy server, sent `initialize`.
+file: crates/cineris-mcp/src/http/connect.rs
+in: probe
+find: Err(Failure::Status { status: 400, .. }) => return legacy(rpc).await
+replace: Err(Failure::Status { status: 999, .. }) => return legacy(rpc).await
+caught-by:
+    cineris-mcp::it http::a_legacy_exchange_keeps_its_session_answers_requests_and_begins_again_after_a_404
+
+# ------------------------------------------------------- broken streams
+
+[break] a-broken-stream-is-not-may-have-run
+rule: A request whose stream breaks after it was sent may have run; a call is never sent again, a listing is.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::failed
+find: Failure::Broken(words) => Err(ClientError::MayHaveRun(words))
+replace: Failure::Broken(words) => Err(ClientError::Stopped(words))
+caught-by:
+    cineris-mcp::it http::a_modern_call_is_cancelled_by_its_stream_and_a_broken_stream_is_sent_again_only_for_a_listing
+
+[break] a-listing-is-not-sent-again
+rule: A listing whose stream broke on a connection still open is sent again once, with a new id.
+file: crates/cineris-mcp/src/session.rs
+in: Session::list_pages
+find: if matches!(asked, Err(ClientError::MayHaveRun(_))) && self.rpc.transport().alive() {
+replace: if matches!(asked, Err(ClientError::MayHaveRun(_))) && false {
+caught-by:
+    cineris-mcp::it http::a_modern_call_is_cancelled_by_its_stream_and_a_broken_stream_is_sent_again_only_for_a_listing
+
+[break] the-change-stream-is-not-opened-again
+rule: A modern change stream that broke is opened again a second later, and the changes missed counted.
+file: crates/cineris-mcp/src/session.rs
+in: Session::listened
+find:
+    Poll::Ready(Err(ClientError::MayHaveRun(_))) if transport.alive() => {
+        return Poll::Ready(Listened::EndedByServer);
+replace:
+    Poll::Ready(Err(ClientError::MayHaveRun(_))) if transport.alive() => {
+        return Poll::Ready(Listened::Closed);
+caught-by:
+    cineris-mcp::it http::a_modern_call_is_cancelled_by_its_stream_and_a_broken_stream_is_sent_again_only_for_a_listing
+
+# ---------------------------------------------------------- legacy session
+
+[break] the-get-stream-is-not-opened-again
+rule: A legacy server's GET stream is opened again afresh a second after it drops.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::listen
+find:
+    again = true;
+    }
+replace:
+    return;
+    }
+caught-by:
+    cineris-mcp::it http::a_legacy_get_stream_is_opened_again_afresh_and_a_call_is_cancelled_by_a_post
+
+[break] changes-missed-without-a-stream-are-not-counted
+rule: Changes made while the GET stream was down are counted as one when it opens again.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::listen
+find: self.inbound.handle(missed);
+replace: drop(missed);
+caught-by:
+    cineris-mcp::it http::a_legacy_get_stream_is_opened_again_afresh_and_a_call_is_cancelled_by_a_post
+
+[break] a-session-the-server-ended-is-not-begun-again
+rule: A 404 on a legacy session begins a new one with `initialize`, and the request is sent again on it.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::exchange
+find: && session.is_some()
+replace: && false
+caught-by:
+    cineris-mcp::it http::a_legacy_exchange_keeps_its_session_answers_requests_and_begins_again_after_a_404
+
+[break] a-legacy-cancel-is-not-posted
+rule: A legacy request given up is cancelled by POSTing `notifications/cancelled`.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::cancel
+find: if self.era() == Some(Era::Legacy) {
+replace: if false {
+caught-by:
+    cineris-mcp::it http::a_legacy_get_stream_is_opened_again_afresh_and_a_call_is_cancelled_by_a_post
+
+[break] the-session-is-not-deleted
+rule: A legacy session is deleted at the end.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::shutdown
+find: if !open || self.session().is_none() {
+replace: if true {
+caught-by:
+    cineris-mcp::it http::a_legacy_exchange_keeps_its_session_answers_requests_and_begins_again_after_a_404
+
+# ------------------------------------------------------------ credentials
+
+[break] an-echoed-credential-is-shown
+rule: An error body is shown without the entry's header values.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::shown
+find: text = text.replace(value.expose(), "[redacted]");
+replace: let _ = value;
+caught-by:
+    cineris-mcp::it http::a_modern_exchange_carries_its_headers_and_leaves_out_a_tool_with_a_broken_annotation
+
+[break] an-error-body-skips-the-filter
+rule: An error body is put through the session's secret filter before it is shown.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::shown
+find: (self.redact)(&text)
+replace: text
+caught-by:
+    cineris-mcp::it http::a_modern_exchange_carries_its_headers_and_leaves_out_a_tool_with_a_broken_annotation
+
+[break] an-error-body-is-not-cut
+rule: An error body is shown cut to 2 KiB.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::shown
+find: truncate_bytes(text, ERROR_BODY_CAP)
+replace: truncate_bytes(text, usize::MAX)
+caught-by:
+    cineris-mcp::it http::a_modern_exchange_carries_its_headers_and_leaves_out_a_tool_with_a_broken_annotation
+
+[break] a-header-value-is-not-filtered
+rule: Every header value resolved is given to the session's secret filter.
+file: crates/cineris-core/src/mcp/remote.rs
+in: connect
+find: filter.add_value(value);
+replace: let _ = value;
+caught-by:
+    cineris-core mcp::remote::tests::the_harnesss_http_carries_a_modern_exchange_and_its_credential_is_masked
+    cineris-core::it mcp_lifecycle::a_remote_server_starts_over_http_and_a_credential_it_echoes_is_masked
+
+[break] a-projects-header-from-any-variable
+rule: A project's header takes its value only from its derived variable.
+file: crates/cineris-core/src/mcp/remote.rs
+in: resolve
+find: if project && *source != derived {
+replace: if false {
+caught-by:
+    cineris-core mcp::remote::tests::a_header_is_taken_from_its_source_and_a_projects_only_from_its_derived_variable
+
+[break] a-remote-server-is-not-started
+rule: The lifecycle starts a remote server through the HTTP transport.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Server::connect
+find: return self.connect_remote(shared).await;
+replace: return Err("skipped".to_owned());
+caught-by:
+    cineris-core::it mcp_lifecycle::a_remote_server_starts_over_http_and_a_credential_it_echoes_is_masked
+
+# ------------------------------------------------- addresses and HTTP
+
+[break] a-metadata-address-is-reached
+rule: A server's URL never reaches a link-local, metadata, multicast or unspecified address.
+file: crates/cineris-llm/src/mcp_http.rs
+in: refused_kind
+find: _ => false
+replace: _ => true
+caught-by:
+    cineris-llm::it mcp_http::a_servers_address_is_refused_by_its_kind_and_loopback_only_by_its_name
+
+[break] loopback-is-reached-by-any-name
+rule: Loopback is reached only when the URL names it.
+file: crates/cineris-llm/src/mcp_http.rs
+in: refused_kind
+find: AddressKind::Loopback => named
+replace: AddressKind::Loopback => true
+caught-by:
+    cineris-llm::it mcp_http::a_servers_address_is_refused_by_its_kind_and_loopback_only_by_its_name
+
+[break] a-project-reaches-a-private-address-by-name
+rule: A project's entry reaches a private address only when its URL names that address.
+file: crates/cineris-llm/src/mcp_http.rs
+in: refused_kind
+find: reach == McpReach::User || literal
+replace: true
+caught-by:
+    cineris-llm::it mcp_http::a_servers_address_is_refused_by_its_kind_and_loopback_only_by_its_name
+
+[break] a-redirect-is-followed-as-a-response
+rule: A 3xx fails the request, naming where it pointed.
+file: crates/cineris-llm/src/mcp_http.rs
+in: McpLink::send
+find: if (300..400).contains(&status) {
+replace: if false {
+caught-by:
+    cineris-llm::it mcp_http::a_response_is_read_by_its_type_with_its_caps_and_a_redirect_is_refused
+
+[break] lookups-of-one-server-at-once
+rule: At most one lookup is in flight for a server.
+file: crates/cineris-llm/src/mcp_http.rs
+in: McpHttp::lookup
+find: .or_insert_with(|| Arc::new(Semaphore::new(1)))
+replace: .or_insert_with(|| Arc::new(Semaphore::new(8)))
+caught-by:
+    cineris-llm::it mcp_http::lookups_are_one_at_a_time_a_server_and_eight_in_the_process
+
+[break] a-lookup-given-up-frees-its-place
+rule: A lookup holds its place under the caps until it ends, even when its start was given up.
+file: crates/cineris-llm/src/mcp_http.rs
+in: McpHttp::lookup
+find: let _held = (own, all);
+replace: drop((own, all));
+caught-by:
+    cineris-llm::it mcp_http::lookups_are_one_at_a_time_a_server_and_eight_in_the_process
+
+[break] an-event-is-not-capped
+rule: An event is at most 4 MiB.
+file: crates/cineris-llm/src/mcp_http.rs
+in: McpLink::send
+find: parser: SseParser::with_max_event_len(BODY_CAP)
+replace: parser: SseParser::new()
+caught-by:
+    cineris-llm::it mcp_http::a_response_is_read_by_its_type_with_its_caps_and_a_redirect_is_refused
+
+[break] a-json-body-is-not-capped
+rule: A JSON body is at most 4 MiB.
+file: crates/cineris-llm/src/mcp_http.rs
+in: McpLink::send
+find: read(&mut response, BODY_CAP, true)
+replace: read(&mut response, usize::MAX, true)
+caught-by:
+    cineris-llm::it mcp_http::a_response_is_read_by_its_type_with_its_caps_and_a_redirect_is_refused

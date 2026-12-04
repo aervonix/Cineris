@@ -678,7 +678,17 @@ impl Transport for HttpTransport {
         }
         tokio::spawn(async move {
             let _permit = permit;
-            me.post(&message).await;
+            // Given up when the connection ends, so that a server that never
+            // answers keeps nothing of the client's alive.
+            let mut post = pin!(me.post(&message));
+            let mut ended = pin!(me.ending.wait());
+            poll_fn(|context| {
+                if post.as_mut().poll(context).is_ready() {
+                    return Poll::Ready(());
+                }
+                ended.as_mut().poll(context).map(drop)
+            })
+            .await;
             if first {
                 me.initialized.send_replace(true);
             }
