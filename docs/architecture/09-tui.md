@@ -340,7 +340,7 @@ Dialogs appear in the live region, above the hint row, in place of the input box
 
 - **The question** is bold, after a `?` in the warning colour. A dim line says why it is asked.
 - **The detail** shows exactly what will run, wrapped, never shortened, or the diff with the line-number and sign gutter. Control characters are drawn as visible symbols. Detail of any kind taller than the window allows is clipped, with a line that says how many more lines there are, and `Ctrl+O` opens it whole; the question above it is never cut. While some of it has not been seen, no lasting answer is offered.
-- **The answers** are on one line, each key in the accent. Letters choose directly, and `Esc` denies. A choice is offered only where [06-permissions-and-sandbox.md](06-permissions-and-sandbox.md) offers it.
+- **The answers** are on one line, each key in the accent. Letters choose directly, and `Esc` denies. A choice is offered only where [06-permissions-and-sandbox.md](06-permissions-and-sandbox.md) offers it. `a Always allow here` is offered only where the yes can be signed: the question proposes the project's stored approvals (the person's approvals are open), and the program gave the application its approvals (`cineris attach` gives none). It asks for the approvals password with the lines of what it keeps and drops; `Esc` at the password goes back to the question.
 - **Leaving the sandbox,** in a session whose sandbox is enforcing, asks `Run outside the sandbox?`. It shows the command and its folder, and says in the warning colour that it would run with the user's full rights and that this is asked every time. It offers only `y Run once outside the sandbox` and `n Deny`.
 
 **Menus** (slash commands, file completion, model and session pickers) open below the input box, in place of the hint row. They show up to 8 rows, filtered as the user types. The selected row is marked with `◆` and drawn in the accent, in bold. `Tab` or `Enter` accepts, and `Esc` closes. The `/effort` menu ends with its fast-mode row, `tab - fast mode` and its state, when the model offers a fast speed.
@@ -547,7 +547,7 @@ What steps 23 to 25 build on, in `cineris-tui`. Its public items are documented 
 | `/model`, `/effort` | Pickers for the model and reasoning level. When the current model offers a fast speed ([04-providers.md](04-providers.md), "Speed tiers"), the `/effort` picker also has a fast-mode toggle on `Tab`, with the hint `tab - fast mode`. When the model offers none, neither the toggle nor the hint is shown. The owner asked for this on 2026-11-12 ([decision 0027](../decisions/0027-speed-tiers.md)). In that picker `Enter` accepts the level, because `Tab` is the toggle. |
 | `/mode` | Picks the level (the permission mode). |
 | `/lease` | After the first release: grants, shows, extends or ends a task lease ([06-permissions-and-sandbox.md](06-permissions-and-sandbox.md)). |
-| `/permissions` | Lists and removes stored approvals. |
+| `/permissions` | Lists stored approvals and takes them back, with no password; says the ones that do not count. |
 | `/compact [focus]` | Compacts now. |
 | `/context` | Shows what the context window holds, by category. After the first release it opens the context profiler ([15-efficiency.md](15-efficiency.md)). |
 | `/usage` | Opens the usage panel: this session, and usage and cost by provider, model and project over time, with limits left ([18-usage.md](18-usage.md)). |

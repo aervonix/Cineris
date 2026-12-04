@@ -1,0 +1,112 @@
+# Signed approvals, the stored approvals ("always allow in this project"):
+# version 2 of a project's approvals file, signed whole by the person over
+# the project key the session computes, the revision and each entry's id
+# and rule; the unsigned withdrawals a revoke writes, folded into the signed
+# set at the person's next password; and the choice offered only where a
+# yes can be signed.
+
+[break] the-statement-leaves-the-project-key-out
+rule: The stored approvals' statement has the project's key in it, so that a file the person signed for another project counts for nothing in this one.
+file: crates/cineris-policy/src/signed.rs
+packages: cineris-policy
+in: stored_approvals_statement
+find: .text(key)
+replace: .text("")
+caught-by:
+    cineris-policy signed::tests::stored_approvals_are_signed_over_the_key_the_revision_and_each_whole_rule
+    cineris-policy::it approvals::entries_the_person_did_not_sign_for_this_project_count_for_nothing
+
+[break] a-commit-takes-any-signature
+rule: An "always allow" is written only with the person's signature over exactly the set it proposes, checked with the key the session computes: one by another key, or over another set, writes nothing.
+file: crates/cineris-policy/src/approvals.rs
+packages: cineris-policy
+find: if proposal.key != self.key || !verifier.verify(&proposal.statement, signature) {
+replace: if false && (proposal.key != self.key || !verifier.verify(&proposal.statement, signature)) {
+caught-by:
+    cineris-policy::it approvals::always_allow_with_no_signature_keeps_nothing_and_runs_nothing
+
+[break] withdrawals-are-not-applied
+rule: A withdrawal in the file takes its approval out of what counts at once, with no password, in this session and the next.
+file: crates/cineris-policy/src/approvals.rs
+packages: cineris-policy
+in: set_of
+find: .filter(|entry| !file.is_withdrawn(entry))
+replace: .filter(|_| true)
+caught-by:
+    cineris-policy::it approvals::a_revoke_needs_no_password_and_narrows_at_once
+    cineris-policy::it approvals::a_deleted_withdrawal_brings_an_approval_back_only_until_the_fold
+
+[break] the-fold-signs-what-does-not-count
+rule: A signed write is built from the verified set alone, minus its withdrawals, then the change: what the file holds unsigned, or signed by another key, is dropped, never signed again in bulk.
+file: crates/cineris-policy/src/approvals.rs
+packages: cineris-policy
+in: propose
+find: if signed {
+occurrence: 1
+replace: if true {
+caught-by:
+    cineris-policy::it approvals::a_version_1_file_counts_for_nothing_and_the_next_signed_write_drops_it
+
+[break] a-file-put-back-counts-in-the-session-that-read-a-later-one
+rule: Within a session, a signed set older than one the session read or wrote counts for nothing.
+file: crates/cineris-policy/src/approvals.rs
+packages: cineris-policy
+find: replayed = file.revision < floor;
+replace: replayed = false;
+caught-by:
+    cineris-policy::it approvals::a_file_put_back_or_signed_before_a_reset_counts_for_nothing
+
+[break] an-unsigned-always-allow-runs-the-call
+rule: "Always allow in this project" with no signature keeps nothing and runs nothing, and the call's result says so.
+file: crates/cineris-core/src/policy.rs
+packages: cineris-core
+find: return Err(UNSIGNED.to_owned());
+replace: return Ok(());
+caught-by:
+    cineris-core::it approvals::always_allow_unsigned_keeps_nothing_and_runs_nothing
+
+[break] always-allow-is-offered-with-the-approvals-closed
+rule: The core offers "always allow in this project" only with a proposal to sign: with none, it is not among the choices. Its other guard: the engine's question is not storable while the person's approvals are not open (`the-engine-offers-always-allow-with-the-approvals-closed`), so this break alone survives `cineris-core::it approvals::always_allow_is_offered_only_with_the_approvals_open`; it is the guard for a proposal that could not be worked out (a file that cannot be read).
+file: crates/cineris-core/src/policy.rs
+packages: cineris-core
+find: choices.retain(|choice| *choice != ApprovalChoice::AllowProject);
+replace: choices.retain(|_| true);
+expect: survives
+
+[break] the-engine-offers-always-allow-with-the-approvals-closed
+rule: The engine's question offers "always allow in this project" only while the person's approvals are open, so that the yes can be signed.
+file: crates/cineris-policy/src/engine.rs
+packages: cineris-policy
+in: Engine::storable
+find: .is_some_and(|store| store.live_key().is_none_or(|key| key.is_some()))
+replace: .is_some()
+caught-by:
+    cineris-policy::it approvals::stored_approvals_count_from_the_moment_the_approvals_open
+
+[break] the-password-folds-nothing
+rule: At the person's next password, the withdrawals of the project are folded into its signed set for good, a line naming each, and a deleted withdrawal brings nothing back after it.
+file: crates/cineris-core/src/person.rs
+packages: cineris-core
+in: fold_at_password
+find: .fold(key)
+replace: .read(None).map(|_| Vec::new())
+caught-by:
+    cineris-core::it approvals::the_persons_next_password_folds_what_they_took_back
+
+[break] a-front-end-with-no-approvals-offers-always-allow
+rule: An application given no approvals to sign with (`cineris attach`) does not offer "Always allow here".
+file: crates/cineris-tui/src/app/state.rs
+packages: cineris-tui
+find: if self.approvals.is_none() || approval.proposal.is_none() {
+replace: if approval.proposal.is_none() {
+caught-by:
+    cineris-tui app::state::approvals::tests::always_allow_here_is_not_offered_where_it_cannot_be_signed
+
+[break] esc-at-always-allows-password-answers-nothing-and-asks-nothing
+rule: `Esc` at the password of "Always allow here" goes back to the question.
+file: crates/cineris-tui/src/app/state/approvals.rs
+packages: cineris-tui
+find: Signing::Stored(request) => app.back_to_question(id, (**request).clone())
+replace: Signing::Stored(_) => {}
+caught-by:
+    cineris-tui app::state::approvals::tests::esc_at_always_allows_password_goes_back_to_the_question
