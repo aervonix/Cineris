@@ -74,10 +74,7 @@ pub(crate) fn share(breaks: &[Break], shard: Shard) -> Result<Vec<Break>> {
             None => sets.push((set, vec![one])),
         }
     }
-    let ordered: Vec<&Break> = sets
-        .into_iter()
-        .flat_map(|(_, members)| members)
-        .collect();
+    let ordered: Vec<&Break> = sets.into_iter().flat_map(|(_, members)| members).collect();
     let total = ordered.len();
     let from = (shard.index - 1) * total / shard.of;
     let to = shard.index * total / shard.of;
@@ -98,6 +95,9 @@ pub(crate) struct Plan {
     mine: Vec<Break>,
     /// The code the share ran, as its results are keyed.
     code: u64,
+    /// What the share said when the run chose no break, said again by the
+    /// gathering in place of a report.
+    nothing: Option<String>,
 }
 
 /// A share of a run, from the moment its arguments are read: where its
@@ -119,15 +119,19 @@ impl State {
     /// removed: a share stopped before it wrote its own must leave none,
     /// and never another run's.
     pub(crate) fn new(shard: Shard, root: &Path, scratch: &Path) -> Result<Self> {
-        let record = scratch.join(RECORD);
-        match fs::remove_file(&record) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(format!(
-                    "could not remove an earlier share's record {}: {error}",
-                    record.display()
-                ));
+        for record in [
+            scratch.join(RECORD),
+            scratch.join(format!("{RECORD}.partial")),
+        ] {
+            match fs::remove_file(&record) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(format!(
+                        "could not remove an earlier share's record {}: {error}",
+                        record.display()
+                    ));
+                }
             }
         }
         Ok(Self {
@@ -160,9 +164,20 @@ impl State {
             elsewhere: elsewhere.to_vec(),
             mine: mine.clone(),
             code: drive::code_of(&self.root)?,
+            nothing: None,
         });
         self.write(None)?;
         Ok(mine)
+    }
+
+    /// Writes that the run chose no break, with what the share said of it
+    /// (`said`), which the gathering says in its place.
+    pub(crate) fn nothing(&mut self, said: &str) -> Result<()> {
+        self.choose(&[], &[], &[])?;
+        if let Some(plan) = self.plan.as_mut() {
+            plan.nothing = Some(said.to_owned());
+        }
+        self.write(None)
     }
 
     /// Writes the record with how the share ended: its exit status, the
@@ -212,6 +227,7 @@ impl State {
                 "elsewhere": plan.elsewhere.iter().map(summary).collect::<Vec<_>>(),
                 "mine": plan.mine.iter().map(summary).collect::<Vec<_>>(),
                 "code": format!("{:016x}", plan.code),
+                "nothing": plan.nothing,
             });
         }
         fs::create_dir_all(&self.scratch)
@@ -323,6 +339,7 @@ struct ReadPlan {
     elsewhere: Vec<Break>,
     mine: Vec<Break>,
     code: String,
+    nothing: Option<String>,
 }
 
 #[derive(Debug)]
@@ -364,10 +381,7 @@ fn read_record(path: &Path) -> Result<Record> {
                 .filter_map(Value::as_str)
                 .map(str::to_owned)
                 .collect(),
-            note: plan
-                .get("note")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
+            note: plan.get("note").and_then(Value::as_str).map(str::to_owned),
             elsewhere: breaks(plan, "elsewhere")?,
             mine: breaks(plan, "mine")?,
             code: plan
@@ -375,6 +389,10 @@ fn read_record(path: &Path) -> Result<Record> {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned(),
+            nothing: plan
+                .get("nothing")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
         }),
         None => None,
     };
@@ -399,10 +417,7 @@ fn read_record(path: &Path) -> Result<Record> {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned(),
-                error: end
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
+                error: end.get("error").and_then(Value::as_str).map(str::to_owned),
                 results,
             })
         }
@@ -457,11 +472,7 @@ fn records_under(directory: &Path) -> Result<Vec<PathBuf>> {
 /// of the breaks decides, unless a share is missing, did not finish, ended
 /// with an error, or ran other code or another choice than the rest, each
 /// of which is an error that names it.
-pub(crate) fn gather(
-    directory: &Path,
-    of: usize,
-    say: &mut dyn FnMut(&str),
-) -> Result<Finished> {
+pub(crate) fn gather(directory: &Path, of: usize, say: &mut dyn FnMut(&str)) -> Result<Finished> {
     let mut problems: Vec<String> = Vec::new();
     let mut records: BTreeMap<usize, Record> = BTreeMap::new();
     for path in records_under(directory)? {
@@ -511,12 +522,10 @@ pub(crate) fn gather(
                 "no record".to_owned()
             }
             Some(record) => {
-                let breaks = record
-                    .plan
-                    .as_ref()
-                    .map_or_else(|| "chose nothing".to_owned(), |plan| {
-                        format!("{} break(s)", plan.mine.len())
-                    });
+                let breaks = record.plan.as_ref().map_or_else(
+                    || "chose nothing".to_owned(),
+                    |plan| format!("{} break(s)", plan.mine.len()),
+                );
                 match &record.end {
                     None => {
                         problems.push(format!(
@@ -528,7 +537,17 @@ pub(crate) fn gather(
                     }
                     Some(end) => {
                         if let Some(error) = &end.error {
-                            if !(end.status == u64::from(super::NO_DIFF) && record.plan.is_none()) {
+                            let no_diff =
+                                end.status == u64::from(super::NO_DIFF) && record.plan.is_none();
+                            // Every break chosen is the other system's: each
+                            // share refused as the run would, and the
+                            // gathering says it once, below.
+                            let all_elsewhere = record.plan.as_ref().is_some_and(|plan| {
+                                plan.mine.is_empty()
+                                    && !plan.elsewhere.is_empty()
+                                    && plan.elsewhere.len() == plan.chosen.len()
+                            });
+                            if !no_diff && !all_elsewhere {
                                 problems.push(format!("share {index} of {of}: {error}"));
                             }
                         } else if end.finished == "unfinished" {
@@ -549,7 +568,11 @@ pub(crate) fn gather(
     let no_diff: Vec<&Record> = records
         .values()
         .filter(|record| {
-            record.plan.is_none() && record.end.as_ref().is_some_and(|end| end.status == u64::from(super::NO_DIFF))
+            record.plan.is_none()
+                && record
+                    .end
+                    .as_ref()
+                    .is_some_and(|end| end.status == u64::from(super::NO_DIFF))
         })
         .collect();
     if no_diff.len() == of {
@@ -616,7 +639,9 @@ pub(crate) fn gather(
         }
         let shares = whose.get(id.as_str()).cloned().unwrap_or_default();
         if shares.len() > 1 {
-            problems.push(format!("`{id}` was run by more than one share ({shares:?})"));
+            problems.push(format!(
+                "`{id}` was run by more than one share ({shares:?})"
+            ));
         }
         let found = shares.first().and_then(|index| {
             let record = &records[index];
@@ -646,7 +671,9 @@ pub(crate) fn gather(
     }
     for id in whose.keys() {
         if !first.chosen.iter().any(|chosen| chosen == id) {
-            problems.push(format!("`{id}` was run by a share and is not among the breaks chosen"));
+            problems.push(format!(
+                "`{id}` was run by a share and is not among the breaks chosen"
+            ));
         }
     }
 
@@ -660,17 +687,13 @@ pub(crate) fn gather(
     }
     if entries.is_empty() {
         if elsewhere_breaks.is_empty() {
-            say("Nothing to run: no break was chosen.");
+            say(first
+                .nothing
+                .as_deref()
+                .unwrap_or("Nothing to run: no break was chosen."));
         }
     } else {
         let finished = drive::gathered(&entries, say);
-        if !elsewhere_breaks.is_empty() {
-            say(&format!(
-                "\n{} break(s) were left to a run on the other system, as listed above: they are \
-                 neither a pass nor a failure of this run.",
-                elsewhere_breaks.len()
-            ));
-        }
         let all_ended_complete = records.len() == of
             && records.values().all(|record| {
                 record
@@ -686,10 +709,14 @@ pub(crate) fn gather(
                  records"
             ));
         }
-        if problems.is_empty() {
-            return Ok(finished);
+        if !problems.is_empty() {
+            return Err(problems.join("; "));
         }
-        return Err(problems.join("; "));
+        // Said, as the run says it, only of a run that ended.
+        if !elsewhere_breaks.is_empty() {
+            say(&super::left_elsewhere_at_the_end(elsewhere_breaks.len()));
+        }
+        return Ok(finished);
     }
     if problems.is_empty() {
         if let Some(refusal) = super::nothing_run_here(&[], &elsewhere_breaks) {

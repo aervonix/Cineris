@@ -702,8 +702,9 @@ pub(crate) fn main(arguments: &[String]) -> ExitCode {
     if let Some(share) = share
         && let Err(error) = share.finish(&outcome, status, message.as_deref())
     {
-        // A share whose record is not written is named by its gathering as
-        // one that left none: its verdicts are lost, never read as a pass.
+        // A share whose end is not written is named by its gathering as one
+        // that did not finish (or left no record): its verdicts are lost,
+        // never read as a pass.
         status = 1;
         message = Some(format!(
             "{}could not write this share's record: {error}",
@@ -767,11 +768,7 @@ fn run(arguments: &[String], share: &mut Option<shard::State>) -> Result<drive::
         return shard::gather(directory, shards, &mut |line| println!("{line}"));
     }
     if let Some(shard) = request.shard {
-        *share = Some(shard::State::new(
-            shard,
-            &root,
-            &scratch_directory(&root)?,
-        )?);
+        *share = Some(shard::State::new(shard, &root, &scratch_directory(&root)?)?);
     }
     // A break given with `--break` is the only break there is: no list is
     // read, and nothing of `mutations/` is checked or changed.
@@ -835,9 +832,10 @@ fn run(arguments: &[String], share: &mut Option<shard::State>) -> Result<drive::
         classes = selection.classes.clone();
         chosen = selection.breaks();
         if chosen.is_empty() {
-            println!("Nothing to run: no break is affected by the diff.");
+            let said = "Nothing to run: no break is affected by the diff.";
+            println!("{said}");
             if let Some(share) = share.as_mut() {
-                share.choose(&[], &[], &[])?;
+                share.nothing(said)?;
             }
             return Ok(done);
         }
@@ -896,9 +894,10 @@ fn run(arguments: &[String], share: &mut Option<shard::State>) -> Result<drive::
         return Ok(done);
     }
     if chosen.is_empty() {
-        println!("There are no breaks in {}/.", list::DIRECTORY);
+        let said = format!("There are no breaks in {}/.", list::DIRECTORY);
+        println!("{said}");
         if let Some(share) = share.as_mut() {
-            share.choose(&[], &[], &[])?;
+            share.nothing(&said)?;
         }
         return Ok(done);
     }
@@ -919,17 +918,11 @@ fn run(arguments: &[String], share: &mut Option<shard::State>) -> Result<drive::
     // A share takes its part of the breaks run here, and writes what it
     // chose before it runs anything.
     if let (Some(share), Some(every_chosen)) = (share.as_mut(), every_chosen) {
-        let here = chosen.len();
-        chosen = share.choose(&every_chosen, &elsewhere, &chosen)?;
-        println!(
-            "Share {} of {}: {} of the {here} break(s) run on this system.",
-            share.shard.index,
-            share.shard.of,
-            chosen.len()
-        );
-        if chosen.is_empty() && here > 0 {
-            println!("This share has none: there are fewer breaks than shares.");
-            return Ok(done);
+        match take_share(share, &every_chosen, &elsewhere, &chosen, &mut |line| {
+            println!("{line}");
+        })? {
+            Some(mine) => chosen = mine,
+            None => return Ok(done),
         }
     }
     if let Some(refusal) = nothing_run_here(&chosen, &elsewhere) {
@@ -1015,13 +1008,44 @@ fn run(arguments: &[String], share: &mut Option<shard::State>) -> Result<drive::
         )
     };
     if !elsewhere.is_empty() && finished.is_ok() {
-        println!(
-            "\n{} break(s) were left to a run on the other system, as listed above: they are \
-             neither a pass nor a failure of this run.",
-            elsewhere.len()
-        );
+        println!("{}", left_elsewhere_at_the_end(elsewhere.len()));
     }
     finished
+}
+
+/// What a run that ended says of the `count` breaks it left to the other
+/// system.
+pub(crate) fn left_elsewhere_at_the_end(count: usize) -> String {
+    format!(
+        "\n{count} break(s) were left to a run on the other system, as listed above: they are \
+         neither a pass nor a failure of this run."
+    )
+}
+
+/// A share's part of `here`, the chosen breaks this system runs, with its
+/// choice written down first; `every_chosen` is every break the run chose
+/// and `elsewhere` those of the other system's code. None when the share
+/// has no break and others do: it has nothing to run, and ends.
+fn take_share(
+    share: &mut shard::State,
+    every_chosen: &[Break],
+    elsewhere: &[Break],
+    here: &[Break],
+    say: &mut dyn FnMut(&str),
+) -> Result<Option<Vec<Break>>> {
+    let mine = share.choose(every_chosen, elsewhere, here)?;
+    say(&format!(
+        "Share {} of {}: {} of the {} break(s) run on this system.",
+        share.shard.index,
+        share.shard.of,
+        mine.len(),
+        here.len()
+    ));
+    if mine.is_empty() && !here.is_empty() {
+        say("This share has none: there are fewer breaks than shares.");
+        return Ok(None);
+    }
+    Ok(Some(mine))
 }
 
 /// `--budget`'s order of `chosen` (`class_of` gives a break's class), and the
@@ -1773,6 +1797,73 @@ mod tests {
     }
 
     #[test]
+    fn a_share_and_a_gathering_take_only_what_goes_with_them() {
+        let share =
+            Request::parse(&strings(&["step-12", "--shard", "2/3", "--jobs", "2"])).unwrap();
+        assert_eq!(share.shard, Some(super::shard::Shard { index: 2, of: 3 }));
+        let gather = Request::parse(&strings(&["--gather", "records", "--shards", "3"])).unwrap();
+        assert_eq!(gather.mode, Mode::Gather);
+        assert_eq!(gather.shards, Some(3));
+        for (arguments, expected) in [
+            (
+                &["step-12", "--shard", "1/2", "--budget", "30m"][..],
+                "`--shard` and `--budget`",
+            ),
+            (
+                &["step-12", "--shard", "1/2", "--flagged"],
+                "`--shard` and `--flagged`",
+            ),
+            (
+                &[
+                    "--shard",
+                    "1/2",
+                    "--break",
+                    "a.rs",
+                    "--find",
+                    "x",
+                    "--replace",
+                    "y",
+                ],
+                "`--shard` and `--break`",
+            ),
+            (
+                &["step-12", "--shard", "1/2", "--check"],
+                "is for a run of the breaks",
+            ),
+            (
+                &["step-12", "--shard", "1/2", "--report"],
+                "is for a run of the breaks",
+            ),
+            (&["step-12", "--shard", "3/2"], "K from 1 to N"),
+            (&["step-12", "--shard", "1/1"], "N from 2 to 10"),
+            (
+                &["step-12", "--shards", "2"],
+                "`--shards` goes with `--gather`",
+            ),
+            (&["--gather", "records"], "`--gather` needs `--shards N`"),
+            (
+                &["--gather", "records", "--shards", "2", "step-12"],
+                "nothing else",
+            ),
+            (
+                &["--gather", "records", "--shards", "2", "--again"],
+                "nothing else",
+            ),
+            (
+                &["--gather", "records", "--shards", "2", "--shard", "1/2"],
+                "nothing else",
+            ),
+            (
+                &["--gather", "records", "--shards", "11"],
+                "a number from 2 to 10",
+            ),
+        ] {
+            let error = Request::parse(&strings(arguments)).unwrap_err();
+            assert!(error.contains(expected), "{arguments:?}: {error}");
+        }
+    }
+
+    #[test]
     fn the_lists_on_disk_are_the_ones_warned_of() {
         let root = std::env::temp_dir().join(format!("xtask-list-names-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -2429,6 +2520,9 @@ replace: 5
                 dry_run: false,
                 by_relevance: None,
                 minutes_given: true,
+                shard: None,
+                gather: None,
+                shards: None,
             }
         );
         assert_eq!(

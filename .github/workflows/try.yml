@@ -373,9 +373,15 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: shard-record-${{ matrix.runner.name }}-${{ matrix.shard }}
-          path: target/mutate/shard.json
+          # The record, and the reports of its runs with nothing broken
+          # that failed, which the gathering keeps for try-result.
+          path: |
+            target/mutate/shard.json
+            target/mutate/logs/baseline-*.junit.xml
           if-no-files-found: ignore
           retention-days: 14
+          # A job run again replaces its first attempt's artifact.
+          overwrite: true
       # A mutate run's kept test folders (a run with nothing broken that
       # failed) and its logs, the baseline's failed tests' reports among
       # them, are kept with the rest.
@@ -402,6 +408,7 @@ jobs:
             target/mutate/target*/tmp/job-*.kept*/
           if-no-files-found: ignore
           retention-days: 14
+          overwrite: true
 
   # The shares of a `mutate` run shared out, gathered: one job for each
   # runner the shares ran on, named `try-<runner>` as an unshared run's job
@@ -489,6 +496,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: try-${{ matrix.runner.name }}
-          path: ${{ runner.temp }}/try-output.log
+          path: |
+            ${{ runner.temp }}/try-output.log
+            ${{ runner.temp }}/shards/*/logs/baseline-*.junit.xml
           if-no-files-found: ignore
           retention-days: 14
+          overwrite: true
