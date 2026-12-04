@@ -1003,6 +1003,194 @@ fn what_happens(file: &RewindFile) -> String {
     }
 }
 
+/// What the review of a self-written extension shows beside the review the
+/// program worded (step 29).
+#[derive(Debug, Clone, Default)]
+pub struct ReviewView<'a> {
+    /// The answers on offer, in order.
+    pub answers: Vec<Answer>,
+    /// The answers cannot be pressed yet: their rows are left blank.
+    pub answers_hidden: bool,
+    /// The most rows the sections may take; the rest is said, not shown.
+    pub detail_rows: usize,
+    /// The note being written, after "reject with a note".
+    pub note: Option<&'a str>,
+    /// Why a yes cannot be signed here, when it cannot: said under the
+    /// flags, and no approving is offered.
+    pub cannot_sign: Option<&'a str>,
+    /// The yes is being signed: the password was asked, or the call made.
+    pub signing: bool,
+}
+
+/// The review of a self-written extension (step 29), `width` columns wide
+/// at most: its question, the broad capabilities as warnings, what a yes
+/// replaces, then each section under its heading, in the order the program
+/// gave them, and the answers.
+///
+/// ```text
+/// ? Approve the extension `todo`?
+///   ! `bash` runs any program or code it is given: in effect, any program
+///   A yes writes it to ~/.config/cineris/extensions/todo, where nothing is.
+///
+///   main.lua
+///      1 │ local x = 1
+///
+///   y Approve and sign   n Reject   e Reject with a note
+/// ```
+///
+/// A file's or a diff's lines each keep a numbered row: a line too long
+/// for the width goes on below with its number left blank, never in
+/// another line's place. A diff's line is coloured by its first character.
+/// Sections taller than their room are cut, with a line that says so, and
+/// the drawing says it was clipped: the caller then offers approving only
+/// once the review has been seen whole in the viewer.
+#[must_use]
+pub fn review(
+    shown: &crate::app::reviews::ShownReview,
+    view: &ReviewView<'_>,
+    width: usize,
+    look: &Look,
+) -> Drawn {
+    use crate::app::reviews::ShownKind;
+    let theme = &look.theme;
+    let muted = theme.style(Token::Muted);
+    let warning = theme.style(Token::Warning);
+    let prose = look.prose_width.min(width);
+    let question = if shown.change {
+        format!("Approve this change to the extension {}?", shown.name)
+    } else {
+        format!("Approve the extension {}?", shown.name)
+    };
+    let mut lines = title(&question, width, look);
+    // The flags first, as warnings: what reaches far beyond one tool.
+    for flag in &shown.flags {
+        lines.extend(indented(
+            &format!("! {}", sanitize(flag)),
+            warning,
+            2,
+            prose,
+        ));
+    }
+    lines.extend(indented(&sanitize(&shown.replaces), muted, 2, prose));
+    if let Some(why) = view.cannot_sign {
+        lines.extend(indented(why, warning, 2, prose));
+    }
+    if view.signing {
+        lines.extend(indented("Signing your approval…", muted, 2, prose));
+    }
+    let question_rows = lines.len();
+    let mut detail: Vec<Line> = Vec::new();
+    for section in &shown.sections {
+        detail.push(Line::new());
+        detail.extend(indented(
+            &sanitize(&section.title),
+            theme.style(Token::Title),
+            2,
+            width,
+        ));
+        if section.kind != ShownKind::Words && section.unseen > 0 {
+            let count = match section.unseen {
+                1 => "1 character that acts unseen is".to_owned(),
+                n => format!("{n} characters that act unseen are"),
+            };
+            detail.extend(indented(
+                &format!(
+                    "! {count} shown as escapes: they can make code read as something it is not"
+                ),
+                warning,
+                4,
+                prose,
+            ));
+        }
+        match section.kind {
+            ShownKind::File | ShownKind::Diff => {
+                let diff = section.kind == ShownKind::Diff;
+                detail.extend(numbered(&section.lines, diff, width, look));
+            }
+            _ => {
+                for line in &section.lines {
+                    detail.extend(indented(&sanitize(line), Style::PLAIN, 4, prose));
+                }
+            }
+        }
+    }
+    let room = view.detail_rows.max(2);
+    let mut clipped = false;
+    if detail.len() > room {
+        clipped = true;
+        let hidden = detail.len() - (room - 1);
+        detail.truncate(room - 1);
+        detail.extend(indented(
+            &format!(
+                "{} {hidden} more lines are not shown: approving is offered once the review \
+                 has been seen whole",
+                look.glyphs.ellipsis
+            ),
+            muted,
+            4,
+            prose,
+        ));
+    }
+    let detail_rows = detail.len();
+    lines.extend(detail);
+    lines.push(Line::new());
+    let (answer_lines, whole) = match view.note {
+        Some(note) => (vec![note_row("Your note: ", note, width, look)], Vec::new()),
+        None => answer_rows(&view.answers, view.answers_hidden, width, look),
+    };
+    let answer_rows = answer_lines.len();
+    lines.extend(answer_lines);
+    Drawn {
+        lines,
+        clipped,
+        question: question_rows,
+        detail: detail_rows,
+        answer_rows,
+        whole,
+    }
+}
+
+/// A file's or a diff's lines, each under its number: a line too long for
+/// the width goes on in the rows below it, their number left blank, so
+/// that no row of one line stands in another's place. A diff's line is
+/// coloured by its first character.
+fn numbered(lines: &[String], diff: bool, width: usize, look: &Look) -> Vec<Line> {
+    let theme = &look.theme;
+    let muted = theme.style(Token::Muted);
+    let digits = lines.len().to_string().len();
+    let gutter = 4 + digits + 3;
+    let room = width.saturating_sub(gutter).max(1);
+    let mut rows = Vec::with_capacity(lines.len());
+    for (place, text) in lines.iter().enumerate() {
+        let style = match text.as_bytes().first() {
+            _ if !diff => theme.style(Token::Code),
+            _ if text.starts_with("@@") => muted,
+            Some(b'+') => theme.style(Token::DiffAdd),
+            Some(b'-') => theme.style(Token::DiffDel),
+            _ => theme.style(Token::DiffContext),
+        };
+        let text = cineris_base::text::expand_tabs(&sanitize(text), 4).into_owned();
+        for (index, row) in wrap(&[Span::new(text, style)], room)
+            .into_iter()
+            .enumerate()
+        {
+            let number = if index == 0 {
+                format!("{:>digits$}", place + 1)
+            } else {
+                " ".repeat(digits)
+            };
+            let mut line = Line::plain("    ")
+                .with(Span::new(number, muted))
+                .with(Span::new(format!(" {} ", look.glyphs.vertical), muted));
+            for span in row.spans() {
+                line.push(span.clone());
+            }
+            rows.push(line);
+        }
+    }
+    rows
+}
+
 /// A dialog's question after its `?`, wrapped and never cut.
 fn title(text: &str, width: usize, look: &Look) -> Vec<Line> {
     let theme = &look.theme;

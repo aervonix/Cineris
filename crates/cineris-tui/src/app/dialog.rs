@@ -1,10 +1,12 @@
 //! A dialog in the input box's place: the request it answers, its keys, and
 //! the guard that keeps typing meant for the editor from answering it
 //! (`docs/steps/23/answered.md`, "The design, before building", points 2
-//! and 3). It asks one of four things: may a tool call run (an approval),
-//! may the project be trusted (trust), a question of the core's, or, the
+//! and 3). It asks one of five things: may a tool call run (an approval),
+//! may the project be trusted (trust), a question of the core's, the
 //! application's own, whether to put the files back in a rewind (since step
-//! 25: `docs/steps/25/answered.md`, point 4).
+//! 25: `docs/steps/25/answered.md`, point 4), or may an extension the model
+//! wrote be approved (a review, since step 29: approving only once it was
+//! seen whole at the window's width, and signed with the password).
 //!
 //! **Only keys meant for it answer it.** A dialog can appear while the
 //! person is typing: an approval while a steering message is being
@@ -82,8 +84,9 @@ use std::time::Instant;
 
 use cineris_protocol::jsonrpc::RequestId;
 use cineris_protocol::methods::{
-    ApprovalChoice, ApprovalDetail, ApprovalRequest, ApprovalResponse, QuestionRequest,
-    QuestionResponse, ServerResponse, TrustRequest, TrustResponse,
+    ApprovalChoice, ApprovalDetail, ApprovalRequest, ApprovalResponse, ExtensionReviewRequest,
+    ExtensionReviewResponse, QuestionRequest, QuestionResponse, ServerResponse, TrustRequest,
+    TrustResponse,
 };
 
 pub(crate) use crate::view::dialog::RewindAsk;
@@ -95,9 +98,12 @@ use super::ready::Readiness;
 /// The dialog's times, which the panels share (step 24): kept here by name
 /// for what reads them as the dialog's.
 pub(crate) use super::ready::{QUIET, REPEAT};
+use super::reviews::ShownReview;
 use super::tools;
 use crate::keys::{Action, Context, KeyMap, name, typed};
-use crate::view::dialog::{self, Answer, ApprovalView, QuestionView, RewindView, TrustView};
+use crate::view::dialog::{
+    self, Answer, ApprovalView, QuestionView, ReviewView, RewindView, TrustView,
+};
 use crate::view::{DiffLine, Look};
 
 /// The fewest rows a dialog's detail is given.
@@ -132,6 +138,19 @@ pub(crate) enum Asks {
     /// Whether to put the files back in a rewind (since step 25): the
     /// application's own question, which the core's plan fills.
     Rewind { ask: Box<RewindAsk> },
+    /// May this extension the model wrote be approved (step 29)? Drawn from
+    /// what the program worded of it, never from the request's own words.
+    Review {
+        request: Box<ExtensionReviewRequest>,
+        shown: Box<ShownReview>,
+        /// Why a yes cannot be signed here, when it cannot (the program
+        /// gave no approvals): approving is not offered.
+        cannot_sign: Option<String>,
+        /// The yes is being signed: its answers wait.
+        signing: bool,
+        /// It has been opened in the viewer once, as it opens.
+        opened: bool,
+    },
 }
 
 /// One answer a dialog offers: an action of its keys, or a question's
@@ -212,6 +231,9 @@ pub(crate) enum Keyed {
     /// The rewind's question is answered (since step 25): with files put
     /// back or not, or cancelled (`None`), which sends nothing.
     Rewound(Option<bool>),
+    /// A review is approved (step 29): the password is asked for, and the
+    /// dialog stays until the yes is signed.
+    Sign,
     /// Nothing.
     Nothing,
 }
@@ -269,6 +291,60 @@ impl Dialog {
         )
     }
 
+    /// The review of a self-written extension (step 29), as the program
+    /// worded it; `cannot_sign` says why a yes cannot be signed here, when
+    /// it cannot.
+    pub(crate) fn review(
+        id: RequestId,
+        request: ExtensionReviewRequest,
+        shown: ShownReview,
+        cannot_sign: Option<String>,
+    ) -> Self {
+        Self::new(
+            DialogId::Request(id),
+            Asks::Review {
+                request: Box::new(request),
+                shown: Box::new(shown),
+                cannot_sign,
+                signing: false,
+                opened: false,
+            },
+            false,
+        )
+    }
+
+    /// The window's width changed: a review's rows changed with it, so
+    /// what it offers only once seen whole waits for it to be seen whole
+    /// again (step 29).
+    pub(crate) fn width_changed(&mut self) {
+        if matches!(self.asks, Asks::Review { .. }) {
+            self.seen_whole = false;
+            self.cache = None;
+        }
+    }
+
+    /// A review's yes is being signed, or no longer is (`Esc` at the
+    /// password): its answers are drawn again from the start, its grace
+    /// begun again.
+    pub(crate) fn signing(&mut self, now: bool) {
+        if let Asks::Review { signing, .. } = &mut self.asks {
+            *signing = now;
+            self.cache = None;
+            if !now {
+                self.hide();
+            }
+        }
+    }
+
+    /// Whether it is a review not yet opened in the viewer, and from now on
+    /// it has been: a review opens there, with its search (step 29).
+    pub(crate) fn opens_in_viewer(&mut self) -> bool {
+        match &mut self.asks {
+            Asks::Review { opened, .. } => !std::mem::replace(opened, true),
+            _ => false,
+        }
+    }
+
     /// Whether it answers the core's request `id`.
     pub(crate) fn is_for(&self, id: &RequestId) -> bool {
         matches!(&self.id, DialogId::Request(own) if own == id)
@@ -278,7 +354,10 @@ impl Dialog {
     pub(crate) fn call(&self) -> Option<&cineris_protocol::CallId> {
         match &self.asks {
             Asks::Approval { request, .. } => Some(&request.call_id),
-            Asks::Trust { .. } | Asks::Question { .. } | Asks::Rewind { .. } => None,
+            Asks::Trust { .. }
+            | Asks::Question { .. }
+            | Asks::Rewind { .. }
+            | Asks::Review { .. } => None,
         }
     }
 
@@ -377,6 +456,9 @@ impl Dialog {
                 signature: None,
             }),
             Asks::Trust { .. } => ServerResponse::Trust(TrustResponse::default()),
+            Asks::Review { .. } => {
+                ServerResponse::ExtensionReview(ExtensionReviewResponse::default())
+            }
             // The rewind's `Esc` is `Keyed::Rewound(None)`, before this.
             Asks::Question { .. } | Asks::Rewind { .. } => {
                 ServerResponse::Question(QuestionResponse { answer: None })
@@ -389,6 +471,12 @@ impl Dialog {
         let note = (!note.trim().is_empty()).then_some(note);
         match &self.asks {
             Asks::Question { .. } => ServerResponse::Question(QuestionResponse { answer: note }),
+            // The note goes to the model as the person's words.
+            Asks::Review { .. } => ServerResponse::ExtensionReview(ExtensionReviewResponse {
+                approved: false,
+                signature: None,
+                note,
+            }),
             Asks::Approval { .. } | Asks::Trust { .. } | Asks::Rewind { .. } => {
                 ServerResponse::Approval(ApprovalResponse {
                     choice: ApprovalChoice::Deny,
@@ -465,7 +553,10 @@ impl Dialog {
                 && self.ready.shown().is_some()
                 && matches!(
                     self.asks,
-                    Asks::Approval { .. } | Asks::Trust { .. } | Asks::Rewind { .. }
+                    Asks::Approval { .. }
+                        | Asks::Trust { .. }
+                        | Asks::Rewind { .. }
+                        | Asks::Review { .. }
                 )
             {
                 return Keyed::ShowWhole;
@@ -521,6 +612,16 @@ impl Dialog {
             // answer is what each of them is, and the hint row shows it.
             (_, Action::Deny) => Keyed::Answer(self.refusal()),
             (Asks::Approval { .. } | Asks::Trust { .. }, Action::ShowWhole) => Keyed::ShowWhole,
+            (Asks::Review { .. }, Action::ShowWhole) => Keyed::ShowWhole,
+            (Asks::Review { .. }, action) if drawn(Pick::Act(action)) => match action {
+                Action::AllowOnce => Keyed::Sign,
+                Action::DenyWithNote => {
+                    self.note = Some(String::new());
+                    self.cache = None;
+                    Keyed::Changed
+                }
+                _ => unused(key),
+            },
             (Asks::Approval { .. }, action) if drawn(Pick::Act(action)) => match action {
                 Action::AllowOnce => Keyed::Answer(approve(ApprovalChoice::AllowOnce)),
                 Action::AllowSession => Keyed::Answer(approve(ApprovalChoice::AllowSession)),
@@ -584,6 +685,7 @@ impl Dialog {
         if self.note.is_some() {
             let enter = match &self.asks {
                 Asks::Question { .. } => "enter sends the answer",
+                Asks::Review { .. } => "enter rejects with the note",
                 Asks::Approval { .. } | Asks::Trust { .. } | Asks::Rewind { .. } => {
                     "enter denies with the note"
                 }
@@ -602,11 +704,12 @@ impl Dialog {
             Asks::Trust { .. } => "is not now",
             Asks::Question { .. } => "leaves it unanswered",
             Asks::Rewind { .. } => "cancels",
+            Asks::Review { .. } => "rejects",
         };
         let mut keys = vec![format!("{deny} {what}")];
         if matches!(
             self.asks,
-            Asks::Approval { .. } | Asks::Trust { .. } | Asks::Rewind { .. }
+            Asks::Approval { .. } | Asks::Trust { .. } | Asks::Rewind { .. } | Asks::Review { .. }
         ) && let Some(whole) = keymap.keys_of(Action::ShowWhole).into_iter().next()
         {
             keys.push(format!("{} shows it whole", name(whole)));
@@ -719,6 +822,24 @@ impl Dialog {
                 width,
                 look,
             ),
+            Asks::Review {
+                shown,
+                cannot_sign,
+                signing,
+                ..
+            } => dialog::review(
+                shown,
+                &ReviewView {
+                    answers: shape.answers.clone(),
+                    answers_hidden: shape.hidden,
+                    detail_rows: shape.detail_rows,
+                    note: self.note.as_deref(),
+                    cannot_sign: cannot_sign.as_deref(),
+                    signing: *signing,
+                },
+                width,
+                look,
+            ),
         }
     }
 
@@ -820,6 +941,9 @@ impl Dialog {
             Asks::Question { .. } => false,
             // Putting files back: offered only for a plan seen whole.
             Asks::Rewind { .. } => pick == Pick::Choice(0),
+            // Approving an extension lasts: offered only for a review seen
+            // whole.
+            Asks::Review { .. } => pick == Pick::Act(Action::AllowOnce),
         }
     }
 
@@ -921,6 +1045,22 @@ impl Dialog {
                     1,
                     "Rewind the conversation only; the files stay as they are",
                 ));
+                answers
+            }
+            // Approving only once every row of the review has been on
+            // screen, here or in the viewer at this width, and only where
+            // it can be signed; never while it is being signed.
+            Asks::Review {
+                cannot_sign,
+                signing,
+                ..
+            } => {
+                let mut answers = Vec::new();
+                if !*signing && cannot_sign.is_none() && (!clipped || self.seen_whole) {
+                    answers.push(act(Action::AllowOnce, "Approve and sign"));
+                }
+                answers.push(act(Action::Deny, "Reject"));
+                answers.push(act(Action::DenyWithNote, "Reject with a note"));
                 answers
             }
             Asks::Question { request } if request.choices.is_empty() => vec![
