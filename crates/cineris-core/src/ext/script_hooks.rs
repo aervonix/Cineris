@@ -53,7 +53,7 @@
 //!   same way, with what approves or turns it off.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use cineris_agent::hooks::{OBSERVE_DEFAULT, OBSERVE_MAX, WAIT_DEFAULT, WAIT_MAX};
@@ -403,9 +403,46 @@ pub(crate) fn way_out(
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
+
+/// Both of the hooks' lists, locked: the held gates, then the hooks on.
+type Both<'a> = (
+    MutexGuard<'a, Vec<Arc<HeldHook>>>,
+    MutexGuard<'a, Vec<Arc<ScriptHook>>>,
+);
+
+/// Replaces in `on` the hooks of `extension`'s name with `added`, in one
+/// step under its lock: what of the old ones still runs is stopped, as the
+/// old version's runtime is (step 29's design, section 5, "No old thread
+/// is left uncounted").
+fn replace(
+    on: &mut Vec<Arc<ScriptHook>>,
+    extension: &Arc<LoadedExtension>,
+    added: Vec<Arc<ScriptHook>>,
+) {
+    for old in on.iter().filter(|hook| {
+        hook.extension.name() == extension.name() && !Arc::ptr_eq(&hook.extension, extension)
+    }) {
+        old.runs.cancel();
+    }
+    on.retain(|hook| hook.extension.name() != extension.name());
+    cineris_base::hook::point(HOOKS_ARE_SWITCHED);
+    on.extend(added);
+}
+
+/// Where a switch of an extension's hooks has taken the old ones out and
+/// not yet put the new ones in, every lock it takes held: a point a test
+/// holds to see that no reader finds the extension in neither list.
+pub const HOOKS_ARE_SWITCHED: &str =
+    "script hooks: an extension's old hooks are out and its new ones not yet in, under the locks";
+
+/// Where a taker of both of the hooks' lists holds the held gates' lock and
+/// not yet the lock of the hooks on: a point a test holds to see the order
+/// every taker keeps.
+pub const THE_HELD_LOCK_IS_TAKEN: &str =
+    "script hooks: the held gates' lock is taken, and the lock of the hooks on is not yet";
 
 /// A script hook's run has found its turn not stopped and is about to call
 /// its extension (a point a test can stop at: [`cineris_base::hook`]).
@@ -471,10 +508,81 @@ impl ScriptHooks {
         })
     }
 
+    /// The held gates and the hooks on, both locked, `held` then `on`: the
+    /// one order every taker of both keeps, the switch of a held extension
+    /// to a loaded one ([`release`](Self::release)) and the readers
+    /// ([`wants`](Self::wants), [`matching`](Self::matching)) alike, so that
+    /// no reader sees an extension in neither list and no two takers wait
+    /// for each other (step 29's design, section 5, "No gate lapses").
+    fn both(&self) -> Both<'_> {
+        let held = lock(&self.held);
+        cineris_base::hook::point(THE_HELD_LOCK_IS_TAKEN);
+        let on = lock(&self.on);
+        (held, on)
+    }
+
+    /// Whether the held gates' lock, then the lock of the hooks on, is held
+    /// now (by another thread): what a test that holds a switch at a point
+    /// looks at.
+    #[cfg(feature = "test-hooks")]
+    pub(crate) fn locked(&self) -> (bool, bool) {
+        use std::sync::TryLockError::WouldBlock;
+        (
+            matches!(self.held.try_lock(), Err(WouldBlock)),
+            matches!(self.on.try_lock(), Err(WouldBlock)),
+        )
+    }
+
+    /// Puts the loaded `extension`'s hooks on their events in place of what
+    /// the session has of its name: through [`release`](Self::release)
+    /// where gates of it are held (a held extension approved again), and
+    /// through [`add`](Self::add) otherwise (a new one, or a reload of a
+    /// loaded one). Never a withdrawal first.
+    pub(crate) fn put(&self, extension: &Arc<LoadedExtension>) {
+        let holds = lock(&self.held)
+            .iter()
+            .any(|held| held.extension == extension.name());
+        if holds {
+            self.release(extension);
+        } else {
+            self.add(extension);
+        }
+    }
+
+    /// Moves the extension of `extension`'s name from the held gates to the
+    /// hooks on, in one step under both locks, `held` then `on`: its held
+    /// gates go and its hooks come in together, so that no reader sees it
+    /// in neither (step 29's design, section 5).
+    pub(crate) fn release(&self, extension: &Arc<LoadedExtension>) {
+        let added = self.made(extension);
+        self.loaded_now(extension);
+        let (mut held, mut on) = self.both();
+        held.retain(|hook| hook.extension != extension.name());
+        replace(&mut on, extension, added);
+    }
+
     /// Puts what `extension` registered on its events: each hook on an
     /// event its manifest lists, in the order it registered them, in place
-    /// of any of an extension of its name.
+    /// of any of an extension of its name, under `on`'s lock alone, in one
+    /// step: a reload replaces an extension's hooks in place, never
+    /// withdrawing them first.
     pub(crate) fn add(&self, extension: &Arc<LoadedExtension>) {
+        let added = self.made(extension);
+        self.loaded_now(extension);
+        let mut on = lock(&self.on);
+        replace(&mut on, extension, added);
+    }
+
+    /// Notes `extension` among the loaded, in place of any of its name.
+    fn loaded_now(&self, extension: &Arc<LoadedExtension>) {
+        let mut loaded = lock(&self.loaded);
+        loaded.retain(|other| other.name() != extension.name());
+        loaded.push(Arc::clone(extension));
+    }
+
+    /// The hooks of what `extension` registered, on events its manifest
+    /// lists, noted as what is known of it.
+    fn made(&self, extension: &Arc<LoadedExtension>) -> Vec<Arc<ScriptHook>> {
         let approved = extension.approved();
         let allowed = &approved.manifest.capabilities.hooks;
         lock(&self.known).note(
@@ -508,16 +616,7 @@ impl ScriptHooks {
                 runs: runs.clone(),
             }));
         }
-        {
-            let mut loaded = lock(&self.loaded);
-            loaded.retain(|other| other.name() != extension.name());
-            loaded.push(Arc::clone(extension));
-        }
-        let mut on = lock(&self.on);
-        on.retain(|hook| hook.extension.name() != extension.name());
-        // What was held of it, while it did not stand approved, left as the
-        // session's finding settled before loading it (`hold`).
-        on.extend(added);
+        added
     }
 
     /// Holds the gates of `gates`, in place of those held before: each
@@ -526,11 +625,17 @@ impl ScriptHooks {
     /// registered at the hash approved (the cache's, or, when the cache does
     /// not keep it, the session's own from when it was loaded or held at
     /// that hash). A gate whose registration is known nowhere holds
-    /// nothing.
+    /// nothing. The hooks held now of each extension `keep` names that
+    /// `gates` holds none of are kept: one about to be loaded, whose gates
+    /// go only as its hooks come in ([`release`](Self::release)).
     ///
     /// Gives, for each gate that holds a hook, its place in `gates` and the
     /// events it holds.
-    pub(crate) fn hold(&self, gates: Vec<Gate>) -> Vec<(usize, Vec<LoopEvent>)> {
+    pub(crate) fn hold_keeping(
+        &self,
+        gates: Vec<Gate>,
+        keep: &[String],
+    ) -> Vec<(usize, Vec<LoopEvent>)> {
         let mut held = lock(&self.held);
         let mut known = lock(&self.known);
         let mut next: Vec<Arc<HeldHook>> = Vec::new();
@@ -639,6 +744,15 @@ impl ScriptHooks {
             }
             next.extend(made.into_iter().map(Arc::new));
         }
+        let kept: Vec<Arc<HeldHook>> = held
+            .iter()
+            .filter(|hook| {
+                keep.contains(&hook.extension)
+                    && !next.iter().any(|other| other.extension == hook.extension)
+            })
+            .cloned()
+            .collect();
+        next.extend(kept);
         *held = next;
         holding
     }
@@ -733,8 +847,9 @@ impl ScriptHooks {
     /// Whether a hook of an extension is on `event` for `target`: cheap, no
     /// allocation.
     pub(crate) fn wants(&self, event: LoopEvent, target: Option<ToolTarget<'_>>) -> bool {
-        lock(&self.on).iter().any(|hook| hook.is_on(event, target))
-            || lock(&self.held)
+        let (held, on) = self.both();
+        on.iter().any(|hook| hook.is_on(event, target))
+            || held
                 .iter()
                 .any(|hook| hook.event == event && on_target(&hook.filter, target))
     }
@@ -745,14 +860,14 @@ impl ScriptHooks {
         event: LoopEvent,
         target: Option<ToolTarget<'_>>,
     ) -> Vec<Arc<dyn Hook>> {
-        let mut matched: Vec<Arc<dyn Hook>> = lock(&self.on)
+        let (held, on) = self.both();
+        let mut matched: Vec<Arc<dyn Hook>> = on
             .iter()
             .filter(|hook| hook.is_on(event, target))
             .map(|hook| Arc::clone(hook) as Arc<dyn Hook>)
             .collect();
         matched.extend(
-            lock(&self.held)
-                .iter()
+            held.iter()
                 .filter(|hook| hook.event == event && on_target(&hook.filter, target))
                 .map(|hook| Arc::clone(hook) as Arc<dyn Hook>),
         );

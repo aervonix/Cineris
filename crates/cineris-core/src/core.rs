@@ -467,6 +467,17 @@ pub(crate) struct Live {
     /// registered before it starts, and its start looks again at what they
     /// were found in (step 28).
     pub(crate) extensions: Arc<crate::ext::found::Extensions>,
+    /// What a signed yes to a self-written extension does in this session
+    /// (step 29): `propose_extension`'s, bound to its extensions.
+    #[cfg(feature = "scripts")]
+    #[cfg_attr(
+        not(feature = "test-hooks"),
+        expect(
+            dead_code,
+            reason = "read by the tests' seam until the tool that proposes an extension is given it"
+        )
+    )]
+    pub(crate) approve: Arc<crate::ext::approving::SessionApprove>,
     /// One turn's start at a time: the looks at its start and the prompt's
     /// handing to the loop are one step (step 28).
     pub(crate) turn_start: tokio::sync::Mutex<()>,
@@ -993,6 +1004,8 @@ impl Core {
             command_hooks,
             #[cfg(feature = "mcp")]
             mcp,
+            #[cfg(feature = "scripts")]
+            approve,
         } = assembled;
         // The client is listening before the session can say anything.
         sink.subscribe(client.0, queue);
@@ -1025,6 +1038,8 @@ impl Core {
             finding
         });
         let extensions = crate::ext::found::start(extensions);
+        #[cfg(feature = "scripts")]
+        approve.bind(&extensions);
         // The repository index's first pass, now that the loop runs: never
         // on the path that puts the session together. With no map there is
         // nothing to make ahead: the `outline` tool reads what it needs.
@@ -1058,6 +1073,8 @@ impl Core {
             command_hooks,
             #[cfg(feature = "mcp")]
             mcp,
+            #[cfg(feature = "scripts")]
+            approve,
             turn_start: tokio::sync::Mutex::new(()),
             running_commands: Mutex::new(Vec::new()),
             sent_commands: Mutex::new(Vec::new()),

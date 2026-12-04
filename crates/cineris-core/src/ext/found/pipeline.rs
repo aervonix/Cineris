@@ -48,9 +48,11 @@ use cineris_protocol::methods::TrustResourceKind;
 use cineris_tools::ToolRegistry;
 
 use super::{
-    BEFORE_AN_EXTENSION_IS_REGISTERED, BEFORE_THE_CACHE_IS_KEPT, Extensions, Listed, Looked,
-    Pending, Uncounted, UserNames, in_project, sentence, with_paths_shown,
+    BEFORE_AN_EXTENSION_IS_REGISTERED, BEFORE_THE_CACHE_IS_KEPT, BEFORE_THE_LOADED_ARE_PUT,
+    Extensions, Listed, Looked, Pending, Uncounted, UserNames, in_project, sentence,
+    with_paths_shown,
 };
+use crate::ext::approving::{Approval, Approved, Loaded, NotApproved, Places, copies};
 use crate::ext::prompt::PromptParts;
 use crate::ext::watched::{MAX_PLACES_PER_ROOT, Watched};
 use crate::ext::{ApprovedExtension, HostParts};
@@ -467,6 +469,82 @@ impl Shared {
         }
     }
 
+    /// What a signed yes to a self-written extension does
+    /// (`ext::approving`, in the order of step 29's design, section 3),
+    /// under the lock a turn's start settles under: its approved copy and
+    /// registration written, its pin committed, its folder written, then the
+    /// same `settle` a turn's start runs after a change, so that what is
+    /// loaded is exactly what the next turn's start would load. What it
+    /// loaded is read from what the settle left.
+    ///
+    /// # Errors
+    ///
+    /// Why nothing was approved: no folder is written then.
+    pub(crate) async fn approve(
+        &self,
+        approval: Approval,
+        verifier: Verifier,
+    ) -> Result<Approved, NotApproved> {
+        let name = approval.name.clone();
+        let code = in_code(&name).into_owned();
+        let hash = approval.snapshot.hash();
+        let entry = approval.entry.clone();
+        let (approved, kept) = {
+            let mut slot = self.held.lock().await;
+            let Some(held) = slot.as_mut() else {
+                return Err(NotApproved::Failed(format!(
+                    "The extension `{code}` was not approved: the session's extensions are not \
+                     found yet. Nothing was pinned or written."
+                )));
+            };
+            let inputs = Arc::clone(&held.inputs);
+            let written = blocking(move || {
+                let places = Places {
+                    state: inputs.state.as_ref(),
+                    users: users_folder(&inputs),
+                    home: inputs.home.as_deref(),
+                    clock: &inputs.clock,
+                };
+                crate::ext::approving::write(&places, approval, &verifier)
+            })
+            .await
+            .ok_or_else(|| {
+                NotApproved::Failed(format!(
+                    "The extension `{code}` was not approved: the work that writes it did not \
+                     finish."
+                ))
+            })??;
+            // At once, inside the call: the same settle a turn's start runs
+            // after a change, and no other way of loading.
+            let settled = held.settle(None).await;
+            let loaded = match (&written.folder, &settled) {
+                (Err(why), _) => Err(format!(
+                    "It is approved, and its folder is not as you approved it: {why}. So it is \
+                     not loaded, and its gates hold, failing, until it is approved again (or \
+                     added with `cineris ext add`)."
+                )),
+                (Ok(_), Err(why)) => Err(format!(
+                    "It is approved and written, and the session's extensions were not found \
+                     again ({why}): it is loaded at the next turn's start."
+                )),
+                (Ok(_), Ok(_)) => held.loaded_now(&name, hash, &entry),
+            };
+            let kept = settled.ok().flatten();
+            (
+                Approved {
+                    destination: written.destination,
+                    loaded,
+                    left_aside: written.folder.ok().flatten(),
+                },
+                kept,
+            )
+        };
+        if let Some(kept) = kept {
+            let _ = blocking(move || kept.keep()).await;
+        }
+        Ok(approved)
+    }
+
     /// Ends the session's finding, if it is still under way.
     pub(crate) fn stop(&self) {
         if let Some(cancel) = lock(&self.cancel).as_ref() {
@@ -491,6 +569,58 @@ impl Shared {
 }
 
 impl Held {
+    /// What the user's extension `name`, approved at `hash` with `entry`,
+    /// put in the session as the last settle left it: loaded and its tools
+    /// in the registry, or why not (a name an MCP server took meanwhile,
+    /// its capabilities, its gates held).
+    fn loaded_now(&self, name: &str, hash: ContentHash, entry: &Entry) -> Result<Loaded, String> {
+        let key = (Source::User, name.to_owned(), hash);
+        let kind = cineris_tools::SourceKind::Extension;
+        let registered = self
+            .registry
+            .sources_of(kind)
+            .iter()
+            .any(|source| source.name == name);
+        if self.loaded.contains(&key) && registered {
+            let registration = &entry.registration;
+            let mut hooks: Vec<String> = Vec::new();
+            for hook in &registration.hooks {
+                if !hooks.contains(&hook.event) {
+                    hooks.push(hook.event.clone());
+                }
+            }
+            return Ok(Loaded {
+                tools: registration
+                    .tools
+                    .iter()
+                    .map(|tool| format!("{name}/{}", tool.name))
+                    .collect(),
+                commands: registration
+                    .commands
+                    .iter()
+                    .map(|command| command.name.clone())
+                    .collect(),
+                hooks,
+                prompt: entry.prompt.is_some(),
+            });
+        }
+        let why = self
+            .scripts
+            .why_not_loaded(name)
+            .or_else(|| {
+                self.unloaded
+                    .iter()
+                    .find(|(one, _)| *one == key)
+                    .map(|(_, gate)| sentence(&gate.why))
+            })
+            .unwrap_or_else(|| {
+                "It is approved and written, and the session did not find it as approved: it is \
+                 looked at again at the next turn's start."
+                    .to_owned()
+            });
+        Err(why)
+    }
+
     /// Says `message`, unless the session was told it already.
     fn tell(&mut self, message: String) {
         if self.told.insert(message.clone()) {
@@ -575,30 +705,64 @@ impl Held {
         // extension's hooks leave, which they may be made from.
         self.unloaded.retain(|(key, _)| wanted.contains(key));
         let found_gates = held;
-        self.hold_gates(&found_gates);
-        // What is withdrawn leaves the prompt's snapshot first, its text and
-        // its source together, then the registry: a text no later than its
-        // tools.
+        // What is about to be loaded keeps the gates it holds now (a held
+        // extension approved again) until its hooks take their place, both
+        // lists' locks held (`ScriptHooks::release`): no gate lapses (step
+        // 29's design, section 5, "No gate lapses").
+        let coming: Vec<String> = wanted
+            .iter()
+            .filter(|key| !self.loaded.contains(key))
+            .map(|key| key.1.clone())
+            .collect();
+        self.hold_gates_keeping(&found_gates, &coming);
+        // A loaded extension now approved at another hash is reloaded, not
+        // withdrawn: its hooks stay on their events until the new version's
+        // replace them in place (`ScriptHooks::add`), and its source is
+        // replaced whole in the registry.
+        let reloaded: Vec<(Source, String)> = self
+            .loaded
+            .iter()
+            .filter(|key| {
+                !wanted.contains(key)
+                    && wanted
+                        .iter()
+                        .any(|other| other.0 == key.0 && other.1 == key.1)
+            })
+            .map(|key| (key.0, key.1.clone()))
+            .collect();
         let gone: Vec<String> = self
             .loaded
             .iter()
-            .filter(|key| !wanted.contains(key))
+            .filter(|key| {
+                !wanted.contains(key) && !reloaded.iter().any(|(s, n)| *s == key.0 && *n == key.1)
+            })
             .map(|key| key.1.clone())
             .collect();
-        self.prompt.withdraw(&gone);
-        for gone in self.loaded.iter().filter(|key| !wanted.contains(key)) {
+        // What is withdrawn, and the old text of what is reloaded, leave the
+        // prompt's snapshot first, its text and its source together, then
+        // the registry: a text no later than its tools. A reloaded one's new
+        // text waits for the next epoch.
+        self.prompt.withdraw(
+            &gone
+                .iter()
+                .cloned()
+                .chain(reloaded.iter().map(|(_, name)| name.clone()))
+                .collect::<Vec<_>>(),
+        );
+        for gone in &gone {
             // Its hooks with it: an extension's hooks are on their events
             // only while it is loaded as it was approved.
-            self.scripts.withdraw(&gone.1);
+            self.scripts.withdraw(gone);
             self.registry
-                .remove_source(&gone.1, cineris_tools::SourceKind::Extension);
+                .remove_source(gone, cineris_tools::SourceKind::Extension);
             (self.parts.tell)(format!(
                 "The extension `{}` is withdrawn from this session: its tools are no longer \
                  offered.",
-                in_code(&gone.1)
+                in_code(gone)
             ));
         }
         self.loaded.retain(|key| wanted.contains(key));
+        cineris_base::hook::await_point!(BEFORE_THE_LOADED_ARE_PUT);
         self.texts.retain(|(key, _)| wanted.contains(key));
         let mut new: Vec<ApprovedExtension> = Vec::new();
         for (one, text) in approved {
@@ -711,8 +875,10 @@ impl Held {
                 )
             })
             .collect();
+        let mut left: Vec<String> = Vec::new();
         for (name, message) in crate::ext::register(new, &self.parts, &self.registry, &self.scripts)
         {
+            left.push(name.clone());
             (self.parts.tell)(message.clone());
             if let Some((key, hooks)) = known.iter().find(|(key, _)| key.1 == name) {
                 not_loaded.push((key.0, key.1.clone(), message.clone()));
@@ -730,8 +896,27 @@ impl Held {
                 self.unloaded.push((key.clone(), held));
             }
         }
+        // What was reloaded and whose new version was not put in its place
+        // (not registered, its capabilities, its first registration
+        // failed) leaves now, after its gates are held: its old hooks until
+        // then, its held gates from then.
+        let put: Vec<String> = keys
+            .iter()
+            .map(|key| key.1.clone())
+            .filter(|name| !left.contains(name))
+            .collect();
         self.loaded.extend(keys);
         self.hold_gates(&found_gates);
+        for (_, name) in reloaded.iter().filter(|(_, name)| !put.contains(name)) {
+            self.scripts.withdraw(name);
+            self.registry
+                .remove_source(name, cineris_tools::SourceKind::Extension);
+            (self.parts.tell)(format!(
+                "The extension `{}` is withdrawn from this session: its tools are no longer \
+                 offered.",
+                in_code(name)
+            ));
+        }
         // What a command of an extension not loaded is refused with: what the
         // session was told of it, or why its gates are held (one not found
         // where it was approved has no other word).
@@ -785,6 +970,13 @@ impl Held {
     /// approved) and of what stands approved and could not be loaded, and
     /// tells the user of each, once a session.
     fn hold_gates(&mut self, found: &[Gate]) {
+        self.hold_gates_keeping(found, &[]);
+    }
+
+    /// [`hold_gates`](Self::hold_gates), keeping the gates held now of the
+    /// extensions named in `keep` that `found` holds none of: each is about
+    /// to be loaded, and its gates go only as its hooks take their place.
+    fn hold_gates_keeping(&mut self, found: &[Gate], keep: &[String]) {
         let gates: Vec<Gate> = found
             .iter()
             .cloned()
@@ -794,7 +986,7 @@ impl Held {
         // Told once a session, in words, of each that holds a gate: the
         // model's refusal of each call it gates stays short (the
         // maintainers' call on the early review of the script hooks).
-        for (index, events) in self.scripts.hold(gates) {
+        for (index, events) in self.scripts.hold_keeping(gates, keep) {
             let held = match events.as_slice() {
                 [cineris_agent::HookEvent::PromptSubmit] => {
                     "Its gate on `prompt.submit` holds, refusing every prompt"
@@ -887,6 +1079,23 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) 
     cineris_tools::run_blocking(&CancelToken::new(), move |_| work())
         .await
         .ok()
+}
+
+/// The user's folder of extensions, resolved as it is looked in: where an
+/// approval writes. `None` with no configuration directory, or one that
+/// cannot be resolved.
+fn users_folder(inputs: &Inputs) -> Option<PathBuf> {
+    let root = Root::user(inputs.config_dir.as_ref()?).dir;
+    if root.is_absolute() {
+        return Some(root);
+    }
+    root.to_str().and_then(|text| {
+        inputs
+            .resolver
+            .resolve(text)
+            .ok()
+            .map(|resolved| resolved.to_fs_path())
+    })
 }
 
 /// The user's folder of extensions, looked in, each place stamped before it
@@ -2205,6 +2414,11 @@ impl Kept {
         if let Err(error) = self.cache.prune(|hash| pinned.contains(hash)) {
             tracing::warn!(%error, "the registration cache was not pruned");
         }
+        // The approved copies with it, of the same hashes (step 29's design,
+        // section 5).
+        if let Err(error) = copies::prune(&self.state, |hash| pinned.contains(hash)) {
+            tracing::warn!(%error, "the approved copies were not pruned");
+        }
     }
 }
 
@@ -2469,5 +2683,88 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The approved copies are pruned with the registration cache, of the
+    /// hashes no pin names: a copy every pin names is kept, the user's
+    /// signed pin, a project's in the trust store and a pin held unsigned
+    /// beside the person's; one no pin names goes. While a store cannot be
+    /// read, nothing is pruned.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test makes its stores unreadable and puts them back on its own thread"
+    )]
+    fn the_approved_copies_are_pruned_of_what_no_pin_names_and_never_blind() {
+        let scratch = cineris_testkit::Scratch::outside("cineris-core-unit", "copies_pruned");
+        let clock: SharedClock =
+            Arc::new(cineris_base::FakeClock::starting_at("2026-12-04T10:00:00Z").unwrap());
+        let state = StateDir::new(scratch.join("state"));
+        let version = |body: &str| {
+            Snapshot::from_files([("main.js".to_owned(), body.as_bytes().to_vec())].into())
+        };
+        let (users, projects, held, none) = (
+            version("users"),
+            version("projects"),
+            version("held"),
+            version("none"),
+        );
+        for one in [&users, &projects, &held, &none] {
+            copies::write(&state, one, &*clock).unwrap();
+        }
+        let definition = |name: &str, snapshot: &Snapshot| Definition {
+            kind: TrustResourceKind::Extension,
+            name: name.to_owned(),
+            hash: snapshot.hash(),
+        };
+        let pins = PinStore::new(state.pins_file(), Arc::clone(&clock));
+        // Pinned under another key, then carried as held by the person's
+        // signed change of their pins.
+        cineris_policy::test_support::Person::with_password("another key's password")
+            .pin(&pins, &definition("held", &held));
+        cineris_policy::test_support::Person::new().pin(&pins, &definition("users", &users));
+        assert!(
+            pins.pins(None)
+                .unwrap()
+                .held_list()
+                .iter()
+                .any(|pin| pin.hash == held.hash()),
+            "a held pin"
+        );
+        let trust = TrustStore::new(state.trust_file(), Arc::clone(&clock));
+        cineris_policy::test_support::Person::new().trust(
+            &trust,
+            &ProjectKey::new("9f2c4a1b7d3e"),
+            "~/work",
+            &[definition("projects", &projects)],
+            false,
+        );
+        let kept = |one: &Snapshot| copies::path_of(&state, &one.hash()).is_file();
+        let keep = || {
+            Kept {
+                cache: RegistrationCache::new(state.registration_cache_file()),
+                written: Vec::new(),
+                state: state.clone(),
+                clock: Arc::clone(&clock),
+            }
+            .keep();
+        };
+        // A store that cannot be read: nothing is pruned.
+        let trust_text = std::fs::read(state.trust_file()).unwrap();
+        std::fs::write(state.trust_file(), "not a store").unwrap();
+        keep();
+        assert!([&users, &projects, &held, &none].into_iter().all(kept));
+        std::fs::write(state.trust_file(), &trust_text).unwrap();
+        let pins_text = std::fs::read(state.pins_file()).unwrap();
+        std::fs::write(state.pins_file(), "not a store").unwrap();
+        keep();
+        assert!([&users, &projects, &held, &none].into_iter().all(kept));
+        std::fs::write(state.pins_file(), &pins_text).unwrap();
+        // Both read: what no pin names goes.
+        keep();
+        assert!(kept(&users), "the user's pin");
+        assert!(kept(&projects), "a project's pin");
+        assert!(kept(&held), "a pin held unsigned");
+        assert!(!kept(&none), "pinned by nothing");
     }
 }
