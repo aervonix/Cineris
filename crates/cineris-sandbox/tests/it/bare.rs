@@ -21,6 +21,7 @@
 //! | `privileges`, `seccomp` | read its flags | 1, 2 | |
 //! | `fds` | list its open descriptors | 0 1 2 | |
 //! | `console` | list the processes on its console | | its own: the test's process is not on it |
+//! | `attach` | to leave its console and attach to the test's | | printed, not judged: the test's process may have no console |
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -260,7 +261,12 @@ fn sys_a_bare_child_that_sheds_can_neither_start_a_program_write_nor_reach_anoth
         assert_eq!(ran.verdict("write-old"), DENIED, "{ran:#?}");
         assert_ne!(ran.verdict("spawn"), "ok", "{ran:#?}");
         assert_eq!(ran.verdict("console"), "own", "{ran:#?}");
+        // The residuals the design states, printed for the record.
         println!("a connection from the bare child: {}", ran.verdict("connect"));
+        println!(
+            "the bare child attaching to the test's console: {}",
+            ran.verdict("attach")
+        );
     }
 }
 
@@ -411,6 +417,8 @@ pub(crate) fn shed_child() -> ! {
     linux_tries(&program, &test);
     #[cfg(windows)]
     say("console", &console(&test));
+    #[cfg(windows)]
+    say("attach", &attach(&test));
     say("done", "yes");
     let _ = std::io::stdout().flush();
     #[expect(clippy::exit, reason = "a child ends with what it found")]
@@ -588,5 +596,30 @@ fn console(test: &str) -> String {
         "shared".to_owned()
     } else {
         "own".to_owned()
+    }
+}
+
+/// Whether this process, at low integrity, can leave its console and
+/// attach to the test's: `ok`, or the error. Printed, not judged: the test's
+/// process may have no console to attach to.
+#[cfg(windows)]
+#[allow(
+    unsafe_code,
+    reason = "a test of the bare child tries to reach the test's console"
+)]
+fn attach(test: &str) -> String {
+    use windows_sys::Win32::System::Console::{AttachConsole, FreeConsole};
+
+    let test: u32 = test.parse().expect("the test's process id");
+    // SAFETY: both calls take at most an integer; the process leaves its
+    // own console and asks for the test's.
+    let attached = unsafe {
+        FreeConsole();
+        AttachConsole(test)
+    };
+    if attached == 0 {
+        verdict::<()>(Err(std::io::Error::last_os_error()))
+    } else {
+        "ok".to_owned()
     }
 }
