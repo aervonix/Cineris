@@ -98,9 +98,18 @@ enum Answer {
     },
 }
 
-/// A rejection with no note: what a review not answered by the person gets.
-fn rejected() -> ServerResponse {
-    ServerResponse::ExtensionReview(ExtensionReviewResponse::default())
+/// Why a review is answered at once where the program gives no reviews.
+pub(crate) const NO_REVIEWS: &str = "no review of an extension can be shown here";
+
+/// What a review the person did not answer gets: not approved, and not
+/// their no either, for `why`, in the program's words (`failed`).
+fn failure(why: &str) -> ServerResponse {
+    ServerResponse::ExtensionReview(ExtensionReviewResponse {
+        approved: false,
+        signature: None,
+        note: None,
+        failed: Some(why.to_owned()),
+    })
 }
 
 impl App {
@@ -108,7 +117,7 @@ impl App {
     /// rejected at once where the program gives no reviews.
     pub(super) fn review_asked(&mut self, id: RequestId, request: ExtensionReviewRequest) {
         let Some(here) = self.reviews.as_mut() else {
-            self.link.respond(id, rejected());
+            self.link.respond(id, failure(NO_REVIEWS));
             return;
         };
         here.showing.push(id.clone());
@@ -220,10 +229,14 @@ impl App {
     }
 
     /// The yes to the review `id` was not signed, for `why`: said, and
-    /// answered with a rejection and no note.
+    /// answered as a failure, which is not the person's no. Unless the
+    /// person answered it already (a rejection pressed while it was
+    /// signed), which stays their answer.
     fn review_not_signed(&mut self, id: &RequestId, why: &str) {
-        self.say(&format!("The extension was not approved: {why}"));
-        self.review_answered(id, rejected());
+        if self.dialogs.iter().any(|dialog| dialog.is_for(id)) {
+            self.say(&format!("Your yes was not signed: {why}"));
+        }
+        self.review_answered(id, failure(why));
     }
 
     /// Makes `call` on a thread of its own, which answers through the
@@ -327,7 +340,7 @@ impl App {
                              approved: {why}",
                             cineris_base::in_code(&request.name)
                         ));
-                        self.link.respond(id, rejected());
+                        self.link.respond(id, failure(&why));
                     }
                 }
             }
