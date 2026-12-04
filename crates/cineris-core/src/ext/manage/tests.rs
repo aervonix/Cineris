@@ -97,30 +97,47 @@ fn each_extension_stands_as_a_session_would_judge_it() {
     let off = found(Source::User, "off", "c");
     let new = found(Source::User, "new", "d");
     let pins = PinStore::new(scratch.join("pins.toml"), Arc::clone(&clock));
-    pins.pin(&definition(&approved)).unwrap();
-    pins.pin(&Definition {
-        kind: TrustResourceKind::Extension,
-        name: "changed".to_owned(),
-        hash: ContentHash::of(b"another"),
-    })
-    .unwrap();
+    cineris_policy::test_support::Person::new().pin(&pins, &definition(&approved));
+    cineris_policy::test_support::Person::new().pin(
+        &pins,
+        &Definition {
+            kind: TrustResourceKind::Extension,
+            name: "changed".to_owned(),
+            hash: ContentHash::of(b"another"),
+        },
+    );
     let gone_hash = ContentHash::of(b"gone");
-    pins.pin(&Definition {
-        kind: TrustResourceKind::Extension,
-        name: "gone".to_owned(),
-        hash: gone_hash,
-    })
-    .unwrap();
-    let user_pins = pins.pins().unwrap();
+    cineris_policy::test_support::Person::new().pin(
+        &pins,
+        &Definition {
+            kind: TrustResourceKind::Extension,
+            name: "gone".to_owned(),
+            hash: gone_hash,
+        },
+    );
+    let user_pins = pins
+        .pins(Some(
+            &cineris_policy::test_support::Person::new().verifier(),
+        ))
+        .unwrap();
     let theirs = found(Source::Project, "theirs", "e");
     let taken = found(Source::Project, "APPROVED", "f");
     let unpinned = found(Source::Project, "unpinned", "g");
     let key = ProjectKey::new("p_1");
     let trust_store = TrustStore::new(scratch.join("trust.toml"), Arc::clone(&clock));
-    trust_store
-        .trust(&key, "~/work", &[definition(&theirs)], false)
+    cineris_policy::test_support::Person::new().trust(
+        &trust_store,
+        &key,
+        "~/work",
+        &[definition(&theirs)],
+        false,
+    );
+    let trust = trust_store
+        .project(
+            &key,
+            Some(&cineris_policy::test_support::Person::new().verifier()),
+        )
         .unwrap();
-    let trust = trust_store.project(&key).unwrap();
     let user = discovered(
         Source::User,
         vec![approved.clone(), changed, off, new],
@@ -160,6 +177,7 @@ fn each_extension_stands_as_a_session_would_judge_it() {
                 project: Some(&project),
                 project_trusted: trusted,
                 pins,
+                pins_held: &[],
                 trust,
                 for_the_run: &[],
                 disabled: &["off".to_owned()],
@@ -321,7 +339,7 @@ fn a_path_that_leads_out_of_the_folder_of_extensions_is_not_deleted() {
     }
     assert!(out.is_dir() && root.join("inner/x").is_dir());
     // What is removed, with its yes, is the folder at the name alone.
-    let removed = core.remove_extension(&removal, true).unwrap();
+    let removed = core.remove_extension(&removal, true, None).unwrap();
     assert!(removed.deleted);
     assert!(!root.join("tracker").exists() && root.join("inner/x").is_dir());
 }
@@ -392,5 +410,22 @@ fn the_folder_is_written_whole_in_place_of_what_was_there() {
             0,
             "nothing written through it"
         );
+    }
+}
+
+/// The second review of the signed approvals, finding 1: an extension only
+/// a held entry names is said as what it is, approved by nothing the
+/// person's key signed: on the wire as not approved, never as one approved
+/// at another hash, and in words that never say it was approved.
+#[test]
+fn a_held_extension_is_never_said_to_have_been_approved() {
+    assert_eq!(
+        wire_standing(&ExtensionStanding::Held),
+        cineris_protocol::methods::ExtensionStanding::NotApproved
+    );
+    let words = ExtensionStanding::Held.words();
+    assert!(words.contains(crate::person::HELD), "{words}");
+    for never in ["approved earlier", "you approved", "changed since"] {
+        assert!(!words.contains(never), "{never}: {words}");
     }
 }

@@ -127,30 +127,38 @@ fn an_approved_extensions_gates_hold_without_the_script_engine() {
     let new = found(Source::User, "new", &["tool.before"]);
     let pins = PinStore::new(scratch.join("pins.toml"), Arc::clone(&clock));
     for one in [&cached, &listed, &quiet, &off] {
-        pins.pin(&definition(one)).unwrap();
+        cineris_policy::test_support::Person::new().pin(&pins, &definition(one));
     }
     let elsewhere = |name: &str| Definition {
         kind: TrustResourceKind::Extension,
         name: name.to_owned(),
         hash: ContentHash::of(name.as_bytes()),
     };
-    pins.pin(&elsewhere("changed")).unwrap();
-    pins.pin(&elsewhere("gone")).unwrap();
-    pins.pin(&elsewhere("vanished")).unwrap();
-    let user_pins = pins.pins().unwrap();
+    cineris_policy::test_support::Person::new().pin(&pins, &elsewhere("changed"));
+    cineris_policy::test_support::Person::new().pin(&pins, &elsewhere("gone"));
+    cineris_policy::test_support::Person::new().pin(&pins, &elsewhere("vanished"));
+    let user_pins = pins
+        .pins(Some(
+            &cineris_policy::test_support::Person::new().verifier(),
+        ))
+        .unwrap();
     let theirs = found(Source::Project, "theirs", &["prompt.submit"]);
     let taken = found(Source::Project, "Cached", &["tool.before"]);
     let key = ProjectKey::new("p_1");
     let trust_store = TrustStore::new(scratch.join("trust.toml"), Arc::clone(&clock));
-    trust_store
-        .trust(
+    cineris_policy::test_support::Person::new().trust(
+        &trust_store,
+        &key,
+        "~/work",
+        &[definition(&theirs), definition(&taken)],
+        false,
+    );
+    let trust = trust_store
+        .project(
             &key,
-            "~/work",
-            &[definition(&theirs), definition(&taken)],
-            false,
+            Some(&cineris_policy::test_support::Person::new().verifier()),
         )
         .unwrap();
-    let trust = trust_store.project(&key).unwrap();
     let file = RegistrationCache::new(scratch.join("registered.json"));
     file.put(
         &cached.snapshot.hash(),
@@ -195,6 +203,7 @@ fn an_approved_extensions_gates_hold_without_the_script_engine() {
             project: Some(&project),
             project_trusted: trusted,
             pins: Ok(&user_pins),
+            pins_held: &[],
             trust: Ok(trust),
             for_the_run: &[],
             disabled: &["off".to_owned()],
@@ -332,6 +341,7 @@ fn an_unread_store_holds_the_users_gates_and_no_projects() {
         project: Some(&project),
         project_trusted: true,
         pins: Err("the pin store is broken".to_owned()),
+        pins_held: &[],
         trust: Err("the trust store is broken".to_owned()),
         for_the_run: &[],
         disabled: &[],
@@ -356,6 +366,339 @@ fn an_unread_store_holds_the_users_gates_and_no_projects() {
         told.contains("cannot be judged (the pin store is broken)"),
         "{told}"
     );
+}
+
+/// While the user's pins do not count (no key, unsigned, or not the
+/// person's), what they pin restricts all the same: one gone holds both
+/// gates, as it does while they count, and one left out holds what the
+/// cache keeps at the hash pinned (the review of the permission path: one
+/// gone held nothing). With no pin held, nothing is.
+#[test]
+fn a_pinned_extension_gone_holds_its_gates_while_the_pins_do_not_count() {
+    let user = discovered(Source::User, Vec::new());
+    let scratch = cineris_testkit::Scratch::outside("cineris-core-unit", "without_engine_gone");
+    let file = RegistrationCache::new(scratch.join("registered.json"));
+    let gone = found(Source::User, "gone", &["tool.before"]);
+    file.put(
+        &gone.snapshot.hash(),
+        Entry::new(
+            &gone.manifest,
+            registration(vec![hook("tool.before", &["edit"], false)]),
+            None,
+        ),
+    )
+    .unwrap();
+    let cache = file.load().cache;
+    let pin = |name: &str, hash: ContentHash| cineris_policy::UserPin {
+        kind: TrustResourceKind::Extension,
+        name: name.to_owned(),
+        hash,
+        registration: None,
+        at: cineris_protocol::ids::Timestamp::new("2026-11-27T10:00:00Z"),
+    };
+    let held_pins = [
+        pin("gone", gone.snapshot.hash()),
+        pin("vanished", ContentHash::of(b"not cached")),
+    ];
+    let judge = |pins_held: &[cineris_policy::UserPin]| {
+        holding(&Judging {
+            user: Some(&user),
+            project: None,
+            project_trusted: false,
+            pins: Err("your approvals are not open in this session".to_owned()),
+            pins_held,
+            trust: Ok(&ProjectTrust::untrusted()),
+            for_the_run: &[],
+            disabled: &[],
+            cache: Some(&cache),
+            confined: false,
+        })
+    };
+    let holding = judge(&held_pins);
+    assert_eq!(
+        held(&holding),
+        [
+            (
+                "gone/hook.tool.before",
+                LoopEvent::ToolBefore,
+                Some(vec!["edit".to_owned()])
+            ),
+            ("vanished/hook.prompt.submit", LoopEvent::PromptSubmit, None),
+            ("vanished/hook.tool.before", LoopEvent::ToolBefore, None),
+        ]
+    );
+    assert!(
+        holding
+            .told
+            .iter()
+            .all(|told| told.contains("cannot be found where you approved it")),
+        "{:#?}",
+        holding.told
+    );
+    assert!(judge(&[]).held.is_empty());
+}
+
+/// A build without the script engine holds the gates of what a project's
+/// entry that does not count pins (`uncounted_gates`): from what the cache
+/// keeps at the hash pinned, on its tools, or both gates on every call where
+/// it keeps nothing, each saying why. So under `--trust-project` (the
+/// project looked in, and its extension found and not approved) as in a
+/// project not trusted (the review of the permission path).
+#[test]
+fn a_session_without_the_engine_holds_what_an_uncounted_entry_pins() {
+    let scratch =
+        cineris_testkit::Scratch::outside("cineris-core-unit", "without_engine_uncounted");
+    let clock: SharedClock = Arc::new(FakeClock::starting_at("2026-11-27T10:00:00Z").unwrap());
+    let workspace = scratch.dir("work");
+    scratch.file(
+        "work/.cineris/extensions/theirs/extension.toml",
+        manifest_file("theirs", "\"tool.before\""),
+    );
+    scratch.file("work/.cineris/extensions/theirs/main.js", "theirs");
+    let resolver = Arc::new(
+        cineris_base::PathResolver::new(&workspace, cineris_base::path::PathOptions::new())
+            .unwrap(),
+    );
+    let state = cineris_config::StateDir::new(scratch.dir("state"));
+    let theirs = crate::ext::found::in_project(&resolver, &clock).0;
+    let [theirs] = &theirs.found[..] else {
+        panic!("{:?}", theirs.found);
+    };
+    RegistrationCache::new(state.registration_cache_file())
+        .put(
+            &theirs.snapshot.hash(),
+            Entry::new(
+                &theirs.manifest,
+                registration(vec![hook("tool.before", &["list"], false)]),
+                None,
+            ),
+        )
+        .unwrap();
+    let uncounted = crate::ext::found::Uncounted {
+        checked: cineris_policy::Checked::NoKey,
+        extensions: vec![
+            ("theirs".to_owned(), theirs.snapshot.hash()),
+            ("gone".to_owned(), ContentHash::of(b"not cached")),
+        ],
+    };
+    for project in [None, Some(ProjectKey::new("p_1"))] {
+        let view = SessionView {
+            resolver: Arc::clone(&resolver),
+            config_dir: None,
+            state: Some(state.clone()),
+            project: project.clone(),
+            verifier: None,
+            uncounted: Some(uncounted.clone()),
+            for_the_run: Vec::new(),
+            disabled: Vec::new(),
+        };
+        let holding = in_session(&view, &clock, None);
+        assert_eq!(
+            held(&holding),
+            [
+                (
+                    "theirs/hook.tool.before",
+                    LoopEvent::ToolBefore,
+                    Some(vec!["list".to_owned()])
+                ),
+                ("gone/hook.prompt.submit", LoopEvent::PromptSubmit, None),
+                ("gone/hook.tool.before", LoopEvent::ToolBefore, None),
+            ],
+            "{project:?}"
+        );
+        for gate in &holding.held {
+            assert!(
+                gate.why.contains(
+                    "this project's trust does not count in this session (your approvals are \
+                     not open"
+                ),
+                "{project:?}: {}",
+                gate.why
+            );
+        }
+        // With no entry that does not count, nothing is held.
+        let view = SessionView {
+            uncounted: None,
+            ..view
+        };
+        assert!(
+            in_session(&view, &clock, None).held.is_empty(),
+            "{project:?}"
+        );
+    }
+}
+
+/// The second review of the signed approvals, finding 9: in a build without
+/// the script engine, as with it, an extension an uncounted entry pins
+/// whose name the user's own extension owns (a folder of theirs of the
+/// name, pinned with a signature that counts) holds nothing of the entry's;
+/// a folder of the name alone, not pinned with their key, releases nothing
+/// (`UserNames::owns`).
+#[test]
+fn an_uncounted_pin_whose_name_the_user_owns_holds_nothing_without_the_engine() {
+    let scratch =
+        cineris_testkit::Scratch::outside("cineris-core-unit", "without_engine_uncounted_owned");
+    let clock: SharedClock = Arc::new(FakeClock::starting_at("2026-11-27T10:00:00Z").unwrap());
+    let config = scratch.dir("config");
+    scratch.file(
+        "config/extensions/theirs/extension.toml",
+        manifest_file("theirs", "\"tool.before\""),
+    );
+    scratch.file("config/extensions/theirs/main.js", "the user's own");
+    let workspace = scratch.dir("work");
+    let resolver = Arc::new(
+        cineris_base::PathResolver::new(&workspace, cineris_base::path::PathOptions::new())
+            .unwrap(),
+    );
+    let state = cineris_config::StateDir::new(scratch.dir("state"));
+    let mine =
+        cineris_ext::discover::discover(&[cineris_ext::discover::Root::user(&config)], &resolver);
+    let [mine] = &mine.found[..] else {
+        panic!("{:?}", mine.found);
+    };
+    let person = cineris_policy::test_support::Person::new();
+    let view = SessionView {
+        resolver,
+        config_dir: Some(config),
+        state: Some(state.clone()),
+        project: Some(ProjectKey::new("p_1")),
+        verifier: Some(person.verifier()),
+        uncounted: Some(crate::ext::found::Uncounted {
+            checked: cineris_policy::Checked::NotTheirs,
+            extensions: vec![("theirs".to_owned(), ContentHash::of(b"the project's"))],
+        }),
+        for_the_run: Vec::new(),
+        disabled: Vec::new(),
+    };
+    let of_the_entry = |holding: &Holding| {
+        holding
+            .held
+            .iter()
+            .filter(|gate| gate.why.contains("this project's trust does not count"))
+            .count()
+    };
+    // The folder alone: the project's pin holds both gates.
+    assert_eq!(of_the_entry(&in_session(&view, &clock, None)), 2);
+    // Pinned with the user's key: the name is theirs.
+    person.pin(
+        &PinStore::new(state.pins_file(), Arc::clone(&clock)),
+        &definition(mine),
+    );
+    let holding = in_session(&view, &clock, None);
+    assert_eq!(of_the_entry(&holding), 0, "{:?}", held(&holding));
+}
+
+/// The full review of the signed approvals, in a build without the script
+/// engine: a pin held unsigned beside the user's pins that count holds its
+/// gates at the hash held, found or gone, and approves nothing; a project's
+/// extension whose name a folder of the user's takes, while the user's own
+/// of that name is not pinned with their key, holds its gates as an
+/// approved one not loaded does. Pinned with their key, the name is
+/// theirs, and the project's extension holds nothing.
+#[test]
+fn a_held_pin_and_a_name_the_users_key_does_not_own_hold_their_gates() {
+    let scratch = cineris_testkit::Scratch::outside("cineris-core-unit", "without_engine_held");
+    let clock: SharedClock = Arc::new(FakeClock::starting_at("2026-11-27T10:00:00Z").unwrap());
+    let file = RegistrationCache::new(scratch.join("registered.json"));
+    let mine = found(Source::User, "mine", &["tool.before"]);
+    let theirs = found(Source::Project, "taken", &["tool.before"]);
+    for (one, tool) in [(&mine, "edit"), (&theirs, "write")] {
+        file.put(
+            &one.snapshot.hash(),
+            Entry::new(
+                &one.manifest,
+                registration(vec![hook("tool.before", &[tool], false)]),
+                None,
+            ),
+        )
+        .unwrap();
+    }
+    let cache = file.load().cache;
+    let users_taken = found(Source::User, "taken", &[]);
+    let users_taken_pin = definition(&users_taken);
+    let user = discovered(
+        Source::User,
+        vec![found(Source::User, "mine", &["tool.before"]), users_taken],
+    );
+    let project = discovered(
+        Source::Project,
+        vec![found(Source::Project, "taken", &["tool.before"])],
+    );
+    let person = cineris_policy::test_support::Person::new();
+    let pins = PinStore::new(scratch.join("state/pins.toml"), Arc::clone(&clock));
+    // Held as a reset leaves them: pinned, the signature taken off, and
+    // carried as held by the person's next signed change (the held list is
+    // signed since the second review of the signed approvals).
+    for (name, hash) in [
+        ("mine", mine.snapshot.hash()),
+        ("gone", ContentHash::of(b"not cached")),
+    ] {
+        person.pin(
+            &pins,
+            &Definition {
+                kind: TrustResourceKind::Extension,
+                name: name.to_owned(),
+                hash,
+            },
+        );
+    }
+    pins.strip_signature().unwrap();
+    person.pin(
+        &pins,
+        &Definition::of(TrustResourceKind::Hook, "elsewhere", ["x"]),
+    );
+    let trust = TrustStore::new(scratch.join("state/trust.toml"), Arc::clone(&clock));
+    let key = ProjectKey::new("p_1");
+    person.trust(&trust, &key, "~/work", &[definition(&theirs)], false);
+    let stored = trust.project(&key, Some(&person.verifier())).unwrap();
+    let judge = |read: &cineris_policy::UserPins| {
+        let mut holding = holding(&Judging {
+            user: Some(&user),
+            project: Some(&project),
+            project_trusted: true,
+            pins: Ok(read),
+            pins_held: &[],
+            trust: Ok(&stored),
+            for_the_run: &[],
+            disabled: &[],
+            cache: Some(&cache),
+            confined: false,
+        });
+        holding.held.sort_by(|one, other| one.hook.cmp(&other.hook));
+        holding
+    };
+    let read = pins.pins(Some(&person.verifier())).unwrap();
+    assert!(read.counts());
+    let holding = judge(&read);
+    assert_eq!(
+        held(&holding),
+        [
+            ("gone/hook.prompt.submit", LoopEvent::PromptSubmit, None),
+            ("gone/hook.tool.before", LoopEvent::ToolBefore, None),
+            (
+                "mine/hook.tool.before",
+                LoopEvent::ToolBefore,
+                Some(vec!["edit".to_owned()])
+            ),
+            (
+                "taken/hook.tool.before",
+                LoopEvent::ToolBefore,
+                Some(vec!["write".to_owned()])
+            ),
+        ]
+    );
+    // The user's own `taken`, pinned with their key: the name is theirs.
+    let read = person.pin(&pins, &users_taken_pin);
+    let holding = judge(&read);
+    assert!(
+        holding
+            .held
+            .iter()
+            .all(|gate| !gate.extension.starts_with("taken")),
+        "{:?}",
+        held(&holding)
+    );
+    assert_eq!(holding.held.len(), 3, "{:?}", held(&holding));
 }
 
 /// The manifest of an extension `name` that may hook `hooks`, as a file.
@@ -402,9 +745,10 @@ fn a_session_without_the_engine_holds_what_its_view_finds_and_tells_the_user_onc
     let ([mine], [theirs]) = (&mine.found[..], &theirs.found[..]) else {
         panic!("{:?} {:?}", mine.found, theirs.found);
     };
-    PinStore::new(state.pins_file(), Arc::clone(&clock))
-        .pin(&definition(mine))
-        .unwrap();
+    cineris_policy::test_support::Person::new().pin(
+        &PinStore::new(state.pins_file(), Arc::clone(&clock)),
+        &definition(mine),
+    );
     RegistrationCache::new(state.registration_cache_file())
         .put(
             &mine.snapshot.hash(),
@@ -422,6 +766,8 @@ fn a_session_without_the_engine_holds_what_its_view_finds_and_tells_the_user_onc
         config_dir: Some(config),
         state: Some(state),
         project: Some(ProjectKey::new("p_1")),
+        verifier: Some(cineris_policy::test_support::Person::new().verifier()),
+        uncounted: None,
         for_the_run: vec![definition(theirs)],
         disabled: Vec::new(),
     };
@@ -471,6 +817,7 @@ fn an_extension_approved_for_the_session_stands_approved_while_the_trust_store_c
         project: Some(&project),
         project_trusted: true,
         pins: Ok(&cineris_policy::UserPins::default()),
+        pins_held: &[],
         trust: Err("the trust store is broken".to_owned()),
         for_the_run: &for_the_run,
         disabled: &[],

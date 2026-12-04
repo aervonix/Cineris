@@ -17,6 +17,13 @@
 //!    stores' one write ([`super::stores`]), in the user's pins for the
 //!    user's server and with the project's trust for a project's.
 //!
+//! **What is pinned or unpinned is signed** (the signed approvals step):
+//! the second yes, and a removal that takes a pin away, are the person's
+//! signed change, made with the key their password made at the yes
+//! ([`Core::approve_mcp`], [`Core::remove_mcp`]). Before the password,
+//! nothing of the stores is checked here, so what they name is listed as
+//! not approved, and a removal lists every pin they name, signed or not.
+//!
 //! A project's server is started or approved only in a trusted project.
 //! Nothing here shows a value of the user's: an entry is shown through the
 //! configuration's redacting view, a variable by its name, and a server's
@@ -38,6 +45,7 @@ use cineris_mcp::{
     Client, ClientOptions, Launch, Origin, Respawn, ServerDefinition, ServerPipes, ServerProcess,
     SpawnError, StdioClient, ToolCaller, admit_all, hash,
 };
+use cineris_policy::signed::PersonKey;
 use cineris_policy::{Definition, PinStore, TrustStore};
 use cineris_protocol::ErrorKind;
 use cineris_protocol::methods::TrustResourceKind;
@@ -45,7 +53,7 @@ use cineris_tools::Tool;
 
 use super::lifecycle::{Kept, PinsSource};
 use super::standing::{self, ServerStanding, ToolStanding};
-use super::stores::{Change, Proposal, Stores};
+use super::stores::{Change, NotCommitted, Proposal, Stores};
 use crate::core::{Core, OpError, error};
 use crate::manage::Project;
 
@@ -148,7 +156,11 @@ pub struct McpRemoval {
     pub summary: Vec<String>,
     /// The hash of what the summary lists, which the yes names.
     pub hash: ContentHash,
-    proposals: Vec<Proposal>,
+    /// Whether the yes takes a pin away, and so is the person's signed
+    /// change, made with their password (the signed approvals step); a
+    /// removal of an entry nothing pins is not.
+    pub signed: bool,
+    changes: Vec<Change>,
     file: Option<PathBuf>,
 }
 
@@ -344,6 +356,7 @@ impl Core {
             project: project.key.clone(),
             trusted: std::sync::atomic::AtomicBool::new(trusted),
             for_the_run: Vec::new(),
+            person: Arc::clone(&self.inner.person),
         }
         .read()
     }
@@ -351,13 +364,71 @@ impl Core {
     fn mcp_stores(&self, project: &Project) -> Result<Stores, OpError> {
         let state = self.state()?;
         let clock = &self.inner.options.clock;
-        Ok(Stores {
-            user: Some(PinStore::new(state.pins_file(), Arc::clone(clock))),
-            project: Some((
+        Ok(Stores::new(
+            Some(PinStore::new(state.pins_file(), Arc::clone(clock))),
+            Some((
                 TrustStore::new(state.trust_file(), Arc::clone(clock)),
                 project.key.clone(),
             )),
-        })
+            Arc::clone(&self.inner.person),
+        ))
+    }
+
+    /// The stores, with the core's approvals opened with `key` once it may
+    /// sign (`Core::signing_key_refusal`): proposed against what it
+    /// approves, and what is committed counts in this core from then on.
+    /// `not_done` begins what a refusal says.
+    fn mcp_signing_stores(
+        &self,
+        project: &Project,
+        key: &PersonKey,
+        not_done: &str,
+    ) -> Result<Stores, OpError> {
+        let refused = |refusal: &dyn std::fmt::Display| {
+            error(
+                ErrorKind::Usage,
+                "key_refused",
+                format!("{not_done}: {refusal}."),
+            )
+        };
+        if let Some(refusal) = self.signing_key_refusal(key) {
+            return Err(refused(&refusal));
+        }
+        self.open_approvals(key)
+            .map_err(|refusal| refused(&refusal))?;
+        self.mcp_stores(project)
+    }
+
+    /// Commits `proposal`, signed with `key`; `not_done` begins what a
+    /// failure says.
+    fn mcp_commit_signed(
+        stores: &Stores,
+        proposal: &Proposal,
+        key: &PersonKey,
+        not_done: &str,
+    ) -> Result<(), OpError> {
+        stores
+            .commit(proposal, proposal.signed_with(key).as_ref())
+            .map_err(|failure| match failure {
+                NotCommitted::Moved => error(
+                    ErrorKind::Usage,
+                    "store_moved",
+                    format!(
+                        "{not_done}: the approvals changed while you were asked; run it again \
+                         to see them as they are now"
+                    ),
+                ),
+                NotCommitted::Unsigned => error(
+                    ErrorKind::Internal,
+                    "not_signed",
+                    format!("{not_done}: the change was not signed with your key"),
+                ),
+                NotCommitted::Failed(why) => error(
+                    ErrorKind::Internal,
+                    "store_failed",
+                    format!("{not_done}: {why}"),
+                ),
+            })
     }
 
     /// Every server the project's sessions would be offered, the user's and
@@ -671,26 +742,36 @@ impl Core {
 
     /// Pins the server `probed` and every tool it showed, on the person's
     /// yes to them (the second question): in the user's pins for the
-    /// user's server, with the project's trust for a project's. What was
-    /// written, a sentence each. Blocks.
+    /// user's server, with the project's trust for a project's. The yes is
+    /// the person's signed change (the signed approvals step): proposed
+    /// against the stores as they stand with `key`, which their password
+    /// made at the yes, signed with it and committed; and the core's
+    /// approvals are opened with `key`. What was written, a sentence each.
+    /// Blocks.
     ///
     /// # Errors
     ///
-    /// When there is no state directory, or a store could not be written.
+    /// When `key` may not sign (`Core::signing_key_refusal`: nothing is
+    /// written), there is no state directory, or a store could not be
+    /// written (the stores changed while the person was asked among the
+    /// reasons: ask again).
     pub fn approve_mcp(
         &self,
         project: &Project,
         probed: &McpProbed,
+        key: &PersonKey,
     ) -> Result<Vec<String>, OpError> {
-        let stores = self.mcp_stores(project)?;
+        let not_done = format!(
+            "`{}` was not approved, and nothing was pinned",
+            in_code(&probed.name)
+        );
+        let stores = self.mcp_signing_stores(project, key, &not_done)?;
         let change = match &probed.project {
             Some(_) => Change::PinProjects(probed.pins.clone()),
             None => Change::PinUsers(probed.pins.clone()),
         };
         let proposal = stores.propose(change);
-        stores.commit(&proposal).map_err(|failure| {
-            error(ErrorKind::Internal, "store_failed", format!("{failure:?}"))
-        })?;
+        Self::mcp_commit_signed(&stores, &proposal, key, &not_done)?;
         Ok(proposal.summary.clone())
     }
 
@@ -726,8 +807,11 @@ impl Core {
             TrustResourceKind::McpTool => pinned.starts_with(&tool_prefix),
             _ => false,
         };
-        let mut proposals = Vec::new();
+        let mut changes = Vec::new();
         let mut file = None;
+        // Read before the password, so with no key: every pin the stores
+        // name, signed or not, the held list's included, which the signed
+        // removal takes away (the signed approvals step).
         if whose.is_some_and(Origin::is_project) {
             let now = self.mcp_pins(project, trusted);
             let pinned: Vec<Definition> = now
@@ -738,7 +822,7 @@ impl Core {
                         .into_iter()
                         .flat_map(|kind| {
                             trust
-                                .pinned_of(&kind)
+                                .held(&kind)
                                 .into_iter()
                                 .filter(|(pinned, _)| ours(&kind, pinned))
                                 .map(|(pinned, hash)| Definition {
@@ -752,24 +836,22 @@ impl Core {
                 })
                 .unwrap_or_default();
             if !pinned.is_empty() {
-                proposals.push(stores.propose(Change::UnpinProjects(pinned)));
+                changes.push(Change::UnpinProjects(pinned));
             }
         } else {
-            let user = stores.user.as_ref().and_then(super::stores::user_pins);
-            for pin in user.iter().flat_map(|user| user.list()) {
+            let user = stores.user_pins_unchecked();
+            for pin in user.iter().flat_map(|user| user.held()) {
                 if ours(&pin.kind, &pin.name) {
-                    proposals.push(
-                        stores.propose(Change::UnpinUsers(pin.kind.clone(), pin.name.clone())),
-                    );
+                    changes.push(Change::UnpinUsers(pin.kind.clone(), pin.name.clone()));
                 }
             }
             if whose == Some(Origin::User) {
                 file = self.user_config_file();
             }
         }
-        let mut summary: Vec<String> = proposals
+        let mut summary: Vec<String> = changes
             .iter()
-            .flat_map(|proposal| proposal.summary.iter().cloned())
+            .flat_map(|change| stores.propose(change.clone()).summary)
             .collect();
         if let Some(file) = &file {
             summary.push(format!("Take its entry out of `{}`.", self.shown(file)));
@@ -793,23 +875,50 @@ impl Core {
             name: name.to_owned(),
             summary,
             hash: hasher.finish(),
-            proposals,
+            signed: !changes.is_empty(),
+            changes,
             file,
         })
     }
 
     /// Takes away what `removal` listed, on the person's yes to it: the
-    /// pins first, then the entry. Blocks.
+    /// pins first, then the entry. Taking a pin away is the person's signed
+    /// change (the signed approvals step): proposed again with `key`, which
+    /// their password made at the yes, signed with it and committed, and
+    /// the core's approvals opened with it. A removal that takes no pin
+    /// away needs no key. Blocks.
     ///
     /// # Errors
     ///
-    /// When a store or the user's file could not be written.
-    pub fn remove_mcp(&self, project: &Project, removal: &McpRemoval) -> Result<(), OpError> {
-        let stores = self.mcp_stores(project)?;
-        for proposal in &removal.proposals {
-            stores.commit(proposal).map_err(|failure| {
-                error(ErrorKind::Internal, "store_failed", format!("{failure:?}"))
-            })?;
+    /// When the removal takes a pin away and `key` is `None` or may not
+    /// sign (nothing is changed), or a store or the user's file could not
+    /// be written.
+    pub fn remove_mcp(
+        &self,
+        project: &Project,
+        removal: &McpRemoval,
+        key: Option<&PersonKey>,
+    ) -> Result<(), OpError> {
+        let not_done = format!(
+            "`{}` was not removed, and nothing was changed",
+            in_code(&removal.name)
+        );
+        if removal.signed {
+            let Some(key) = key else {
+                return Err(error(
+                    ErrorKind::Usage,
+                    "key_needed",
+                    format!(
+                        "{not_done}: what approved it is signed, and only your password takes \
+                         it away"
+                    ),
+                ));
+            };
+            let stores = self.mcp_signing_stores(project, key, &not_done)?;
+            for change in &removal.changes {
+                let proposal = stores.propose(change.clone());
+                Self::mcp_commit_signed(&stores, &proposal, key, &not_done)?;
+            }
         }
         if let Some(file) = &removal.file {
             cineris_config::write::remove_server(file, &removal.name)

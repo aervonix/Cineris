@@ -526,6 +526,7 @@ fn sys_a_hook_command_gates_replaces_fails_and_runs_past_its_time() {
                 ServerResponse::Approval(ApprovalResponse {
                     choice: ApprovalChoice::AllowOnce,
                     note: None,
+                    signature: None,
                 }),
             );
             assert!(

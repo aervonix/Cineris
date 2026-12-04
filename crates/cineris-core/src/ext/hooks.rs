@@ -210,7 +210,8 @@ pub(crate) struct Asked {
     /// The definitions listed, as they were read: a yes pins these.
     pub(crate) pins: Vec<Definition>,
     /// The approved hooks listed as removed, each as it was pinned: a yes
-    /// drops these ([`cineris_policy::TrustStore::drop_pins`]).
+    /// drops these, in the signed change it approves with
+    /// ([`cineris_policy::TrustChange::Approve`]'s `dropping`).
     pub(crate) removed: Vec<Definition>,
 }
 
@@ -237,16 +238,87 @@ pub(crate) fn asked(configured: &Configured, stored: &ProjectTrust, confined: bo
     }
     // Each one approved with no entry that runs as approved: listed as
     // removed, never dropped unseen, since its gates hold until it is.
-    let pinned = stored.pinned_of(&TrustResourceKind::Hook);
-    let names: Vec<String> = pinned.iter().map(|(name, _)| name.clone()).collect();
+    list_removed(configured, stored, Reading::Judged, &mut asked);
+    asked
+}
+
+/// How a listing of what was removed from a project reads the trust
+/// store's pins of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reading {
+    /// As the session's key judges the entry: the signed pins, said to have
+    /// been approved, and, beside them, those held unsigned, which hold
+    /// their gates as well and go only by the person's signed yes (the
+    /// rebase onto step 28's fixes). An entry that does not count lists
+    /// nothing: no project is trusted to take an approval from.
+    Judged,
+    /// As the store names them, signed or held, read with no key: what
+    /// `cineris permissions trust` shows before the password that opens
+    /// the key (the third review of the signed approvals, finding 1). Never
+    /// said to have been approved: nothing has checked the store's word.
+    AsNamed,
+}
+
+/// How one pin listed as removed is told of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Told {
+    /// Signed by the session's key: "which you approved".
+    Approved,
+    /// Held beside a signed entry: the held phrase, never approved.
+    Held,
+    /// Named by the store, read with no key: with its hash, never approved.
+    Named,
+}
+
+/// The pins of `kind` that a listing of what was removed from the project
+/// is made of, read as `reading` says, each with its hash and how it is
+/// told of.
+pub(crate) fn removable(
+    stored: &ProjectTrust,
+    kind: &TrustResourceKind,
+    reading: Reading,
+) -> Vec<(String, cineris_base::ContentHash, Told)> {
+    let told = |told: Told| move |(name, hash)| (name, hash, told);
+    match reading {
+        Reading::AsNamed => stored
+            .held(kind)
+            .into_iter()
+            .map(told(Told::Named))
+            .collect(),
+        Reading::Judged => {
+            let mut pins: Vec<_> = stored
+                .pinned_of(kind)
+                .into_iter()
+                .map(told(Told::Approved))
+                .collect();
+            if stored.is_trusted() {
+                pins.extend(stored.unsigned(kind).into_iter().map(told(Told::Held)));
+            }
+            pins
+        }
+    }
+}
+
+/// Adds to `asked` each of the project's hooks that the store's pins, read
+/// as `reading` says, name and that has no entry in `configured` that runs
+/// as pinned (taken out, turned off, changed, no longer compiling): listed
+/// as removed, at the hash pinned.
+pub(crate) fn list_removed(
+    configured: &Configured,
+    stored: &ProjectTrust,
+    reading: Reading,
+    asked: &mut Asked,
+) {
+    let pinned = removable(stored, &TrustResourceKind::Hook, reading);
+    let names: Vec<String> = pinned.iter().map(|(name, _, _)| name.clone()).collect();
     for (name, how) in removed(configured, &names) {
-        let Some((_, hash)) = pinned.iter().find(|(pinned, _)| *pinned == name) else {
+        let Some((_, hash, told)) = pinned.iter().find(|(pinned, _, _)| *pinned == name) else {
             continue;
         };
         asked.resources.push(TrustResource {
             kind: TrustResourceKind::Hook,
             name: visible(&name).into_owned(),
-            detail: removed_detail(&name, how),
+            detail: removed_detail(&name, *hash, how, *told),
             changed: true,
         });
         asked.removed.push(Definition {
@@ -255,14 +327,41 @@ pub(crate) fn asked(configured: &Configured, stored: &ProjectTrust, confined: bo
             hash: *hash,
         });
     }
-    asked
 }
 
 /// What the trust question, and `cineris permissions trust`, show of one
 /// of a project's hooks that was approved and is removed (`how`): that it
 /// is a hook, its name, that what it gated is not known, and that a yes
-/// takes its approval away.
-pub(crate) fn removed_detail(name: &str, how: Lapsed) -> String {
+/// takes its approval away. One held (named by the store's held list) is
+/// never said to have been approved (the second review of the signed
+/// approvals, finding 1): a yes lets it go. One only named by the store,
+/// read with no key, is told of with its hash, and never as approved (the
+/// third review, finding 1): a yes takes it out of the store's entry.
+pub(crate) fn removed_detail(
+    name: &str,
+    hash: cineris_base::ContentHash,
+    how: Lapsed,
+    told: Told,
+) -> String {
+    if told == Told::Named {
+        return format!(
+            "Removed: the project's hook `{}`, at the hash {hash}, named by the trust store: it \
+             {}. What it gated is not known (only its hash was kept), so it holds every tool \
+             call and every prompt until it is taken out of the store. A yes takes it out.",
+            in_code(name),
+            how.said_of_held()
+        );
+    }
+    if told == Told::Held {
+        return format!(
+            "Removed: the project's hook `{}`, held: {}. It {}. What it gated is not known (only \
+             its hash was kept), so it holds every tool call and every prompt until it is let go. \
+             A yes lets it go.",
+            in_code(name),
+            crate::person::HELD_UNSIGNED,
+            how.said_of_held()
+        );
+    }
     format!(
         "Removed: the project's hook `{}`, which you approved, {}. What it gated is not known \
          (only its hash was kept), so it holds every tool call and every prompt until its \
@@ -336,6 +435,16 @@ impl Lapsed {
             Self::Gone => "is no longer in the project's file",
         }
     }
+
+    /// What is said of a held one, after "It": never that it was approved.
+    pub(crate) fn said_of_held(self) -> &'static str {
+        match self {
+            Self::Changed => "is not what the store names",
+            Self::Refused => "does not compile",
+            Self::Off => "is turned off by the project's file (`enabled = false`)",
+            Self::Gone => "is no longer in the project's file",
+        }
+    }
 }
 
 /// The way out of the gates a project's approved hook holds once it is no
@@ -369,13 +478,19 @@ fn held_gates(name: &str, lapsed: Lapsed) -> [Refused; 2] {
         lapsed.said(),
         held_way_out(lapsed)
     );
+    every_call(name, &reason)
+}
+
+/// A failing gate of the project's hook `name` on `tool.before` for every
+/// call, and one on `prompt.submit`, for `reason`.
+fn every_call(name: &str, reason: &str) -> [Refused; 2] {
     [Event::ToolBefore, Event::PromptSubmit].map(|event| Refused {
         name: name.to_owned(),
         source: Source::Project,
         event: Some(event),
         observe: false,
         filter: None,
-        reason: reason.clone(),
+        reason: reason.to_owned(),
         held: true,
     })
 }
@@ -425,7 +540,10 @@ pub(crate) fn pinned_names(stored: &ProjectTrust) -> Vec<String> {
 /// store could not keep (`for_the_run`, by the hashes shown). Without the
 /// store's reading nothing of a project's is approved. Each of a trusted
 /// project's hooks approved before (by the store's pin or for the run) that
-/// is not approved as it is now holds its gates ([`held_gates`]).
+/// is not approved as it is now holds its gates ([`held_gates`]). Whether
+/// the project is trusted or not, each hook a pin that does not count names
+/// (an entry that does not count with the session's key, or the held list
+/// beside a signed one) holds its gates too ([`uncounted_gates`]).
 pub(crate) fn in_session(
     configured: Configured,
     trusted: bool,
@@ -450,27 +568,53 @@ pub(crate) fn in_session(
             .map(|(_, said)| said.clone()),
     );
     let mut hooks = configured.user.clone();
+    // A project whose entry in the trust store does not count (no key,
+    // unsigned, or not the person's) is not trusted, and none of its hooks
+    // runs; each its entry pins, signed or not, holds its gates, failing, as
+    // an approved hook that changed does (the signed approvals step). The
+    // session is told of the entry once, as it opens.
+    if !trusted && let Some(stored) = stored {
+        let pins = stored.unsigned(&TrustResourceKind::Hook);
+        let reason = unsigned_reason(stored, false);
+        for (_, gates) in uncounted_gates(&configured, &pins, &reason, &[]) {
+            refused.extend(gates);
+        }
+    }
     if trusted {
         // Told once. An entry nobody approved holds no gate; one approved
         // before holds its gates below.
         told.extend(projects.iter().map(Refused::told));
-        // Each name approved before: by the store's pin, or for the run.
+        // Each name approved before: by the store's signed pin, or for the
+        // run.
         let mut approved_once = stored.map(pinned_names).unwrap_or_default();
         for run in for_the_run {
             if run.kind == TrustResourceKind::Hook && !approved_once.contains(&run.name) {
                 approved_once.push(run.name.clone());
             }
         }
+        // What the entry pins and does not count: all it pins where the
+        // entry does not count (a project trusted for the run by
+        // `--trust-project`, which approves no hook: the review of the
+        // permission path), its held list beside a signed one (the full
+        // review of the signed approvals).
+        let uncounted: Vec<(String, cineris_base::ContentHash)> = stored
+            .map(|stored| stored.unsigned(&TrustResourceKind::Hook))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(name, _)| !approved_once.contains(name))
+            .collect();
         let mut lapsed: Vec<(String, Lapsed)> = Vec::new();
+        let mut runs: Vec<String> = Vec::new();
         for hook in &configured.project {
             let definition = hook.definition();
             let approved = for_the_run.contains(&definition)
                 || stored.is_some_and(|stored| stored.standing(&definition).is_approved());
             if approved {
+                runs.push(hook.name.clone());
                 hooks.push(hook.clone());
             } else if approved_once.contains(&hook.name) {
                 lapsed.push((hook.name.clone(), Lapsed::Changed));
-            } else {
+            } else if !uncounted.iter().any(|(name, _)| *name == hook.name) {
                 told.push(format!(
                     "This project's hook `{}` does not run: you have not approved it. `cineris \
                      permissions trust` shows it, to approve it.",
@@ -489,11 +633,117 @@ pub(crate) fn in_session(
             ));
             refused.extend(held_gates(&name, how));
         }
+        // Each pin that does not count, not approved some other way, holds
+        // its gates.
+        if let Some(stored) = stored {
+            let reason = unsigned_reason(stored, true);
+            for (name, gates) in uncounted_gates(&configured, &uncounted, &reason, &runs) {
+                if stored.is_trusted() {
+                    told.push(format!(
+                        "This project's hook `{}` is held: {}. It does not run, and {}, failing. \
+                         `cineris permissions trust` lists it as removed once it is gone from \
+                         the project, to let it go; or take the project's trust away (`cineris \
+                         permissions untrust`).",
+                        in_code(&name),
+                        crate::person::HELD_UNSIGNED,
+                        if gates.len() == 1 {
+                            "its gate holds"
+                        } else {
+                            "it holds every tool call and every prompt of this session"
+                        }
+                    ));
+                }
+                refused.extend(gates);
+            }
+        }
     }
     InSession {
         hooks,
         refused,
         told,
+    }
+}
+
+/// The gates each of `pins` holds, a project's hook pins that hold and
+/// approve nothing (an entry that does not count with the session's key, or
+/// the held list beside a signed one), with `reason`, by its name: a hook
+/// whose entry is there at the pin's hash holds its own event, as it was
+/// pinned; one changed since, taken out, turned off or no longer compiling
+/// holds both gates on every call ([`every_call`]), since what it gated is
+/// not known, and the project's file, which the model may have written,
+/// lifts none of it (the review of step 28, finding 4, as the rebase onto
+/// it settled it for pins that do not count). One whose name the user's own
+/// hooks take, or the managed file locks, holds nothing (the user's word,
+/// and the administrator's); nor does one of `runs`, approved some other
+/// way.
+fn uncounted_gates(
+    configured: &Configured,
+    pins: &[(String, cineris_base::ContentHash)],
+    reason: &str,
+    runs: &[String],
+) -> Vec<(String, Vec<Refused>)> {
+    let mut gates = Vec::new();
+    for (name, hash) in pins {
+        if runs.contains(name) || configured.project_yielded.contains(name) {
+            continue;
+        }
+        let entry = configured.project.iter().find(|hook| hook.name == *name);
+        if let Some(hook) = entry
+            && hook.definition().hash == *hash
+        {
+            gates.push((
+                name.clone(),
+                vec![Refused {
+                    name: hook.name.clone(),
+                    source: Source::Project,
+                    event: Some(hook.event),
+                    observe: hook.observe,
+                    filter: Some(hook.filter.clone()),
+                    reason: reason.to_owned(),
+                    held: true,
+                }],
+            ));
+            continue;
+        }
+        let how = if entry.is_some() {
+            Lapsed::Changed
+        } else {
+            removed(configured, std::slice::from_ref(name))
+                .first()
+                .map_or(Lapsed::Gone, |(_, how)| *how)
+        };
+        let reason = format!("{reason}; and it {}", how.said_of_held());
+        gates.push((name.clone(), every_call(name, &reason).to_vec()));
+    }
+    gates
+}
+
+/// Why a project's hook that `stored` pins, and that does not count, holds
+/// its event, failing, with the way out: the entry does not count with the
+/// session's key, or it holds the hook unsigned beside its signed pins (the
+/// full review of the signed approvals). `trusted`: the session trusts the
+/// project, by `--trust-project` where the entry does not count.
+fn unsigned_reason(stored: &ProjectTrust, trusted: bool) -> String {
+    if stored.is_trusted() {
+        return format!(
+            "it is held: {}. Its gate holds until `cineris permissions trust` lets it go, once \
+             it is gone from the project, or the project's trust is taken away",
+            crate::person::HELD_UNSIGNED
+        );
+    }
+    let why = crate::person::uncounted(stored.checked());
+    if trusted {
+        format!(
+            "this project's trust does not count in this session ({why}), so its gate holds, \
+             though the project is trusted for this run: `cineris permissions trust` trusts it \
+             with your key"
+        )
+    } else {
+        format!(
+            "this project's trust does not count in this session ({why}), so its gate holds: \
+             the project's trust question asks again when a session opens, and `cineris \
+             permissions trust` trusts it"
+        )
     }
 }
 
@@ -792,10 +1042,13 @@ mod tests {
                 .project_key();
         let store = |name: &str, pinned: &Definition| {
             let store = cineris_policy::TrustStore::new(scratch.join(name), clock.clone());
-            store
-                .trust(&key, "~/work", std::slice::from_ref(pinned), false)
-                .unwrap();
-            store.project(&key).unwrap()
+            cineris_policy::test_support::Person::new().trust(
+                &store,
+                &key,
+                "~/work",
+                std::slice::from_ref(pinned),
+                false,
+            )
         };
         let approved = store("approved.toml", &definition);
         let pinned = in_session(configured.clone(), true, Some(&approved), &[]);
@@ -872,10 +1125,13 @@ mod tests {
                 .root()
                 .project_key();
         let store = cineris_policy::TrustStore::new(scratch.join("trust.toml"), clock);
-        store
-            .trust(&key, "~/work", std::slice::from_ref(&definition), false)
-            .unwrap();
-        let stored = store.project(&key).unwrap();
+        let stored = cineris_policy::test_support::Person::new().trust(
+            &store,
+            &key,
+            "~/work",
+            std::slice::from_ref(&definition),
+            false,
+        );
         let session = |configured: Configured, trusted: bool| {
             in_session(configured, trusted, Some(&stored), &[])
         };
@@ -996,10 +1252,13 @@ mod tests {
             .root()
             .project_key();
             let store = cineris_policy::TrustStore::new(scratch.join("trust.toml"), clock);
-            store
-                .trust(&key, "~/work", &[pinned("gone"), pinned("lint")], false)
-                .unwrap();
-            store.project(&key).unwrap()
+            cineris_policy::test_support::Person::new().trust(
+                &store,
+                &key,
+                "~/work",
+                &[pinned("gone"), pinned("lint")],
+                false,
+            )
         };
         let configured = one_project_hook();
         let asked = asked(&configured, &stored, true);
@@ -1023,5 +1282,207 @@ mod tests {
             asked.resources[1].detail
         );
         assert_eq!(asked.removed, [pinned("gone")]);
+    }
+
+    /// A pin held unsigned beside a signed entry's (approved earlier, then
+    /// carried by a trust that did not show it) whose hook is gone is
+    /// listed as removed as a signed one is, at the hash it is held at, so
+    /// that the person's signed yes can let it go: until then it holds both
+    /// gates (the rebase of the signed approvals onto step 28's fixes). An
+    /// entry that does not count lists nothing as removed: there is no
+    /// trusted project to take an approval from.
+    #[test]
+    fn a_held_hook_that_is_gone_is_listed_as_removed() {
+        let pinned = |name: &str| Definition::of(TrustResourceKind::Hook, name, [name]);
+        let scratch = cineris_testkit::Scratch::outside("cineris-core-unit", "hooks_held_removed");
+        let clock: cineris_base::SharedClock = std::sync::Arc::new(
+            cineris_testkit::FakeClock::starting_at("2026-11-27T10:00:00Z").unwrap(),
+        );
+        let key =
+            cineris_base::PathResolver::new(&scratch.dir("work"), cineris_base::PathOptions::new())
+                .unwrap()
+                .root()
+                .project_key();
+        let store = cineris_policy::TrustStore::new(scratch.join("trust.toml"), clock);
+        let person = cineris_policy::test_support::Person::new();
+        person.trust(&store, &key, "~/work", &[pinned("gone")], false);
+        store.strip_signatures().unwrap();
+        let uncounted = store.project(&key, Some(&person.verifier())).unwrap();
+        let configured = one_project_hook();
+        assert!(asked(&configured, &uncounted, true).removed.is_empty());
+        let lint = configured.project[0].definition();
+        let stored = person.trust(&store, &key, "~/work", &[lint], false);
+        assert_eq!(
+            stored.unsigned(&TrustResourceKind::Hook),
+            [("gone".to_owned(), pinned("gone").hash)]
+        );
+        let asked = asked(&configured, &stored, true);
+        assert_eq!(asked.removed, [pinned("gone")]);
+        let session = in_session(configured, true, Some(&stored), &[]);
+        assert_eq!(gates_held(&session).len(), 2, "{:?}", session.refused);
+    }
+
+    /// A project whose entry in the trust store does not count (here, no
+    /// key: the person did not open their approvals) is not trusted, and
+    /// none of its hooks runs; each its entry pins holds its gates, failing:
+    /// its own event while its entry is as pinned, and both gates on every
+    /// call once it changed or was taken out, since what it gated is not
+    /// known (step 28's fixes, finding 4, as the rebase onto them settled it
+    /// for an entry that does not count: one changed held its event as it is
+    /// now, and one taken out held nothing). A project with no entry holds
+    /// nothing: no repository gates a session by itself (the signed
+    /// approvals step).
+    #[test]
+    fn a_hook_an_entry_that_does_not_count_pins_holds_its_event() {
+        let configured = one_project_hook();
+        let definition = configured.project[0].definition();
+        let scratch = cineris_testkit::Scratch::outside("cineris-core-unit", "hooks_uncounted");
+        let clock: cineris_base::SharedClock = std::sync::Arc::new(
+            cineris_testkit::FakeClock::starting_at("2026-11-27T10:00:00Z").unwrap(),
+        );
+        let key =
+            cineris_base::PathResolver::new(&scratch.dir("work"), cineris_base::PathOptions::new())
+                .unwrap()
+                .root()
+                .project_key();
+        let store = cineris_policy::TrustStore::new(scratch.join("trust.toml"), clock);
+        let person = cineris_policy::test_support::Person::new();
+        let model = cineris_policy::test_support::Person::with_password("the model's password");
+        // Nothing stored: nothing held.
+        let nothing = store.project(&key, None).unwrap();
+        let session = in_session(configured.clone(), false, Some(&nothing), &[]);
+        assert!(session.refused.is_empty() && session.hooks.is_empty());
+        for (pinned, label) in [
+            (definition.clone(), "as it is"),
+            (
+                Definition {
+                    hash: cineris_base::ContentHash::of(b"another"),
+                    ..definition.clone()
+                },
+                "changed",
+            ),
+        ] {
+            person.trust(&store, &key, "~/work", std::slice::from_ref(&pinned), false);
+            for (reader, why) in [
+                (None, "your approvals are not open"),
+                (Some(model.verifier()), "not signed by your key"),
+            ] {
+                let stored = store.project(&key, reader.as_ref()).unwrap();
+                assert!(!stored.is_trusted());
+                let session = in_session(configured.clone(), false, Some(&stored), &[]);
+                assert!(session.hooks.is_empty(), "{label}: it does not run");
+                let events: Vec<Option<Event>> =
+                    session.refused.iter().map(|held| held.event).collect();
+                if label == "as it is" {
+                    assert_eq!(events, [Some(Event::ToolAfter)], "{label}");
+                } else {
+                    assert_eq!(gates_held(&session).len(), 2, "{label}");
+                }
+                for held in &session.refused {
+                    assert_eq!(held.name, "lint", "{label}");
+                    assert!(held.held, "{label}");
+                    assert!(held.reason.contains(why), "{label}: {}", held.reason);
+                }
+                // Taken out of the project's file: both gates, still.
+                let gone = in_session(
+                    Configured::of(&loaded(&[], Vec::new())),
+                    false,
+                    Some(&stored),
+                    &[],
+                );
+                assert_eq!(gates_held(&gone).len(), 2, "{label}: taken out");
+                assert!(
+                    gone.refused[0]
+                        .reason
+                        .contains("is no longer in the project's file"),
+                    "{label}: {}",
+                    gone.refused[0].reason
+                );
+            }
+            // With the person's key it counts, and runs as it stands.
+            let mine = store.project(&key, Some(&person.verifier())).unwrap();
+            let session = in_session(configured.clone(), true, Some(&mine), &[]);
+            assert_eq!(session.hooks.is_empty(), label == "changed", "{label}");
+        }
+    }
+
+    /// A project trusted for the run by `--trust-project` whose entry does
+    /// not count with the session's key: `--trust-project` approves no hook,
+    /// so none the entry pins runs, and each holds its event, failing (the
+    /// review of the permission path: under `--trust-project` with no key a
+    /// pinned hook's gate lapsed). One the entry does not pin is not
+    /// approved, and holds nothing.
+    #[test]
+    fn under_trust_project_a_hook_an_entry_that_does_not_count_pins_holds_its_event() {
+        let configured = one_project_hook();
+        let definition = configured.project[0].definition();
+        let scratch =
+            cineris_testkit::Scratch::outside("cineris-core-unit", "hooks_uncounted_for_the_run");
+        let clock: cineris_base::SharedClock = std::sync::Arc::new(
+            cineris_testkit::FakeClock::starting_at("2026-11-27T10:00:00Z").unwrap(),
+        );
+        let key =
+            cineris_base::PathResolver::new(&scratch.dir("work"), cineris_base::PathOptions::new())
+                .unwrap()
+                .root()
+                .project_key();
+        let store = cineris_policy::TrustStore::new(scratch.join("trust.toml"), clock);
+        let person = cineris_policy::test_support::Person::new();
+        person.trust(&store, &key, "~/work", &[], false);
+        let unpinned = store.project(&key, None).unwrap();
+        let session = in_session(configured.clone(), true, Some(&unpinned), &[]);
+        assert!(session.hooks.is_empty() && session.refused.is_empty());
+        person.trust(
+            &store,
+            &key,
+            "~/work",
+            std::slice::from_ref(&definition),
+            false,
+        );
+        let stored = store.project(&key, None).unwrap();
+        assert!(stored.has_entry() && !stored.is_trusted());
+        let session = in_session(configured.clone(), true, Some(&stored), &[]);
+        assert!(session.hooks.is_empty(), "it does not run unverified");
+        let [held] = session.refused.as_slice() else {
+            panic!("{:?}", session.refused);
+        };
+        assert_eq!(held.name, "lint");
+        assert_eq!(held.event, Some(Event::ToolAfter));
+        assert!(
+            held.reason.contains("your approvals are not open"),
+            "{}",
+            held.reason
+        );
+        // With the key it counts, and runs.
+        let mine = store.project(&key, Some(&person.verifier())).unwrap();
+        let session = in_session(configured, true, Some(&mine), &[]);
+        assert_eq!(session.hooks.len(), 1);
+        assert!(session.refused.is_empty());
+    }
+
+    /// The second review of the signed approvals, finding 1: a removed hook
+    /// the store names only as held is never said to have been approved,
+    /// and its name is escaped as code; one under the person's signature
+    /// is said to have been approved.
+    #[test]
+    fn a_removed_held_hook_is_never_said_to_have_been_approved() {
+        for how in [Lapsed::Changed, Lapsed::Refused, Lapsed::Off, Lapsed::Gone] {
+            let hash = cineris_base::ContentHash::of(b"lint");
+            let held = removed_detail("li`nt", hash, how, Told::Held);
+            assert!(held.contains(crate::person::HELD_UNSIGNED), "{held}");
+            assert!(held.contains(r"`li\`nt`"), "{held}");
+            for never in ["you approved", "approved earlier"] {
+                assert!(!held.contains(never), "{never}: {held}");
+            }
+            let signed = removed_detail("lint", hash, how, Told::Approved);
+            assert!(signed.contains("which you approved"), "{signed}");
+            let named = removed_detail("li`nt", hash, how, Told::Named);
+            assert!(named.contains("named by the trust store"), "{named}");
+            assert!(named.contains(&hash.to_string()), "{named}");
+            assert!(named.contains(r"`li\`nt`"), "{named}");
+            for never in ["approved", "held:"] {
+                assert!(!named.contains(never), "{never}: {named}");
+            }
+        }
     }
 }

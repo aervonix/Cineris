@@ -43,6 +43,11 @@ pub const RESTORED: &str = "restored: yes";
 /// What it prints when they are not, with both after it.
 pub const NOT_RESTORED: &str = "restored: NO";
 
+/// What a [`ModeShell`] made [`reporting_what_is_left`](ModeShell::reporting_what_is_left)
+/// prints before its verdict, with the count of bytes its child left
+/// unread on the terminal after it: `left on the terminal: 0 bytes`.
+pub const LEFT_ON_THE_TERMINAL: &str = "left on the terminal:";
+
 /// The variable a [`ModeShell`] gives its children: the modes it saw before
 /// it started them.
 pub const SHELL_MODES: &str = "CINERIS_TESTKIT_SHELL_MODES";
@@ -198,6 +203,7 @@ pub struct ModeShell {
     ignoring_interrupts: bool,
     surviving_hangup: bool,
     announce: Option<String>,
+    what_is_left: bool,
 }
 
 impl ModeShell {
@@ -243,6 +249,18 @@ impl ModeShell {
         self
     }
 
+    /// Reads, once the child has ended, what it left unread on the
+    /// terminal, as a shell would read it as its next line, and prints how
+    /// many bytes that was ([`LEFT_ON_THE_TERMINAL`]), never the bytes:
+    /// for a test that what was typed while the child had the terminal,
+    /// and never asked for, did not reach the shell. What is queued is
+    /// there at once; the read waits 100 ms for it, and then counts none.
+    #[must_use]
+    pub fn reporting_what_is_left(mut self) -> Self {
+        self.what_is_left = true;
+        self
+    }
+
     /// Runs `child` and reports on the terminal, then ends this process.
     ///
     /// # Panics
@@ -270,6 +288,10 @@ impl ModeShell {
             .expect("start the child");
         drop(ignored);
         let after = cineris_term::pty::modes().expect("the terminal's modes");
+        if self.what_is_left {
+            let left = left_on_the_terminal(std::time::Duration::from_millis(100));
+            write_terminal(&format!("\r\n{LEFT_ON_THE_TERMINAL} {left} bytes\r\n"));
+        }
         // Plain text, which needs no escape sequence: the console may not
         // process them now.
         if before == after {
@@ -281,6 +303,22 @@ impl ModeShell {
         }
         std::process::exit(0);
     }
+}
+
+/// How many bytes one read of standard input gives within `wait`: what a
+/// child left queued on the terminal (a line, in the terminal's own line
+/// mode, which a child puts back). The read goes on in a thread of its own,
+/// which ends with the process.
+fn left_on_the_terminal(wait: std::time::Duration) -> usize {
+    use std::io::Read as _;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buffer = [0_u8; 1024];
+        let read = std::io::stdin().lock().read(&mut buffer).unwrap_or(0);
+        buffer.fill(0);
+        let _ = sender.send(read);
+    });
+    receiver.recv_timeout(wait).unwrap_or(0)
 }
 
 /// Writes `text` to this process's terminal, at once.

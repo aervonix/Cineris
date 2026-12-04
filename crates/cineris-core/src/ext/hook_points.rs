@@ -78,6 +78,9 @@ struct OnEvent {
     /// read (`ProjectHooks::Unread`): a project's gate, failing; nothing
     /// for a project's hook that does not gate.
     while_unread: Option<Arc<dyn Hook>>,
+    /// The same while the project's entry does not count
+    /// (`ProjectHooks::Uncounted`), saying so.
+    while_uncounted: Option<Arc<dyn Hook>>,
 }
 
 /// A session's hooks as the loop reaches them.
@@ -108,19 +111,30 @@ impl PointHooks {
             if let Some(event) = loop_event(hook.event) {
                 let project = hook.source == cineris_ext::source::Source::Project;
                 // A project's gate fails while its trust cannot be
-                // confirmed (the review of step 28's fixes).
-                let while_unread = (project && hook.event.gates() && !hook.observe).then(|| {
-                    Arc::new(Failing {
-                        name: hook.name.clone(),
-                        observes: false,
-                        why: format!(
-                            "This project's hook `{}` cannot run: the trust store cannot be read, \
-                             so the project's trust cannot be confirmed, and its gate refuses \
-                             until it can be read again",
-                            in_code(&hook.name)
-                        ),
-                    }) as Arc<dyn Hook>
-                });
+                // confirmed (the review of step 28's fixes; the third
+                // review of the signed approvals, finding 2).
+                let gates = project && hook.event.gates() && !hook.observe;
+                let failing = |why: String| {
+                    gates.then(|| {
+                        Arc::new(Failing {
+                            name: hook.name.clone(),
+                            observes: false,
+                            why,
+                        }) as Arc<dyn Hook>
+                    })
+                };
+                let while_unread = failing(format!(
+                    "This project's hook `{}` cannot run: the trust store cannot be read, so the \
+                     project's trust cannot be confirmed, and its gate refuses until it can be \
+                     read again",
+                    in_code(&hook.name)
+                ));
+                let while_uncounted = failing(format!(
+                    "This project's hook `{}` cannot run: the project's entry in the trust store \
+                     no longer counts, so its trust cannot be confirmed, and its gate refuses \
+                     until you sign its trust again (`cineris permissions trust`)",
+                    in_code(&hook.name)
+                ));
                 on.push(OnEvent {
                     event,
                     project,
@@ -132,6 +146,7 @@ impl PointHooks {
                         running: Arc::default(),
                     }),
                     while_unread,
+                    while_uncounted,
                 });
             }
         }
@@ -173,8 +188,10 @@ fn failing(refused: &[Refused], held: &[super::without_engine::Held]) -> Vec<OnE
                 event,
                 project: refused.source == cineris_ext::source::Source::Project,
                 filter: refused.filter.clone(),
-                // A held gate holds whether or not the store can be read.
+                // A held gate holds whether or not the store can be read,
+                // or the project's entry counts.
                 while_unread: Some(Arc::clone(&run)),
+                while_uncounted: Some(Arc::clone(&run)),
                 run,
             });
         }
@@ -192,6 +209,7 @@ fn failing(refused: &[Refused], held: &[super::without_engine::Held]) -> Vec<OnE
                 why: held.why.clone(),
             }),
             while_unread: None,
+            while_uncounted: None,
         });
     }
     on
@@ -199,8 +217,9 @@ fn failing(refused: &[Refused], held: &[super::without_engine::Held]) -> Vec<OnE
 
 /// The hooks of `on` that are on `event` for `target`: what `wants` and
 /// `matching` read of them. `state`: how a project's stand with its trust:
-/// in force, each as it is; while the trust store cannot be read, only its
-/// gates, failing; once its trust is taken away, none
+/// in force, each as it is; while the trust store cannot be read, or its
+/// entry does not count, only its gates, failing; once its trust is taken
+/// away, none
 /// (`HookCommands::project`).
 fn on_now<'a>(
     on: &'a [OnEvent],
@@ -215,6 +234,8 @@ fn on_now<'a>(
             Some(&hook.run)
         } else if on && state == ProjectHooks::Unread {
             hook.while_unread.as_ref()
+        } else if on && state == ProjectHooks::Uncounted {
+            hook.while_uncounted.as_ref()
         } else {
             None
         }

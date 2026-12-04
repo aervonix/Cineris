@@ -317,27 +317,50 @@ impl SessionHooks {
         })
     }
 
-    /// Whether the trust store could be read (`unread` false) or not, as
-    /// the last look found it (the review of step 28's fixes): while it
-    /// cannot, the project's trust cannot be confirmed, so none of its
-    /// hooks runs, and each of its gates fails, refusing what it gates, as
-    /// a loaded extension's do; once it can be read again and trusts the
-    /// project, they are as they were. A store that cannot be read is no
-    /// person's word, so it takes nothing away for the session. What the
-    /// user is told, once at each change, when anything of the project's
-    /// was on an event.
-    pub(crate) fn project_store_unread(&self, unread: bool) -> Option<String> {
-        if !(self.commands.set_project_unread(unread) && self.has_projects()) {
+    /// How the project's trust stands as the last look found it, when that
+    /// is not a trust taken away: as the session opened with, the trust
+    /// store unreadable (the review of step 28's fixes), or the project's
+    /// entry still in the store and no longer counting (the third review
+    /// of the signed approvals, finding 2). While it is held, the
+    /// project's trust cannot be confirmed, so none of its hooks runs, the
+    /// runs of its hooks still going are ended, and each of its gates
+    /// fails, refusing what it gates, as a loaded extension's do, beside
+    /// the gates its changed or removed hooks already held: every gate its
+    /// entry names, as a session opened with it holds them. Once the store
+    /// can be read again and trusts the project (the person signed again),
+    /// they are as they were. Neither is any person's word, since another
+    /// program can write the file, so neither takes anything away for the
+    /// session. What the user is told, once at each change, when anything
+    /// of the project's was on an event.
+    pub(crate) fn project_held(&self, held: ProjectHeld) -> Option<String> {
+        let was = self.commands.project();
+        if !(self.commands.set_project_held(held) && self.has_projects()) {
             return None;
         }
-        Some(if unread {
-            "The trust store cannot be read, so this project's trust cannot be confirmed: its \
-             hooks do not run, and the gates its hooks hold refuse what they gate, until it can \
-             be read again."
-                .to_owned()
-        } else {
-            "The trust store can be read again, and this project's hooks are as they were."
-                .to_owned()
+        Some(match held {
+            ProjectHeld::StoreUnread => {
+                "The trust store cannot be read, so this project's trust cannot be confirmed: its \
+                 hooks do not run, and the gates its hooks hold refuse what they gate, until it \
+                 can be read again."
+                    .to_owned()
+            }
+            ProjectHeld::Uncounted(checked) => format!(
+                "This project's entry in the trust store no longer counts ({}), so its trust \
+                 cannot be confirmed: its hooks no longer run, and every gate its entry names \
+                 refuses what it gates, until you sign its trust again: `cineris permissions \
+                 trust` asks for your password, as does the project's trust question when a \
+                 session opens.",
+                crate::person::uncounted(checked)
+            ),
+            ProjectHeld::InForce if was == ProjectHooks::Unread => {
+                "The trust store can be read again, and this project's hooks are as they were."
+                    .to_owned()
+            }
+            ProjectHeld::InForce => {
+                "This project's trust counts again, signed by your key, and its hooks are as \
+                 they were."
+                    .to_owned()
+            }
         })
     }
 
@@ -368,14 +391,21 @@ impl SessionHooks {
                 in_code(&refused.name)
             ));
         }
-        // While the trust store cannot be read, a project's gate fails.
-        if self.commands.project() == ProjectHooks::Unread
+        // While the project's trust cannot be confirmed, its gate fails.
+        let held = match self.commands.project() {
+            ProjectHooks::Unread => Some("the trust store cannot be read"),
+            ProjectHooks::Uncounted => {
+                Some("the project's entry in the trust store does not count")
+            }
+            ProjectHooks::InForce | ProjectHooks::Withdrawn => None,
+        };
+        if let Some(held) = held
             && let Some(hook) = self.hooks.iter().find(|hook| {
                 hook.source == Source::Project && hook.event == Event::PromptSubmit && !hook.observe
             })
         {
             return Some(format!(
-                "the hook `{}` on `prompt.submit` cannot run while the trust store cannot be read",
+                "the hook `{}` on `prompt.submit` cannot run while {held}",
                 in_code(&hook.name)
             ));
         }
@@ -727,10 +757,29 @@ pub(crate) struct HookCommands {
     /// removed ones hold, are off their events from then on, and each run
     /// of a project's hook still going is under it, and stopped.
     project: CancelToken,
-    /// Whether the last look could not read the trust store: the project's
-    /// trust cannot be confirmed, so its hooks do not run and its gates
-    /// fail, until a look reads it again ([`ProjectHooks::Unread`]).
-    project_unread: std::sync::atomic::AtomicBool,
+    /// How the last look held the project's hooks back: 0, not; 1, the
+    /// trust store could not be read ([`ProjectHooks::Unread`]); 2, the
+    /// project's entry does not count ([`ProjectHooks::Uncounted`]). Its
+    /// trust cannot then be confirmed, so its hooks do not run and its
+    /// gates fail, until a look finds it trusted again.
+    project_held: std::sync::atomic::AtomicU8,
+    /// The token the runs of the project's hooks are under while they are
+    /// in force, beside `project`: cancelled, and made anew, when a look
+    /// holds them back, so that a run still going ends with its trust.
+    project_runs: Mutex<CancelToken>,
+}
+
+/// How a look found the project's trust, when it did not take it away: what
+/// [`SessionHooks::project_held`] holds the project's hooks to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProjectHeld {
+    /// Trusted, as the session opened with: its hooks run.
+    InForce,
+    /// The trust store cannot be read.
+    StoreUnread,
+    /// The project's entry is still in the store and does not count, as
+    /// it stands with the session's key.
+    Uncounted(cineris_policy::Checked),
 }
 
 /// How a session's project's hooks stand with its trust.
@@ -742,6 +791,12 @@ pub(crate) enum ProjectHooks {
     /// its gates fails, until it can be read again (the review of step
     /// 28's fixes: an unreadable store took every gate away).
     Unread,
+    /// The project's entry is still in the store and stopped counting
+    /// (unsigned, signed by another key, a held entry added): held as
+    /// [`Unread`](Self::Unread) is, until the person signs again (the
+    /// third review of the signed approvals, finding 2: it lifted every
+    /// gate).
+    Uncounted,
     /// Its trust was taken away: nothing of it is on an event for the rest
     /// of the session.
     Withdrawn,
@@ -762,6 +817,7 @@ impl HookCommands {
         session: CancelToken,
         running: Arc<dyn Fn() -> Option<TurnId> + Send + Sync>,
     ) -> Self {
+        let project = CancelToken::new();
         Self {
             parts,
             content,
@@ -772,35 +828,49 @@ impl HookCommands {
             waited_at_once: Arc::new(tokio::sync::Semaphore::new(RUNS_AT_ONCE)),
             observing_at_once: Arc::new(tokio::sync::Semaphore::new(RUNS_AT_ONCE)),
             running,
-            project: CancelToken::new(),
-            project_unread: std::sync::atomic::AtomicBool::new(false),
+            project_runs: Mutex::new(project.child()),
+            project,
+            project_held: std::sync::atomic::AtomicU8::new(0),
         }
     }
 
     /// How the project's hooks stand with its trust now.
     pub(crate) fn project(&self) -> ProjectHooks {
         if self.project.is_cancelled() {
-            ProjectHooks::Withdrawn
-        } else if self
-            .project_unread
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
-            ProjectHooks::Unread
-        } else {
-            ProjectHooks::InForce
+            return ProjectHooks::Withdrawn;
+        }
+        match self.project_held.load(std::sync::atomic::Ordering::Acquire) {
+            0 => ProjectHooks::InForce,
+            1 => ProjectHooks::Unread,
+            _ => ProjectHooks::Uncounted,
         }
     }
 
-    /// The last look could (`unread` false) or could not read the trust
-    /// store. Says whether that changed how the project's hooks stand; once
-    /// they are withdrawn it changes nothing.
-    pub(crate) fn set_project_unread(&self, unread: bool) -> bool {
+    /// How the last look found the project's trust, when it did not take
+    /// it away. Says whether that changed how the project's hooks stand;
+    /// once they are withdrawn it changes nothing. Held back from in force,
+    /// the runs of the project's hooks still going are ended.
+    pub(crate) fn set_project_held(&self, held: ProjectHeld) -> bool {
         if self.project.is_cancelled() {
             return false;
         }
-        self.project_unread
-            .swap(unread, std::sync::atomic::Ordering::AcqRel)
-            != unread
+        let now = match held {
+            ProjectHeld::InForce => 0,
+            ProjectHeld::StoreUnread => 1,
+            ProjectHeld::Uncounted(_) => 2,
+        };
+        let was = self
+            .project_held
+            .swap(now, std::sync::atomic::Ordering::AcqRel);
+        if was == 0 && now != 0 {
+            let mut runs = self
+                .project_runs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            runs.cancel();
+            *runs = self.project.child();
+        }
+        was != now
     }
 
     /// The project's trust was taken away (`reload::apply` judged it so):
@@ -828,7 +898,11 @@ impl HookCommands {
     pub(crate) fn run_cancel(&self, source: Source) -> CancelToken {
         match source {
             Source::User => CancelToken::new(),
-            Source::Project => self.project.child(),
+            Source::Project => self
+                .project_runs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .child(),
         }
     }
 

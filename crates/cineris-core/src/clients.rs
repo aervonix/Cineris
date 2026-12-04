@@ -36,7 +36,7 @@ use cineris_protocol::methods::{
     ApprovalChoice, ApprovalResponse, ClientCapabilities, ClientRole, ServerRequest,
     ServerResponse, TrustResponse,
 };
-use cineris_protocol::{ErrorData, ErrorKind, SessionId};
+use cineris_protocol::{ErrorData, ErrorKind, ProjectKey, SessionId};
 use tokio::sync::oneshot;
 
 use crate::events::EventQueue;
@@ -161,6 +161,10 @@ struct Open {
     /// alone, a client that opens the session later included, and no
     /// grant answers it (a call whose arguments a hook replaced, step 28).
     people_only: bool,
+    /// For a trust question: the project of the session it was asked for,
+    /// whose trust alone a yes to it signs (the review of the permission
+    /// path).
+    project: Option<ProjectKey>,
 }
 
 /// The kinds of request, by the capability a client declares to be put
@@ -236,8 +240,43 @@ fn refused(code: &str, message: impl Into<String>) -> Box<ErrorData> {
 /// trusted, and keep to one trusted already: a never to a question about
 /// what is new in a trusted project would take away the trust given before
 /// (the follow-ups of step 23).
-fn trust_answer_problem(request: &ServerRequest, answer: &TrustResponse) -> Option<&'static str> {
+///
+/// A yes to a question with a proposal is the person's signature over it
+/// (the signed approvals step): one with no signature, with one that is not
+/// one, or with one that is not the key's the core's approvals are open with
+/// (`verifier`), over exactly what the question proposed, is refused, and
+/// trusts nothing, not even for the session. So is any yes while the
+/// approvals are not open: the front end opens them before it answers. And
+/// a yes is taken only to a proposal of the trust of the project the
+/// question was asked for (`project`): never of another project's, nor of
+/// another unit (the user's pins), which a signature over it would otherwise
+/// approve (the review of the permission path).
+fn trust_answer_problem(
+    request: &ServerRequest,
+    answer: &TrustResponse,
+    verifier: Option<&cineris_policy::signed::Verifier>,
+    project: Option<&ProjectKey>,
+) -> Option<&'static str> {
     let trusted_project = matches!(request, ServerRequest::Trust(request) if request.trusted);
+    if answer.trusted
+        && !answer.never
+        && !answer.keep
+        && let ServerRequest::Trust(asked) = request
+        && let Some(proposal) = &asked.proposal
+    {
+        let of_the_project = matches!(
+            proposal,
+            cineris_protocol::methods::ApprovalProposal::Project { key, .. }
+                if project == Some(key)
+        );
+        if !of_the_project {
+            return Some(
+                "What this question proposes is not the trust of the project it was asked \
+                 about, so no yes to it is taken. The question stays open.",
+            );
+        }
+        return unsigned_yes(proposal, answer.signature.as_deref(), verifier);
+    }
     match answer {
         TrustResponse {
             trusted: true,
@@ -251,6 +290,7 @@ fn trust_answer_problem(request: &ServerRequest, answer: &TrustResponse) -> Opti
             keep: true,
             trusted,
             never,
+            ..
         } if *trusted || *never => Some(
             "A trust answer cannot be `keep` with `trusted` or `never`: `keep` goes with both \
              false.",
@@ -265,6 +305,44 @@ fn trust_answer_problem(request: &ServerRequest, answer: &TrustResponse) -> Opti
         ),
         _ => None,
     }
+}
+
+/// What is wrong with a yes's `signature` over `proposal`, checked with
+/// `verifier`: see [`trust_answer_problem`].
+fn unsigned_yes(
+    proposal: &cineris_protocol::methods::ApprovalProposal,
+    signature: Option<&str>,
+    verifier: Option<&cineris_policy::signed::Verifier>,
+) -> Option<&'static str> {
+    let Some(signature) = signature else {
+        return Some(
+            "A yes to this question is the person's signature over what it proposes: one \
+             without a `signature` trusts nothing, not even for this session. The question stays \
+             open.",
+        );
+    };
+    let Some(signature) = cineris_policy::signed::Signature::from_hex(signature) else {
+        return Some(
+            "A trust answer's `signature` is 128 lowercase hexadecimal digits: this one is not, \
+             so it trusts nothing. The question stays open.",
+        );
+    };
+    let Some(verifier) = verifier else {
+        return Some(
+            "The person's approvals are not open in this core, so no yes can be checked: open \
+             them with the person's password, then answer. The question stays open.",
+        );
+    };
+    let Ok(statement) = cineris_policy::signed::statement_of(proposal) else {
+        return Some(
+            "What this question proposes cannot be signed as it stands, so no yes is taken. The \
+             question stays open.",
+        );
+    };
+    (!verifier.verify(&statement, &signature)).then_some(
+        "The `signature` is not the one the person's key makes over what this question \
+         proposes, so it trusts nothing, not even for this session. The question stays open.",
+    )
 }
 
 impl Clients {
@@ -387,7 +465,7 @@ impl Clients {
         request: impl Fn(&RequestId) -> ServerRequest,
         judge: Option<Judge>,
     ) -> (RequestId, oneshot::Receiver<Answer>) {
-        self.put(session, asked, request, false, judge, false)
+        self.put(session, asked, request, false, judge, false, None)
     }
 
     /// Puts a request that only a person answers to `asked`, who are
@@ -400,7 +478,7 @@ impl Clients {
         asked: &[u64],
         request: impl Fn(&RequestId) -> ServerRequest,
     ) -> (RequestId, oneshot::Receiver<Answer>) {
-        self.put(session, asked, request, false, None, true)
+        self.put(session, asked, request, false, None, true, None)
     }
 
     /// Puts a request to `asked` that ends when they have all gone (see
@@ -412,9 +490,27 @@ impl Clients {
         asked: &[u64],
         request: impl Fn(&RequestId) -> ServerRequest,
     ) -> (RequestId, oneshot::Receiver<Answer>) {
-        self.put(session, asked, request, true, None, false)
+        self.put(session, asked, request, true, None, false, None)
     }
 
+    /// Puts the trust question of the session's project `project` to
+    /// `asked`, as [`ask_once`](Self::ask_once) puts a request: a yes to it
+    /// is taken only signed over what it proposes for that project.
+    pub(crate) fn ask_trust(
+        &self,
+        session: &SessionId,
+        asked: &[u64],
+        request: impl Fn(&RequestId) -> ServerRequest,
+        project: ProjectKey,
+    ) -> (RequestId, oneshot::Receiver<Answer>) {
+        self.put(session, asked, request, true, None, false, Some(project))
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one private constructor of an open request, which each kind of `ask` names in \
+                  full"
+    )]
     fn put(
         &self,
         session: &SessionId,
@@ -423,6 +519,7 @@ impl Clients {
         ends_with_askers: bool,
         judge: Option<Judge>,
         people_only: bool,
+        project: Option<ProjectKey>,
     ) -> (RequestId, oneshot::Receiver<Answer>) {
         let number = self.next_request.fetch_add(1, Ordering::Relaxed) + 1;
         let id = RequestId::Number(i64::try_from(number).unwrap_or(i64::MAX));
@@ -440,6 +537,7 @@ impl Clients {
                 judge,
                 ends_with_askers,
                 people_only,
+                project,
             },
         );
         let clients = lock(&self.clients);
@@ -533,6 +631,7 @@ impl Clients {
         client: ClientId,
         id: &RequestId,
         response: ServerResponse,
+        verifier: Option<&cineris_policy::signed::Verifier>,
     ) -> Result<SessionId, Box<ErrorData>> {
         let who = lock(&self.clients)
             .get(&client.0)
@@ -573,7 +672,8 @@ impl Clients {
         // of a grant is, and the question stays open for an answer that
         // can be read (the review of step 23: it was taken as a yes).
         if let ServerResponse::Trust(answer) = &response
-            && let Some(problem) = trust_answer_problem(&request.request, answer)
+            && let Some(problem) =
+                trust_answer_problem(&request.request, answer, verifier, request.project.as_ref())
         {
             return Err(refused("invalid_answer", problem));
         }
@@ -652,6 +752,7 @@ impl Clients {
                 response = ServerResponse::Approval(ApprovalResponse {
                     choice: ApprovalChoice::AllowOnce,
                     note,
+                    signature: None,
                 });
                 open = lock(&self.open);
             }
@@ -806,14 +907,16 @@ mod tests {
             None,
         );
         for client in [observer, supervisor] {
-            let refused = clients.answer(client, &id, allow()).unwrap_err();
+            let refused = clients.answer(client, &id, allow(), None).unwrap_err();
             assert_eq!(refused.code, code::ROLE_NOT_ALLOWED);
         }
         // A user client that was not asked is refused too.
-        let refused = clients.answer(other_user, &id, allow()).unwrap_err();
+        let refused = clients.answer(other_user, &id, allow(), None).unwrap_err();
         assert_eq!(refused.code, code::ROLE_NOT_ALLOWED);
         // A client that is not connected at all.
-        let refused = clients.answer(ClientId(999), &id, allow()).unwrap_err();
+        let refused = clients
+            .answer(ClientId(999), &id, allow(), None)
+            .unwrap_err();
         assert_eq!(refused.code, code::ROLE_NOT_ALLOWED);
         assert!(answer.try_recv().is_err(), "a refused answer was delivered");
 
@@ -826,7 +929,9 @@ mod tests {
                 ServerResponse::Approval(ApprovalResponse {
                     choice: ApprovalChoice::AllowOnce,
                     note: None,
+                    signature: None,
                 }),
+                None,
             )
             .unwrap_err();
         assert_eq!(wrong.code, "request_not_open");
@@ -834,12 +939,12 @@ mod tests {
             answer.try_recv().is_err(),
             "an answer of another kind was delivered"
         );
-        assert_eq!(clients.answer(user, &id, allow()).unwrap(), session);
+        assert_eq!(clients.answer(user, &id, allow(), None).unwrap(), session);
         assert_eq!(
             answer_of(answer.try_recv().unwrap()).as_deref(),
             Some("yes")
         );
-        let late = clients.answer(user, &id, allow()).unwrap_err();
+        let late = clients.answer(user, &id, allow(), None).unwrap_err();
         assert_eq!(late.code, "request_not_open");
         assert!(!clients.close(&id), "an answered request is closed");
     }
@@ -876,9 +981,9 @@ mod tests {
         assert_eq!(put, id);
         assert!(queue.is_empty(), "only this session's, and once");
         // A question of another session is not this client's to answer.
-        let refused = clients.answer(late, &elsewhere, allow()).unwrap_err();
+        let refused = clients.answer(late, &elsewhere, allow(), None).unwrap_err();
         assert_eq!(refused.code, code::ROLE_NOT_ALLOWED);
-        assert_eq!(clients.answer(late, &id, allow()).unwrap(), session);
+        assert_eq!(clients.answer(late, &id, allow(), None).unwrap(), session);
         assert_eq!(
             answer_of(answer.try_recv().unwrap()).as_deref(),
             Some("yes")
@@ -907,6 +1012,7 @@ mod tests {
         ServerResponse::Approval(ApprovalResponse {
             choice,
             note: Some("from the layer".to_owned()),
+            signature: None,
         })
     }
 
@@ -1018,17 +1124,19 @@ mod tests {
             ApprovalChoice::AllowSession,
             ApprovalChoice::AllowProject,
         ] {
-            let refused = clients.answer(layer, &id, approval(choice)).unwrap_err();
+            let refused = clients
+                .answer(layer, &id, approval(choice), None)
+                .unwrap_err();
             assert_eq!(refused.code, code::ROLE_NOT_ALLOWED);
         }
         // A supervisor with no grant answers nothing, even a denial.
         let refused = clients
-            .answer(bare, &id, approval(ApprovalChoice::Deny))
+            .answer(bare, &id, approval(ApprovalChoice::Deny), None)
             .unwrap_err();
         assert_eq!(refused.code, code::ROLE_NOT_ALLOWED);
         assert!(answer.try_recv().is_err(), "a refused answer was delivered");
         clients
-            .answer(user, &id, approval(ApprovalChoice::AllowSession))
+            .answer(user, &id, approval(ApprovalChoice::AllowSession), None)
             .unwrap();
         let taken = answer.try_recv().unwrap();
         assert_eq!(taken.response, approval(ApprovalChoice::AllowSession));
@@ -1042,14 +1150,14 @@ mod tests {
             Some(Arc::clone(&judge)),
         );
         clients
-            .answer(layer, &id, approval(ApprovalChoice::Deny))
+            .answer(layer, &id, approval(ApprovalChoice::Deny), None)
             .unwrap();
         let taken = answer.try_recv().unwrap();
         assert_eq!(taken.response, approval(ApprovalChoice::Deny));
         assert!(taken.by_supervisor);
         // The first answer taken settles it: the user's is late.
         let late = clients
-            .answer(user, &id, approval(ApprovalChoice::AllowOnce))
+            .answer(user, &id, approval(ApprovalChoice::AllowOnce), None)
             .unwrap_err();
         assert_eq!(late.code, "request_not_open");
 
@@ -1063,7 +1171,7 @@ mod tests {
             Some(Arc::clone(&judge)),
         );
         clients
-            .answer(layer, &id, approval(ApprovalChoice::AllowProject))
+            .answer(layer, &id, approval(ApprovalChoice::AllowProject), None)
             .unwrap();
         let taken = answer.try_recv().unwrap();
         assert_eq!(taken.response, approval(ApprovalChoice::AllowOnce));
@@ -1073,10 +1181,83 @@ mod tests {
         // supervisor's allow.
         let (id, mut answer) = clients.ask(&session, &asked, |_| approval_request(&session), None);
         let refused = clients
-            .answer(layer, &id, approval(ApprovalChoice::AllowOnce))
+            .answer(layer, &id, approval(ApprovalChoice::AllowOnce), None)
             .unwrap_err();
         assert_eq!(refused.code, code::ROLE_NOT_ALLOWED);
         assert!(answer.try_recv().is_err());
+    }
+
+    /// A yes to a trust question is taken only over a proposal of the trust
+    /// of the project the question was asked for, signed by the person: a
+    /// proposal of the user's pins, or of another project, is refused,
+    /// however well it is signed, and the question stays open (the review of
+    /// the permission path).
+    #[test]
+    fn a_trust_yes_is_taken_only_over_the_asking_projects_trust() {
+        use cineris_protocol::methods::{ApprovalProposal, TrustRequest};
+        let clients = Clients::default();
+        let session = SessionId::new("s_1");
+        let (user, _queue) = clients.connect(ClientInfo::user(), None);
+        let person = cineris_policy::test_support::Person::new();
+        let verifier = person.verifier();
+        let ask = |proposal: ApprovalProposal| {
+            let request = ServerRequest::Trust(TrustRequest {
+                session_id: session.clone(),
+                workspace: "~/work/app".to_owned(),
+                resources: Vec::new(),
+                trusted: false,
+                proposal: Some(proposal.clone()),
+                summary: Vec::new(),
+            });
+            let (id, answer) = clients.ask_trust(
+                &session,
+                &[user.0],
+                |_| request.clone(),
+                ProjectKey::new("p_1"),
+            );
+            let statement = crate::signed::statement_of(&proposal).unwrap();
+            let yes = ServerResponse::Trust(TrustResponse {
+                trusted: true,
+                signature: Some(person.sign(&statement).to_string()),
+                ..TrustResponse::default()
+            });
+            (clients.answer(user, &id, yes, Some(&verifier)), answer)
+        };
+        let project = |key: &str| ApprovalProposal::Project {
+            key: ProjectKey::new(key),
+            revision: 1,
+            root: "~/work/app".to_owned(),
+            git_trusted: false,
+            pins: Vec::new(),
+            held: Vec::new(),
+        };
+        for (proposal, what) in [
+            (
+                ApprovalProposal::UserPins {
+                    revision: 1,
+                    pins: Vec::new(),
+                    held: Vec::new(),
+                },
+                "the user's pins",
+            ),
+            (project("p_2"), "another project's trust"),
+        ] {
+            let (taken, mut answer) = ask(proposal);
+            let refused = taken.unwrap_err();
+            assert_eq!(refused.code, "invalid_answer", "{what}");
+            assert!(
+                refused.message.contains("not the trust of the project"),
+                "{what}: {}",
+                refused.message
+            );
+            assert!(
+                answer.try_recv().is_err(),
+                "{what}: the question stays open"
+            );
+        }
+        let (taken, mut answer) = ask(project("p_1"));
+        assert_eq!(taken.unwrap(), session);
+        assert!(answer.try_recv().is_ok());
     }
 
     #[test]

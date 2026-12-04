@@ -10,6 +10,13 @@
 //! another definition while the question was open is not pinned
 //! ([`Approval::ChangedMeanwhile`]).
 //!
+//! **A yes is kept only signed** (the signed approvals step): the question
+//! carries the store's proposal, and the pin is written only with the
+//! person's signature over it, checked with the session's key. An allow
+//! with none, or with one that is not theirs, pins nothing and does not run
+//! the call: the tool stays held, and is asked about again at its next call
+//! ([`Approval::Unsigned`]).
+//!
 //! **The registry's own hold counts too** (the full review of step 30's
 //! third part): a tool the registry holds and this table has no definition
 //! of (its server stopped and its tools stay registered for its restart,
@@ -24,6 +31,8 @@ use cineris_mcp::Hold;
 use cineris_mcp::Origin;
 use cineris_policy::Definition;
 use cineris_tools::Json;
+
+use cineris_policy::signed::Signature;
 
 use super::standing::{JudgedTool, ToolStanding};
 use super::stores::{Change, NotCommitted, Proposal, Stores};
@@ -55,8 +64,14 @@ pub(crate) enum Approval {
     /// another definition, or stopped, while the question was open.
     /// Nothing is pinned, and the call does not run.
     ChangedMeanwhile,
-    /// The pin could not be written: the call runs this once, as the
-    /// person said, and the tool stays held. Why, in a sentence.
+    /// The yes carried no signature, or one that is not the person's over
+    /// what the question proposed: nothing is pinned, the call does not
+    /// run, and the tool stays held, to be asked about again.
+    Unsigned,
+    /// The pin could not be written, or no yes could be signed (the
+    /// person's approvals are not open): nothing is
+    /// pinned, the call does not run, and the tool stays held, to be asked
+    /// about again. Why, in a sentence.
     NotKept(String),
 }
 
@@ -156,7 +171,8 @@ impl HeldTools {
 
     /// What a yes to `held` writes, proposed for its question: its pin by
     /// the hash shown, in the user's pins for the user's server, with the
-    /// project's trust for a project's.
+    /// project's trust for a project's. It reads a store: call it on the
+    /// blocking pool.
     pub(crate) fn propose(&self, held: &HeldTool) -> Proposal {
         let pin = vec![held.definition.clone()];
         self.stores.propose(if held.origin.is_project() {
@@ -174,6 +190,14 @@ impl HeldTools {
         self.state()
             .held
             .retain(|name, _| !name.starts_with(&prefix));
+    }
+
+    /// The key the session's yeses are checked with, and its stores read
+    /// with: the person's, as their approvals are open now. A look reads
+    /// it once, at its start, so that approvals opened since the last look
+    /// count in it.
+    pub(crate) fn verifier(&self) -> Option<cineris_policy::signed::Verifier> {
+        self.stores.verifier()
     }
 
     /// The held tool of this full name (`server/tool`), if it is held.
@@ -203,10 +227,16 @@ impl HeldTools {
     }
 
     /// Commits `proposal`, what the question about `shown` proposed, the
-    /// held tool as a person was shown it and said yes to, if it is still
-    /// what is held of that name: by the hash shown. It writes a store: call
-    /// it on the blocking pool.
-    pub(crate) fn approve(&self, shown: &HeldTool, proposal: &Proposal) -> Approval {
+    /// held tool as a person was shown it and said yes to, signed with
+    /// `signature`, if it is still what is held of that name: by the hash
+    /// shown, and only with the person's signature over the proposal. It
+    /// writes a store: call it on the blocking pool.
+    pub(crate) fn approve(
+        &self,
+        shown: &HeldTool,
+        proposal: &Proposal,
+        signature: Option<&Signature>,
+    ) -> Approval {
         let name = &shown.definition.name;
         let key = (shown.origin.is_project(), name.clone());
         {
@@ -221,10 +251,13 @@ impl HeldTools {
         }
         // Written with no lock of this table held: a store's lock can be
         // waited for (`cineris_base::private::LOCK_WAIT`).
-        match self.stores.commit(proposal) {
+        match self.stores.commit(proposal, signature) {
             Ok(()) => {}
             // The stores changed under the proposal: asked again.
             Err(NotCommitted::Moved) => return Approval::ChangedMeanwhile,
+            // Not the person's signature: nothing is pinned, and the call
+            // is not run.
+            Err(NotCommitted::Unsigned) => return Approval::Unsigned,
             // Not pinned, so still held here and in the registry, which
             // lifts a hold only for a pin: the call is not run.
             Err(NotCommitted::Failed(why)) => return Approval::NotKept(why),
@@ -254,6 +287,7 @@ mod tests {
     use std::sync::Arc;
 
     use cineris_base::{FakeClock, SharedClock};
+    use cineris_policy::test_support::Person;
     use cineris_policy::{PinStore, TrustStore};
     use cineris_protocol::ids::ProjectKey;
     use cineris_protocol::methods::TrustResourceKind;
@@ -263,6 +297,15 @@ mod tests {
 
     fn registry() -> Arc<cineris_tools::ToolRegistry> {
         Arc::new(cineris_tools::ToolRegistry::new())
+    }
+
+    /// The person's yes to `shown`: its question's proposal, signed as a
+    /// front end signs it, and committed.
+    fn yes(held: &HeldTools, shown: &HeldTool, person: &Person) -> Approval {
+        let proposal = held.propose(shown);
+        let view = proposal.view().expect("something to sign");
+        let signature = person.sign(&cineris_policy::signed::statement_of(&view).unwrap());
+        held.approve(shown, &proposal, Some(&signature))
     }
 
     fn judged(name: &str, text: &str, standing: ToolStanding) -> JudgedTool {
@@ -281,13 +324,15 @@ mod tests {
     fn a_yes_pins_by_the_hash_shown_and_only_while_it_is_what_is_held() {
         let scratch = cineris_testkit::Scratch::outside("cineris-core-unit", "mcp_held_yes");
         let clock: SharedClock = Arc::new(FakeClock::starting_at("2026-11-27T10:00:00Z").unwrap());
+        let person = Person::new();
         let pins = PinStore::new(scratch.path().join("pins.toml"), clock);
         let held = HeldTools::new(
             &registry(),
-            Stores {
-                user: Some(pins.clone()),
-                project: None,
-            },
+            Stores::new(
+                Some(pins.clone()),
+                None,
+                crate::person::Opened::with(person.verifier()),
+            ),
         );
         let first = judged("docs/search", "v1", ToolStanding::Held(Hold::New));
         held.judged(
@@ -308,19 +353,16 @@ mod tests {
             Origin::User,
             &[judged("docs/search", "v2", ToolStanding::Held(Hold::New))],
         );
-        assert_eq!(
-            held.approve(&shown, &held.propose(&shown)),
-            Approval::ChangedMeanwhile
+        assert_eq!(yes(&held, &shown, &person), Approval::ChangedMeanwhile);
+        assert!(
+            pins.pins(Some(&person.verifier())).unwrap().is_empty(),
+            "nothing pinned"
         );
-        assert!(pins.pins().unwrap().is_empty(), "nothing pinned");
 
         // As shown: pinned by that hash.
         let shown = held.held("docs/search").unwrap();
-        assert_eq!(
-            held.approve(&shown, &held.propose(&shown)),
-            Approval::Pinned
-        );
-        let pinned = pins.pins().unwrap();
+        assert_eq!(yes(&held, &shown, &person), Approval::Pinned);
+        let pinned = pins.pins(Some(&person.verifier())).unwrap();
         assert_eq!(
             pinned
                 .get(&TrustResourceKind::McpTool, "docs/search")
@@ -330,10 +372,7 @@ mod tests {
         );
         assert!(held.held("docs/search").is_none());
         // A second question's yes about the same definition runs too.
-        assert_eq!(
-            held.approve(&shown, &held.propose(&shown)),
-            Approval::Already
-        );
+        assert_eq!(yes(&held, &shown, &person), Approval::Already);
         // A listing judged before the pin does not hold it again.
         held.judged(
             "docs",
@@ -360,12 +399,9 @@ mod tests {
         // the registry: the yes to it is no yes to the earlier pin.
         held.unregistered("docs");
         assert!(held.held("docs/search").is_none());
+        assert_eq!(yes(&held, &again, &person), Approval::ChangedMeanwhile);
         assert_eq!(
-            held.approve(&again, &held.propose(&again)),
-            Approval::ChangedMeanwhile
-        );
-        assert_eq!(
-            pins.pins()
+            pins.pins(Some(&person.verifier()))
                 .unwrap()
                 .get(&TrustResourceKind::McpTool, "docs/search")
                 .unwrap()
@@ -382,21 +418,20 @@ mod tests {
     fn what_a_yes_pinned_is_kept_by_its_store() {
         let scratch = cineris_testkit::Scratch::outside("cineris-core-unit", "mcp_held_stores");
         let clock: SharedClock = Arc::new(FakeClock::starting_at("2026-11-27T10:00:00Z").unwrap());
+        let person = Person::new();
         let pins = PinStore::new(scratch.path().join("pins.toml"), clock);
         let held = HeldTools::new(
             &registry(),
-            Stores {
-                user: Some(pins),
-                project: None,
-            },
+            Stores::new(
+                Some(pins),
+                None,
+                crate::person::Opened::with(person.verifier()),
+            ),
         );
         let tool = judged("docs/search", "v1", ToolStanding::Held(Hold::New));
         held.judged("docs", Origin::User, std::slice::from_ref(&tool));
         let shown = held.held("docs/search").unwrap();
-        assert_eq!(
-            held.approve(&shown, &held.propose(&shown)),
-            Approval::Pinned
-        );
+        assert_eq!(yes(&held, &shown, &person), Approval::Pinned);
         held.judged("docs", Origin::ProjectConfig, std::slice::from_ref(&tool));
         assert!(
             held.held("docs/search").is_some(),
@@ -473,40 +508,158 @@ mod tests {
     fn a_projects_tool_is_pinned_with_its_trust() {
         let scratch = cineris_testkit::Scratch::outside("cineris-core-unit", "mcp_held_project");
         let clock: SharedClock = Arc::new(FakeClock::starting_at("2026-11-27T10:00:00Z").unwrap());
+        let person = Person::new();
         let pins = PinStore::new(scratch.path().join("pins.toml"), Arc::clone(&clock));
         let trust = TrustStore::new(scratch.path().join("trust.toml"), clock);
         let key = ProjectKey::new("k");
-        trust.trust(&key, "~/w", &[], false).unwrap();
+        person.trust(&trust, &key, "~/w", &[], false);
         let held = HeldTools::new(
             &registry(),
-            Stores {
-                user: Some(pins.clone()),
-                project: Some((trust.clone(), key.clone())),
-            },
+            Stores::new(
+                Some(pins.clone()),
+                Some((trust.clone(), key.clone())),
+                crate::person::Opened::with(person.verifier()),
+            ),
         );
         let tool = judged("docs/search", "v1", ToolStanding::Held(Hold::New));
         held.judged("docs", Origin::ProjectMcpJson, std::slice::from_ref(&tool));
         let shown = held.held("docs/search").unwrap();
-        assert_eq!(
-            held.approve(&shown, &held.propose(&shown)),
-            Approval::Pinned
+        assert_eq!(yes(&held, &shown, &person), Approval::Pinned);
+        assert!(
+            pins.pins(Some(&person.verifier())).unwrap().is_empty(),
+            "not the user's"
         );
-        assert!(pins.pins().unwrap().is_empty(), "not the user's");
         assert_eq!(
             trust
-                .project(&key)
+                .project(&key, Some(&person.verifier()))
                 .unwrap()
                 .pinned_of(&TrustResourceKind::McpTool),
             [("docs/search".to_owned(), tool.definition.hash)]
         );
 
-        let nowhere = HeldTools::new(&registry(), Stores::default());
+        let nowhere = HeldTools::new(
+            &registry(),
+            Stores::new(None, None, crate::person::Opened::with(person.verifier())),
+        );
         nowhere.judged("docs", Origin::User, &[tool]);
         let shown = nowhere.held("docs/search").unwrap();
         assert!(matches!(
-            nowhere.approve(&shown, &nowhere.propose(&shown)),
+            nowhere.approve(&shown, &nowhere.propose(&shown), None),
             Approval::NotKept(_)
         ));
         assert!(nowhere.held("docs/search").is_some(), "still held");
+    }
+
+    /// An allow with no signature, or with one that is not the person's
+    /// over what was proposed, pins nothing, and the tool stays held; with
+    /// the approvals not open, nothing can be signed,
+    /// and no allow is kept either. Then the person's own signed yes pins it
+    /// (the signed approvals step).
+    #[test]
+    fn an_unsigned_allow_pins_nothing_and_the_tool_stays_held() {
+        let scratch = cineris_testkit::Scratch::outside("cineris-core-unit", "mcp_held_unsigned");
+        let clock: SharedClock = Arc::new(FakeClock::starting_at("2026-11-27T10:00:00Z").unwrap());
+        let person = Person::new();
+        let pins = PinStore::new(scratch.path().join("pins.toml"), clock);
+        let held = HeldTools::new(
+            &registry(),
+            Stores::new(
+                Some(pins.clone()),
+                None,
+                crate::person::Opened::with(person.verifier()),
+            ),
+        );
+        let tool = judged("docs/search", "v1", ToolStanding::Held(Hold::New));
+        held.judged("docs", Origin::User, std::slice::from_ref(&tool));
+        let shown = held.held("docs/search").unwrap();
+        let proposal = held.propose(&shown);
+        assert_eq!(held.approve(&shown, &proposal, None), Approval::Unsigned);
+        // Another key's signature over the very proposal.
+        let model = Person::with_password("not the person's");
+        let view = proposal.view().unwrap();
+        let theirs = model.sign(&cineris_policy::signed::statement_of(&view).unwrap());
+        assert_eq!(
+            held.approve(&shown, &proposal, Some(&theirs)),
+            Approval::Unsigned
+        );
+        assert!(held.held("docs/search").is_some(), "still held");
+        assert!(
+            pins.pins(Some(&person.verifier())).unwrap().is_empty(),
+            "nothing written"
+        );
+
+        let shut = HeldTools::new(
+            &registry(),
+            Stores::new(Some(pins.clone()), None, Arc::default()),
+        );
+        shut.judged("docs", Origin::User, std::slice::from_ref(&tool));
+        let asked = shut.held("docs/search").unwrap();
+        let proposal = shut.propose(&asked);
+        assert!(proposal.view().is_none(), "nothing to sign");
+        let Approval::NotKept(why) = shut.approve(&asked, &proposal, None) else {
+            panic!("kept with no approvals open");
+        };
+        assert!(why.contains("approvals are not open"), "{why}");
+        assert!(
+            pins.pins(Some(&person.verifier())).unwrap().is_empty(),
+            "nothing written"
+        );
+
+        assert_eq!(yes(&held, &shown, &person), Approval::Pinned);
+        assert!(held.held("docs/search").is_none());
+        assert_eq!(
+            pins.pins(Some(&person.verifier()))
+                .unwrap()
+                .get(&TrustResourceKind::McpTool, "docs/search")
+                .unwrap()
+                .hash,
+            shown.definition.hash
+        );
+    }
+
+    /// A session that began with the person's approvals shut, which they
+    /// open in the middle of it: the same table's next proposal is worked
+    /// out with the key they opened, and their signed yes is kept and
+    /// counts, read with it. The stores read the key at each proposal,
+    /// commit and look, and never keep it.
+    #[test]
+    fn approvals_opened_in_the_middle_of_a_session_count_from_then_on() {
+        let scratch = cineris_testkit::Scratch::outside("cineris-core-unit", "mcp_held_opened");
+        let clock: SharedClock = Arc::new(FakeClock::starting_at("2026-11-27T10:00:00Z").unwrap());
+        let person = Person::new();
+        let pins = PinStore::new(scratch.path().join("pins.toml"), clock);
+        let opened = Arc::new(crate::person::Opened::default());
+        let held = HeldTools::new(
+            &registry(),
+            Stores::new(Some(pins.clone()), None, Arc::clone(&opened)),
+        );
+        let tool = judged("docs/search", "v1", ToolStanding::Held(Hold::New));
+        held.judged("docs", Origin::User, std::slice::from_ref(&tool));
+        let asked = held.held("docs/search").unwrap();
+
+        // Shut: nothing to sign, and no allow is kept.
+        assert_eq!(held.verifier(), None);
+        let shut = held.propose(&asked);
+        assert!(shut.view().is_none(), "nothing to sign");
+        assert!(matches!(
+            held.approve(&asked, &shut, None),
+            Approval::NotKept(_)
+        ));
+        assert!(held.held("docs/search").is_some(), "still held");
+
+        // Opened: the same table proposes with the key, and the person's
+        // signed yes is kept and counts.
+        opened.open_now(person.verifier());
+        assert_eq!(held.verifier(), Some(person.verifier()));
+        assert_eq!(yes(&held, &asked, &person), Approval::Pinned);
+        assert!(held.held("docs/search").is_none());
+        assert_eq!(
+            pins.pins(Some(&person.verifier()))
+                .unwrap()
+                .get(&TrustResourceKind::McpTool, "docs/search")
+                .unwrap()
+                .hash,
+            asked.definition.hash
+        );
     }
 }

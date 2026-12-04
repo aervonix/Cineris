@@ -90,7 +90,7 @@ use cineris_ext::folder::Snapshot;
 use cineris_ext::hook::command::ITS_ENVIRONMENT;
 use cineris_ext::manifest::{HostPattern, Manifest};
 use cineris_ext::source::Source;
-use cineris_policy::{Definition, ProjectTrust, Standing};
+use cineris_policy::{Definition, ProjectTrust, Standing, UserPins};
 use cineris_protocol::methods::{TrustResource, TrustResourceKind};
 
 use super::watched::Watched;
@@ -337,6 +337,66 @@ pub(crate) fn start(pending: Pending) -> Arc<Extensions> {
     Arc::new(extensions)
 }
 
+/// A project whose entry in the trust store does not count in the session
+/// (the signed approvals step): there is one, and it is not signed by the
+/// key the person opened their approvals with (`checked`: no key, unsigned,
+/// or not theirs). The project is not trusted, or trusted for the run by
+/// `--trust-project`, which approves none of its extensions; either way
+/// each extension its entry pins, signed or not, holds its gates, failing,
+/// as an approved one that changed does: from what the registration cache
+/// keeps at the hash pinned, or both gates where it keeps nothing.
+///
+/// Since the full review of the signed approvals, also an entry that counts
+/// and holds extensions unsigned beside its signed pins (its held list:
+/// what earlier pins named, carried forward by a signed change made over an
+/// entry that did not count): those hold their gates the same way, and
+/// approve nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Uncounted {
+    /// How the entry stands with the session's key: `Signed` for an entry
+    /// that counts, whose held list alone is here.
+    pub(crate) checked: cineris_policy::Checked,
+    /// The extensions it pins and that do not count, each with the hash
+    /// pinned.
+    pub(crate) extensions: Vec<(String, ContentHash)>,
+}
+
+impl Uncounted {
+    /// The project's entry as `stored` holds it, when it is there and does
+    /// not count, or counts and holds extensions unsigned; `None`
+    /// otherwise: a project with no entry holds nothing, since no
+    /// repository gates a session by itself.
+    pub(crate) fn of(stored: &ProjectTrust) -> Option<Self> {
+        let extensions = stored.unsigned(&TrustResourceKind::Extension);
+        let counts = stored.is_trusted();
+        (stored.has_entry() && (!counts || !extensions.is_empty())).then(|| Self {
+            checked: stored.checked(),
+            extensions,
+        })
+    }
+
+    /// Whether the entry counts, and what is here is its held list: each
+    /// named by the store and approved by nothing the person's key signed.
+    pub(crate) fn beside_signed(&self) -> bool {
+        matches!(
+            self.checked,
+            cineris_policy::Checked::Signed | cineris_policy::Checked::Empty
+        )
+    }
+
+    /// Why an extension here is not loaded, in words that follow a colon.
+    pub(crate) fn why(&self) -> String {
+        if self.beside_signed() {
+            crate::person::HELD_UNSIGNED.to_owned()
+        } else {
+            format!(
+                "this project's trust does not count in this session ({})",
+                crate::person::uncounted(self.checked)
+            )
+        }
+    }
+}
+
 /// An extension as the trust question found it, handed to the session
 /// without its bytes: where it is, how it is shown, the hash it was read
 /// at, and its manifest (the early review: a project's folders were held
@@ -557,9 +617,28 @@ impl UserNames {
         self.cut
     }
 
-    /// Whether `name` is the user's.
+    /// Whether `name` may be the user's: a folder of theirs has it, or their
+    /// folder could not be listed whole. A project's extension of the name
+    /// is not loaded.
     pub(crate) fn takes(&self, name: &str) -> bool {
         self.cut || self.names.contains(&name.to_ascii_lowercase())
+    }
+
+    /// Whether the user's own extension of `name` takes the name from a
+    /// project's, letting the project's extension's gates go: a folder of
+    /// theirs has the name, listed (never by the cut alone), and the user's
+    /// own extension of that name is pinned in `pins`, which count (the full
+    /// review of the signed approvals: a folder any program of the user's can
+    /// make released a project's gate). Otherwise a project's extension the
+    /// name is taken from holds its gates, as an approved one not loaded
+    /// does.
+    pub(crate) fn owns(&self, name: &str, pins: Option<&UserPins>) -> bool {
+        self.names.contains(&name.to_ascii_lowercase())
+            && pins.is_some_and(|pins| {
+                pins.list().iter().any(|pin| {
+                    pin.kind == TrustResourceKind::Extension && pin.name.eq_ignore_ascii_case(name)
+                })
+            })
     }
 }
 
@@ -573,7 +652,8 @@ pub(crate) struct Asked {
     /// the folders as they are when the answer comes.
     pub(crate) pins: Vec<Definition>,
     /// The approved extensions listed as removed, each as it was pinned:
-    /// a yes drops these ([`cineris_policy::TrustStore::drop_pins`]).
+    /// a yes drops these, in the signed change it approves with
+    /// ([`cineris_policy::TrustChange::Approve`]'s `dropping`).
     pub(crate) removed: Vec<Definition>,
 }
 
@@ -586,18 +666,30 @@ pub(crate) struct Asked {
 /// anything of the folder was left out (unreadable, past a cap, a link):
 /// what is missing cannot then be told from what was not read. The gating
 /// events it registered are said where the registration cache (`cache`)
-/// keeps them for the pinned hash.
+/// keeps them for the pinned hash. The store's pins are read as `reading`
+/// says ([`Reading`](super::hooks::Reading)).
 pub(crate) fn removed(
     project: &Discovered,
     users: &UserNames,
     stored: &ProjectTrust,
     cache: Option<&cineris_ext::cache::Cache>,
+    reading: super::hooks::Reading,
 ) -> Asked {
+    use super::hooks::Told;
     let mut asked = Asked::default();
     if !project.left_out.is_empty() {
         return asked;
     }
-    for (name, hash) in stored.pinned_of(&TrustResourceKind::Extension) {
+    let pinned = super::hooks::removable(stored, &TrustResourceKind::Extension, reading);
+    for (name, hash, told) in pinned {
+        // A held one, or one only named, is never said to have been
+        // approved (the second review of the signed approvals, finding 1;
+        // the third, finding 1).
+        let until = match told {
+            Told::Approved => "until its approval is taken away",
+            Told::Held => "until it is let go",
+            Told::Named => "until it is taken out of the store",
+        };
         if users.takes(&name)
             || project
                 .found
@@ -625,23 +717,38 @@ pub(crate) fn removed(
             })
             .unwrap_or_default();
         let what = match (cache.and_then(|cache| cache.get(&hash)), gated.is_empty()) {
-            (None, _) => "What it gated is not known, so it holds every tool call and every \
-                          prompt until its approval is taken away."
-                .to_owned(),
-            (Some(_), true) => "It gated nothing.".to_owned(),
-            (Some(_), false) => format!(
-                "It gated {}, which it holds until its approval is taken away.",
-                gated.join(" and ")
+            (None, _) => format!(
+                "What it gated is not known, so it holds every tool call and every prompt {until}."
             ),
+            (Some(_), true) => "It gated nothing.".to_owned(),
+            (Some(_), false) => {
+                format!("It gated {}, which it holds {until}.", gated.join(" and "))
+            }
+        };
+        let detail = if told == Told::Named {
+            format!(
+                "Removed: the project's extension `{}`, at the hash {hash}, named by the trust \
+                 store: it is no longer in its folder of extensions. {what} A yes takes it out.",
+                in_code(&name)
+            )
+        } else if told == Told::Held {
+            format!(
+                "Removed: the project's extension `{}`, held: {}. It is no longer in its folder \
+                 of extensions. {what} A yes lets it go.",
+                in_code(&name),
+                crate::person::HELD_UNSIGNED
+            )
+        } else {
+            format!(
+                "Removed: the project's extension `{}`, which you approved, is no longer in its \
+                 folder of extensions. {what} A yes takes its approval away.",
+                in_code(&name)
+            )
         };
         asked.resources.push(TrustResource {
             kind: TrustResourceKind::Extension,
             name: visible(&name).into_owned(),
-            detail: format!(
-                "Removed: the project's extension `{}`, which you approved, is no longer in its \
-                 folder of extensions. {what} A yes takes its approval away.",
-                in_code(&name)
-            ),
+            detail,
             changed: true,
         });
         asked.removed.push(Definition {
@@ -1024,6 +1131,27 @@ mod tests {
         assert!(
             past.takes("other"),
             "past the bound every name is the user's"
+        );
+        // A name is the user's to let a project's gates go only when their
+        // own extension of it is pinned with a signature that counts; past
+        // the bound, by the cut alone, never (the full review of the signed
+        // approvals: the cut made every project's gate lapse).
+        let person = cineris_policy::test_support::Person::new();
+        let clock: SharedClock =
+            Arc::new(cineris_base::FakeClock::starting_at("2026-11-27T10:00:00Z").unwrap());
+        let store = cineris_policy::PinStore::new(dir.join("state/pins.toml"), clock);
+        let unsigned = store.pins(Some(&person.verifier())).unwrap();
+        assert!(!within.owns("probe", Some(&unsigned)), "nothing pinned");
+        let probe = Definition::of(TrustResourceKind::Extension, "probe", ["x"]);
+        let other = Definition::of(TrustResourceKind::Extension, "other", ["x"]);
+        let pins = person.pin_all(&store, &[probe, other]);
+        assert!(within.owns("probe", Some(&pins)) && within.owns("Probe", Some(&pins)));
+        assert!(!within.owns("probe", None), "the pins could not be read");
+        assert!(!past.owns("other", Some(&pins)), "the cut takes no name");
+        let keyless = store.pins(None).unwrap();
+        assert!(
+            !within.owns("probe", Some(&keyless)),
+            "the pins do not count"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

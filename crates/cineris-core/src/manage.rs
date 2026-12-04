@@ -24,7 +24,8 @@ use cineris_base::{ContentHash, PathOptions, PathResolver, Secret};
 use cineris_config::{
     CredentialStatus, LoadOptions, Loaded, ProjectTrust as ConfigTrust, StateDir, Withheld,
 };
-use cineris_policy::{ApprovalStore, Definition, TrustStore};
+use cineris_policy::signed::PersonKey;
+use cineris_policy::{ApprovalStore, Definition, TrustChange, TrustError, TrustStore};
 use cineris_protocol::lease::Rule;
 use cineris_protocol::methods::{ProjectEntriesResult, StoredApproval, TrustResourceKind};
 use cineris_protocol::project::{EntryChange, NewEntry};
@@ -32,6 +33,7 @@ use cineris_protocol::{ApprovalId, ErrorKind, ProjectKey};
 
 use crate::assemble::{held_back_settings, in_git_at, pinned_rules, resolve_dir};
 use crate::core::{Core, OpError, error};
+use crate::person::KeyRefusal;
 use crate::provider::{builtin_names, key_variable};
 
 /// A provider and where its key would come from.
@@ -123,6 +125,11 @@ pub struct Trusted {
     /// The names of the project's MCP servers approved with it, as they
     /// were shown (since step 30).
     pub servers: Vec<String>,
+    /// What the person's signed change of the project's trust did, one line
+    /// each: the proposal's summary, what it carries as held among it
+    /// (named by the store, approved by nothing their key signed, kept for its gates).
+    /// Empty when nothing changed. For the front end to say.
+    pub summary: Vec<String>,
 }
 
 /// One of a project's extensions that `cineris permissions trust` can
@@ -221,6 +228,32 @@ pub struct Approving {
     pub hooks: Vec<ProjectHookCommand>,
     /// From [`Core::project_mcp_servers`].
     pub servers: Vec<ProjectMcpServer>,
+}
+
+/// What trusting a project would pin of its permission rules, and turn on
+/// of its settings, as its files hold them at one reading
+/// ([`Core::trust_reading`]): what `cineris permissions trust` shows before
+/// the person types their password, and what
+/// [`trust_project_with`](Core::trust_project_with) then pins, as shown
+/// (the full review of the signed approvals: the rules were read, pinned
+/// and signed only after the password, and shown after the commit). The
+/// trust is refused, and nothing written, when the project's files hold
+/// other rules, settings or git by the yes.
+#[derive(Debug, Clone)]
+pub struct TrustReading {
+    /// The project's permission rules, as [`Trusted::rules`] says them.
+    pub rules: Vec<(Option<String>, Rule)>,
+    /// The project's settings that wait for trust, as
+    /// [`Trusted::settings`] says them.
+    pub settings: Vec<(Option<String>, Withheld)>,
+    /// Whether the project is a repository as read, and so whether its
+    /// trust lets git read the repository's own configuration: shown before
+    /// the password, signed as shown, and the trust refused when it is no
+    /// longer so at the yes (the second review of the signed approvals,
+    /// finding 2: it was worked out at the yes, and never shown).
+    pub git: bool,
+    /// The pin of the rules as read: what trust pins.
+    rules_pin: Definition,
 }
 
 impl Core {
@@ -460,7 +493,7 @@ impl Core {
     pub fn project_trust(&self, project: &Project) -> Result<TrustState, OpError> {
         let stored = self
             .trust_store()?
-            .project(&project.key)
+            .project(&project.key, self.verifier().as_ref())
             .map_err(|failure| error(ErrorKind::Internal, "store_failed", failure.to_string()))?;
         if stored.is_refused() {
             return Ok(TrustState::Never);
@@ -484,12 +517,73 @@ impl Core {
     /// a git repository git is trusted with it, and said to be
     /// ([`Trusted::git`]), as the trust question lists it.
     ///
+    /// The change is the person's signed change of the project's trust
+    /// (the signed approvals step): proposed against the entry as it stands
+    /// with `key`, which their password made at the yes, signed with it, and
+    /// committed; and the core's approvals are opened with `key`.
+    ///
     /// # Errors
     ///
-    /// When the project's configuration is invalid, or the trust store
-    /// cannot be read or written.
-    pub fn trust_project(&self, project: &Project) -> Result<Trusted, OpError> {
-        self.trust_project_with(project, &Approving::default())
+    /// When `key` may not sign ([`signing_key_refusal`](Self::signing_key_refusal):
+    /// nothing is written), the project's configuration is invalid, or the
+    /// trust store cannot be read or written (the entry changed while the
+    /// person was asked among the reasons: ask again).
+    pub fn trust_project(&self, project: &Project, key: &PersonKey) -> Result<Trusted, OpError> {
+        let reading = self.trust_reading(project)?;
+        self.trust_project_with(project, &reading, &Approving::default(), key)
+    }
+
+    /// The project's permission rules and its settings that wait for
+    /// trust, as its files hold them now: what trusting it would pin and
+    /// turn on, to show the person before they are asked, and to give
+    /// [`trust_project_with`](Self::trust_project_with), which pins them as
+    /// shown. Nothing is read of the stores, and nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// When the project's configuration is invalid.
+    pub fn trust_reading(&self, project: &Project) -> Result<TrustReading, OpError> {
+        let rules = self.pinned(project)?;
+        // What an untrusted load holds back is what trust now turns on.
+        let settings =
+            held_back_settings(&self.load(project, ConfigTrust::Untrusted)?, &|profile| {
+                self.load_profile(project, profile, ConfigTrust::Untrusted)
+            })?;
+        Ok(TrustReading {
+            rules: rules
+                .each()
+                .map(|(profile, rule)| (profile.map(str::to_owned), rule.clone()))
+                .collect(),
+            settings,
+            git: in_git_at(&project.root),
+            rules_pin: Definition::of_project_rules(&rules),
+        })
+    }
+
+    /// Why `key` may not sign the person's approvals in this core, if it may
+    /// not: no key file is set up ([`KeyRefusal::NoKey`]), the key does not
+    /// open the key file in the state directory
+    /// ([`KeyRefusal::NotThePassword`]), or the core's approvals are open with
+    /// another key ([`KeyRefusal::NotTheOpenKey`]). Each method that signs
+    /// asks this before it proposes or writes anything (the review of the
+    /// permission path: a key that opened nothing signed and committed, and
+    /// was refused only after).
+    pub(crate) fn signing_key_refusal(&self, key: &PersonKey) -> Option<KeyRefusal> {
+        let file = match self.approval_key() {
+            Ok(Some(file)) => file,
+            Ok(None) => return Some(KeyRefusal::NoKey),
+            Err(refusal) => return Some(refusal),
+        };
+        if !file.opens(key) {
+            return Some(KeyRefusal::NotThePassword {
+                fingerprint: file.fingerprint(),
+                made_at: file.made_at().clone(),
+            });
+        }
+        match self.verifier() {
+            Some(open) if open != key.verifier() => Some(KeyRefusal::NotTheOpenKey),
+            _ => None,
+        }
     }
 
     /// What trusting the project would turn the sandbox off with, in the
@@ -545,7 +639,7 @@ impl Core {
             .map_err(|failure| error(ErrorKind::Usage, "invalid_workspace", failure.to_string()))?;
         let stored = self
             .trust_store()?
-            .project(&project.key)
+            .project(&project.key, self.verifier().as_ref())
             .map_err(|failure| error(ErrorKind::Internal, "store_failed", failure.to_string()))?;
         let (found, _) = crate::ext::found::in_project(&resolver, &options.clock);
         if found.found.is_empty() {
@@ -599,7 +693,7 @@ impl Core {
         }
         let stored = self
             .trust_store()?
-            .project(&project.key)
+            .project(&project.key, self.verifier().as_ref())
             .map_err(|failure| error(ErrorKind::Internal, "store_failed", failure.to_string()))?;
         let root = self.resolver(&project.root)?.root().clone();
         // Whether a hook's program would be confined, which what it is
@@ -642,7 +736,7 @@ impl Core {
         }
         let stored = self
             .trust_store()?
-            .project(&project.key)
+            .project(&project.key, self.verifier().as_ref())
             .map_err(|failure| error(ErrorKind::Internal, "store_failed", failure.to_string()))?;
         let root = self.resolver(&project.root)?.root().clone();
         // Whether a server's program would be confined, which what it is
@@ -680,7 +774,9 @@ impl Core {
         Ok(Vec::new())
     }
 
-    /// [`trust_project`](Self::trust_project), approving with it what
+    /// [`trust_project`](Self::trust_project), pinning the project's rules
+    /// as `reading` holds them ([`trust_reading`](Self::trust_reading),
+    /// which the person was shown), and approving with it what
     /// `approving` holds (from [`project_extensions`](Self::project_extensions),
     /// [`project_hook_commands`](Self::project_hook_commands) and
     /// [`project_mcp_servers`](Self::project_mcp_servers), which the person
@@ -688,80 +784,81 @@ impl Core {
     ///
     /// # Errors
     ///
-    /// As [`trust_project`](Self::trust_project).
+    /// As [`trust_project`](Self::trust_project); and, of kind `usage` and
+    /// code `rules_moved`, with nothing written, when the project's files
+    /// hold other permission rules or settings than `reading` does: the
+    /// person was shown what is no longer there (ask again).
     pub fn trust_project_with(
         &self,
         project: &Project,
+        reading: &TrustReading,
         approving: &Approving,
+        key: &PersonKey,
     ) -> Result<Trusted, OpError> {
-        let Approving {
-            extensions,
-            hooks,
-            servers,
-        } = approving;
-        let rules = self.pinned(project)?;
-        // What an untrusted load holds back is what trust now turns on.
-        let settings =
-            held_back_settings(&self.load(project, ConfigTrust::Untrusted)?, &|profile| {
-                self.load_profile(project, profile, ConfigTrust::Untrusted)
-            })?;
-        let store = self.trust_store()?;
-        let failed = |failure: cineris_policy::TrustError| {
-            error(ErrorKind::Internal, "store_failed", failure.to_string())
-        };
-        let stored = store.project(&project.key).map_err(failed)?;
-        let (was_trusted, was_refused) = (stored.is_trusted(), stored.is_refused());
-        let mut pin = vec![Definition::of_project_rules(&rules)];
-        pin.extend(
-            extensions
-                .iter()
-                .map(|extension| extension.definition.clone()),
-        );
-        pin.extend(hooks.iter().map(|hook| hook.definition.clone()));
-        pin.extend(servers.iter().map(|server| server.definition.clone()));
-        let git = in_git_at(&project.root);
-        if was_trusted {
-            store.approve(&project.key, &pin, git).map_err(failed)?;
-        } else {
-            store
-                .trust(&project.key, &project.shown, &pin, git)
-                .map_err(failed)?;
-        }
-        Ok(Trusted {
-            rules: rules
-                .each()
-                .map(|(profile, rule)| (profile.map(str::to_owned), rule.clone()))
-                .collect(),
-            settings,
-            was_trusted,
-            was_refused,
-            git,
-            extensions: extensions
-                .iter()
-                .map(|extension| extension.name.clone())
-                .collect(),
-            hooks: hooks.iter().map(|hook| hook.name.clone()).collect(),
-            servers: servers.iter().map(|server| server.name.clone()).collect(),
-        })
+        self.trust_project_dropping(project, reading, approving, &[], key)
+            .map(|(trusted, _)| trusted)
     }
 
     /// What of a trusted project was approved and is no longer in it as
     /// approved, each as the trust question lists it as removed: its
     /// extensions gone from its folder, and its hooks with no entry that
     /// runs as approved (taken out, turned off, or no longer compiling).
-    /// Nothing is taken away.
+    /// The pins held unsigned beside the signed ones are among them: each
+    /// holds its gates as a signed one does, and goes only by the person's
+    /// signed yes. Nothing is taken away.
     ///
     /// # Errors
     ///
     /// When the workspace cannot be resolved, its configuration loaded, or
     /// the trust store read.
     pub fn project_removed(&self, project: &Project) -> Result<Vec<ProjectRemoved>, OpError> {
+        self.removed_as_read(
+            project,
+            self.verifier().as_ref(),
+            crate::ext::hooks::Reading::Judged,
+        )
+    }
+
+    /// What the trust store names of a project, signed or held, that is no
+    /// longer in it as named, read with no key: what `cineris permissions
+    /// trust` shows as removed before the password that opens the key (the
+    /// third review of the signed approvals, finding 1: read with the
+    /// command's core, which has no key open,
+    /// [`project_removed`](Self::project_removed) listed nothing, so a
+    /// gone extension or hook held its gates with no way out). Each is told
+    /// of as named by the trust store, with its kind, name and hash, and
+    /// never as approved: nothing has checked the store's word. Given to
+    /// [`trust_project_dropping`](Self::trust_project_dropping) with the
+    /// key, each is taken out only where the entry, read again with the
+    /// key, still names it at the hash listed. Nothing is taken away here.
+    ///
+    /// # Errors
+    ///
+    /// As [`project_removed`](Self::project_removed).
+    pub fn project_removed_as_named(
+        &self,
+        project: &Project,
+    ) -> Result<Vec<ProjectRemoved>, OpError> {
+        self.removed_as_read(project, None, crate::ext::hooks::Reading::AsNamed)
+    }
+
+    /// What of the project's store entry, read with `verifier` and listed as
+    /// `reading` says, is no longer in the project as pinned.
+    fn removed_as_read(
+        &self,
+        project: &Project,
+        verifier: Option<&cineris_policy::signed::Verifier>,
+        reading: crate::ext::hooks::Reading,
+    ) -> Result<Vec<ProjectRemoved>, OpError> {
         let stored = self
             .trust_store()?
-            .project(&project.key)
+            .project(&project.key, verifier)
             .map_err(|failure| error(ErrorKind::Internal, "store_failed", failure.to_string()))?;
         let mut removed = Vec::new();
-        if !stored.pinned_of(&TrustResourceKind::Extension).is_empty() {
+        let any = |kind: &TrustResourceKind| {
+            !crate::ext::hooks::removable(&stored, kind, reading).is_empty()
+        };
+        if any(&TrustResourceKind::Extension) {
             let options = &self.inner.options;
             let resolver = self.resolver(&project.root)?;
             let (found, _) = crate::ext::found::in_project(&resolver, &options.clock);
@@ -776,20 +873,16 @@ impl Core {
                     .load()
                     .cache
             });
-            let asked = crate::ext::found::removed(&found, &users, &stored, cache.as_ref());
+            let asked =
+                crate::ext::found::removed(&found, &users, &stored, cache.as_ref(), reading);
             removed.extend(asked.resources.into_iter().zip(asked.removed));
         }
-        if !stored.pinned_of(&TrustResourceKind::Hook).is_empty() {
+        if any(&TrustResourceKind::Hook) {
             let loaded = self.load_trusted(project)?;
             let configured = crate::ext::hooks::Configured::of(&loaded);
-            let asked = crate::ext::hooks::asked(&configured, &stored, false);
-            removed.extend(
-                asked
-                    .resources
-                    .into_iter()
-                    .skip(asked.pins.len())
-                    .zip(asked.removed),
-            );
+            let mut asked = crate::ext::hooks::Asked::default();
+            crate::ext::hooks::list_removed(&configured, &stored, reading, &mut asked);
+            removed.extend(asked.resources.into_iter().zip(asked.removed));
         }
         Ok(removed
             .into_iter()
@@ -802,32 +895,136 @@ impl Core {
             .collect())
     }
 
-    /// [`trust_project_with`](Self::trust_project_with), and then takes away
+    /// [`trust_project_with`](Self::trust_project_with), taking away with it
     /// the approval of each of `removed` (from
     /// [`project_removed`](Self::project_removed), which the person was
-    /// shown), as it was pinned when it was shown. Says how many approvals
-    /// went with the rest.
+    /// shown), as it was pinned when it was shown: one change, proposed,
+    /// signed with `key` and committed once, so that nothing is written in
+    /// two steps and nothing unsigned (the rebase onto step 28's fixes; the
+    /// owner's call 4: a removal is signed, as a change of the whole entry).
+    /// `removed` may come from
+    /// [`project_removed_as_named`](Self::project_removed_as_named), read
+    /// with no key: the entry is read again here with `key`, and each is
+    /// dropped only where it still names it, of the kind and name listed and
+    /// at the hash listed, signed or held, so that nothing is dropped that
+    /// was not shown. It is used only where the entry counts with `key`: an
+    /// entry that does not is replaced whole by this trust, which carries
+    /// what it named forward as held, as any trust does. Says how many
+    /// pins went, signed or held.
     ///
     /// # Errors
     ///
-    /// As [`trust_project_with`](Self::trust_project_with), and when the
-    /// store cannot be written.
+    /// As [`trust_project_with`](Self::trust_project_with).
     pub fn trust_project_dropping(
         &self,
         project: &Project,
+        reading: &TrustReading,
         approving: &Approving,
         removed: &[ProjectRemoved],
+        key: &PersonKey,
     ) -> Result<(Trusted, usize), OpError> {
-        let trusted = self.trust_project_with(project, approving)?;
-        if removed.is_empty() || !trusted.was_trusted {
-            return Ok((trusted, 0));
+        if let Some(refusal) = self.signing_key_refusal(key) {
+            return Err(error(
+                ErrorKind::Usage,
+                "key_refused",
+                format!("The project's trust was not changed, and nothing was written: {refusal}."),
+            ));
         }
-        let pins: Vec<Definition> = removed.iter().map(|one| one.definition.clone()).collect();
-        let dropped = self
-            .trust_store()?
-            .drop_pins(&project.key, &pins)
-            .map_err(|failure| error(ErrorKind::Internal, "store_failed", failure.to_string()))?;
-        Ok((trusted, dropped))
+        let Approving {
+            extensions,
+            hooks,
+            servers,
+        } = approving;
+        // Read again: what is pinned is what was shown, and nothing else.
+        let now = self.trust_reading(project)?;
+        if now.rules_pin.hash != reading.rules_pin.hash
+            || now.settings != reading.settings
+            || now.git != reading.git
+        {
+            return Err(error(
+                ErrorKind::Usage,
+                "rules_moved",
+                "The project's permission rules, settings or git changed after they were shown, \
+                 so its trust was not changed, and nothing was written: run it again to see them \
+                 as they are now.",
+            ));
+        }
+        let store = self.trust_store()?;
+        let failed =
+            |failure: TrustError| error(ErrorKind::Internal, "store_failed", failure.to_string());
+        let verifier = key.verifier();
+        // Trusted is trusted by this key: an entry that does not count with
+        // it is replaced whole, as a project never trusted is trusted.
+        let stored = store
+            .project(&project.key, Some(&verifier))
+            .map_err(failed)?;
+        let (was_trusted, was_refused) = (stored.is_trusted(), stored.is_refused());
+        let mut pin = vec![reading.rules_pin.clone()];
+        pin.extend(
+            extensions
+                .iter()
+                .map(|extension| extension.definition.clone()),
+        );
+        pin.extend(hooks.iter().map(|hook| hook.definition.clone()));
+        pin.extend(servers.iter().map(|server| server.definition.clone()));
+        let approved: Vec<cineris_policy::Approved> = pin.into_iter().map(Into::into).collect();
+        // Git as it was shown, which the reading taken again above matched.
+        let git = reading.git;
+        // What was listed as removed goes in the same signed change, each
+        // at the hash it was listed with, whether the entry counted or is
+        // replaced whole (the third review's fixes).
+        let dropping: Vec<Definition> = removed.iter().map(|one| one.definition.clone()).collect();
+        let change = if was_trusted {
+            TrustChange::Approve {
+                approved,
+                git_shown: git,
+                dropping,
+            }
+        } else {
+            // The person's own command lifts a never said of the project.
+            TrustChange::Trust {
+                root: project.shown.clone(),
+                approved,
+                git_shown: git,
+                lift_refusal: true,
+                dropping,
+            }
+        };
+        let (mut summary, mut dropped) = (Vec::new(), 0);
+        if let Some(proposal) = store
+            .propose(&project.key, change, Some(&verifier))
+            .map_err(failed)?
+        {
+            store
+                .commit(&proposal, &key.sign(proposal.statement()), &verifier)
+                .map_err(failed)?;
+            summary = proposal.summary().to_vec();
+            dropped = proposal.dropped();
+        }
+        self.open_approvals(key).map_err(|refusal| {
+            error(
+                ErrorKind::Usage,
+                "approvals_not_opened",
+                refusal.to_string(),
+            )
+        })?;
+        Ok((
+            Trusted {
+                rules: reading.rules.clone(),
+                settings: reading.settings.clone(),
+                was_trusted,
+                was_refused,
+                git,
+                extensions: extensions
+                    .iter()
+                    .map(|extension| extension.name.clone())
+                    .collect(),
+                hooks: hooks.iter().map(|hook| hook.name.clone()).collect(),
+                servers: servers.iter().map(|server| server.name.clone()).collect(),
+                summary,
+            },
+            dropped,
+        ))
     }
 
     /// Takes trust away from a project. Says whether it was trusted.
@@ -862,10 +1059,10 @@ impl Core {
     pub fn trusted_projects(&self) -> Result<Vec<String>, OpError> {
         Ok(self
             .trust_store()?
-            .list()
+            .list(self.verifier().as_ref())
             .map_err(|failure| error(ErrorKind::Internal, "store_failed", failure.to_string()))?
             .into_iter()
-            .map(|(_, root)| root)
+            .map(|(_, root, _)| root)
             .collect())
     }
 

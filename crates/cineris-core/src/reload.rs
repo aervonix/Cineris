@@ -49,6 +49,7 @@ use cineris_protocol::session::TrustStanding;
 use crate::assemble;
 use crate::clients::ClientId;
 use crate::core::{Core, CoreOptions, Inner, Live, OpError, error};
+use crate::ext::ProjectHeld;
 
 /// Where `session/set` has put a choice in force and not yet recorded it in
 /// the session's configuration: a point a test can hold it at, to show a
@@ -628,6 +629,8 @@ struct Looked {
     standing: TrustStanding,
     /// The trust store could not be read ([`assemble::Judged::store_unread`]).
     store_unread: bool,
+    /// The project's entry does not count ([`assemble::Judged::uncounted`]).
+    uncounted: Option<cineris_policy::Checked>,
     problem: Option<String>,
     /// The configuration loaded, when one was.
     latest: Option<Arc<Loaded>>,
@@ -658,7 +661,12 @@ async fn reload_session(
     // A project's hook commands leave with its trust, at once and whatever
     // else of the reload is applied (the review of step 28, finding 5): as
     // the store judged it, and as the load judged it again below.
-    withdraw_untrusted(live, &judging.judged.standing, judging.judged.store_unread);
+    withdraw_untrusted(
+        live,
+        &judging.judged.standing,
+        judging.judged.store_unread,
+        judging.judged.uncounted,
+    );
     // So do its MCP servers, before the load (step 30).
     withdraw_untrusted_servers(live, &judging.judged.standing, judging.judged.store_unread).await;
     // A test holds the reload here, to change the trust store between the
@@ -669,7 +677,12 @@ async fn reload_session(
     let Some(looked) = looked else {
         return Ok((ConfigChanged::default(), false));
     };
-    withdraw_untrusted(live, &looked.standing, looked.store_unread);
+    withdraw_untrusted(
+        live,
+        &looked.standing,
+        looked.store_unread,
+        looked.uncounted,
+    );
     let (waited, trusted) = {
         let config = lock(&live.config);
         let waited: BTreeSet<String> = config.waiting.keys().map(ToString::to_string).collect();
@@ -703,29 +716,48 @@ async fn reload_session(
 }
 
 /// Takes the project's hook commands off the session's events when
-/// `standing` is one under which a session runs none of them (not trusted,
-/// or marked never), as the trust store says it: for the rest of the
-/// session, since the session's hooks are settled as it opens and trust
-/// given again is the next session's. A store that cannot be read
-/// (`store_unread`) says nothing of the project, and may be read again
-/// (a newer build's file, its permissions, a file being replaced): its
-/// hooks are only held back, their gates failing, until a look reads it
-/// (the review of step 28's fixes). The user is told once at each change.
-fn withdraw_untrusted(live: &Live, standing: &TrustStanding, store_unread: bool) {
+/// `standing` is one under which a session runs none of them, and the
+/// person said so: the trust revoked or forgotten (no entry left), or
+/// marked never. For the rest of the session, since the session's hooks
+/// are settled as it opens and trust given again is the next session's.
+///
+/// What only restricts never lifts a gate:
+/// - a store that cannot be read (`store_unread`) says nothing of the
+///   project, and may be read again (a newer build's file, its
+///   permissions, a file being replaced): its hooks are only held back,
+///   their gates failing, until a look reads it (the review of step 28's
+///   fixes);
+/// - an entry still in the store that stops counting (`uncounted`:
+///   unsigned, signed by another key, or a held entry added) is no
+///   person's word either, since another program can write it: its hooks
+///   are held back the same way, every gate the entry names failing, as
+///   a session opened with it holds them, until the person signs again
+///   (the third review of the signed approvals, finding 2).
+///
+/// The user is told once at each change.
+fn withdraw_untrusted(
+    live: &Live,
+    standing: &TrustStanding,
+    store_unread: bool,
+    uncounted: Option<cineris_policy::Checked>,
+) {
     let hooks = &live.command_hooks;
-    if store_unread {
-        if let Some(note) = hooks.project_store_unread(true) {
-            live.hooks.tell(note);
-        }
-        return;
-    }
     let runs_projects = matches!(
         standing,
         TrustStanding::Trusted | TrustStanding::RulesChanged | TrustStanding::ForTheRun
     );
-    if !runs_projects && let Some(note) = live.command_hooks.withdraw_project() {
-        live.hooks.tell(note);
-    } else if runs_projects && let Some(note) = hooks.project_store_unread(false) {
+    let held = if store_unread {
+        Some(ProjectHeld::StoreUnread)
+    } else if runs_projects {
+        Some(ProjectHeld::InForce)
+    } else {
+        uncounted.map(ProjectHeld::Uncounted)
+    };
+    let note = match held {
+        Some(held) => hooks.project_held(held),
+        None => hooks.withdraw_project(),
+    };
+    if let Some(note) = note {
         live.hooks.tell(note);
     }
 }
@@ -830,6 +862,7 @@ fn load(inner: &Inner, live: &Live, asked: &Asked, judging: Judging) -> Option<L
                 // changed: said as the judgement says it.
                 judged.standing = again.standing;
                 judged.store_unread = again.store_unread;
+                judged.uncounted = again.uncounted;
                 judged.problem = again.problem;
             } else {
                 // Cannot be told: set aside, as a change would be.
@@ -871,6 +904,7 @@ fn load(inner: &Inner, live: &Live, asked: &Asked, judging: Judging) -> Option<L
         trusted,
         standing: judged.standing,
         store_unread: judged.store_unread,
+        uncounted: judged.uncounted,
         problem: judged.problem,
         profile: latest.is_some().then(|| asked.profile.clone()).flatten(),
         latest,
@@ -1244,6 +1278,7 @@ async fn apply(core: &Core, live: &Arc<Live>, looked: Looked) -> Result<ConfigCh
         mut errors,
         profile,
         store_unread: _,
+        uncounted: _,
     } = looked;
     let (in_force, was, kept_choices, generation) = {
         let config = lock(&live.config);

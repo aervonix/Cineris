@@ -295,6 +295,7 @@ pub(crate) mod tests {
 
     use cineris_base::{FakeClock, SharedClock};
     use cineris_mcp::{Expose, Launch};
+    use cineris_policy::test_support::Person;
     use cineris_policy::{PinStore, TrustStore};
     use cineris_protocol::ids::ProjectKey;
     use serde_json::json;
@@ -342,6 +343,8 @@ pub(crate) mod tests {
         pins: PinStore,
         trust: TrustStore,
         key: ProjectKey,
+        /// Whose yes each change is, signed.
+        person: Person,
     }
 
     fn stores(test: &str) -> Stores {
@@ -351,6 +354,7 @@ pub(crate) mod tests {
             pins: PinStore::new(scratch.path().join("pins.toml"), Arc::clone(&clock)),
             trust: TrustStore::new(scratch.path().join("trust.toml"), clock),
             key: ProjectKey::new("k"),
+            person: Person::new(),
             _scratch: scratch,
         }
     }
@@ -378,7 +382,7 @@ pub(crate) mod tests {
             server_standing(&docs, &pins(None)),
             ServerStanding::Unjudged
         );
-        let pinned = stores.pins.pin(&server_definition(&docs)).unwrap();
+        let pinned = stores.person.pin(&stores.pins, &server_definition(&docs));
         assert_eq!(
             server_standing(&docs, &pins(Some(&pinned))),
             ServerStanding::Approved
@@ -405,8 +409,10 @@ pub(crate) mod tests {
         let stores = stores("mcp_projects_server");
         let docs = server("docs", Origin::ProjectMcpJson, "docs-mcp");
         // The user's pin of the same definition is not the project's.
-        let user = stores.pins.pin(&server_definition(&docs)).unwrap();
-        let trust = stores.trust.trust(&stores.key, "~/w", &[], false).unwrap();
+        let user = stores.person.pin(&stores.pins, &server_definition(&docs));
+        let trust = stores
+            .person
+            .trust(&stores.trust, &stores.key, "~/w", &[], false);
         let pins = |trusted, project| Pins {
             user: Some(&user),
             trusted,
@@ -417,10 +423,12 @@ pub(crate) mod tests {
             server_standing(&docs, &pins(true, Some(&trust))),
             ServerStanding::NeedsApproval
         );
-        let approved = stores
-            .trust
-            .approve(&stores.key, &[server_definition(&docs)], false)
-            .unwrap();
+        let approved = stores.person.approve(
+            &stores.trust,
+            &stores.key,
+            &[server_definition(&docs)],
+            false,
+        );
         assert_eq!(
             server_standing(&docs, &pins(true, Some(&approved))),
             ServerStanding::Approved
@@ -468,8 +476,12 @@ pub(crate) mod tests {
         let theirs = server("docs", Origin::ProjectConfig, "docs-mcp");
         let search = tool("search", "Find a page");
         let listed = [search.clone(), tool("fetch", "Read a page")];
-        let user = stores.pins.pin(&tool_definition("docs", &search)).unwrap();
-        let trust = stores.trust.trust(&stores.key, "~/w", &[], false).unwrap();
+        let user = stores
+            .person
+            .pin(&stores.pins, &tool_definition("docs", &search));
+        let trust = stores
+            .person
+            .trust(&stores.trust, &stores.key, "~/w", &[], false);
         let pins = Pins {
             user: Some(&user),
             trusted: true,
@@ -489,10 +501,12 @@ pub(crate) mod tests {
             tools(&mine, &changed, &pins)[0].standing,
             ToolStanding::Held(Hold::Changed)
         );
-        let trust = stores
-            .trust
-            .approve(&stores.key, &[tool_definition("docs", &search)], false)
-            .unwrap();
+        let trust = stores.person.approve(
+            &stores.trust,
+            &stores.key,
+            &[tool_definition("docs", &search)],
+            false,
+        );
         let project = Pins {
             project: Some(&trust),
             ..pins
@@ -524,11 +538,14 @@ pub(crate) mod tests {
         let stores = stores("mcp_leaving");
         let mine = server("mine", Origin::User, "mine-mcp");
         let theirs = server("theirs", Origin::ProjectConfig, "theirs-mcp");
-        let user = stores.pins.pin(&server_definition(&mine)).unwrap();
-        let trust = stores
-            .trust
-            .trust(&stores.key, "~/w", &[server_definition(&theirs)], false)
-            .unwrap();
+        let user = stores.person.pin(&stores.pins, &server_definition(&mine));
+        let trust = stores.person.trust(
+            &stores.trust,
+            &stores.key,
+            "~/w",
+            &[server_definition(&theirs)],
+            false,
+        );
         let running = [Running::of(&mine, false), Running::of(&theirs, true)];
         let now = [mine.clone(), theirs.clone()];
         let pins = Pins {
@@ -572,10 +589,9 @@ pub(crate) mod tests {
         );
         // Unpinned: as it was, and no longer approved.
         stores
-            .pins
-            .unpin(&TrustResourceKind::McpServer, "mine")
-            .unwrap();
-        let unpinned = stores.pins.pins().unwrap();
+            .person
+            .unpin(&stores.pins, &TrustResourceKind::McpServer, "mine");
+        let unpinned = stores.pins.pins(Some(&stores.person.verifier())).unwrap();
         let after = Pins {
             user: Some(&unpinned),
             ..pins
