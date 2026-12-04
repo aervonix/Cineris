@@ -5,7 +5,9 @@
 //!   are [`Origin::User`].
 //! - **A project's** (`[mcp.servers]` of its `.cineris/config.toml`, read
 //!   apart, `cineris_config::Loaded::project_mcp_servers`) are
-//!   [`Origin::ProjectConfig`]. One whose name the user's configuration has
+//!   [`Origin::ProjectConfig`], and those of its `.mcp.json`
+//!   (`cineris_config::mcp_json`) [`Origin::ProjectMcpJson`]. One whose
+//!   name the user's configuration has
 //!   is refused: no project file can name, change or turn off one of the
 //!   user's servers.
 //! - **An entry that is not started as it is**
@@ -15,11 +17,11 @@
 //!
 //! Each refusal comes back with why, for a notice. Nothing here judges
 //! trust or approval: which definitions start is the approvals' to say.
-//! The project's `.mcp.json` is read by a later part of step 30.
 
 use std::time::Duration;
 
 use cineris_config::Loaded;
+use cineris_config::mcp::ProjectMcpFile;
 use cineris_config::schema::{EnvText, ExposeChoice, McpServerSettings};
 use cineris_mcp::{EnvEntry, Expose, Launch, Origin, ServerDefinition, ValueSource};
 
@@ -116,16 +118,20 @@ pub fn definitions(loaded: &Loaded) -> Definitions {
                 )
             })
         };
+        let origin = match server.file {
+            ProjectMcpFile::Config => Origin::ProjectConfig,
+            ProjectMcpFile::McpJson => Origin::ProjectMcpJson,
+        };
         match why {
             Some(why) => made.refused.push(Refused {
                 name: server.name.clone(),
-                origin: Origin::ProjectConfig,
+                origin,
                 why,
             }),
             None => made.servers.push(definition(
                 &server.name,
                 &server.settings,
-                Origin::ProjectConfig,
+                origin,
                 start_default,
             )),
         }

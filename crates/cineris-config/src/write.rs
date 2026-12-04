@@ -64,12 +64,14 @@ use crate::document;
 use crate::import::{ImportedServer, Launch, MAX_SERVERS, harnesss_variable, settable_name};
 
 pub mod extension;
+pub mod mcp_server;
 pub mod setting;
 
 use crate::layer::LayerKind;
 use crate::schema::{CONFIG_VERSION, table_of};
 use crate::validate::{Checked, validate};
 pub use extension::{Disabled, disable_extension};
+pub use mcp_server::{add_server, remove_server};
 pub use setting::set_switch;
 
 /// What the first run chose. `None` for a step skipped: its comment then

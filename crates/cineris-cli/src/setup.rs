@@ -428,6 +428,10 @@ fn shown_server(server: &ImportedServer, env: &Env) -> McpServer {
                      (move it into a variable)"
                 }
                 Refusal::NotUnderstood => "is not a server this version reads",
+                Refusal::Reference => {
+                    "passes a `${…}` reference, which Cineris does not expand there (write its \
+                     entry by hand, its variable as `{ env = \"NAME\" }`)"
+                }
             }
             .to_owned()
         }),

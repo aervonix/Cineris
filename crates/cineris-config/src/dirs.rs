@@ -151,6 +151,10 @@ pub struct ProjectFiles {
     pub config: PathBuf,
     /// `<root>/.cineris/config.local.toml`, not committed.
     pub local_config: PathBuf,
+    /// `<root>/.mcp.json`, the project's MCP servers in the format other
+    /// clients write (since step 30), read as its servers while
+    /// `compat.mcp` is on.
+    pub mcp_json: PathBuf,
 }
 
 impl ProjectFiles {
@@ -162,6 +166,7 @@ impl ProjectFiles {
             root: root.to_path_buf(),
             config: directory.join(CONFIG_FILE),
             local_config: directory.join(LOCAL_CONFIG_FILE),
+            mcp_json: root.join(crate::mcp_json::FILE),
         }
     }
 }

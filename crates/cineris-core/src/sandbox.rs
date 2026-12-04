@@ -124,6 +124,13 @@ impl CoreSandbox {
         }
     }
 
+    /// The launcher's program and the arguments before its own, as the
+    /// binary gave them.
+    #[cfg(feature = "mcp")]
+    pub(crate) fn launcher(&self) -> Option<&(PathBuf, Vec<OsString>)> {
+        self.program.as_ref()
+    }
+
     /// The program started as the launcher, as the binary gave it.
     pub(crate) fn program(&self) -> Option<&Path> {
         self.program.as_ref().map(|(program, _)| program.as_path())
@@ -1363,6 +1370,25 @@ fn policy_of(grant: &SandboxPolicy, temp: &Temp, landlock: u8) -> Policy {
     clippy::disallowed_methods,
     reason = "resolving the roots is part of making the session's sandbox, on the blocking pool"
 )]
+/// What `grant` lets a confined program read, as the launcher's policy
+/// gives it: what an MCP server started outside a session reads (`cineris
+/// mcp`, since step 30).
+#[cfg(feature = "mcp")]
+pub(crate) fn read_reach(grant: &SandboxPolicy) -> Reach {
+    if grant.read.all {
+        Reach::All
+    } else {
+        Reach::Only(
+            grant
+                .read
+                .roots
+                .iter()
+                .map(|root| resolve_root(Path::new(root)))
+                .collect(),
+        )
+    }
+}
+
 fn resolve_root(root: &Path) -> PathBuf {
     std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
 }

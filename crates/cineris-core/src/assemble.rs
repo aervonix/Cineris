@@ -3896,6 +3896,72 @@ fn mcp_servers(session: McpSession<'_>) -> Option<Arc<crate::mcp::lifecycle::Ser
     )))
 }
 
+/// What starts one of `loaded`'s servers outside a session, for `cineris
+/// mcp approve`, `add`, `import` and `inspect` (step 30's seventh part): as
+/// a session of the project at `root` would start it, confined where its
+/// sandbox would enforce, in the workspace only when `trusted`; and what a
+/// remote one is reached through. A test's spawner and HTTP
+/// (`CoreOptions::mcp`) in place of the harness's own. Blocks.
+#[cfg(feature = "mcp")]
+pub(crate) fn mcp_starter(
+    inner: &Inner,
+    loaded: &Loaded,
+    root: &AbsPath,
+    state: &StateDir,
+    trusted: bool,
+) -> (Arc<dyn cineris_mcp::Spawner>, crate::mcp::remote::Remote) {
+    let options = &inner.options;
+    let settings = &loaded.settings;
+    let mut withheld = provider::key_variables(settings);
+    withheld.extend(settings.shell.env_remove.iter().cloned());
+    let confine = if programs_confined(inner, loaded, root, Some(state)) {
+        let enforcing = inner.sandbox.state(settings.sandbox.enabled).1;
+        match (inner.sandbox.launcher(), enforcing) {
+            (Some((program, prefix)), Some((landlock, _))) => Some(crate::mcp::Confinement {
+                program: program.clone(),
+                prefix: prefix.clone(),
+                read: sandbox::read_reach(&sandbox_grant(
+                    inner,
+                    loaded,
+                    root,
+                    &SessionId::new("s_question"),
+                    Some(state),
+                )),
+                landlock,
+            }),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let parts = SpawnerParts {
+        workspace: root.to_fs_path(),
+        confine,
+        write_roots: confine_roots(inner, loaded, root),
+        withheld,
+        filter: Arc::clone(&inner.providers.filter),
+    };
+    let remote = remote_parts(options, &parts);
+    let spawner = options.mcp.spawner.clone().unwrap_or_else(|| {
+        Arc::new(crate::mcp::ServerSpawner::new(crate::mcp::SpawnerOptions {
+            workspace: parts.workspace,
+            trusted,
+            folders: state.mcp_dir().join("servers"),
+            confine: parts.confine,
+            write_roots: parts.write_roots,
+            inherited: options.shell_env.clone(),
+            withheld: parts.withheld,
+            filter: parts.filter,
+            guard: options
+                .guard
+                .as_ref()
+                .map(|(program, arguments)| Guard::new(program.clone(), arguments.iter().cloned())),
+            timer: Arc::clone(&options.timer),
+        }))
+    });
+    (spawner, remote)
+}
+
 /// What the session's remote servers are connected with: the harness's
 /// HTTP, or a test's (`CoreOptions::mcp`).
 #[cfg(feature = "mcp")]

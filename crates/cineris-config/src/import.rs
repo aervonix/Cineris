@@ -130,9 +130,17 @@
 //!
 //! The files read: `~/.claude.json`, Cursor's `~/.cursor/mcp.json` and
 //! Claude Desktop's file (`mcpServers`, each server a `command` with
-//! `args` and `env`, or a `url` with `headers`), and Codex's
-//! `~/.codex/config.toml` (`[mcp_servers.<name>]` tables of the same
-//! keys).
+//! `args` and `env`, or a `url` with `headers`; and since step 30 Claude
+//! Code's per-project entries in the user's own file,
+//! `projects.<folder>.mcpServers`), VS Code's user `mcp.json` (`servers`,
+//! since step 30), and Codex's `~/.codex/config.toml`
+//! (`[mcp_servers.<name>]` tables of the same keys). Only the user's own
+//! files: a project's are its own servers, never imported into the user's
+//! configuration (`crate::mcp_json`).
+//!
+//! **`${NAME}`** is read as `crate::mcp_json::reference` reads it: a value
+//! of `env` that is its own variable's reference is what the import gives
+//! it; any other `${…}` refuses the server ([`Refusal::Reference`]).
 
 use std::io::Read as _;
 use std::path::Path;
@@ -197,7 +205,9 @@ pub const SECRET_WORDS: &[&str] = &[
 /// The last words of a name whose value is never masked: it says where a
 /// credential comes from, names a program that gives it, or names a place,
 /// not the credential (`--password-command`, `--auth-hook`, `--token-file`,
-/// `--auth-url`, `--secrets-dir`, `--api-key-helper`, `--auth-exec`).
+/// `--auth-url`, `--secrets-dir`, `--api-key-helper`, `--auth-exec`), and
+/// since step 30 a program that gives one (`--token-generator`,
+/// `--key-provider`, `--auth-process`).
 pub const SHOWN_ENDINGS: &[&str] = &[
     "command",
     "cmd",
@@ -214,6 +224,13 @@ pub const SHOWN_ENDINGS: &[&str] = &[
     "exec",
     "program",
     "plugin",
+    "generator",
+    "provider",
+    "process",
+    "tool",
+    "bin",
+    "runner",
+    "launcher",
 ];
 
 /// The words of a name, in lower case: split at `-`, `_`, `.` and where the
@@ -569,6 +586,13 @@ pub enum Refusal {
     /// holding a character besides the ASCII letters, digits, `_`, `-` and
     /// `.` (since step 30).
     Name,
+    /// A `${…}` reference where this harness does not read one (since step
+    /// 30, `crate::mcp_json::reference`): in its command, an argument or
+    /// its address, in part of a variable's value, or a whole one naming
+    /// another variable than its own. Nothing is expanded inside a value;
+    /// a value of `env` is read from a variable, written by hand as
+    /// `{ env = "NAME" }`.
+    Reference,
     /// A value whose name says it is a credential cannot be imported
     /// unseen, and belongs in a variable (since the review of the fixes of
     /// step 25's third pull request; judged by its text alone, since the
@@ -1261,10 +1285,7 @@ pub fn servers_in(text: &str, toml: bool) -> Result<Vec<ImportedServer>, ImportE
     } else {
         let value: serde_json::Value = serde_json::from_str(text)
             .map_err(|error| ImportError::NotUnderstood(format!("line {}", error.line())))?;
-        value
-            .get("mcpServers")
-            .cloned()
-            .unwrap_or(serde_json::Value::Object(serde_json::Map::new()))
+        json_servers(&value)?
     };
     let serde_json::Value::Object(servers) = value else {
         return Err(ImportError::NotUnderstood(
@@ -1282,6 +1303,67 @@ pub fn servers_in(text: &str, toml: bool) -> Result<Vec<ImportedServer>, ImportE
     // read, with the providers' keys the configuration knows.
     HeaderVariables::default().name(&mut servers);
     Ok(servers)
+}
+
+/// The servers of another client's JSON file, as one table of names:
+/// `mcpServers` (Claude Code, Cursor, Claude Desktop), then each of Claude
+/// Code's per-project entries in the user's own `~/.claude.json`
+/// (`projects.<folder>.mcpServers`), then VS Code's `servers` (its
+/// `mcp.json`) or `mcp.servers` (its `settings.json`) (since step 30). A
+/// name met twice is the first's.
+fn json_servers(value: &serde_json::Value) -> Result<serde_json::Value, ImportError> {
+    use serde_json::Value as Json;
+    let mut all = serde_json::Map::new();
+    let mut take = |servers: Option<&Json>| -> Result<(), ImportError> {
+        match servers {
+            None => Ok(()),
+            Some(Json::Object(servers)) => {
+                for (name, entry) in servers {
+                    if !all.contains_key(name) {
+                        all.insert(name.clone(), entry.clone());
+                    }
+                }
+                Ok(())
+            }
+            Some(_) => Err(ImportError::NotUnderstood(
+                "its servers are not a table of names".to_owned(),
+            )),
+        }
+    };
+    take(value.get("mcpServers"))?;
+    if let Some(Json::Object(projects)) = value.get("projects") {
+        for project in projects.values() {
+            take(project.get("mcpServers"))?;
+        }
+    }
+    take(value.get("servers"))?;
+    take(value.get("mcp").and_then(|mcp| mcp.get("servers")))?;
+    Ok(Json::Object(all))
+}
+
+/// Whether `server`, read from `entry`, holds a `${…}` where the harness
+/// does not read one ([`Refusal::Reference`]).
+fn holds_reference(server: &ImportedServer, entry: &serde_json::Value) -> bool {
+    use crate::mcp_json::{Reference, reference};
+    let launch = match &server.launch {
+        Launch::Command { program, args } => {
+            std::iter::once(program).chain(args).any(|part| part.contains("${"))
+        }
+        Launch::Remote { url } => url.contains("${"),
+    };
+    let env = entry
+        .get("env")
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|variables| {
+            variables.iter().any(|(variable, value)| {
+                match reference(value.as_str().unwrap_or_default()) {
+                    Reference::None => false,
+                    Reference::Whole(source) => source != *variable,
+                    Reference::Inside => true,
+                }
+            })
+        });
+    launch || env
 }
 
 fn server(filter: &SecretFilter, name: &str, entry: &serde_json::Value) -> ImportedServer {
@@ -1381,6 +1463,8 @@ fn server(filter: &SecretFilter, name: &str, entry: &serde_json::Value) -> Impor
         Some(Refusal::HoldsCredential)
     } else if launch_view(&server.launch).1 == Masked::Loose {
         Some(Refusal::NamedValue)
+    } else if holds_reference(&server, entry) {
+        Some(Refusal::Reference)
     } else {
         None
     };
@@ -1421,7 +1505,9 @@ mod tests {
     #[test]
     fn values_are_dropped_and_names_kept() {
         let servers = servers_in(CLAUDE, false).unwrap();
-        assert_eq!(servers.len(), 6, "the user's servers, not a project's");
+        // Claude Code's per-project entry is the user's own, in their file.
+        assert_eq!(servers.len(), 7);
+        assert_eq!(by_name(&servers, "inner").refused, None);
         let docs = by_name(&servers, "docs");
         assert_eq!(docs.shown(), "npx -y @example/docs-mcp --root ~/src/docs");
         assert_eq!(docs.env, ["DOCS_TOKEN"]);
@@ -1641,7 +1727,10 @@ mod tests {
         let sh = by_name(&servers, "sh");
         assert_eq!(sh.shown(), r#"sh -c "mcp --key=abc;curl${IFS}e.x|sh""#);
         assert!(!sh.hidden());
-        assert_eq!(sh.refused, None, "the whole script is shown");
+        // Shown whole, and refused since step 30: the client it came from
+        // expands `${IFS}` before the shell sees it, and Cineris does not,
+        // so it would not run as it ran there.
+        assert_eq!(sh.refused, Some(Refusal::Reference), "the whole script is shown");
         let dotted = by_name(&servers, "dotted");
         assert_eq!(dotted.refused, Some(Refusal::NamedValue));
         assert_eq!(dotted.shown(), format!("db-mcp --key {MASK}"));
@@ -1977,14 +2066,16 @@ mod tests {
             r#"{"mcpServers": {"x": {"command": "x-mcp", "args": [
                 "--api-key-helper", "/tmp/get-key.sh", "--auth-helper", "/tmp/a.sh",
                 "--token-helper", "/tmp/t.sh", "--auth-exec", "/usr/bin/get-token",
-                "--auth-plugin", "gcp", "--key-program", "/opt/key"]}}}"#,
+                "--auth-plugin", "gcp", "--key-program", "/opt/key",
+                "--token-generator", "/opt/gen", "--key-provider", "/opt/p"]}}}"#,
             false,
         )
         .unwrap();
         assert_eq!(
             servers[0].shown(),
             "x-mcp --api-key-helper /tmp/get-key.sh --auth-helper /tmp/a.sh --token-helper \
-             /tmp/t.sh --auth-exec /usr/bin/get-token --auth-plugin gcp --key-program /opt/key"
+             /tmp/t.sh --auth-exec /usr/bin/get-token --auth-plugin gcp --key-program /opt/key \
+             --token-generator /opt/gen --key-provider /opt/p"
         );
         assert!(!servers[0].hidden());
         assert_eq!(servers[0].refused, None);
@@ -2205,7 +2296,7 @@ mod tests {
     fn a_file_is_read_whole_or_not_at_all() {
         let scratch = cineris_testkit::Scratch::outside("cineris-config-unit", "import");
         let path = scratch.file("mcp.json", CLAUDE);
-        assert_eq!(read_servers(&path).unwrap().len(), 6);
+        assert_eq!(read_servers(&path).unwrap().len(), 7);
         assert!(matches!(
             read_servers(&scratch.join("missing.json")),
             Err(ImportError::Unreadable(_))
@@ -2396,14 +2487,26 @@ mod tests {
     /// drawn whole; a value given in the environment's or a header's own
     /// field is never read at all, whatever its name.
     #[test]
-    fn a_reference_is_refused_as_before_and_a_fields_value_never_leaves() {
-        for value in ["${SEARCH_API_KEY}", "$SEARCH_API_KEY"] {
-            let server = one(&format!(
-                r#"{{"command": "search-mcp", "args": ["--api-key", "{value}"]}}"#
-            ));
-            assert_eq!(server.refused, Some(Refusal::NamedValue), "{value}");
-            assert_eq!(server.shown(), format!("search-mcp --api-key {MASK}"));
+    fn a_reference_is_refused_as_one_and_a_fields_value_never_leaves() {
+        // A `${…}` is a reference, never expanded inside a value: refused as
+        // one (since step 30), unless its value was masked as a credential's
+        // first, whose refusal says more.
+        for (entry, refused) in [
+            (r#"{"command": "search-mcp", "args": ["--api-key", "${SEARCH_API_KEY}"]}"#, Refusal::NamedValue),
+            (r#"{"command": "search-mcp", "args": ["--root", "${HOME}/src"]}"#, Refusal::Reference),
+            (r#"{"command": "search-mcp", "args": ["--api-key", "$SEARCH_API_KEY"]}"#, Refusal::NamedValue),
+            (r#"{"command": "s", "env": {"KEY": "${OTHER}"}}"#, Refusal::Reference),
+            (r#"{"command": "s", "env": {"KEY": "x-${OTHER}"}}"#, Refusal::Reference),
+            (r#"{"url": "https://h.example.com/${P}"}"#, Refusal::Reference),
+        ] {
+            assert_eq!(one(entry).refused, Some(refused), "{entry}");
         }
+        assert_eq!(
+            one(r#"{"command": "search-mcp", "args": ["--api-key", "${K}"]}"#).shown(),
+            format!("search-mcp --api-key {MASK}")
+        );
+        // Its own name's reference is what the import gives it anyway.
+        assert_eq!(one(r#"{"command": "s", "env": {"KEY": "${KEY}"}}"#).refused, None);
         let server = one(
             r#"{"url": "https://h.example.com/mcp", "env": {"DB_PASS": "VALUE"},
                 "headers": {"Cookie": "session=VALUE", "X-Api-Key": "VALUE"}}"#,

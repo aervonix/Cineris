@@ -525,6 +525,15 @@ pub fn server_of(key: &KeyPath) -> Option<&str> {
     }
 }
 
+/// Which of a project's files defines one of its MCP servers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectMcpFile {
+    /// `[mcp.servers.<name>]` of `.cineris/config.toml` (or its local file).
+    Config,
+    /// `mcpServers` of the workspace's `.mcp.json` (`crate::mcp_json`).
+    McpJson,
+}
+
 /// One of a project's MCP servers, read apart from the user's (since step
 /// 30): an `[mcp.servers.<name>]` table of the project's own files, the
 /// shared one's keys under the local one's. It is never merged with a
@@ -545,6 +554,8 @@ pub struct ProjectMcpServer {
     /// Why it is not started as it is ([`server_problem`], or a key the
     /// configuration's check could not read), when it is not.
     pub problem: Option<String>,
+    /// The file it is defined in.
+    pub file: ProjectMcpFile,
     /// The table as the project's files give it, merged: what
     /// [`ProjectMcpServer::for_consent`] shows. Never `Debug`'s.
     table: toml::Table,
@@ -557,6 +568,7 @@ impl std::fmt::Debug for ProjectMcpServer {
             .field("settings", &self.settings)
             .field("origin", &self.origin)
             .field("problem", &self.problem)
+            .field("file", &self.file)
             .finish_non_exhaustive()
     }
 }
@@ -569,12 +581,14 @@ impl ProjectMcpServer {
         origin: Origin,
         problem: Option<String>,
         table: toml::Table,
+        file: ProjectMcpFile,
     ) -> Self {
         Self {
             name,
             settings,
             origin,
             problem,
+            file,
             table,
         }
     }
