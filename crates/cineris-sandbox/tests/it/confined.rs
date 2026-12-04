@@ -1259,25 +1259,20 @@ fn sys_no_terminal_can_be_opened_from_inside_the_sandbox() {
 /// belong to inodes, so a build device (the bind's `null` is `/dev/null`)
 /// is reached through any bind, and the bind's `pts` is a `devpts` mount,
 /// closed either way. The roots named inside it are what tell a closed
-/// tree's depths from the tree alone. The bind
-/// is made in a mount namespace of the test's own, where the system allows
-/// one to a user (not on a runner whose AppArmor holds unprivileged user
-/// namespaces back); the control reads what was typed through it there.
+/// tree's depths from the tree alone. The bind is made in a mount
+/// namespace of the test's own ([`own_mount_namespace`]); the control reads
+/// what was typed through it there.
 #[test]
 fn sys_a_bind_of_dev_elsewhere_is_left_out() {
     let Some(landlock) = enforcing() else { return };
-    let namespaces = Command::new("unshare")
-        .args(["-Urm", "true"])
-        .stdin(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success());
-    if !namespaces {
-        println!("no mount namespace of a user's own here: nothing to bind /dev in");
-        return;
-    }
     let place = Place::new("bind_of_dev");
     let bind = place.outside().join("chroot-dev");
     std::fs::create_dir(&bind).expect("a folder to bind /dev on");
+    let Some(before) = own_mount_namespace(&bind) else {
+        println!("no mount namespace to be had here: nothing to bind /dev in");
+        return;
+    };
+    let before: Vec<&str> = before.iter().map(String::as_str).collect();
     let (_leader, follower_path, _follower) = typed_terminal(b"typed-secret\n");
     let through = bind.join(
         follower_path
@@ -1291,9 +1286,6 @@ fn sys_a_bind_of_dev_elsewhere_is_left_out() {
         paths.push(bind.join("fuse"));
     }
     let script = reading_each(&paths);
-    let bound = "mount --rbind /dev \"$0\" && exec \"$@\"";
-    let bind_text = bind.to_str().expect("text");
-    let before = ["unshare", "-Urm", "sh", "-c", bound, bind_text];
 
     let mut named_inside = place.policy(Network::Off, landlock);
     named_inside.write.extend(paths.iter().cloned());
@@ -1323,10 +1315,9 @@ fn sys_a_bind_of_dev_elsewhere_is_left_out() {
         }
     }
 
-    let direct = Command::new("unshare")
-        .args([
-            "-Urm", "sh", "-c", bound, bind_text, "/bin/sh", "-c", &script,
-        ])
+    let direct = Command::new(before[0])
+        .args(&before[1..])
+        .args(["/bin/sh", "-c", &script])
         .stdin(Stdio::null())
         .output()
         .expect("the shell runs");
@@ -1334,6 +1325,68 @@ fn sys_a_bind_of_dev_elsewhere_is_left_out() {
         String::from_utf8_lossy(&direct.stdout).contains("typed"),
         "{direct:?}"
     );
+}
+
+/// What to start a program behind so that it runs, as the test's own user
+/// and groups, in a mount namespace of its own where `/dev` is bound on
+/// `bind`, or `None` where no such namespace can be had:
+///
+/// - **a user namespace of the test's own** (`unshare -Urm`), where the
+///   system allows one to a user;
+/// - **else root makes it,** where `sudo` asks for no password (a hosted
+///   runner, whose AppArmor holds unprivileged user namespaces back), and
+///   `setpriv` gives the program the test's user and group again, with no
+///   others, before it starts. The environment is kept (the test kit's).
+///   The namespace's mounts are private, so the host sees no bind.
+fn own_mount_namespace(bind: &Path) -> Option<Vec<String>> {
+    use std::os::unix::fs::MetadataExt;
+    let works = |program: &str, arguments: &[&str]| {
+        Command::new(program)
+            .args(arguments)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    };
+    let bind = bind.to_str().expect("a path in text").to_owned();
+    if works("unshare", &["-Urm", "true"]) {
+        let bound = "mount --rbind /dev \"$0\" && exec \"$@\"";
+        return Some(
+            ["unshare", "-Urm", "sh", "-c", bound]
+                .map(str::to_owned)
+                .into_iter()
+                .chain([bind])
+                .collect(),
+        );
+    }
+    if !works("sudo", &["-n", "true"]) || !works("setpriv", &["--version"]) {
+        return None;
+    }
+    // The folder is the test's, made by its user and group.
+    let made = std::fs::metadata(&bind).expect("the folder to bind on");
+    let bound = format!(
+        "mount --rbind /dev \"$0\" && exec setpriv --reuid={} --regid={} --clear-groups \"$@\"",
+        made.uid(),
+        made.gid()
+    );
+    Some(
+        [
+            "sudo",
+            "-n",
+            "--preserve-env",
+            "unshare",
+            "-m",
+            "--propagation",
+            "private",
+            "sh",
+            "-c",
+        ]
+        .map(str::to_owned)
+        .into_iter()
+        .chain([bound, bind])
+        .collect(),
+    )
 }
 
 /// The devices a build needs are there inside the sandbox when everything
