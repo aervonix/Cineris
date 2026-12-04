@@ -360,8 +360,18 @@ fn review_answer_problem(
     let ServerRequest::ExtensionReview(asked) = request else {
         return Some("This answer is not to a review. The question stays open.");
     };
+    // Put while the person's approvals were locked, it has nothing to sign
+    // until the core proposes the pins for it (`Core::propose_review`): a
+    // yes before is refused, as an unsigned yes is.
+    let Some(proposal) = &asked.proposal else {
+        return Some(
+            "This review carries no proposal yet: the person's approvals were locked when it \
+             was put, and a yes signs the pins the core proposes once they are open. The \
+             question stays open.",
+        );
+    };
     if !matches!(
-        asked.proposal,
+        proposal,
         cineris_protocol::methods::ApprovalProposal::UserPins { .. }
     ) {
         return Some(
@@ -369,7 +379,7 @@ fn review_answer_problem(
              taken. The question stays open.",
         );
     }
-    unsigned_yes(&asked.proposal, answer.signature.as_deref(), verifier)
+    unsigned_yes(proposal, answer.signature.as_deref(), verifier)
 }
 
 /// What is wrong with a yes's `signature` over `proposal`, checked with
@@ -707,6 +717,39 @@ impl Clients {
 
     /// Closes a request that will not be answered through here any more:
     /// it timed out, or was withdrawn. Says whether it was open.
+    /// Gives the open review of `session` whose files hash to `hash`, put
+    /// with no proposal while the person's approvals were locked, the
+    /// proposal the core made for it once they opened (step 29's third
+    /// pull request): a yes to it is then checked against that proposal.
+    /// False when no such review is open, or it has a proposal already.
+    #[cfg(feature = "scripts")]
+    pub(crate) fn give_review_proposal(
+        &self,
+        session: &SessionId,
+        hash: &str,
+        proposal: cineris_protocol::methods::ApprovalProposal,
+    ) -> bool {
+        let mut open = lock(&self.open);
+        let found = open.values_mut().find_map(|open| match &mut open.request {
+            ServerRequest::ExtensionReview(request)
+                if open.session == *session
+                    && request.session_id == *session
+                    && request.hash == hash
+                    && request.proposal.is_none() =>
+            {
+                Some(request)
+            }
+            _ => None,
+        });
+        match found {
+            Some(request) => {
+                request.proposal = Some(proposal);
+                true
+            }
+            None => false,
+        }
+    }
+
     pub(crate) fn close(&self, id: &RequestId) -> bool {
         lock(&self.open).remove(id).is_some()
     }

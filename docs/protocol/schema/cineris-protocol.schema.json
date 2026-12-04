@@ -1164,7 +1164,7 @@
       "anyOf": [
         {
           "const": "user",
-          "description": "The user's own: a file in `<config dir>/commands/`, or a command of one of the user's extensions."
+          "description": "The user's own: a file in `<config dir>/commands/`, a command of one of the user's extensions, or the harness's `/extend`, which the person types (since step 29)."
         },
         {
           "const": "project",
@@ -2825,8 +2825,15 @@
           "type": "string"
         },
         "proposal": {
-          "$ref": "#/$defs/ApprovalProposal",
-          "description": "What a yes writes, which the person signs: the user's pins with this\nextension pinned at `hash`, with what it registered."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApprovalProposal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What a yes writes, which the person signs: the user's pins with this\nextension pinned at `hash`, with what it registered.\n\nAbsent, with `summary` empty, when the review was put while the\nperson's approvals were locked, in a core whose front end in its own\nprocess can open them at the yes: the pins cannot be proposed\nwithout the person's open key, so that front end opens them with\nthe password the yes is, has the core propose them then, checks that\nwhat it proposes pins exactly these files and this registration, and\nsigns that. A yes to a review with no proposal is refused, as an\nunsigned yes is. A core reached over RPC never puts one: there\nnothing opens the approvals, and the tool is refused at once."
         },
         "registered": {
           "$ref": "#/$defs/ReviewRegistered",
@@ -2873,7 +2880,6 @@
         "hash",
         "destination",
         "there",
-        "proposal",
         "registered"
       ],
       "type": "object"
@@ -6577,6 +6583,31 @@
       ],
       "type": "object"
     },
+    "ReviewCommand": {
+      "description": "A command an extension registered.",
+      "properties": {
+        "arguments": {
+          "description": "Its named arguments.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "description": {
+          "description": "Its author's description.",
+          "type": "string"
+        },
+        "name": {
+          "description": "The name typed after `/` and its extension's name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description"
+      ],
+      "type": "object"
+    },
     "ReviewFile": {
       "description": "One file of an [`ExtensionReviewRequest`].",
       "properties": {
@@ -6610,6 +6641,15 @@
           "description": "What a hook on the event lets the extension see, in words.",
           "type": "string"
         },
+        "timeout_ms": {
+          "description": "Its time, in milliseconds, when not the default.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "tools": {
           "description": "For a tool event, the tools it runs on. Empty: every tool.",
           "items": {
@@ -6624,31 +6664,13 @@
       ],
       "type": "object"
     },
-    "ReviewNamed": {
-      "description": "A tool or a command an extension registered.",
-      "properties": {
-        "description": {
-          "description": "Its author's description.",
-          "type": "string"
-        },
-        "name": {
-          "description": "Its name within the extension.",
-          "type": "string"
-        }
-      },
-      "required": [
-        "name",
-        "description"
-      ],
-      "type": "object"
-    },
     "ReviewRegistered": {
       "description": "What an extension's script registered, as a review shows it. The\ndescriptions are its author's words.",
       "properties": {
         "commands": {
           "description": "Its commands.",
           "items": {
-            "$ref": "#/$defs/ReviewNamed"
+            "$ref": "#/$defs/ReviewCommand"
           },
           "type": "array"
         },
@@ -6662,7 +6684,7 @@
         "tools": {
           "description": "Its tools.",
           "items": {
-            "$ref": "#/$defs/ReviewNamed"
+            "$ref": "#/$defs/ReviewTool"
           },
           "type": "array"
         }
@@ -6862,6 +6884,32 @@
       },
       "required": [
         "why"
+      ],
+      "type": "object"
+    },
+    "ReviewTool": {
+      "description": "A tool an extension registered: everything of it the registration's\nhash covers, so that a front end can rebuild the hash the proposal pins\nfrom what it shows.",
+      "properties": {
+        "description": {
+          "description": "Its author's description.",
+          "type": "string"
+        },
+        "input_schema": {
+          "description": "The JSON Schema of its arguments, as the script gave it: data, shown\nas code."
+        },
+        "name": {
+          "description": "Its name within the extension.",
+          "type": "string"
+        },
+        "read_only": {
+          "description": "What its author says: it changes nothing. It decides nothing.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "input_schema"
       ],
       "type": "object"
     },

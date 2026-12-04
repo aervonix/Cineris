@@ -8,7 +8,9 @@
 //!    `read-only` level (an approval writes files), where no client of the
 //!    session can sign a review (none of its `user` clients declared
 //!    `reviews`), and where the person's approvals are not open in the core
-//!    (nothing could be committed). A `deny` rule on the tool refuses it
+//!    (nothing could be committed), unless a front end in the core's own
+//!    process can open them at the yes ([`ProposeParts::unlocks`]; below).
+//!    A `deny` rule on the tool refuses it
 //!    before it runs, through its `ext` effect, as any rule on a tool's
 //!    name does.
 //! 2. **The snapshot** of its files, in memory ([`cineris_ext::proposal`]),
@@ -31,6 +33,18 @@
 //!    hash remembered; an interrupt writes nothing; a signed yes is handed
 //!    to [`Approve`], and a store that moved meanwhile is proposed and asked
 //!    again, afresh.
+//!
+//! **While the approvals are locked, where a front end can open them**
+//! (call 12, the third pull request): steps 1 to 3 run as above, and the
+//! review is put with no proposal (step 4 cannot run without the open key).
+//! The review is kept in the session's [`ReviewSlot`], with what to
+//! propose. At the yes the front end opens the approvals with the password,
+//! and `Core::propose_review` proposes the pins for that review with the
+//! open key, keeps the proposal in the slot and gives it to the open
+//! question, so that the answer's signature is checked against it where it
+//! is given. A yes before is refused there, as an unsigned yes is. The
+//! approval is then step 6's, over the slot's proposal; one whose pins
+//! moved asks again, now with a proposal.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -45,9 +59,9 @@ use cineris_policy::signed::{Signature, Verifier};
 use cineris_policy::{Approved as Pinned, Definition, PinChange, PinProposal, PinStore};
 use cineris_protocol::lease::{Level, RuleAction};
 use cineris_protocol::methods::{
-    Empty, ExtensionReviewRequest, ReviewApproved, ReviewCall, ReviewFile, ReviewHook, ReviewNamed,
-    ReviewRegistered, ReviewTest, ReviewThere, ReviewThereFolder, ReviewThereUnreadable,
-    TrustResourceKind,
+    Empty, ExtensionReviewRequest, ReviewApproved, ReviewCall, ReviewCommand, ReviewFile,
+    ReviewHook, ReviewRegistered, ReviewTest, ReviewThere, ReviewThereFolder,
+    ReviewThereUnreadable, ReviewTool, TrustResourceKind,
 };
 use cineris_tools::{
     BoxFuture, Concurrency, ConcurrencyClass, Effect, Plan, PlanCx, RunCx, SourceKind, Tool,
@@ -194,6 +208,102 @@ pub(crate) struct ProposeParts {
     pub(crate) users: Option<PathBuf>,
     /// The home directory, which a path the person is shown is under.
     pub(crate) home: Option<PathBuf>,
+    /// Whether a front end in the core's own process can open the
+    /// person's approvals at the yes (`CoreOptions::unlocks`): then a
+    /// proposal made while they are locked is put with no proposal of the
+    /// pins, rather than refused.
+    pub(crate) unlocks: bool,
+    /// The session's review put while the approvals were locked, which
+    /// `Core::propose_review` proposes the pins for.
+    pub(crate) slot: Arc<ReviewSlot>,
+}
+
+/// The session's review put with no proposal while the person's approvals
+/// were locked (call 12), and the proposal made for it once they opened.
+///
+/// It lives with the session's tool, not in the policy's open question,
+/// because what is committed is the store's own [`PinProposal`] (its base
+/// and the file it writes), which the protocol's view of it cannot rebuild;
+/// the open question is given the view, for the answer's check. The tool
+/// runs alone, so a session has at most one review open.
+#[derive(Default)]
+pub(crate) struct ReviewSlot(Mutex<Option<Locked>>);
+
+/// A review waiting for its proposal.
+struct Locked {
+    hash: ContentHash,
+    change: Vec<PinChange>,
+    pins: PathBuf,
+    clock: SharedClock,
+    proposal: Option<PinProposal>,
+}
+
+impl ReviewSlot {
+    fn put(&self, locked: Locked) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(locked);
+    }
+
+    fn clear(&self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+
+    /// The proposal made for the review, once there is one.
+    fn proposal(&self) -> Option<PinProposal> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(|locked| locked.proposal.clone())
+    }
+
+    /// Proposes the pins for the review of `hash` with `verifier`, the open
+    /// key, keeps the proposal, and gives it to the open question through
+    /// `give`; the same proposal again when one was made already. Blocks.
+    ///
+    /// # Errors
+    ///
+    /// Why not, as a sentence: no review of that hash waits, the pins could
+    /// not be read or would not change, or the question is no longer open.
+    pub(crate) fn propose(
+        &self,
+        hash: &str,
+        verifier: &Verifier,
+        give: impl FnOnce(cineris_protocol::methods::ApprovalProposal) -> bool,
+    ) -> Result<cineris_protocol::methods::ApprovalProposal, String> {
+        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(locked) = slot.as_mut().filter(|locked| locked.hash.to_hex() == hash) else {
+            return Err(
+                "no review of those files waits for its proposal in this session".to_owned(),
+            );
+        };
+        if let Some(made) = &locked.proposal {
+            return Ok(made.view());
+        }
+        let store = PinStore::new(&locked.pins, Arc::clone(&locked.clock));
+        let pin = match store.propose(&locked.change, verifier) {
+            Ok(Some(pin)) => pin,
+            Ok(None) => return Err("approving it would change nothing of the pins".to_owned()),
+            Err(error) => return Err(format!("the pins could not be read: {error}")),
+        };
+        let view = pin.view();
+        // Kept before the question is given it: a yes it then takes finds
+        // it here.
+        locked.proposal = Some(pin);
+        if !give(view.clone()) {
+            locked.proposal = None;
+            return Err("the review is no longer open".to_owned());
+        }
+        Ok(view)
+    }
+}
+
+/// Empties a [`ReviewSlot`] on every way out of a call.
+struct Cleared<'a>(&'a ReviewSlot);
+
+impl Drop for Cleared<'_> {
+    fn drop(&mut self) {
+        self.0.clear();
+    }
 }
 
 /// `propose_extension`, in a session where a person may review.
@@ -351,13 +461,16 @@ impl ProposeTool {
                  {NOTHING_WRITTEN}"
             ));
         };
-        let Some(verifier) = core.person.verifier() else {
+        // While they are locked, only a front end in this process can open
+        // them, at the yes (call 12); elsewhere nothing could be committed.
+        if core.person.verifier().is_none() && !self.parts.unlocks {
             return ToolResult::denied(format!(
                 "The person's approvals are not open in this session, so nothing they approved \
                  could be kept. They open them with their password: as a session opens, or at \
                  any approval they are asked for. {NOTHING_WRITTEN}"
             ));
-        };
+        }
+        let person = Arc::clone(&core.person);
         let Some(pins_file) = self.parts.pins.clone() else {
             return ToolResult::error(format!(
                 "This session has no state directory, so no approval can be kept. \
@@ -433,16 +546,31 @@ impl ProposeTool {
         })];
         // 4 to 6, again while the user's pins moved under a signed yes.
         let mut moved: Vec<String> = Vec::new();
+        let _cleared = Cleared(&self.parts.slot);
         for _ in 0..ASKED_AT_MOST {
             let store = PinStore::new(&pins_file, Arc::clone(&self.parts.clock));
             let changes = change.to_vec();
             let places = ReviewPlaces::of(&self.parts, &proposal.name);
+            // The key read at each ask: a review asked again after the
+            // approvals opened at a yes has its proposal.
+            let verifier = person.verifier();
+            if verifier.is_none() && !self.parts.unlocks {
+                return ToolResult::denied(format!(
+                    "The person's approvals are not open in this session, so nothing they \
+                     approved could be kept. {NOTHING_WRITTEN}"
+                ));
+            }
             // What a yes replaces and what the pins approve now, read
-            // afresh at each ask, beside the proposal.
+            // afresh at each ask, beside the proposal. While the approvals
+            // are locked there is no proposal yet, and the pins approve
+            // nothing that can be counted.
             let proposed = run_blocking(&cx.cancel, move |_| {
+                let Some(verifier) = verifier else {
+                    return Ok(Some((None, places.read(&store, None))));
+                };
                 let pin = store.propose(&changes, &verifier)?;
                 Ok::<_, cineris_policy::PinError>(
-                    pin.map(|pin| (pin, places.read(&store, &verifier))),
+                    pin.map(|pin| (Some(pin), places.read(&store, Some(&verifier)))),
                 )
             })
             .await;
@@ -462,12 +590,23 @@ impl ProposeTool {
                 }
                 Err(_) => return interrupted(),
             };
+            if pin.is_none() {
+                self.parts.slot.put(Locked {
+                    hash,
+                    change: change.to_vec(),
+                    pins: pins_file.clone(),
+                    clock: Arc::clone(&self.parts.clock),
+                    proposal: None,
+                });
+            } else {
+                self.parts.slot.clear();
+            }
             let request = review_request(
                 &call,
                 &proposal.name,
                 &proposal.files,
                 &hash,
-                &pin,
+                pin.as_ref(),
                 shown,
                 &passed.entry.registration,
                 &passed.report,
@@ -493,6 +632,16 @@ impl ProposeTool {
             let Some(signature) = answer.signature.as_deref().and_then(Signature::from_hex) else {
                 return ToolResult::error(format!(
                     "The person's yes came without a signature that could be read. \
+                     {NOTHING_WRITTEN}"
+                ));
+            };
+            // Put with no proposal, the yes signs the one the core made for
+            // it once the approvals opened; with none made, nothing was
+            // signed (the question refuses such a yes before it reaches
+            // here).
+            let Some(pin) = pin.or_else(|| self.parts.slot.proposal()) else {
+                return ToolResult::error(format!(
+                    "The person's yes came before anything was proposed for them to sign. \
                      {NOTHING_WRITTEN}"
                 ));
             };
@@ -765,7 +914,9 @@ impl ReviewPlaces {
     /// link is not followed, a folder is read unfollowed and hashed), and
     /// the version the user's pins approve now, counted with `verifier`,
     /// with its files from its approved copy. Blocks.
-    fn read(&self, store: &PinStore, verifier: &Verifier) -> ReviewShown {
+    /// With no key (the approvals locked), nothing the pins approve can be
+    /// counted, and no approved version is named.
+    fn read(&self, store: &PinStore, verifier: Option<&Verifier>) -> ReviewShown {
         let home = self.home.as_deref();
         let (destination, there) = match &self.users {
             None => (
@@ -779,9 +930,8 @@ impl ReviewPlaces {
                 (shown_path(&target, home), there_now(&target, home))
             }
         };
-        let approved = store
-            .pins(Some(verifier))
-            .ok()
+        let approved = verifier
+            .and_then(|verifier| store.pins(Some(verifier)).ok())
             .and_then(|pins| {
                 pins.get(&TrustResourceKind::Extension, &self.name)
                     .map(|pin| pin.hash)
@@ -847,7 +997,7 @@ fn review_request(
     name: &str,
     files: &BTreeMap<String, String>,
     hash: &ContentHash,
-    pin: &PinProposal,
+    pin: Option<&PinProposal>,
     shown: ReviewShown,
     registration: &cineris_ext::registration::Registration,
     report: &Report,
@@ -867,23 +1017,26 @@ fn review_request(
         destination: shown.destination,
         there: shown.there,
         approved: shown.approved,
-        proposal: pin.view(),
-        summary: pin.summary().to_vec(),
+        proposal: pin.map(PinProposal::view),
+        summary: pin.map(|pin| pin.summary().to_vec()).unwrap_or_default(),
         registered: ReviewRegistered {
             tools: registration
                 .tools
                 .iter()
-                .map(|tool| ReviewNamed {
+                .map(|tool| ReviewTool {
                     name: tool.name.clone(),
                     description: tool.description.clone(),
+                    input_schema: tool.input.clone(),
+                    read_only: tool.read_only,
                 })
                 .collect(),
             commands: registration
                 .commands
                 .iter()
-                .map(|command| ReviewNamed {
+                .map(|command| ReviewCommand {
                     name: command.name.clone(),
                     description: command.description.clone(),
+                    arguments: command.arguments.clone(),
                 })
                 .collect(),
             hooks: registration
@@ -896,6 +1049,7 @@ fn review_request(
                         .to_owned(),
                     tools: hook.tools.clone(),
                     observe: hook.observe,
+                    timeout_ms: hook.timeout_ms,
                 })
                 .collect(),
         },

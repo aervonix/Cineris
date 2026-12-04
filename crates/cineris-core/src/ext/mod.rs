@@ -64,6 +64,7 @@ mod prompt;
 #[cfg(feature = "scripts")]
 pub(crate) mod propose;
 mod protected;
+pub mod review;
 #[cfg(feature = "scripts")]
 mod script_hooks;
 #[cfg_attr(
