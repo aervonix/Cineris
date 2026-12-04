@@ -145,6 +145,7 @@ Steps 4 and 5 run in the child process below. The core checks everything the chi
 **The request carries:**
 
 - **The proposal's files, whole,** and its hash. For a change, it also carries the approved version's files and their hash (section 5).
+- **What a yes replaces,** as data the front end words: the destination folder, under `~`, and what is there now (nothing, a link, a file, a folder by its hash read unfollowed, or what could not be read), read again at each ask, so that a hand-made folder the user never approved is named before a yes replaces it.
 - **The proposal to sign:** the user's pins with this extension pinned (`PinStore::propose`, `PinChange::Pin(Approved { definition, registration: Some(hash) })`). The registration's hash is known because the checks evaluated the script before the question, so it is signed with the pin (call 8).
 - **What it registered.** Each tool and command comes with its author's description, quoted and escaped as its author's words. Each hook comes with what it lets the extension see.
 - **The checks' results:** each test, passed, with the host calls it made and their answers. Above them, the sentence that the tests ran with the host's functions simulated, and show what the script asked for in those cases, not what it will do.

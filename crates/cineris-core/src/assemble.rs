@@ -3922,6 +3922,12 @@ pub(crate) fn assemble(
                 pins: state_dir.as_ref().map(cineris_config::StateDir::pins_file),
                 config: load.dirs.config.clone(),
                 clock: Arc::clone(&clock),
+                state: state_dir.clone(),
+                users: crate::ext::found::user_extensions_folder(
+                    load.dirs.config.as_deref(),
+                    &resolver,
+                ),
+                home: env.home(),
             },
             to_approve,
         )));
