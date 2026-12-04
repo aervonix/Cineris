@@ -2784,6 +2784,7 @@ fn permissions_lists_the_approvals_and_delete_revokes_one() {
         Ok(OpResult::PermissionsList(
             cineris_protocol::methods::PermissionsListResult {
                 approvals: vec![approval],
+                not_counting: Vec::new(),
             },
         )),
     ));

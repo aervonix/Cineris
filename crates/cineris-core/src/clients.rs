@@ -1005,6 +1005,8 @@ mod tests {
             adds: Vec::new(),
             hooks: Vec::new(),
             replaced: None,
+            proposal: None,
+            signs: Vec::new(),
         })
     }
 

@@ -30,6 +30,8 @@ fn request(detail: ApprovalDetail, summary: &str) -> ApprovalRequest {
         adds: Vec::new(),
         hooks: Vec::new(),
         replaced: None,
+        proposal: None,
+        signs: Vec::new(),
     }
 }
 

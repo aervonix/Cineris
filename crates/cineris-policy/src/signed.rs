@@ -360,6 +360,38 @@ pub(crate) fn user_pins_statement(
         .finish()
 }
 
+/// One stored approval as it is signed: its id and its whole rule.
+pub(crate) struct SignedApproval<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) rule: &'a cineris_protocol::lease::Rule,
+}
+
+/// The statement of a project's stored approvals: the project's key, the
+/// revision, and each approval's id and whole rule (effect, match, action),
+/// in the order of id. When each was given is not signed. The key is the
+/// one the session computes for its own project, never one a file names:
+/// a file copied from another project's place is signed over another key,
+/// and checks against nothing here. The store and [`statement_of`] both
+/// make it here, so that they cannot differ.
+pub(crate) fn stored_approvals_statement(
+    key: &str,
+    revision: u64,
+    approvals: &mut [SignedApproval<'_>],
+) -> Statement {
+    approvals.sort_by(|a, b| a.id.cmp(b.id));
+    Statement::build(Unit::StoredApprovals)
+        .text(key)
+        .number(revision)
+        .entries(approvals, |approval, fields| {
+            fields
+                .text(approval.id)
+                .text(approval.rule.effect.as_str())
+                .text(&approval.rule.pattern)
+                .text(approval.rule.action.as_str());
+        })
+        .finish()
+}
+
 fn sort(pins: &mut [SignedPin<'_>]) {
     pins.sort_by(|a, b| (a.kind, a.name).cmp(&(b.kind, b.name)));
 }
@@ -447,6 +479,34 @@ pub fn statement_of(
         } => {
             let (mut pins, mut held) = read(pins, held)?;
             user_pins_statement(*revision, &mut pins, &mut held)
+        }
+        ApprovalProposal::StoredApprovals {
+            key,
+            revision,
+            approvals,
+        } => {
+            let mut signed: Vec<SignedApproval<'_>> = Vec::with_capacity(approvals.len());
+            for approval in approvals {
+                // As the store refuses them: an approval only ever allows,
+                // and one id is one approval.
+                if approval.rule.action != cineris_protocol::lease::RuleAction::Allow {
+                    return Err(format!(
+                        "the approval `{}` does not allow",
+                        approval.id.as_str().escape_debug()
+                    ));
+                }
+                if signed.iter().any(|other| other.id == approval.id.as_str()) {
+                    return Err(format!(
+                        "the approval `{}` is listed twice",
+                        approval.id.as_str().escape_debug()
+                    ));
+                }
+                signed.push(SignedApproval {
+                    id: approval.id.as_str(),
+                    rule: &approval.rule,
+                });
+            }
+            stored_approvals_statement(key.as_str(), *revision, &mut signed)
         }
     })
 }
@@ -557,6 +617,140 @@ mod tests {
         assert!(file.opens(&again));
         let wrong = PersonKey::derive(b"correct horsf", &file).unwrap();
         assert!(!file.opens(&wrong));
+    }
+
+    /// The stored approvals' statement covers the project's key, the
+    /// revision, and each approval's id and whole rule, in one order however
+    /// they are listed; and a proposal of them is signed as the store makes
+    /// it, refusing what the store refuses.
+    #[test]
+    fn stored_approvals_are_signed_over_the_key_the_revision_and_each_whole_rule() {
+        use cineris_protocol::ids::{ApprovalId, ProjectKey};
+        use cineris_protocol::lease::{Effect, Rule, RuleAction};
+        use cineris_protocol::methods::{ApprovalProposal, ProposedApproval};
+
+        let rule = |effect: Effect, pattern: &str, action: RuleAction| Rule {
+            effect,
+            pattern: pattern.to_owned(),
+            action,
+        };
+        let proposal = |key: &str, revision: u64, approvals: &[(&str, Rule)]| {
+            ApprovalProposal::StoredApprovals {
+                key: ProjectKey::new(key),
+                revision,
+                approvals: approvals
+                    .iter()
+                    .map(|(id, rule)| ProposedApproval {
+                        id: ApprovalId::new(*id),
+                        rule: rule.clone(),
+                    })
+                    .collect(),
+            }
+        };
+        let of = |key: &str, revision: u64, approvals: &[(&str, Rule)]| {
+            statement_of(&proposal(key, revision, approvals)).unwrap()
+        };
+        let make = rule(Effect::Exec, "make *", RuleAction::Allow);
+        let hosts = rule(Effect::Read, "/etc/hosts", RuleAction::Allow);
+        let base = of(
+            "pk_a",
+            2,
+            &[("ap_1", make.clone()), ("ap_2", hosts.clone())],
+        );
+        // One set, whatever its order.
+        assert_eq!(
+            base,
+            of(
+                "pk_a",
+                2,
+                &[("ap_2", hosts.clone()), ("ap_1", make.clone())]
+            )
+        );
+        // Each part is signed: the key, the revision, an id, and each part
+        // of a rule.
+        for other in [
+            of(
+                "pk_b",
+                2,
+                &[("ap_1", make.clone()), ("ap_2", hosts.clone())],
+            ),
+            of(
+                "pk_a",
+                3,
+                &[("ap_1", make.clone()), ("ap_2", hosts.clone())],
+            ),
+            of(
+                "pk_a",
+                2,
+                &[("ap_1", make.clone()), ("ap_3", hosts.clone())],
+            ),
+            of(
+                "pk_a",
+                2,
+                &[
+                    ("ap_1", rule(Effect::Write, "make *", RuleAction::Allow)),
+                    ("ap_2", hosts.clone()),
+                ],
+            ),
+            of(
+                "pk_a",
+                2,
+                &[
+                    ("ap_1", rule(Effect::Exec, "make all", RuleAction::Allow)),
+                    ("ap_2", hosts.clone()),
+                ],
+            ),
+            of("pk_a", 2, &[("ap_1", make.clone())]),
+        ] {
+            assert_ne!(other, base);
+        }
+        // The builder the store uses makes the same bytes.
+        assert_eq!(
+            base.bytes(),
+            stored_approvals_statement(
+                "pk_a",
+                2,
+                &mut [
+                    SignedApproval {
+                        id: "ap_1",
+                        rule: &make
+                    },
+                    SignedApproval {
+                        id: "ap_2",
+                        rule: &hosts
+                    },
+                ]
+            )
+            .bytes()
+        );
+        // What the store refuses is refused here: an approval that does
+        // not allow, and one id twice.
+        let denies = statement_of(&proposal(
+            "pk_a",
+            1,
+            &[("ap_1", rule(Effect::Exec, "rm *", RuleAction::Deny))],
+        ))
+        .unwrap_err();
+        assert!(denies.contains("does not allow"), "{denies}");
+        let twice = statement_of(&proposal(
+            "pk_a",
+            1,
+            &[("ap_1", make.clone()), ("ap_1", hosts.clone())],
+        ))
+        .unwrap_err();
+        assert!(twice.contains("twice"), "{twice}");
+        // A signature over one project's set checks for no other project.
+        let (_, person) = key("correct horse", 4);
+        let signature = person.sign(&base);
+        assert!(person.verifier().verify(&base, &signature));
+        assert!(!person.verifier().verify(
+            &of(
+                "pk_b",
+                2,
+                &[("ap_1", make.clone()), ("ap_2", hosts.clone())]
+            ),
+            &signature
+        ));
     }
 
     #[test]

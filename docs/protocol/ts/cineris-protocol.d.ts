@@ -155,6 +155,14 @@ export type ApprovalProposal = {
     /** The revision after the change. */
     revision: number;
     unit: "user_pins";
+  } | {
+    /** Every approval after the change, each its id and whole rule. */
+    approvals: Array<ProposedApproval>;
+    /** The project's key. */
+    key: ProjectKey;
+    /** The revision after the change. */
+    revision: number;
+    unit: "stored_approvals";
   };
 
 /** `approval/request`: may this tool call run? */
@@ -169,12 +177,16 @@ export interface ApprovalRequest {
   detail: ApprovalDetail;
   /** The `tool.before` hooks that put the question (since step 28): each that answered `ask`, with its reason. A hook only narrows, so it may put a question about a call the rules alone would have allowed. `reasons` holds a line for each as well ([`HookReason::asking_line`]), and one for `replaced` ([`ReplacedArguments::reason_line`]), for a client that reads neither. */
   hooks?: Array<HookReason>;
+  /** What `allow_project` would write, which the person signs (since the signed approvals step): the project's stored approvals, whole, as they would be after the yes (`ApprovalProposal::StoredApprovals`). Absent when the person's approvals are not open in the session, and then `allow_project` is not among the `choices`. A front end that answers `allow_project` rebuilds the bytes signed from it, asks the person for their password, and answers with the signature. */
+  proposal?: ApprovalProposal | null;
   /** Why the call needs an answer, a reason an entry: the rule that asks, the part of a command that is not on a safe list, a protected path. */
   reasons?: Array<string>;
   /** The arguments a hook put in place of the model's (since step 28), with the model's own as `original`: the call would run with the hook's, and `summary` and `detail` describe it so. Such a question is always put, whatever the rules say, and offers only `allow_once` and `deny`. (Boxed: it is rare, and every request would otherwise be its size.) */
   replaced?: ReplacedArguments | null;
   /** The session. */
   session_id: SessionId;
+  /** What `allow_project` changes in the stored approvals, one line each, for the person to read before they sign: what it adds, and what it takes away for good (approvals withdrawn since the last signed write, and entries that do not count). */
+  signs?: Array<string>;
   /** The call in one line. */
   summary: string;
   /** The tool's name. */
@@ -189,7 +201,7 @@ export interface ApprovalResponse {
   choice: ApprovalChoice;
   /** A note for the model. */
   note?: string | null;
-  /** With an allow, to a question with a `proposal` (a held tool's, [`ToolDefinitionDetail`]): the person's signature over it, 128 lowercase hexadecimal digits (since the signed approvals step). An allow without one, or with one that is not the person's key's over the proposal, keeps nothing: the call is not run, and the tool stays held and is asked about again at its next call. */
+  /** With an allow, to a question with a `proposal` (a held tool's, [`ToolDefinitionDetail`]): the person's signature over it, 128 lowercase hexadecimal digits (since the signed approvals step). An allow without one, or with one that is not the person's key's over the proposal, keeps nothing: the call is not run, and the tool stays held and is asked about again at its next call. With `allow_project`, the person's signature over the request's own `proposal` (the stored approvals as they would be). One without it, or with one that does not check, keeps nothing and runs nothing: the call is refused, and the result says so. */
   signature?: string | null;
 }
 
@@ -1302,6 +1314,8 @@ export interface PermissionDenial {
 export interface PermissionsListResult {
   /** The approvals in force for the session. */
   approvals: Array<StoredApproval>;
+  /** The approvals the project's file holds that do not count in the session (since the signed approvals step): not signed by the person's key at this project, written by an older version, or held while the person's approvals are not open. Shown as such, never in force; the person's next signed "always allow" drops them, and they are never signed again in bulk. */
+  not_counting?: Array<StoredApproval>;
 }
 
 /** `permissions/revoke` */
@@ -1548,6 +1562,14 @@ export interface PromptReturnedNotice {
   message: string;
   /** The prompt, as it was sent. */
   parts: Array<Part>;
+}
+
+/** One approval of [`ApprovalProposal::StoredApprovals`]: its id and the whole rule it adds, as the protocol's enforced rule has it (effect, match and action). When it was given is not signed. */
+export interface ProposedApproval {
+  /** The approval's id: never given to another approval of the project. */
+  id: ApprovalId;
+  /** The rule: always an `allow`. */
+  rule: Rule;
 }
 
 /** One pin of an [`ApprovalProposal`]. */
