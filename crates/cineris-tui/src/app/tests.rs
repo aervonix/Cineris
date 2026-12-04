@@ -1776,7 +1776,6 @@ fn in_a_narrow_window_the_answers_wrap_and_each_can_be_pressed() {
     for answer in [
         "y Allow once",
         "s Allow this session",
-        "a Always allow here",
         "n Deny",
         "e Deny with a note",
     ] {
@@ -1785,8 +1784,11 @@ fn in_a_narrow_window_the_answers_wrap_and_each_can_be_pressed() {
             "{answer}: {rows:#?}"
         );
     }
-    key(&mut app, "a", at);
-    assert_eq!(answers(&link), [ApprovalChoice::AllowProject]);
+    // "Always allow here" is offered only where a yes can be signed: this
+    // application was given no approvals to sign with.
+    assert!(!rows.iter().any(|row| row.contains("Always allow here")));
+    key(&mut app, "s", at);
+    assert_eq!(answers(&link), [ApprovalChoice::AllowSession]);
 }
 
 /// Narrower still, an answer that cannot be drawn whole cannot be pressed,

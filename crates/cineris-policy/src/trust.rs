@@ -204,7 +204,7 @@ pub enum Checked {
 
 impl Checked {
     /// How `signature`, over `statement`, stands with `verifier`.
-    fn of(
+    pub(crate) fn of(
         signature: Option<&Signature>,
         statement: &Statement,
         verifier: Option<&Verifier>,

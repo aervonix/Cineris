@@ -1749,11 +1749,41 @@ fn engine_parts(
             .map(|rule| SourcedRule::new(rule, RuleSource::CommandLine)),
     );
 
+    // The project's stored approvals, signed by the person (the signed
+    // approvals' second pull request): checked against the key this session
+    // computes for its own project, and with the person's key read live at
+    // each look of the engine, never kept, so that they count from the
+    // moment the person opens their approvals.
+    let project_key = root.project_key();
     let store = state
-        .and_then(|state| state.approvals_file(&root.project_key()))
-        .map(|file| ApprovalStore::new(file, Arc::clone(&inner.options.clock)));
-    let approved = match store.as_ref().map(ApprovalStore::load) {
-        Some(Ok(approved)) => approved,
+        .and_then(|state| state.approvals_file(&project_key))
+        .map(|file| {
+            let person = Arc::clone(&inner.person);
+            ApprovalStore::new(file, project_key.clone(), Arc::clone(&inner.options.clock))
+                .reading_key_from(Arc::new(move || person.verifier()))
+        });
+    // What a fold at the person's password took away while no session of
+    // the project was open, said once.
+    notices.extend(
+        inner
+            .person
+            .take_folded(&project_key)
+            .into_iter()
+            .map(|line| format!("Your password folded this project's withdrawals: {line}")),
+    );
+    let verifier = inner.person.verifier();
+    let approved = match store.as_ref().map(|store| store.read(verifier.as_ref())) {
+        Some(Ok(set)) => {
+            if verifier.is_some() && !set.not_counting().is_empty() {
+                notices.push(format!(
+                    "{} of this project's stored approvals do not count ({}): `/permissions` \
+                     lists them, and your next \"always allow\" drops them.",
+                    set.not_counting().len(),
+                    set.why_not_counting()
+                ));
+            }
+            set.counting().to_vec()
+        }
         Some(Err(error)) => {
             // An approvals file that cannot be read approves nothing.
             notices.push(format!(

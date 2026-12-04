@@ -7,7 +7,7 @@
     {fg=#8D57FC}cargo publish --dry-run|
     {fg=a8}in /work/app|
 |
-  {fg=#8D57FC b}y{} Allow once   {fg=#8D57FC b}s{} Allow this session   {fg=#8D57FC b}n{} Deny   {fg=#8D57FC b}a{} Always allow here   {fg=#8D57FC b}e{} Deny with a note|
+  {fg=#8D57FC b}y{} Allow once   {fg=#8D57FC b}s{} Allow this session   {fg=#8D57FC b}n{} Deny   {fg=#8D57FC b}e{} Deny with a note|
 |
   {fg=a8}esc denies · ctrl+o shows it whole{}                                                {fg=a8}opus-5.5 high{}  |
 cursor at row 8, column 0|

@@ -26,7 +26,12 @@
 //! - **At the trust question's yes,** for a question that proposes what a
 //!   yes writes, the password is asked for with the question's summary,
 //!   and the answer is the signature. A password that is not the person's
-//!   asks again; `Esc` is not now. With no key set up, the yes sets one up
+//!   asks again; `Esc` is not now.
+//! - **At "always allow here",** offered only with the approvals open and a
+//!   proposal of the project's stored approvals in the question, the
+//!   password is asked for with what the yes keeps and drops, and the
+//!   answer carries the signature. `Esc` goes back to the question; with no
+//!   [`Approvals`] (`cineris attach`) the choice is not offered. With no key set up, the yes sets one up
 //!   first: a password chosen, typed twice.
 //! - **A program that builds what it signs on its own side** (`cineris
 //!   attach`, which answers a server's questions over a socket) is asked,
@@ -261,6 +266,10 @@ pub(crate) enum Signing {
         /// The allow chosen.
         choice: cineris_protocol::methods::ApprovalChoice,
     },
+    /// "Always allow here": the question proposes the project's stored
+    /// approvals as the yes would leave them (the signed approvals' second
+    /// pull request). `Esc` at its password goes back to the question.
+    Stored(Box<cineris_protocol::methods::ApprovalRequest>),
 }
 
 impl Signing {
@@ -278,6 +287,7 @@ impl Signing {
         match self {
             Self::Trust(request) => request.proposal.as_ref(),
             Self::Held { request, .. } => held_detail(request)?.proposal.as_ref(),
+            Self::Stored(request) => request.proposal.as_ref(),
         }
     }
 
@@ -299,6 +309,10 @@ impl Signing {
                     self.held_tool()
                 ),
             ),
+            Self::Stored(request) => (
+                request.signs.clone(),
+                "This project's stored approvals, with this call always allowed.".to_owned(),
+            ),
         };
         if summary.is_empty() {
             vec![fallback]
@@ -311,7 +325,7 @@ impl Signing {
     /// trust question.
     pub(crate) fn held_tool(&self) -> String {
         match self {
-            Self::Trust(_) => String::new(),
+            Self::Trust(_) | Self::Stored(_) => String::new(),
             Self::Held { request, .. } => held_detail(request)
                 .map(|detail| cineris_base::in_code(&detail.tool).into_owned())
                 .unwrap_or_default(),
@@ -337,6 +351,20 @@ pub(crate) fn held_not_signed(tool: &str, why: &str) -> String {
          the tool stays held, and is asked about again at its next call."
     )
 }
+
+/// What is said when "always allow here" was not signed: why, and what
+/// comes of it.
+pub(crate) fn stored_not_signed(why: &str) -> String {
+    format!(
+        "Nothing was kept as always allowed here: {why} The call was not run, and is asked \
+         about again at its next call."
+    )
+}
+
+/// Why "always allow here" was not signed, when this program cannot ask
+/// for the password.
+pub(crate) const STORED_CANNOT_SIGN: &str = "an approval kept for this project is signed with \
+     your approvals password, which this interface cannot ask for.";
 
 /// The line a password chosen at a yes adds to what it approves.
 pub const SETS_UP: &str = "No password is set for your approvals yet: the one you choose now \

@@ -1,26 +1,98 @@
 //! Approvals at three scopes, and the project's stored file
 //! (`docs/architecture/06-permissions-and-sandbox.md`, "Approvals").
 
+use std::sync::{Arc, RwLock};
+
 use cineris_base::private;
-use cineris_policy::{ApprovalError, ApprovalStore, Engine};
-use cineris_protocol::ids::ApprovalId;
-use cineris_protocol::lease::{Effect, RuleAction};
+use cineris_policy::signed::Verifier;
+use cineris_policy::test_support::Person;
+use cineris_policy::{ApprovalChange, ApprovalError, ApprovalStore, Checked, Engine, StoredSet};
+use cineris_protocol::ids::{ApprovalId, ProjectKey};
+use cineris_protocol::lease::{Effect, Rule, RuleAction};
 use cineris_protocol::methods::{ApprovalChoice, ApprovalScope};
 
 use crate::Said::{Allow, Ask, Deny};
 use crate::{Scratch, clock, engine, engine_with, question, rule, said, shell, user};
 
-fn store(scratch: &Scratch) -> ApprovalStore {
-    ApprovalStore::new(scratch.join("approvals").join("aaaa1111.toml"), clock())
+/// The project the tests' stores are of, as a session computes its key.
+const PROJECT: &str = "pk_aaaa1111";
+
+/// The file of `project`'s approvals in `scratch`.
+fn file_of(scratch: &Scratch, project: &str) -> std::path::PathBuf {
+    scratch.join("approvals").join(format!("{project}.toml"))
 }
 
-fn with_store(scratch: &Scratch) -> Engine {
-    let store = store(scratch);
-    let approved = store.load().unwrap();
-    engine_with(|parts| {
-        parts.approved = approved;
-        parts.store = Some(store);
-    })
+/// The store of [`PROJECT`], read with whatever key its caller gives.
+fn store(scratch: &Scratch) -> ApprovalStore {
+    ApprovalStore::new(file_of(scratch, PROJECT), ProjectKey::new(PROJECT), clock())
+}
+
+/// Where a session's key is read from: open with a person's, or not open.
+#[derive(Clone, Default)]
+struct Opened(Arc<RwLock<Option<Verifier>>>);
+
+impl Opened {
+    fn with(person: &Person) -> Self {
+        let opened = Self::default();
+        opened.open(person);
+        opened
+    }
+
+    fn open(&self, person: &Person) {
+        *self.0.write().unwrap() = Some(person.verifier());
+    }
+}
+
+/// The store of [`PROJECT`], reading the session's key from `opened` at
+/// each look.
+fn live_store(scratch: &Scratch, opened: &Opened) -> ApprovalStore {
+    let opened = opened.clone();
+    store(scratch).reading_key_from(Arc::new(move || *opened.0.read().unwrap()))
+}
+
+/// A session's engine over the project's store, its key read from `opened`.
+fn session(scratch: &Scratch, opened: &Opened) -> Engine {
+    let store = live_store(scratch, opened);
+    engine_with(|parts| parts.store = Some(store))
+}
+
+/// What `person` says yes to for `question`: proposed, signed, committed.
+fn always_allow(engine: &Engine, person: &Person, command: &str) -> cineris_policy::Recorded {
+    let asked = question(shell(engine, command));
+    let proposal = engine
+        .propose_stored(&asked, &person.verifier())
+        .unwrap()
+        .expect("a change to propose");
+    engine
+        .commit_stored(
+            &proposal,
+            &person.sign(proposal.statement()),
+            &person.verifier(),
+        )
+        .unwrap()
+}
+
+/// Signs `rules` into `store` as the person's yes does.
+fn signed_in(store: &ApprovalStore, person: &Person, rules: &[Rule]) -> StoredSet {
+    let proposal = store
+        .propose(ApprovalChange::Allow(rules.to_vec()), &person.verifier())
+        .unwrap()
+        .expect("a change to propose");
+    store
+        .commit(
+            &proposal,
+            &person.sign(proposal.statement()),
+            &person.verifier(),
+        )
+        .unwrap()
+}
+
+fn allow(pattern: &str) -> Rule {
+    rule(Effect::Exec, pattern, RuleAction::Allow)
+}
+
+fn ids(set: &[cineris_protocol::methods::StoredApproval]) -> Vec<&str> {
+    set.iter().map(|approval| approval.id.as_str()).collect()
 }
 
 #[test]
@@ -120,137 +192,6 @@ fn an_approval_never_lifts_a_rule_that_holds_back() {
     assert!(recorded.allowed && recorded.added.is_empty());
     assert_eq!(engine.approvals().len(), before);
     assert_eq!(said(&shell(&engine, "cargo yank x")), Ask);
-}
-
-#[test]
-fn an_approval_for_the_project_is_stored_owner_only_and_read_back() {
-    let scratch = cineris_testkit::scratch!("approvals_project");
-    let engine = with_store(&scratch);
-    let asked = question(shell(&engine, "npm run build && npm test"));
-    let recorded = engine
-        .record(&asked, &ApprovalChoice::AllowProject)
-        .unwrap();
-    assert!(recorded.allowed);
-    let patterns: Vec<&str> = recorded
-        .added
-        .iter()
-        .map(|approval| approval.rule.pattern.as_str())
-        .collect();
-    assert_eq!(patterns, ["npm run *", "npm test *"]);
-    assert_eq!(recorded.added[0].id, ApprovalId::new("ap_1"));
-    assert_eq!(recorded.added[0].scope, ApprovalScope::Project);
-    assert_eq!(
-        recorded.added[0].created_at.as_str(),
-        "2026-11-13T10:00:00Z"
-    );
-    // In force at once.
-    assert_eq!(said(&shell(&engine, "npm run lint")), Allow);
-
-    // The file: private, and in the documented form.
-    let file = store(&scratch);
-    assert!(
-        private::is_private(file.path()).unwrap(),
-        "the file is owner-only"
-    );
-    let text = std::fs::read_to_string(file.path()).unwrap();
-    assert!(text.contains("version = 1"), "{text}");
-    assert!(text.contains("[[approval]]"), "{text}");
-    assert!(text.contains("id = \"ap_1\""), "{text}");
-    assert!(text.contains("match = \"npm run *\""), "{text}");
-    assert!(text.contains("action = \"allow\""), "{text}");
-
-    // A new session of the same project starts with them, trusted or not:
-    // they are the user's own.
-    let untrusted = {
-        let store = store(&scratch);
-        let approved = store.load().unwrap();
-        engine_with(|parts| {
-            parts.trusted = false;
-            parts.approved = approved;
-            parts.store = Some(store);
-        })
-    };
-    assert_eq!(said(&shell(&untrusted, "npm test")), Allow);
-    assert_eq!(untrusted.approvals().len(), 2);
-    assert_eq!(said(&shell(&untrusted, "npm publish")), Ask);
-
-    // The same approval again is the one already stored.
-    let again = question(shell(&self::engine(), "npm test"));
-    let stored = file.add(&again.lifts).unwrap();
-    assert_eq!(stored[0].id, ApprovalId::new("ap_2"));
-    assert_eq!(file.load().unwrap().len(), 2);
-}
-
-#[test]
-fn approvals_are_listed_and_taken_back_by_id() {
-    let scratch = cineris_testkit::scratch!("approvals_revoke");
-    let engine = with_store(&scratch);
-    let project = question(shell(&engine, "make -j4"));
-    engine
-        .record(&project, &ApprovalChoice::AllowProject)
-        .unwrap();
-    let session = question(shell(&engine, "cargo build"));
-    engine
-        .record(&session, &ApprovalChoice::AllowSession)
-        .unwrap();
-
-    let listed = engine.approvals();
-    let ids: Vec<&str> = listed.iter().map(|approval| approval.id.as_str()).collect();
-    assert_eq!(ids, ["ap_1", "ap_s1"]);
-    assert_eq!(said(&shell(&engine, "make")), Allow);
-    assert_eq!(said(&shell(&engine, "cargo build")), Allow);
-
-    assert_eq!(engine.revoke(&[ApprovalId::new("ap_s1")]).unwrap(), 1);
-    assert_eq!(said(&shell(&engine, "cargo build")), Ask);
-    assert_eq!(said(&shell(&engine, "make")), Allow);
-
-    assert_eq!(
-        engine
-            .revoke(&[ApprovalId::new("ap_1"), ApprovalId::new("ap_9")])
-            .unwrap(),
-        1
-    );
-    assert_eq!(said(&shell(&engine, "make")), Ask);
-    assert!(engine.approvals().is_empty());
-    assert!(
-        store(&scratch).load().unwrap().is_empty(),
-        "gone from the file too"
-    );
-    // With none left, the numbering starts again.
-    let next = store(&scratch)
-        .add(&[rule(Effect::Exec, "make *", RuleAction::Allow)])
-        .unwrap();
-    assert_eq!(next[0].id, ApprovalId::new("ap_1"));
-}
-
-#[test]
-fn without_a_store_always_allow_is_not_offered_and_allows_this_call_only() {
-    let engine = engine();
-    let asked = question(shell(&engine, "make"));
-    // Not on offer: the person would believe it saved (found by the review
-    // of step 12).
-    assert!(!asked.storable);
-    assert_eq!(
-        asked.choices(),
-        [
-            ApprovalChoice::AllowOnce,
-            ApprovalChoice::AllowSession,
-            ApprovalChoice::Deny
-        ]
-    );
-    // Given anyway, it allows this call and saves nothing.
-    let recorded = engine
-        .record(&asked, &ApprovalChoice::AllowProject)
-        .unwrap();
-    assert!(recorded.allowed && recorded.added.is_empty());
-    assert_eq!(said(&shell(&engine, "make")), Ask);
-
-    // With a store it is on offer.
-    let scratch = cineris_testkit::scratch!("approvals_offered");
-    let stored = with_store(&scratch);
-    let asked = question(shell(&stored, "make"));
-    assert!(asked.storable);
-    assert!(asked.choices().contains(&ApprovalChoice::AllowProject));
 }
 
 /// An approval of one call adds `program subcommand *` only where the
@@ -362,112 +303,6 @@ fn approving_a_host_covers_that_host_and_no_other() {
     assert_eq!(said(&reach(&engine, "evil.docs.rs")), Ask);
 }
 
-/// A stored file this build does not understand in full grants nothing,
-/// and is not overwritten.
-#[test]
-fn a_stored_file_that_is_not_understood_grants_nothing() {
-    let cases: &[(&str, &str, &str)] = &[
-        (
-            "unknown key",
-            "version = 1\n[[approval]]\nid = \"ap_1\"\ncreated_at = \"2026-11-13T10:00:00Z\"\n\
-             until = \"forever\"\nrule = { effect = \"exec\", match = \"make *\", action = \"allow\" }\n",
-            "until",
-        ),
-        (
-            "unknown key in the rule",
-            "version = 1\n[[approval]]\nid = \"ap_1\"\ncreated_at = \"2026-11-13T10:00:00Z\"\n\
-             rule = { effect = \"exec\", match = \"make *\", action = \"allow\", except = \"x\" }\n",
-            "except",
-        ),
-        (
-            "unknown effect",
-            "version = 1\n[[approval]]\nid = \"ap_1\"\ncreated_at = \"2026-11-13T10:00:00Z\"\n\
-             rule = { effect = \"teleport\", match = \"*\", action = \"allow\" }\n",
-            "teleport",
-        ),
-        (
-            "unknown action",
-            "version = 1\n[[approval]]\nid = \"ap_1\"\ncreated_at = \"2026-11-13T10:00:00Z\"\n\
-             rule = { effect = \"exec\", match = \"*\", action = \"permit\" }\n",
-            "permit",
-        ),
-        (
-            "an approval that does not allow",
-            "version = 1\n[[approval]]\nid = \"ap_1\"\ncreated_at = \"2026-11-13T10:00:00Z\"\n\
-             rule = { effect = \"exec\", match = \"*\", action = \"deny\" }\n",
-            "does not allow",
-        ),
-        (
-            "newer version",
-            "version = 2\n[[approval]]\nid = \"ap_1\"\ncreated_at = \"2026-11-13T10:00:00Z\"\n\
-             rule = { effect = \"exec\", match = \"make *\", action = \"allow\" }\n",
-            "version is 2",
-        ),
-        (
-            "unknown top-level key",
-            "version = 1\nscope = \"everything\"\n",
-            "scope",
-        ),
-        (
-            "no version",
-            "[[approval]]\nid = \"ap_1\"\ncreated_at = \"2026-11-13T10:00:00Z\"\n\
-             rule = { effect = \"exec\", match = \"make *\", action = \"allow\" }\n",
-            "version",
-        ),
-        ("not TOML", "this is not = = toml [[[", ""),
-    ];
-    for (name, contents, mentions) in cases {
-        let scratch = cineris_testkit::scratch!("approvals_strict");
-        let file = scratch.file("approvals/aaaa1111.toml", contents);
-        let store = store(&scratch);
-        let error = store.load().unwrap_err();
-        assert!(
-            matches!(error, ApprovalError::NotUnderstood { .. }),
-            "{name}: {error}"
-        );
-        assert!(error.to_string().contains(mentions), "{name}: {error}");
-        assert!(
-            error.to_string().contains("none of them applies"),
-            "{name}: {error}"
-        );
-        // Adding to it fails too, and leaves it as it was.
-        let added = store.add(&[rule(Effect::Exec, "make *", RuleAction::Allow)]);
-        assert!(added.is_err(), "{name}");
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), *contents, "{name}");
-    }
-    // A file with nothing wrong reads, with or without a byte-order mark.
-    let scratch = cineris_testkit::scratch!("approvals_strict_ok");
-    scratch.file(
-        "approvals/aaaa1111.toml",
-        "\u{feff}version = 1\r\n[[approval]]\r\nid = \"ap_7\"\r\ncreated_at = \"2026-11-13T10:00:00Z\"\r\n\
-         rule = { effect = \"exec\", match = \"make *\", action = \"allow\" }\r\n",
-    );
-    let loaded = store(&scratch).load().unwrap();
-    assert_eq!(loaded.len(), 1);
-    assert_eq!(loaded[0].id, ApprovalId::new("ap_7"));
-    // A missing file holds none.
-    assert!(
-        store(&cineris_testkit::scratch!("approvals_missing"))
-            .load()
-            .unwrap()
-            .is_empty()
-    );
-}
-
-#[test]
-fn the_store_refuses_to_store_anything_but_an_allow() {
-    let scratch = cineris_testkit::scratch!("approvals_only_allow");
-    let store = store(&scratch);
-    let error = store
-        .add(&[
-            rule(Effect::Exec, "make *", RuleAction::Allow),
-            rule(Effect::Exec, "rm *", RuleAction::Deny),
-        ])
-        .unwrap_err();
-    assert!(error.to_string().contains("can only allow"), "{error}");
-    assert!(!store.path().exists(), "nothing was written");
-}
-
 /// A stored approval that somebody edited into something else is not what
 /// the user approved: only allows are taken from the list an engine is
 /// given.
@@ -520,4 +355,610 @@ fn approving_a_path_covers_that_path() {
         )),
         Deny
     );
+}
+
+// ------------------------------------------------- the stored approvals
+
+/// "Always allow in this project" is kept signed by the person, owner-only,
+/// in the documented form, and counts in a later session of the project
+/// that the person opened, trusted or not.
+#[test]
+fn an_approval_for_the_project_is_kept_signed_and_read_back() {
+    let scratch = cineris_testkit::scratch!("approvals_project");
+    let person = Person::new();
+    let opened = Opened::with(&person);
+    let engine = session(&scratch, &opened);
+    let recorded = always_allow(&engine, &person, "npm run build && npm test");
+    assert!(recorded.allowed);
+    let patterns: Vec<&str> = recorded
+        .added
+        .iter()
+        .map(|approval| approval.rule.pattern.as_str())
+        .collect();
+    assert_eq!(patterns, ["npm run *", "npm test *"]);
+    assert_eq!(ids(&recorded.added), ["ap_1", "ap_2"]);
+    assert_eq!(recorded.added[0].scope, ApprovalScope::Project);
+    assert_eq!(
+        recorded.added[0].created_at.as_str(),
+        "2026-11-13T10:00:00Z"
+    );
+    // In force at once.
+    assert_eq!(said(&shell(&engine, "npm run lint")), Allow);
+
+    let file = store(&scratch);
+    assert!(
+        private::is_private(file.path()).unwrap(),
+        "the file is owner-only"
+    );
+    let text = std::fs::read_to_string(file.path()).unwrap();
+    for part in [
+        "version = 2",
+        "revision = 1",
+        "signature = \"",
+        "[[approval]]",
+        "id = \"ap_1\"",
+        "match = \"npm run *\"",
+        "action = \"allow\"",
+    ] {
+        assert!(text.contains(part), "{part} in {text}");
+    }
+
+    // A later session of the project counts them, trusted or not: they
+    // are the user's own.
+    let untrusted = {
+        let store = live_store(&scratch, &Opened::with(&person));
+        engine_with(|parts| {
+            parts.trusted = false;
+            parts.store = Some(store);
+        })
+    };
+    assert_eq!(said(&shell(&untrusted, "npm test")), Allow);
+    assert_eq!(untrusted.approvals().len(), 2);
+    assert_eq!(said(&shell(&untrusted, "npm publish")), Ask);
+
+    // The same rule again changes nothing, and is not asked to be signed.
+    let again = question(shell(&self::engine(), "npm test"));
+    assert!(
+        untrusted
+            .propose_stored(&again, &person.verifier())
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// An `allow_project` with no signature is no approval: it keeps nothing
+/// and lets nothing run (the reviewer's break: an unsigned answer storing).
+#[test]
+fn always_allow_with_no_signature_keeps_nothing_and_runs_nothing() {
+    let scratch = cineris_testkit::scratch!("approvals_unsigned_yes");
+    let person = Person::new();
+    let engine = session(&scratch, &Opened::with(&person));
+    let asked = question(shell(&engine, "make -j4"));
+    let recorded = engine
+        .record(&asked, &ApprovalChoice::AllowProject)
+        .unwrap();
+    assert!(!recorded.allowed && recorded.added.is_empty());
+    assert!(!store(&scratch).path().exists(), "nothing was written");
+    assert_eq!(said(&shell(&engine, "make")), Ask);
+
+    // A signature by another key, or over another set, keeps nothing.
+    let proposal = engine
+        .propose_stored(&asked, &person.verifier())
+        .unwrap()
+        .unwrap();
+    let stranger = Person::with_password("another person's password");
+    for signature in [
+        stranger.sign(proposal.statement()),
+        person.sign(
+            &cineris_policy::signed::Statement::build(
+                cineris_policy::signed::Unit::StoredApprovals,
+            )
+            .finish(),
+        ),
+    ] {
+        let refused = engine
+            .commit_stored(&proposal, &signature, &person.verifier())
+            .unwrap_err();
+        assert!(
+            matches!(refused, ApprovalError::NotSigned { .. }),
+            "{refused}"
+        );
+    }
+    assert!(!store(&scratch).path().exists(), "nothing was written");
+    assert_eq!(said(&shell(&engine, "make")), Ask);
+}
+
+/// With the approvals not open, "always allow in this project" is not on
+/// offer, and nothing stored counts; once the person opens them, what they
+/// signed counts at the next look, and the choice is offered.
+#[test]
+fn stored_approvals_count_from_the_moment_the_approvals_open() {
+    let scratch = cineris_testkit::scratch!("approvals_open_later");
+    let person = Person::new();
+    signed_in(&store(&scratch), &person, &[allow("make *")]);
+
+    let opened = Opened::default();
+    let engine = session(&scratch, &opened);
+    let asked = question(shell(&engine, "make"));
+    assert!(!asked.storable);
+    assert!(!asked.choices().contains(&ApprovalChoice::AllowProject));
+    assert!(engine.approvals().is_empty());
+    assert_eq!(ids(&engine.not_counting()), ["ap_1"]);
+
+    opened.open(&person);
+    assert_eq!(said(&shell(&engine, "make")), Allow);
+    assert_eq!(ids(&engine.approvals()), ["ap_1"]);
+    assert!(engine.not_counting().is_empty());
+    let asked = question(shell(&engine, "cargo build"));
+    assert!(asked.choices().contains(&ApprovalChoice::AllowProject));
+
+    // Without a store it is never on offer.
+    let asked = question(shell(&self::engine(), "make"));
+    assert!(!asked.storable);
+    assert!(!asked.choices().contains(&ApprovalChoice::AllowProject));
+}
+
+/// What the model's code can write to the store counts for nothing: an
+/// entry added unsigned, a set signed by another key (a key file replaced
+/// and entries signed under the new key), an entry copied into the
+/// person's signed set, and a file copied from another project's place.
+#[test]
+fn entries_the_person_did_not_sign_for_this_project_count_for_nothing() {
+    let person = Person::new();
+    let looks = |scratch: &Scratch| {
+        let engine = session(scratch, &Opened::with(&person));
+        (said(&shell(&engine, "make")), engine.not_counting().len())
+    };
+
+    // Unsigned.
+    let scratch = cineris_testkit::scratch!("approvals_unsigned_entry");
+    scratch.file(
+        format!("approvals/{PROJECT}.toml"),
+        "version = 2\n[[approval]]\nid = \"ap_1\"\ncreated_at = \"2026-11-13T10:00:00Z\"\n\
+         rule = { effect = \"exec\", match = \"make *\", action = \"allow\" }\n",
+    );
+    assert_eq!(looks(&scratch), (Ask, 1));
+    assert_eq!(
+        store(&scratch)
+            .read(Some(&person.verifier()))
+            .unwrap()
+            .checked(),
+        Checked::Unsigned
+    );
+
+    // Signed by another key: what a key file replaced with the model's own,
+    // and entries signed under it, come to. The session checks with the key
+    // the person's typed password makes, never the key file's.
+    let scratch = cineris_testkit::scratch!("approvals_other_key");
+    let model = Person::with_password("the model's own password");
+    signed_in(&store(&scratch), &model, &[allow("make *")]);
+    model.put_key_file(&scratch.join("approval-key.toml"));
+    assert_eq!(looks(&scratch), (Ask, 1));
+    assert_eq!(
+        store(&scratch)
+            .read(Some(&person.verifier()))
+            .unwrap()
+            .checked(),
+        Checked::NotTheirs
+    );
+
+    // An entry copied into the person's signed set.
+    let scratch = cineris_testkit::scratch!("approvals_entry_added");
+    signed_in(&store(&scratch), &person, &[allow("cargo build *")]);
+    let path = store(&scratch).path().to_path_buf();
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str(
+        "\n[[approval]]\nid = \"ap_9\"\ncreated_at = \"2026-11-13T10:00:00Z\"\n\
+         rule = { effect = \"exec\", match = \"make *\", action = \"allow\" }\n",
+    );
+    std::fs::write(&path, text).unwrap();
+    assert_eq!(looks(&scratch), (Ask, 2));
+
+    // A whole file, signed by the person for another project, copied into
+    // this project's place: the session checks against its own key.
+    let scratch = cineris_testkit::scratch!("approvals_copied");
+    let elsewhere = ApprovalStore::new(
+        file_of(&scratch, "pk_other"),
+        ProjectKey::new("pk_other"),
+        clock(),
+    );
+    let there = signed_in(&elsewhere, &person, &[allow("make *")]);
+    assert_eq!(ids(there.counting()), ["ap_1"], "it counts there");
+    std::fs::copy(elsewhere.path(), file_of(&scratch, PROJECT)).unwrap();
+    assert_eq!(looks(&scratch), (Ask, 1));
+    assert_eq!(
+        store(&scratch)
+            .read(Some(&person.verifier()))
+            .unwrap()
+            .checked(),
+        Checked::NotTheirs
+    );
+}
+
+/// A file put back from before a later signed write counts for nothing in
+/// a session that read the later one; and an approval signed before a
+/// reset counts for nothing under the new key.
+#[test]
+fn a_file_put_back_or_signed_before_a_reset_counts_for_nothing() {
+    let scratch = cineris_testkit::scratch!("approvals_replay");
+    let person = Person::new();
+    let opened = Opened::with(&person);
+    let engine = session(&scratch, &opened);
+    always_allow(&engine, &person, "make");
+    let path = store(&scratch).path().to_path_buf();
+    let earlier = std::fs::read(&path).unwrap();
+    // Taken back and folded: the later signed set holds nothing.
+    engine.revoke(&[ApprovalId::new("ap_1")]).unwrap();
+    assert!(engine.fold_stored(person.key()).unwrap().len() == 1);
+    assert_eq!(said(&shell(&engine, "make")), Ask);
+    // The earlier one put back: the session, which wrote revision 2, still
+    // holds nothing of it.
+    std::fs::write(&path, &earlier).unwrap();
+    assert_eq!(said(&shell(&engine, "make")), Ask);
+    // A session that never read the later set counts it: the rollback of
+    // the stores is the stated residual (`docs/security.md`, section 3).
+    let fresh = session(&scratch, &opened);
+    assert_eq!(said(&shell(&fresh, "make")), Allow);
+
+    // A store that read revision 2, then the file put back.
+    let scratch = cineris_testkit::scratch!("approvals_replay_session");
+    let kept = store(&scratch);
+    signed_in(&kept, &person, &[allow("make *")]);
+    let earlier = std::fs::read(kept.path()).unwrap();
+    kept.withdraw(&[ApprovalId::new("ap_1")]).unwrap();
+    assert_eq!(kept.fold(person.key()).unwrap().len(), 1);
+    std::fs::write(kept.path(), &earlier).unwrap();
+    let set = kept.read(Some(&person.verifier())).unwrap();
+    assert!(set.replayed(), "{set:?}");
+    assert!(set.counting().is_empty());
+    assert_eq!(ids(set.not_counting()), ["ap_1"]);
+
+    // A reset takes the signature off, and a new key checks nothing from
+    // before it.
+    let scratch = cineris_testkit::scratch!("approvals_reset");
+    let kept = store(&scratch);
+    signed_in(&kept, &person, &[allow("make *")]);
+    let before = std::fs::read(kept.path()).unwrap();
+    assert!(kept.strip_signature().unwrap());
+    let set = kept.read(Some(&person.verifier())).unwrap();
+    assert_eq!(set.checked(), Checked::Unsigned);
+    assert_eq!(ids(set.not_counting()), ["ap_1"]);
+    // The entry from before the reset, signature and all, under the new key.
+    std::fs::write(kept.path(), &before).unwrap();
+    let renewed = Person::with_password("the person's new password");
+    let set = kept.read(Some(&renewed.verifier())).unwrap();
+    assert_eq!(set.checked(), Checked::NotTheirs);
+    assert!(set.counting().is_empty());
+}
+
+/// A version 1 file is read as unsigned: listed as not counting, never
+/// signed again in bulk, and dropped by the person's next signed write,
+/// whose lines say so.
+#[test]
+fn a_version_1_file_counts_for_nothing_and_the_next_signed_write_drops_it() {
+    let scratch = cineris_testkit::scratch!("approvals_version_1");
+    scratch.file(
+        format!("approvals/{PROJECT}.toml"),
+        "version = 1\n[[approval]]\nid = \"ap_7\"\ncreated_at = \"2026-11-13T10:00:00Z\"\n\
+         rule = { effect = \"exec\", match = \"make *\", action = \"allow\" }\n",
+    );
+    let person = Person::new();
+    let engine = session(&scratch, &Opened::with(&person));
+    assert_eq!(said(&shell(&engine, "make")), Ask);
+    assert_eq!(ids(&engine.not_counting()), ["ap_7"]);
+    let asked = question(shell(&engine, "cargo build"));
+    let proposal = engine
+        .propose_stored(&asked, &person.verifier())
+        .unwrap()
+        .unwrap();
+    assert!(
+        proposal
+            .summary()
+            .iter()
+            .any(|line| line.contains("drop 1 stored approval")),
+        "{:?}",
+        proposal.summary()
+    );
+    // The new id is past every id the file held.
+    assert_eq!(ids(proposal.given()), ["ap_8"]);
+    engine
+        .commit_stored(
+            &proposal,
+            &person.sign(proposal.statement()),
+            &person.verifier(),
+        )
+        .unwrap();
+    assert_eq!(said(&shell(&engine, "make")), Ask, "never signed in bulk");
+    assert_eq!(said(&shell(&engine, "cargo build")), Allow);
+    assert!(engine.not_counting().is_empty(), "dropped");
+}
+
+/// Taking an approval back needs no password and narrows at once: an
+/// unsigned withdrawal in the same file, which a later session honours.
+#[test]
+fn a_revoke_needs_no_password_and_narrows_at_once() {
+    let scratch = cineris_testkit::scratch!("approvals_revoke");
+    let person = Person::new();
+    let engine = session(&scratch, &Opened::with(&person));
+    always_allow(&engine, &person, "make -j4");
+    let session_rule = question(shell(&engine, "cargo build"));
+    engine
+        .record(&session_rule, &ApprovalChoice::AllowSession)
+        .unwrap();
+    assert_eq!(ids(&engine.approvals()), ["ap_1", "ap_s1"]);
+    assert_eq!(said(&shell(&engine, "make")), Allow);
+
+    assert_eq!(engine.revoke(&[ApprovalId::new("ap_s1")]).unwrap(), 1);
+    assert_eq!(said(&shell(&engine, "cargo build")), Ask);
+    assert_eq!(
+        engine
+            .revoke(&[ApprovalId::new("ap_1"), ApprovalId::new("ap_9")])
+            .unwrap(),
+        1
+    );
+    assert_eq!(said(&shell(&engine, "make")), Ask);
+    assert!(engine.approvals().is_empty());
+
+    // In the file: withdrawn at its rule's hash, the signed set as it was.
+    let text = std::fs::read_to_string(store(&scratch).path()).unwrap();
+    assert!(text.contains("[[withdrawn]]"), "{text}");
+    assert!(text.contains("revision = 1"), "{text}");
+    // A later session, with no key or the person's, counts nothing of it.
+    for opened in [Opened::default(), Opened::with(&person)] {
+        let later = session(&scratch, &opened);
+        assert_eq!(said(&shell(&later, "make")), Ask);
+        assert!(later.approvals().is_empty() && later.not_counting().is_empty());
+    }
+    // The next id is past the withdrawn one: ids are never given twice.
+    let next = always_allow(&engine, &person, "make");
+    assert_eq!(ids(&next.added), ["ap_2"]);
+}
+
+/// A withdrawal another program deletes brings the signed approval back,
+/// until the person's next password folds it; after the fold, nothing
+/// brings it back.
+#[test]
+fn a_deleted_withdrawal_brings_an_approval_back_only_until_the_fold() {
+    let scratch = cineris_testkit::scratch!("approvals_fold");
+    let person = Person::new();
+    let kept = store(&scratch);
+    signed_in(&kept, &person, &[allow("make *"), allow("cargo build *")]);
+    let signed = std::fs::read_to_string(kept.path()).unwrap();
+    kept.withdraw(&[ApprovalId::new("ap_1")]).unwrap();
+    let counting = |store: &ApprovalStore| {
+        ids(store.read(Some(&person.verifier())).unwrap().counting())
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(counting(&store(&scratch)), ["ap_2"]);
+    // The withdrawal deleted: the approval is back.
+    std::fs::write(kept.path(), &signed).unwrap();
+    assert_eq!(counting(&store(&scratch)), ["ap_1", "ap_2"]);
+
+    // Withdrawn again, and folded at the password: a line for it.
+    kept.withdraw(&[ApprovalId::new("ap_1")]).unwrap();
+    let pending = kept.read(Some(&person.verifier())).unwrap();
+    assert_eq!(pending.withdrawn_pending(), 1);
+    let lines = kept.fold(person.key()).unwrap();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("take away for good `ap_1`"), "{lines:?}");
+    let folded = std::fs::read_to_string(kept.path()).unwrap();
+    assert!(!folded.contains("[[withdrawn]]"), "{folded}");
+    assert!(folded.contains("revision = 2"), "{folded}");
+    // Nothing withdrawn is left to bring back.
+    assert_eq!(counting(&store(&scratch)), ["ap_2"]);
+    // The fold signs nothing else: with nothing withdrawn it writes nothing.
+    assert!(kept.fold(person.key()).unwrap().is_empty());
+    assert_eq!(std::fs::read_to_string(kept.path()).unwrap(), folded);
+    // And it never signs what does not count.
+    let unsigned = cineris_testkit::scratch!("approvals_fold_unsigned");
+    unsigned.file(
+        format!("approvals/{PROJECT}.toml"),
+        "version = 2\n[[approval]]\nid = \"ap_1\"\ncreated_at = \"2026-11-13T10:00:00Z\"\n\
+         rule = { effect = \"exec\", match = \"make *\", action = \"allow\" }\n",
+    );
+    assert!(store(&unsigned).fold(person.key()).unwrap().is_empty());
+    assert_eq!(
+        store(&unsigned)
+            .read(Some(&person.verifier()))
+            .unwrap()
+            .checked(),
+        Checked::Unsigned
+    );
+}
+
+/// The fold is applied before the change, so a withdrawal planted for the
+/// id the person's yes will be given cannot take it back; a withdrawal
+/// between the question and the answer moves the file, and nothing is
+/// written.
+#[test]
+fn a_planted_withdrawal_cannot_cancel_a_yes_and_a_change_in_between_moves_the_file() {
+    let scratch = cineris_testkit::scratch!("approvals_planted");
+    let person = Person::new();
+    let kept = store(&scratch);
+    signed_in(&kept, &person, &[allow("cargo build *")]);
+    // The model withdraws the id the next yes would be given, at the hash
+    // of the rule it expects the person to approve.
+    let path = kept.path().to_path_buf();
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    let planted = ApprovalStore::new(
+        scratch.join("planted.toml"),
+        ProjectKey::new(PROJECT),
+        clock(),
+    );
+    signed_in(
+        &planted,
+        &person,
+        &[allow("cargo build *"), allow("make *")],
+    );
+    planted.withdraw(&[ApprovalId::new("ap_2")]).unwrap();
+    let planted_text = std::fs::read_to_string(planted.path()).unwrap();
+    let withdrawal = &planted_text[planted_text.find("[[withdrawn]]").unwrap()..];
+    text.push('\n');
+    text.push_str(withdrawal);
+    std::fs::write(&path, text).unwrap();
+
+    let engine = session(&scratch, &Opened::with(&person));
+    let recorded = always_allow(&engine, &person, "make");
+    assert_eq!(ids(&recorded.added), ["ap_3"], "past the planted id");
+    assert_eq!(said(&shell(&engine, "make")), Allow);
+    let later = session(&scratch, &Opened::with(&person));
+    assert_eq!(said(&shell(&later, "make")), Allow);
+    assert_eq!(said(&shell(&later, "cargo build")), Allow);
+
+    // A withdrawal between the proposal and the commit: moved, nothing
+    // written, and the withdrawal stands.
+    let asked = question(shell(&engine, "npm test"));
+    let proposal = engine
+        .propose_stored(&asked, &person.verifier())
+        .unwrap()
+        .unwrap();
+    store(&scratch)
+        .withdraw(&[ApprovalId::new("ap_1")])
+        .unwrap();
+    let before = std::fs::read_to_string(&path).unwrap();
+    let moved = engine
+        .commit_stored(
+            &proposal,
+            &person.sign(proposal.statement()),
+            &person.verifier(),
+        )
+        .unwrap_err();
+    assert!(matches!(moved, ApprovalError::Moved { .. }), "{moved}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    let later = session(&scratch, &Opened::with(&person));
+    assert_eq!(said(&shell(&later, "cargo build")), Ask);
+    assert_eq!(said(&shell(&later, "npm test")), Ask);
+}
+
+/// A stored file this build does not understand in full grants nothing,
+/// and is not overwritten.
+#[test]
+fn a_stored_file_that_is_not_understood_grants_nothing() {
+    let entry = "[[approval]]\nid = \"ap_1\"\ncreated_at = \"2026-11-13T10:00:00Z\"\n";
+    let make = "rule = { effect = \"exec\", match = \"make *\", action = \"allow\" }\n";
+    let cases: Vec<(&str, String, &str)> = vec![
+        (
+            "unknown key",
+            format!("version = 2\n{entry}until = \"forever\"\n{make}"),
+            "until",
+        ),
+        (
+            "unknown key in the rule",
+            format!(
+                "version = 2\n{entry}rule = {{ effect = \"exec\", match = \"make *\", action = \
+                 \"allow\", except = \"x\" }}\n"
+            ),
+            "except",
+        ),
+        (
+            "unknown effect",
+            format!(
+                "version = 2\n{entry}rule = {{ effect = \"teleport\", match = \"*\", action = \
+                 \"allow\" }}\n"
+            ),
+            "teleport",
+        ),
+        (
+            "an approval that does not allow",
+            format!(
+                "version = 2\n{entry}rule = {{ effect = \"exec\", match = \"*\", action = \
+                 \"deny\" }}\n"
+            ),
+            "does not allow",
+        ),
+        (
+            "newer version",
+            format!("version = 3\n{entry}{make}"),
+            "version is 3",
+        ),
+        (
+            "version 1 with a signature",
+            format!("version = 1\nrevision = 2\n{entry}{make}"),
+            "version 1",
+        ),
+        (
+            "one id twice",
+            format!("version = 2\n{entry}{make}{entry}{make}"),
+            "twice",
+        ),
+        (
+            "a withdrawal that is not one",
+            "version = 2\n[[withdrawn]]\nid = \"ap_1\"\nrule = \"xyz\"\nwithdrawn_at = \
+             \"2026-11-13T10:00:00Z\"\n"
+                .to_owned(),
+            "",
+        ),
+        (
+            "unknown top-level key",
+            "version = 2\nscope = \"everything\"\n".to_owned(),
+            "scope",
+        ),
+        ("no version", format!("{entry}{make}"), "version"),
+        ("not TOML", "this is not = = toml [[[".to_owned(), ""),
+    ];
+    let person = Person::new();
+    for (name, contents, mentions) in &cases {
+        let scratch = cineris_testkit::scratch!("approvals_strict");
+        let file = scratch.file(format!("approvals/{PROJECT}.toml"), contents);
+        let store = store(&scratch);
+        let error = store.read(Some(&person.verifier())).unwrap_err();
+        assert!(
+            matches!(error, ApprovalError::NotUnderstood { .. }),
+            "{name}: {error}"
+        );
+        assert!(error.to_string().contains(mentions), "{name}: {error}");
+        assert!(
+            error.to_string().contains("none of them applies"),
+            "{name}: {error}"
+        );
+        // A session counts nothing of it.
+        let engine = session(&scratch, &Opened::with(&person));
+        assert_eq!(said(&shell(&engine, "make")), Ask, "{name}");
+        // A change to it fails too, and leaves it as it was.
+        let proposed = store.propose(
+            ApprovalChange::Allow(vec![allow("make *")]),
+            &person.verifier(),
+        );
+        assert!(proposed.is_err(), "{name}");
+        assert!(
+            store.withdraw(&[ApprovalId::new("ap_1")]).is_err(),
+            "{name}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), *contents, "{name}");
+    }
+    // A file with nothing wrong reads, with or without a byte-order mark.
+    let scratch = cineris_testkit::scratch!("approvals_strict_ok");
+    scratch.file(
+        format!("approvals/{PROJECT}.toml"),
+        "\u{feff}version = 1\r\n[[approval]]\r\nid = \"ap_7\"\r\ncreated_at = \"2026-11-13T10:00:00Z\"\r\n\
+         rule = { effect = \"exec\", match = \"make *\", action = \"allow\" }\r\n",
+    );
+    let read = store(&scratch).read(None).unwrap();
+    assert_eq!(ids(read.not_counting()), ["ap_7"]);
+    // A missing file holds none.
+    let missing = store(&cineris_testkit::scratch!("approvals_missing"))
+        .read(Some(&person.verifier()))
+        .unwrap();
+    assert!(missing.counting().is_empty() && missing.not_counting().is_empty());
+    assert_eq!(missing.checked(), Checked::Empty);
+}
+
+#[test]
+fn the_store_refuses_to_store_anything_but_an_allow() {
+    let scratch = cineris_testkit::scratch!("approvals_only_allow");
+    let store = store(&scratch);
+    let person = Person::new();
+    let error = store
+        .propose(
+            ApprovalChange::Allow(vec![
+                allow("make *"),
+                rule(Effect::Exec, "rm *", RuleAction::Deny),
+            ]),
+            &person.verifier(),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("can only allow"), "{error}");
+    assert!(!store.path().exists(), "nothing was written");
 }

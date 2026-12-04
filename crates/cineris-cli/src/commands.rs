@@ -750,19 +750,52 @@ pub(crate) fn permissions(command: PermissionsCommand, name: &'static str) -> Do
                              configuration; `permissions trust` trusts it",
                     }
                 );
-                if approvals.is_empty() {
+                // Signed by the person since the signed approvals' second
+                // pull request. No password is typed here, so a signature is
+                // not checked: a set that carries one is said to, and one
+                // that carries none, or was copied or changed, is said not to
+                // count.
+                let line = |approval: &cineris_protocol::methods::StoredApproval, said: &str| {
+                    let said = if said.is_empty() {
+                        String::new()
+                    } else {
+                        format!("  {said}")
+                    };
+                    format!(
+                        "  {}  {} {} {}  (since {}){said}\n",
+                        approval.id,
+                        approval.rule.action.as_str(),
+                        approval.rule.effect.as_str(),
+                        approval.rule.pattern,
+                        approval.created_at,
+                    )
+                };
+                let counting = approvals.counting();
+                let not_counting = approvals.not_counting();
+                if counting.is_empty() && not_counting.is_empty() {
                     out.push_str("No stored approvals.\n");
-                } else {
+                }
+                if !counting.is_empty() {
                     out.push_str("Stored approvals:\n");
-                    for approval in &approvals {
+                    for approval in counting {
+                        out.push_str(&line(approval, ""));
+                    }
+                }
+                if !not_counting.is_empty() {
+                    if approvals.unchecked() {
+                        out.push_str(
+                            "Stored approvals, carrying a signature, not checked here (no \
+                             password is typed for a listing):\n",
+                        );
+                    } else {
                         out.push_str(&format!(
-                            "  {}  {} {} {}  (since {})\n",
-                            approval.id,
-                            approval.rule.action.as_str(),
-                            approval.rule.effect.as_str(),
-                            approval.rule.pattern,
-                            approval.created_at,
+                            "Stored approvals that do not count ({}): your next \"always \
+                             allow\" drops them, and none is signed again in bulk:\n",
+                            approvals.why_not_counting()
                         ));
+                    }
+                    for approval in not_counting {
+                        out.push_str(&line(approval, approvals.not_counting_note()));
                     }
                 }
                 out!("{out}");
@@ -775,7 +808,11 @@ pub(crate) fn permissions(command: PermissionsCommand, name: &'static str) -> Do
                     context.say("no stored approval of this project has those ids");
                     return Err(exit::USAGE);
                 }
-                out!("Removed {removed} of {}.\n", ids.len());
+                out!(
+                    "Took back {removed} of {}: each is withdrawn in this project's stored \
+                     approvals, which needs no password, and counts no more.\n",
+                    ids.len()
+                );
                 Ok(exit::COMPLETED)
             }
             PermissionsCommand::Trust {

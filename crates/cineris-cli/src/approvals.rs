@@ -485,7 +485,7 @@ pub(crate) fn open_for_serve(
         None => return AtStart::GoesOn(Some(SERVE_NO_TERMINAL.to_owned())),
         Some(terminal) => terminal,
     };
-    let at_start = unlock_with(core, may_ask, &mut terminal, SERVER);
+    let at_start = unlock_with(core, None, may_ask, &mut terminal, SERVER);
     let _ = terminal.put_back();
     at_start
 }
@@ -530,7 +530,7 @@ pub(crate) fn open_at_start(
         None => return AtStart::GoesOn(Some(NO_TERMINAL.to_owned())),
         Some(terminal) => terminal,
     };
-    let at_start = unlock_at_start(core, may_ask, &mut terminal);
+    let at_start = unlock_at_start(core, project, may_ask, &mut terminal);
     // Whether or not a password was asked (one refused by `may_ask` asked
     // nothing), nothing typed is left for the shell.
     let _ = terminal.put_back();
@@ -539,12 +539,23 @@ pub(crate) fn open_at_start(
 
 /// [`open_at_start`]'s asking, with approvals to use and `prompt` to ask
 /// on, when `may_ask` lets it.
-fn unlock_at_start(core: &Core, may_ask: MayAsk, terminal: &mut dyn Prompt) -> AtStart {
-    unlock_with(core, may_ask, terminal, RUN)
+fn unlock_at_start(
+    core: &Core,
+    project: Option<&cineris_core::Project>,
+    may_ask: MayAsk,
+    terminal: &mut dyn Prompt,
+) -> AtStart {
+    unlock_with(core, project, may_ask, terminal, RUN)
 }
 
 /// [`unlock_at_start`], saying what it says in `words`.
-fn unlock_with(core: &Core, may_ask: MayAsk, terminal: &mut dyn Prompt, words: Words) -> AtStart {
+fn unlock_with(
+    core: &Core,
+    project: Option<&cineris_core::Project>,
+    may_ask: MayAsk,
+    terminal: &mut dyn Prompt,
+    words: Words,
+) -> AtStart {
     let Words { without, not_used } = words;
     let mut interrupted = false;
     let said = (|| {
@@ -569,9 +580,15 @@ fn unlock_with(core: &Core, may_ask: MayAsk, terminal: &mut dyn Prompt, words: W
             };
             match core.person_key(password.expose_bytes()) {
                 Ok(key) => {
-                    return core
-                        .open_approvals(&key)
-                        .map_err(|why| format!("{why}; {without}"));
+                    core.open_approvals(&key)
+                        .map_err(|why| format!("{why}; {without}"))?;
+                    // The fold at the person's password: what they took
+                    // back in this project is taken out for good, and its
+                    // session, opening next, says so.
+                    if let Some(project) = project {
+                        core.fold_at_password(&key, project);
+                    }
+                    return Ok(());
                 }
                 Err(refusal @ (KeyRefusal::NotThePassword { .. } | KeyRefusal::NotTheOpenKey)) => {
                     warning = Some(refusal.to_string());
@@ -829,10 +846,10 @@ fn key_said(core: &Core) -> String {
 fn reset_text(key: &str, report: &cineris_core::ResetReport) -> String {
     let mut text = format!(
         "A new password is set for your approvals ({key}). The signature was taken off {} of \
-         your own pins and {} projects' trust: each asks again when it is next used, and what \
-         it let run stays held back, and what it pinned keeps its gates, until you approve it \
-         again.\n",
-        report.pins, report.projects
+         your own pins, {} projects' trust and {} projects' stored approvals: each asks again \
+         when it is next used, and what it let run stays held back, and what it pinned keeps \
+         its gates, until you approve it again.\n",
+        report.pins, report.projects, report.stored
     );
     for left in &report.left {
         text.push_str(&format!("Left as it was: {}\n", crate::visible(left)));
@@ -894,6 +911,13 @@ pub(crate) fn status_text(held: &ApprovalsHeld, name: &str) -> String {
             ),
         },
     );
+    text.push_str(&match (held.stored_carrying, held.stored_not_carrying) {
+        (0, 0) => "Projects' stored approvals (approvals/): none.\n".to_owned(),
+        (carrying, not) => format!(
+            "Projects' stored approvals (approvals/): {carrying} carrying a signature, not \
+             checked; {not} carrying none, which count for nothing.\n"
+        ),
+    });
     text.push_str(
         "This status types no password and checks no signature: a signature counts only when \
          the key your password makes checks it, in a session or at an approval.\n",

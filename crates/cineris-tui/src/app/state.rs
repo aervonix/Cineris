@@ -1694,7 +1694,18 @@ impl App {
             // nothing, and the tool stays held. One with no proposal (the
             // approvals are not open) goes unsigned,
             // and the core says why.
+            // "Always allow here" on a question that proposes the project's
+            // stored approvals is answered once it is signed (the signed
+            // approvals' second pull request); unsigned, the core keeps
+            // nothing and runs nothing.
             match (dialog.asks, &response) {
+                (Asks::Approval { request, .. }, ServerResponse::Approval(answer))
+                    if answer.choice == cineris_protocol::methods::ApprovalChoice::AllowProject
+                        && request.proposal.is_some() =>
+                {
+                    self.stored_yes(id, *request);
+                    return;
+                }
                 (
                     Asks::Trust { request },
                     ServerResponse::Trust(TrustResponse { trusted: true, .. }),
@@ -1712,7 +1723,7 @@ impl App {
                         .is_some_and(|detail| detail.proposal.is_some()) =>
                 {
                     let choice = answer.choice.clone();
-                    self.held_yes(id, request, choice);
+                    self.held_yes(id, *request, choice);
                     return;
                 }
                 _ => {}
@@ -1848,11 +1859,7 @@ impl App {
         let dialog = match request {
             ServerRequest::Approval(approval) => {
                 self.mapper.waiting(&mut self.transcript, &approval.call_id);
-                let confined = self
-                    .session
-                    .as_ref()
-                    .is_some_and(|session| session.sandbox == SandboxStatus::Enforcing);
-                Dialog::approval(id, approval, confined)
+                self.approval_dialog(id, approval)
             }
             // Asked while the session is being opened, before anything of
             // it is shown. A program that builds its own lists it first,
@@ -1874,6 +1881,42 @@ impl App {
         request: cineris_protocol::methods::TrustRequest,
     ) {
         self.show_dialog(Dialog::trust(id, request));
+    }
+
+    /// The dialog of an approval question. "Always allow here" is offered
+    /// only where a yes can be signed: the question proposes the project's
+    /// stored approvals, and the program gave approvals to sign with
+    /// (`cineris attach` gives none).
+    fn approval_dialog(
+        &self,
+        id: RequestId,
+        mut approval: cineris_protocol::methods::ApprovalRequest,
+    ) -> Dialog {
+        if self.approvals.is_none() || approval.proposal.is_none() {
+            approval.choices.retain(|choice| {
+                *choice != cineris_protocol::methods::ApprovalChoice::AllowProject
+            });
+        }
+        let confined = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.sandbox == SandboxStatus::Enforcing);
+        Dialog::approval(id, approval, confined)
+    }
+
+    /// `Esc` at the password of "always allow here": the question `id` is
+    /// asked again, first, as it was.
+    pub(super) fn back_to_question(
+        &mut self,
+        id: RequestId,
+        approval: cineris_protocol::methods::ApprovalRequest,
+    ) {
+        self.mapper.waiting(&mut self.transcript, &approval.call_id);
+        let dialog = self.approval_dialog(id, approval);
+        self.dialogs.push_front(dialog);
+        if matches!(self.input.focus().focused(), Target::Panel(_)) {
+            self.input.focus_mut().to_input();
+        }
     }
 
     /// A dialog is to be answered, after those before it.
@@ -2047,7 +2090,7 @@ impl App {
                 self.fork_failed(*forking, &result.err().unwrap_or_else(unexpected), now);
             }
             (Pending::Permissions, Ok(OpResult::PermissionsList(list))) => {
-                self.permissions_listed(list.approvals);
+                self.permissions_listed(list.approvals, &list.not_counting);
             }
             (Pending::Mcp, Ok(OpResult::McpStatus(status))) => {
                 self.mcp_listed(&status.servers);

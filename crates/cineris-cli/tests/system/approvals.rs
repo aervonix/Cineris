@@ -860,7 +860,7 @@ fn sys_approvals_reset_and_status() {
         reset.screen.contains("A new password is set")
             && reset
                 .screen
-                .contains("0 of your own pins and 1 projects' trust"),
+                .contains("0 of your own pins, 1 projects' trust"),
         "{}",
         reset.screen
     );

@@ -383,13 +383,27 @@ pub(crate) fn stored_approvals_statement(
         .text(key)
         .number(revision)
         .entries(approvals, |approval, fields| {
-            fields
-                .text(approval.id)
-                .text(approval.rule.effect.as_str())
-                .text(&approval.rule.pattern)
-                .text(approval.rule.action.as_str());
+            fields.text(approval.id);
+            write_rule(approval.rule, fields);
         })
         .finish()
+}
+
+/// A rule's parts as they are signed: its effect, its match and its action.
+fn write_rule(rule: &cineris_protocol::lease::Rule, fields: &mut Fields) {
+    fields
+        .text(rule.effect.as_str())
+        .text(&rule.pattern)
+        .text(rule.action.as_str());
+}
+
+/// The hash of a rule as it is signed: what a withdrawal of a stored
+/// approval names beside its id, so that it takes away only that approval
+/// as it was signed.
+pub(crate) fn rule_hash(rule: &cineris_protocol::lease::Rule) -> cineris_base::ContentHash {
+    let mut fields = Fields::default();
+    write_rule(rule, &mut fields);
+    cineris_base::ContentHash::of(&fields.bytes)
 }
 
 fn sort(pins: &mut [SignedPin<'_>]) {

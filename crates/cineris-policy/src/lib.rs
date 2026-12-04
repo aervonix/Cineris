@@ -66,7 +66,10 @@ mod store_lock;
 pub mod test_support;
 pub mod trust;
 
-pub use approvals::{ApprovalError, ApprovalStore, SessionApprovals};
+pub use approvals::{
+    ApprovalChange, ApprovalError, ApprovalStore, LiveKey, SessionApprovals, StoredProposal,
+    StoredSet,
+};
 pub use command::{Analysis, ShellSyntax, analyse};
 pub use engine::{
     Access, Engine, Lexical, Locate, Outcome, Parts, Question, Recorded, Request, StartError,

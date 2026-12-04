@@ -1299,6 +1299,41 @@ impl Front {
         )
     }
 
+    /// "Always allow in this project" to the question `request`, signed as a
+    /// front end signs it: by the [`person`], over the stored approvals it
+    /// proposes (the signed approvals' second pull request).
+    pub fn always_allow_signed(
+        &self,
+        id: &RequestId,
+        request: &ApprovalRequest,
+    ) -> Result<(), OpError> {
+        self.always_allow_signed_by(person(), id, request)
+    }
+
+    /// [`always_allow_signed`](Self::always_allow_signed), by `signer`.
+    pub fn always_allow_signed_by(
+        &self,
+        signer: &cineris_policy::test_support::Person,
+        id: &RequestId,
+        request: &ApprovalRequest,
+    ) -> Result<(), OpError> {
+        let proposal = request
+            .proposal
+            .as_ref()
+            .expect("the question proposes the project's stored approvals");
+        let statement = cineris_core::signed::statement_of(proposal)
+            .expect("the question's proposal is one a front end can sign");
+        self.core.respond(
+            self.client.id,
+            id,
+            ServerResponse::Approval(ApprovalResponse {
+                choice: ApprovalChoice::AllowProject,
+                note: None,
+                signature: Some(signer.sign(&statement).to_string()),
+            }),
+        )
+    }
+
     /// Every approval this client was asked for, in order.
     pub fn approvals(&self) -> Vec<ApprovalRequest> {
         requests_in(&self.seen.borrow())

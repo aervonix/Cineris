@@ -581,8 +581,58 @@ fn request(
         adds: Vec::new(),
         hooks: Vec::new(),
         replaced: None,
-        proposal: None,
+        // What "always allow here" would keep, as the core proposes it
+        // with the person's approvals open.
+        proposal: Some(
+            cineris_protocol::methods::ApprovalProposal::StoredApprovals {
+                key: cineris_protocol::ProjectKey::new("pk_parser"),
+                revision: 1,
+                approvals: Vec::new(),
+            },
+        ),
         signs: Vec::new(),
+    }
+}
+
+/// The program's approvals as a reference screen has them: open, and never
+/// asked to sign.
+struct OpenApprovals;
+
+impl cineris_tui::app::Approvals for OpenApprovals {
+    fn to_use(&self) -> bool {
+        false
+    }
+
+    fn state(&self) -> cineris_tui::app::ApprovalsState {
+        cineris_tui::app::ApprovalsState::Open
+    }
+
+    fn why_not_asked(&self) -> Option<String> {
+        None
+    }
+
+    fn unlock(
+        &self,
+        _: &cineris_base::Password,
+    ) -> Result<(), cineris_tui::app::approvals::Refused> {
+        Ok(())
+    }
+
+    fn set_up(
+        &self,
+        _: &cineris_base::Password,
+    ) -> Result<(), cineris_tui::app::approvals::Refused> {
+        Ok(())
+    }
+
+    fn sign(
+        &self,
+        _: &cineris_base::Password,
+        _: &cineris_protocol::methods::ApprovalProposal,
+    ) -> Result<String, cineris_tui::app::approvals::Refused> {
+        Err(cineris_tui::app::approvals::Refused::Failed(
+            "a reference screen signs nothing".to_owned(),
+        ))
     }
 }
 
@@ -769,7 +819,10 @@ fn app_dialog(
         restyle: None,
         export: None,
         setup: None,
-        approvals: None,
+        // Open, as with the person's approvals opened at the start: what
+        // offers "Always allow here" (the signed approvals' second pull
+        // request). Nothing is signed in a reference screen.
+        approvals: Some(std::sync::Arc::new(OpenApprovals)),
     };
     let mut caps = super::capabilities(spec);
     caps.background = Some(background);

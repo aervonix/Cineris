@@ -787,6 +787,66 @@ fn drawn(app: &mut App, at: Instant) -> String {
         .join("\n")
 }
 
+/// A shell question that proposes "always allow here" as the core puts it
+/// with the person's approvals open, when `proposing` (the signed
+/// approvals' second pull request).
+fn always_question(proposing: bool) -> ServerRequest {
+    use cineris_protocol::lease::{Effect, Rule, RuleAction};
+    use cineris_protocol::methods::{
+        ApprovalChoice, ApprovalDetail, ApprovalRequest, ProposedApproval,
+    };
+    let rule = Rule {
+        effect: Effect::Exec,
+        pattern: "make *".to_owned(),
+        action: RuleAction::Allow,
+    };
+    ServerRequest::Approval(ApprovalRequest {
+        session_id: SessionId::from(SESSION),
+        turn_id: cineris_protocol::TurnId::from("t_1"),
+        call_id: cineris_protocol::CallId::from("c_1"),
+        tool: "shell".to_owned(),
+        summary: "Run make".to_owned(),
+        detail: ApprovalDetail::Command(cineris_protocol::methods::CommandDetail {
+            command: "make".to_owned(),
+            cwd: "~/src/app".to_owned(),
+            outside_sandbox: false,
+        }),
+        choices: vec![
+            ApprovalChoice::AllowOnce,
+            ApprovalChoice::AllowSession,
+            ApprovalChoice::AllowProject,
+            ApprovalChoice::Deny,
+        ],
+        reasons: Vec::new(),
+        adds: vec![cineris_protocol::methods::AddedRule {
+            effect: Effect::Exec,
+            pattern: "make *".to_owned(),
+        }],
+        hooks: Vec::new(),
+        replaced: None,
+        proposal: proposing.then(|| ApprovalProposal::StoredApprovals {
+            key: ProjectKey::new("pk_app"),
+            revision: 1,
+            approvals: vec![ProposedApproval {
+                id: cineris_protocol::ApprovalId::new("ap_1"),
+                rule,
+            }],
+        }),
+        signs: vec!["always exec `make *` in this project (ap_1)".to_owned()],
+    })
+}
+
+/// Every row of the frame at `at`, the live region's and the bottom's (the
+/// dialog's), as text.
+fn screen(app: &mut App, at: Instant) -> String {
+    let (live, bottom, _) = app.frame(at);
+    live.iter()
+        .chain(bottom.iter())
+        .map(|line| line.text().into_owned())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// A front end that lists a trust question itself has it shown with its own
 /// listing, never the question's words of each resource (the security
 /// review of the serve and attach part, M1); one whose listing refuses has
@@ -837,4 +897,123 @@ fn a_front_end_that_lists_its_own_shows_its_listing_not_the_questions() {
             ServerResponse::Trust(TrustResponse::default())
         )],
     );
+}
+
+/// "Always allow here" with no signature, as the application sends one:
+/// the core keeps nothing of it and runs nothing.
+fn unsigned_always() -> ServerResponse {
+    ServerResponse::Approval(cineris_protocol::methods::ApprovalResponse {
+        choice: cineris_protocol::methods::ApprovalChoice::AllowProject,
+        note: None,
+        signature: None,
+    })
+}
+
+/// "Always allow here" asks for the password with what the yes keeps, signs
+/// the proposed stored approvals with it, and answers with the signature.
+#[test]
+fn always_allow_here_signs_the_stored_approvals_with_the_password() {
+    let now = Instant::now();
+    let fake = Fake::new(false, true);
+    let (mut app, link, at) = asked(&fake, always_question(true), now);
+    let mut frames = Frames::default();
+    let shown = screen(&mut app, at);
+    assert!(shown.contains("Always allow here"), "{shown}");
+    press(&mut app, KeyCode::Char('a'), at);
+    assert!(link.take_answers().is_empty(), "not answered unsigned");
+    assert!(app.asking_password());
+    let (at, shown) = frames.field(&mut app, at);
+    assert!(shown.contains("always exec `make *`"), "{shown}");
+    type_password(&mut app, &mut frames, PASSWORD, at);
+    assert!(app.wait_for_approvals(BOUND));
+    assert_eq!(
+        link.take_answers(),
+        [(
+            RequestId::Number(40),
+            ServerResponse::Approval(cineris_protocol::methods::ApprovalResponse {
+                choice: cineris_protocol::methods::ApprovalChoice::AllowProject,
+                note: None,
+                signature: Some(SIGNATURE.repeat(32)),
+            })
+        )]
+    );
+    let log = fake.log.lock().unwrap();
+    assert!(matches!(
+        log.signed[0].1,
+        ApprovalProposal::StoredApprovals { .. }
+    ));
+    assert!(!frames.held(PASSWORD), "a frame held the password");
+}
+
+/// `Esc` at the password of "always allow here" answers nothing: the
+/// question is asked again, and another answer to it is taken.
+#[test]
+fn esc_at_always_allows_password_goes_back_to_the_question() {
+    let now = Instant::now();
+    let fake = Fake::new(false, true);
+    let (mut app, link, at) = asked(&fake, always_question(true), now);
+    let mut frames = Frames::default();
+    press(&mut app, KeyCode::Char('a'), at);
+    let (at, _) = frames.field(&mut app, at);
+    press(&mut app, KeyCode::Esc, at);
+    assert!(link.take_answers().is_empty(), "nothing answered");
+    assert!(!app.asking_password());
+    let _ = app.frame(at);
+    app.drawn(at);
+    let at = at + dialog::GRACE * 2;
+    let _ = app.frame(at);
+    app.drawn(at);
+    let at = at + dialog::GRACE * 2;
+    let shown = screen(&mut app, at);
+    app.drawn(at);
+    assert!(
+        shown.contains("Always allow here"),
+        "the question again: {shown}"
+    );
+    press(&mut app, KeyCode::Char('y'), at);
+    let answers = link.take_answers();
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert!(matches!(
+        &answers[0],
+        (RequestId::Number(40), ServerResponse::Approval(answer))
+            if answer.choice == cineris_protocol::methods::ApprovalChoice::AllowOnce
+    ));
+}
+
+/// "Always allow here" is not offered where a yes cannot be signed: a
+/// question that proposes nothing (the approvals are not open), or an
+/// application given no approvals to sign with (`cineris attach`).
+#[test]
+fn always_allow_here_is_not_offered_where_it_cannot_be_signed() {
+    let now = Instant::now();
+    let fake = Fake::new(false, true);
+    let (mut app, link, at) = asked(&fake, always_question(false), now);
+    let shown = screen(&mut app, at);
+    assert!(!shown.contains("Always allow here"), "{shown}");
+    press(&mut app, KeyCode::Char('a'), at);
+    assert!(!app.asking_password());
+    assert!(
+        !link
+            .take_answers()
+            .iter()
+            .any(|(_, answer)| *answer == unsigned_always()),
+        "an unsigned always was sent"
+    );
+
+    let (mut app, link) = crate::testkit::app(now);
+    opened(&mut app, &link, now);
+    link.give(crate::app::Inbound::Request(
+        RequestId::Number(41),
+        always_question(true),
+    ));
+    drain(&mut app, now);
+    let _ = app.frame(now);
+    app.drawn(now);
+    let at = now + dialog::GRACE * 2;
+    let shown = screen(&mut app, at);
+    app.drawn(at);
+    assert!(!shown.contains("Always allow here"), "{shown}");
+    press(&mut app, KeyCode::Char('a'), at);
+    assert!(!app.asking_password());
+    assert!(link.take_answers().is_empty());
 }

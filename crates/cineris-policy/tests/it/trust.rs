@@ -667,8 +667,12 @@ fn sys_a_link_or_a_fifo_at_the_trust_stores_name_is_refused_at_once() {
     assert!(linked.project(&ProjectKey::new("k"), None).is_err());
     assert!(linked.strip_signatures().is_err());
     std::os::unix::fs::symlink("/dev/zero", state.join("approvals.toml")).unwrap();
-    let zeros = ApprovalStore::new(state.join("approvals.toml"), crate::clock());
-    assert!(zeros.load().is_err(), "a link to a device is not read");
+    let zeros = ApprovalStore::new(
+        state.join("approvals.toml"),
+        ProjectKey::new("k"),
+        crate::clock(),
+    );
+    assert!(zeros.read(None).is_err(), "a link to a device is not read");
 
     let fifo = state.join("fifo-trust.toml");
     let _stall = cineris_testkit::stalled_file(&fifo);

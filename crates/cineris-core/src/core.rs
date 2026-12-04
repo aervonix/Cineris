@@ -845,6 +845,11 @@ impl Core {
         Ok(())
     }
 
+    /// Every session that is open, at this moment.
+    pub(crate) fn live_sessions(&self) -> Vec<Arc<Live>> {
+        lock(&self.inner.sessions).values().cloned().collect()
+    }
+
     pub(crate) fn live(&self, session: &SessionId) -> Result<Arc<Live>, OpError> {
         lock(&self.inner.sessions)
             .get(session)
@@ -2258,9 +2263,10 @@ impl Core {
             )),
             Op::PermissionsList(params) => {
                 let live = self.open_for(client, &params.session_id)?;
+                let engine = live.policy.engine();
                 Ok(OpResult::PermissionsList(PermissionsListResult {
-                    approvals: live.policy.engine().approvals(),
-                    not_counting: Vec::new(),
+                    approvals: engine.approvals(),
+                    not_counting: engine.not_counting(),
                 }))
             }
             Op::PermissionsRevoke(params) => {
