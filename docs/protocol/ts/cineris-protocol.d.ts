@@ -803,6 +803,8 @@ export interface ExtensionReviewRequest {
 export interface ExtensionReviewResponse {
   /** Whether the person approved it. */
   approved?: boolean;
+  /** Without `approved`: why the front end answered without the person's answer, in its own words. It could not show the review, or could not sign the person's yes (their password could not be asked, or what it would sign was not what it showed). Such an answer is not the person's no: the core neither records it as one nor tells the model that they rejected it. */
+  failed?: string | null;
   /** Without `approved`: the person's note, which reaches the model as their words. */
   note?: string | null;
   /** With `approved`: the person's signature over the request's `proposal`, 128 lowercase hexadecimal digits, as `trust/request`'s. A yes without one, or with one that is not the person's key's over exactly that proposal, approves nothing, and the question stays open. */

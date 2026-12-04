@@ -548,6 +548,7 @@ impl Dialog {
                 approved: false,
                 signature: None,
                 note,
+                failed: None,
             }),
             Asks::Approval { .. } | Asks::Trust { .. } | Asks::Rewind { .. } => {
                 ServerResponse::Approval(ApprovalResponse {

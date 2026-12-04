@@ -132,6 +132,7 @@ fn signed_yes(
         approved: true,
         signature: Some(signer.sign(&statement).to_string()),
         note: None,
+        failed: None,
     }
 }
 
@@ -488,6 +489,7 @@ fn a_rejection_is_quoted_and_the_same_proposal_is_not_asked_again() {
                 approved: false,
                 signature: None,
                 note: Some("Ask before it runs anything.".to_owned()),
+                failed: None,
             },
         )
         .expect("a no is taken");
