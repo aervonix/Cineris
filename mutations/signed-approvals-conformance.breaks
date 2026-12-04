@@ -1,0 +1,27 @@
+# Signed approvals: the RPC conformance scenario of a project whose trust
+# entry another program wrote (asked by the maintainers after the second
+# review). The trust question's proposal carries the planted pin as held,
+# the front end signs the statement rebuilt from that proposal, and the
+# store checks the statement it makes itself: the two must be one, held
+# list included, or the yes is not kept.
+
+[break] the-front-ends-statement-leaves-the-held-list-out
+rule: The statement a front end signs for a project's proposal has the proposal's held list in it, as the store's own statement does, so that a yes signed over the wire is the one the store checks.
+file: crates/cineris-policy/src/signed.rs
+packages: cineris-policy, cineris-rpc
+in: statement_of
+find: &mut held
+occurrence: 1
+replace: &mut Vec::new()
+caught-by:
+    cineris-rpc::it conformance::every_scenario_is_the_same_in_process_and_over_the_wire
+
+[break] the-proposal-leaves-the-held-list-out
+rule: A project's proposal sent to a front end carries the held list the store will sign, so that what the person is shown and what they sign is what the store writes and checks.
+file: crates/cineris-policy/src/trust.rs
+packages: cineris-policy, cineris-rpc
+find: held: shown(&self.held)
+replace: held: Vec::new()
+caught-by:
+    cineris-rpc::it conformance::every_scenario_is_the_same_in_process_and_over_the_wire
+    cineris-policy trust::tests::an_entry_that_does_not_count_is_carried_as_held_by_the_next_trust

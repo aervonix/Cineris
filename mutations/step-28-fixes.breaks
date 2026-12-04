@@ -118,17 +118,18 @@ caught-by:
 [break] stores-not-compared-without-a-harness
 rule: On Linux, under a session's command whose harness is not found on the line, a nested run's stores cannot be compared with the session's, and it is refused.
 file: crates/cineris-sandbox/src/session.rs
-find: return Some("the session's own environment, whose process was not found,".to_owned());
-replace: return None;
-packages: cineris-cli
+in: agreeing
+find: return Err("no process of its line that runs Cineris's sessions was found".to_owned());
+replace: return Ok(Vec::new());
+packages: cineris-sandbox
 os: linux
 caught-by:
-    cineris-cli::system guards::sys_a_nested_run_whose_line_cannot_be_read_is_refused_with_its_stores_moved
+    cineris-sandbox session::sys::tests::a_line_that_cannot_be_read_leaves_the_stores_not_known
 
 [break] a-peers-line-is-not-read
 rule: On Linux another process's line of parents is read as this process's own, from its parent up.
 file: crates/cineris-sandbox/src/session.rs
-find: Seen::Of { parent, .. } => walk(parent, |pid| seen(&own, pid), false),
+find: Seen::Of { parent, .. } => walk(parent, |pid| seen(&own, pid, stat_of), false),
 replace: Seen::Of { .. } => Under::Nothing,
 packages: cineris-sandbox
 os: linux
@@ -211,10 +212,11 @@ rule: On Linux a nested run's stores are compared with every harness of its line
 file: crates/cineris-sandbox/src/session.rs
 find: for pid in found {
 replace: for pid in found.into_iter().take(1) {
-packages: cineris-cli
+packages: cineris-sandbox
 os: linux
 caught-by:
-    cineris-cli::system guards::sys_a_shell_named_cineris_on_the_line_does_not_pass_moved_stores
+    cineris-sandbox session::sys::tests::a_word_a_command_makes_must_agree_with_its_harnesss
+    cineris-sandbox::it harden::sys_a_word_a_command_makes_does_not_stand_for_its_session
 
 [break] a-store-variable-given-twice-passes
 rule: A variable that moves the stores, given more than once in a nested run's environment (in any case, on Windows), refuses it.
@@ -528,7 +530,7 @@ caught-by:
 [break] held-gate-on-one-event
 rule: A trusted project's approved hook that is no longer on its event as approved holds a failing gate on both gating events, tool.before and prompt.submit, since what it gated is not known.
 file: crates/cineris-core/src/ext/hooks.rs
-in: held_gates
+in: every_call
 find: [Event::ToolBefore, Event::PromptSubmit].map(
 replace: [Event::ToolBefore, Event::ToolBefore].map(
 packages: cineris-core
@@ -561,7 +563,7 @@ caught-by:
 [break] removed-hook-not-listed
 rule: The trust question lists each approved project hook with no entry that runs as approved as removed, so that a yes can take its approval away.
 file: crates/cineris-core/src/ext/hooks.rs
-in: asked
+in: list_removed
 find: for (name, how) in removed(configured, &names) {
 replace: for (name, how) in removed(configured, &[]) {
 packages: cineris-core
@@ -572,9 +574,10 @@ caught-by:
 [break] yes-keeps-removed-pins
 rule: A yes to a trusted project's question takes away the approval of each item it listed as removed.
 file: crates/cineris-core/src/assemble.rs
-in: kept_answer
-find: if !question.removed.is_empty() {
-replace: if false && !question.removed.is_empty() {
+in: TrustQuestion::change
+find: dropping: self.removed.clone()
+occurrence: 1
+replace: dropping: self.removed.iter().take(0).cloned().collect()
 packages: cineris-core
 caught-by:
     cineris-core::it hook_trust::an_approved_projects_gate_holds_whatever_its_file_does_to_it
@@ -582,19 +585,20 @@ caught-by:
 [break] drop-pins-ignores-hash
 rule: A drop takes a pin away only at the hash it was listed at, so that one approved again since stays.
 file: crates/cineris-policy/src/trust.rs
-in: TrustStore::drop_pins
+in: drop_listed
 find: && pin.hash == gone.hash
 replace: && pin.hash == pin.hash
 packages: cineris-policy
 caught-by:
     cineris-policy trust::tests::a_drop_takes_away_only_the_approvals_listed_as_they_were_read
+    cineris-policy trust::tests::a_drop_lets_go_of_a_held_pin_only_at_the_hash_listed
 
 [break] trust-lowered-keeps-project-hooks
 rule: A reload that finds the project no longer trusted takes its hook commands, and the gates its approved ones hold, off the session at once.
 file: crates/cineris-core/src/reload.rs
 in: withdraw_untrusted
-find: if !runs_projects && let Some(note) = live.command_hooks.withdraw_project() {
-replace: if runs_projects && let Some(note) = live.command_hooks.withdraw_project() {
+find: None => hooks.withdraw_project()
+replace: None => None
 packages: cineris-core
 caught-by:
     cineris-core::it hook_trust::sys_a_projects_hook_command_stops_with_its_trust
@@ -886,8 +890,8 @@ caught-by:
 rule: Once a look reads the trust store again and it trusts the project, the project's hooks are as they were.
 file: crates/cineris-core/src/reload.rs
 in: withdraw_untrusted
-find: } else if runs_projects && let Some(note) = hooks.project_store_unread(false) {
-replace: } else if false && let Some(note) = hooks.project_store_unread(false) {
+find: } else if runs_projects {
+replace: } else if runs_projects && false {
 packages: cineris-core
 caught-by:
     cineris-core::it hook_trust::sys_an_unreadable_trust_store_holds_a_projects_gates_until_it_is_read
@@ -906,7 +910,7 @@ caught-by:
 rule: Each run of a project's hook still going when its trust is taken away is stopped, its process with it.
 file: crates/cineris-core/src/ext/hook_command.rs
 in: HookCommands::run_cancel
-find: Source::Project => self.project.child()
+find: Source::Project => self.project_runs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).child()
 replace: Source::Project => CancelToken::new()
 packages: cineris-core
 caught-by:

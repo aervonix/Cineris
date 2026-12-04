@@ -1,0 +1,56 @@
+# The signed approvals, part `windows-and-cost`: what Windows runners found,
+# and what the tests and the start-up cost. Written with the code.
+
+# ------------------------------------------------ text while the terminal is taken
+
+[break] text-while-taken-is-cut-at-the-edge
+rule: What a subcommand writes while the terminal is taken for the approvals' password wraps at the window's edge: automatic wrap is on while it is written, and off again after it, as the terminal layer keeps it.
+file: crates/cineris-cli/src/main.rs
+in: in_raw_mode
+find: "{WRAP}{}{NO_WRAP}"
+replace: "{}"
+caught-by:
+    cineris-cli::bin/cineris tests::text_in_raw_mode_wraps_and_steps_to_each_line_start
+    cineris-cli::system commands::sys_a_project_trusted_with_permissions_trust_is_trusted_on_the_next_start
+
+# ------------------------------------------------ what closes itself, and how
+
+[break] every-command-left-open
+rule: Every process of the binary closes itself but `--version` and help, which read nothing and start nothing.
+file: crates/cineris-cli/src/main.rs
+in: needs_closing
+find: !matches!(
+replace: false && !matches!(
+caught-by:
+    cineris-cli::bin/cineris tests::only_version_and_help_leave_the_process_open
+
+[break] the-version-closes-itself
+rule: `--version` leaves the process open, as help does: it reads nothing and starts nothing, and its start stays as fast as before the hardening.
+file: crates/cineris-cli/src/main.rs
+in: needs_closing
+find: Ok(Command::Help(_) | Command::Version)
+replace: Ok(Command::Help(_))
+caught-by:
+    cineris-cli::bin/cineris tests::only_version_and_help_leave_the_process_open
+
+[break] running-threads-keep-the-default-list
+rule: On Windows every thread of the process that runs when it closes itself is given the threads' list, found by walking the process's own threads.
+file: crates/cineris-sandbox/src/harden.rs
+in: walk_own_threads
+find: each(thread.as_raw_handle());
+replace: let _ = &mut each;
+os: windows
+packages: cineris-sandbox, cineris-cli
+caught-by:
+    cineris-sandbox::it harden::sys_a_closed_process_keeps_out_another_process_of_its_user
+    cineris-cli::system hardened::sys_the_binary_closes_its_own_process_and_every_thread
+
+[break] the-standard-handles-stay-inheritable
+rule: On Windows a process that closed itself makes its standard handles not inheritable, so that what it starts with handles inherited does not have them.
+file: crates/cineris-sandbox/src/harden.rs
+in: keep_standard_handles
+find: SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0)
+replace: SetHandleInformation(handle, 0, 0)
+os: windows
+caught-by:
+    cineris-sandbox::it harden::sys_a_closed_process_keeps_its_console_from_what_it_starts

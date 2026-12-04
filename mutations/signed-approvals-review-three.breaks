@@ -1,0 +1,83 @@
+# Signed approvals, part: fixes from the third review
+# (docs/steps/signed-approvals/parts/review-three-fixes.md).
+#
+# `cineris permissions trust` lists what the store names and the project no
+# longer has, read with no key before the password, never as approved, and
+# the key drops only what the entry still names at the hash listed. An
+# entry that stops counting while a session runs holds the project's hooks
+# back, every gate it names refusing, until the person signs again: it is
+# never a trust taken away. (The thread walk's error mid-walk, finding 3,
+# has no break: nothing makes `NtGetNextThread` fail mid-walk on a runner,
+# and it is checked by review.)
+
+# ------------------------------------------------ the listing before the password
+
+[break] permissions-trust-lists-with-a-key-it-does-not-have
+rule: `cineris permissions trust` lists what was removed from the store's entry as named, read with no key, since its core has none open before the password (the third review, finding 1).
+file: crates/cineris-core/src/manage.rs
+in: Core::project_removed_as_named
+find: self.removed_as_read(project, None, crate::ext::hooks::Reading::AsNamed)
+replace: self.project_removed(project)
+caught-by:
+    cineris-core::it hook_trust::a_core_with_no_key_lists_what_the_store_names_and_is_removed
+    cineris-core::it hook_trust::what_a_core_with_no_key_lists_as_removed_is_taken_out_only_as_listed
+
+[break] a-pin-read-with-no-key-is-said-approved
+rule: What the store names, read with no key, is told of as named by the trust store with its hash, never as approved (the third review, finding 1).
+file: crates/cineris-core/src/ext/hooks.rs
+in: removable
+find: Reading::AsNamed => stored.held(kind).into_iter().map(told(Told::Named)).collect()
+replace: Reading::AsNamed => stored.held(kind).into_iter().map(told(Told::Approved)).collect()
+caught-by:
+    cineris-core::it hook_trust::a_core_with_no_key_lists_what_the_store_names_and_is_removed
+
+# ------------------------------------------------ an entry that stops counting
+
+[break] an-uncounted-entry-withdraws-the-projects-hooks
+rule: A reload's look that finds the project's entry still in the store and no longer counting holds the project's hooks back, every gate the entry names refusing, and never withdraws them as a trust revoked does (the third review, finding 2).
+file: crates/cineris-core/src/reload.rs
+in: withdraw_untrusted
+find: uncounted.map(ProjectHeld::Uncounted)
+replace: None
+caught-by:
+    cineris-core::it hook_trust::a_projects_held_gates_hold_when_its_trust_stops_counting
+    cineris-core::it hook_trust::sys_a_projects_approved_gate_holds_while_its_entry_does_not_count
+
+[break] an-uncounted-project-gate-lapses
+rule: While the project's entry does not count, a project's approved gate fails, refusing what it gates without running (the third review, finding 2).
+file: crates/cineris-core/src/ext/hook_points.rs
+in: on_now
+find: hook.while_uncounted.as_ref()
+replace: None::<&Arc<dyn Hook>>
+caught-by:
+    cineris-core::it hook_trust::sys_a_projects_approved_gate_holds_while_its_entry_does_not_count
+
+[break] an-uncounted-projects-run-goes-on
+rule: The runs of a project's hooks still going when a look holds them back are ended, their processes with them (the third review, finding 2).
+file: crates/cineris-core/src/ext/hook_command.rs
+in: HookCommands::set_project_held
+find: runs.cancel();
+replace: let _ = &runs;
+caught-by:
+    cineris-core::it hook_trust::sys_a_projects_hook_run_going_on_stops_when_its_trust_is_taken_away
+
+[break] an-uncounted-entry-names-no-way-out
+rule: The session is told, once, that the project's entry no longer counts, and that its gates hold until the person signs its trust again with `cineris permissions trust` (the third review, finding 2).
+file: crates/cineris-core/src/ext/hook_command.rs
+in-string: until you sign its trust again
+replace: for now
+caught-by:
+    cineris-core::it hook_trust::a_projects_held_gates_hold_when_its_trust_stops_counting
+
+# ------------------------------------------------ a trust over an entry that does not count
+
+[break] a-trust-over-an-uncounted-entry-keeps-what-was-listed-as-removed
+rule: A trust that replaces an entry that does not count takes away, in the same signed change and at the hash shown, what the person was shown as removed and said yes to; it does not carry it forward as held (the session's follow-up to finding 1).
+file: crates/cineris-policy/src/trust.rs
+find: dropped = drop_listed(&mut next, &dropping, &mut summary)
+occurrence: 1
+replace: dropped = drop_listed(&mut next, &[], &mut summary)
+packages: cineris-policy, cineris-core
+caught-by:
+    cineris-policy trust::tests::a_trust_over_an_entry_that_does_not_count_drops_only_what_was_listed_at_its_hash
+    cineris-core::it hook_trust::what_a_core_with_no_key_lists_as_removed_is_taken_out_only_as_listed

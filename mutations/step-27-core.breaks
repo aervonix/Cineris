@@ -142,10 +142,12 @@ in: Clients::answer
 find:
                     choice: ApprovalChoice::AllowOnce,
                     note,
+                    signature: None,
                 });
 replace:
                     choice: asked_for,
                     note,
+                    signature: None,
                 });
 caught-by:
     cineris-core clients::tests::a_supervisors_allow_is_taken_only_within_its_grant_and_as_once
