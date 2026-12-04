@@ -238,6 +238,10 @@ mod tests {
         assert!(again.to_string().contains("remove it first"), "{again}");
         let removed = removed_text(&added, "my.docs").unwrap().unwrap();
         assert_eq!(removed.trim_end(), old.trim_end());
+        // One before another: the other's tables stay.
+        let first = removed_text(&added, "other").unwrap().unwrap();
+        assert!(first.contains("[mcp.servers.\"my.docs\"]"), "{first}");
+        assert!(!first.contains("[mcp.servers.other]"), "{first}");
         assert_eq!(removed_text(old, "absent").unwrap(), None);
         let inline = "[mcp.servers]\ninline = { command = \"i\" }\n";
         let refused = removed_text(inline, "inline").unwrap_err();

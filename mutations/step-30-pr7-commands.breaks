@@ -102,7 +102,7 @@ rule: `mcp remove` of the user's server takes its entry out of the user's file.
 file: crates/cineris-core/src/mcp/manage.rs
 in: Core::mcp_removal
 find: file = self.user_config_file();
-replace: file = None;
+replace: file = self.user_config_file().filter(|_| false);
 caught-by:
     cineris-core::it mcp_manage::servers_are_started_and_pinned_only_by_the_hashes_shown
 
@@ -115,4 +115,4 @@ in: standing
 find: McpCommand::Approve { .. } => approves("mcp approve"),
 replace: McpCommand::Approve { .. } => Standing::Safe,
 caught-by:
-    cineris-cli nested::tests::each_command_is_refused_by_the_engine_exactly_when_its_standing_says
+    cineris-cli::bin/cineris nested::tests::each_command_is_refused_by_the_engine_exactly_when_its_standing_says
