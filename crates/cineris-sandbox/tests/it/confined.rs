@@ -1333,11 +1333,14 @@ fn sys_a_bind_of_dev_elsewhere_is_left_out() {
 ///
 /// - **a user namespace of the test's own** (`unshare -Urm`), where the
 ///   system allows one to a user;
-/// - **else root makes it,** where `sudo` asks for no password (a hosted
-///   runner, whose AppArmor holds unprivileged user namespaces back), and
-///   `setpriv` gives the program the test's user and group again, with no
-///   others, before it starts. The environment is kept (the test kit's).
-///   The namespace's mounts are private, so the host sees no bind.
+/// - **else root makes it,** on a CI runner alone ([`root_may_make_it`]):
+///   where `sudo` asks for no password (a hosted runner, whose AppArmor
+///   holds unprivileged user namespaces back), `setpriv` gives the program
+///   the test's user and group again, with no others, before it starts.
+///   The environment is kept (the test kit's). The namespace's mounts are
+///   private, so the host sees no bind. On a person's machine a test never
+///   takes root because `sudo` happens to ask for no password (credentials
+///   it keeps for a while): there it skips.
 fn own_mount_namespace(bind: &Path) -> Option<Vec<String>> {
     use std::os::unix::fs::MetadataExt;
     let works = |program: &str, arguments: &[&str]| {
@@ -1359,6 +1362,17 @@ fn own_mount_namespace(bind: &Path) -> Option<Vec<String>> {
                 .chain([bind])
                 .collect(),
         );
+    }
+    let root_may = root_may_make_it(
+        std::env::var("GITHUB_ACTIONS").ok().as_deref(),
+        std::env::var(ROOT_NAMESPACE).ok().as_deref(),
+    );
+    if !root_may {
+        println!(
+            "root makes a mount namespace for this test only on a CI runner, or with \
+             {ROOT_NAMESPACE}=1"
+        );
+        return None;
     }
     if !works("sudo", &["-n", "true"]) || !works("setpriv", &["--version"]) {
         return None;
@@ -1387,6 +1401,27 @@ fn own_mount_namespace(bind: &Path) -> Option<Vec<String>> {
         .chain([bound, bind])
         .collect(),
     )
+}
+
+/// The variable that lets a test have root make a mount namespace away from
+/// a CI runner, set to `1` by a person who means it.
+const ROOT_NAMESPACE: &str = "CINERIS_TEST_ROOT_NAMESPACE";
+
+/// Whether a test may have root make a mount namespace: on a GitHub Actions
+/// runner (`GITHUB_ACTIONS=true`), or where [`ROOT_NAMESPACE`] is `1`;
+/// never because `sudo` happens to work.
+fn root_may_make_it(github_actions: Option<&str>, opt_in: Option<&str>) -> bool {
+    github_actions == Some("true") || opt_in == Some("1")
+}
+
+#[test]
+fn root_makes_a_namespace_only_on_a_runner_or_when_asked() {
+    assert!(root_may_make_it(Some("true"), None));
+    assert!(root_may_make_it(None, Some("1")));
+    assert!(!root_may_make_it(None, None));
+    assert!(!root_may_make_it(Some("false"), None));
+    assert!(!root_may_make_it(Some(""), Some("0")));
+    assert!(!root_may_make_it(None, Some("yes")));
 }
 
 /// The devices a build needs are there inside the sandbox when everything
