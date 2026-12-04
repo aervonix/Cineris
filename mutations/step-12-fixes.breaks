@@ -346,7 +346,7 @@ in: Question::choices
 find: if self.storable
 replace: if true
 caught-by:
-    approvals::without_a_store_always_allow_is_not_offered_and_allows_this_call_only
+    approvals::stored_approvals_count_from_the_moment_the_approvals_open
 
 # The lower-confidence items.
 
