@@ -70,7 +70,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::explain;
-use crate::policy::{MAX_BYTES, MAX_INPUT, Policy, PolicyError};
+use crate::policy::{MAX_BYTES, MAX_INPUT, Network, Policy, PolicyError, Reach};
 
 /// What every line the launcher writes about itself begins with.
 pub const MARK: &str = "cineris-sandbox:";
@@ -123,6 +123,32 @@ impl Launcher {
             policy,
             encoded,
         }
+    }
+
+    /// The launcher a bare child ([`crate::bare`]) is started through where
+    /// the sandbox enforces, at every level: `program` (the harness's own
+    /// executable, which is both the launcher and the child) with `prefix`
+    /// (its hidden subcommand), and Landlock at version `landlock`. Its
+    /// policy has no write root at all, not even a temporary directory, no
+    /// network, and reads of only what the program needs to start
+    /// ([`start_reads`]).
+    ///
+    /// It blocks: each path it reads is found where it really is.
+    #[must_use]
+    pub fn bare(
+        program: impl Into<PathBuf>,
+        prefix: impl IntoIterator<Item = impl Into<OsString>>,
+        landlock: u8,
+    ) -> Self {
+        let program = program.into();
+        let policy = Policy {
+            read: Reach::Only(start_reads(&program)),
+            write: Vec::new(),
+            network: Network::Off,
+            temp: None,
+            landlock,
+        };
+        Self::new(program, prefix, policy)
     }
 
     /// The policy it applies.
@@ -200,6 +226,83 @@ impl Launcher {
     pub fn explain(&self, code: Option<i32>, output: &str) -> Option<String> {
         explain::explain(&self.policy, code, output)
     }
+}
+
+/// The system's folders a dynamically linked program's libraries and the
+/// loader's cache are in, where a Linux system keeps them.
+const LIBRARIES: [&str; 5] = ["/lib", "/lib64", "/usr/lib", "/usr/lib64", "/etc/ld.so.cache"];
+
+/// What `program` needs to read to start, and nothing else: its own file
+/// and, when it is dynamically linked (it names a loader), the system's
+/// library folders and the loader's cache. Each is given where it really
+/// is, since the launcher follows no link to a root; one that is not there
+/// is left out. A program that cannot be read as a 64-bit ELF file is taken
+/// to be dynamically linked: it then reads more, and still starts.
+///
+/// It blocks: it reads the program's header and resolves each path.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "made once, where the caller makes a launcher, which blocks"
+)]
+#[must_use]
+pub fn start_reads(program: &Path) -> Vec<PathBuf> {
+    let mut reads: Vec<PathBuf> = Vec::new();
+    let mut add = |path: &Path| {
+        if let Ok(real) = std::fs::canonicalize(path)
+            && !reads.contains(&real)
+        {
+            reads.push(real);
+        }
+    };
+    add(program);
+    if !is_static(program) {
+        for folder in LIBRARIES {
+            add(Path::new(folder));
+        }
+    }
+    reads
+}
+
+/// Whether `program` is a 64-bit little-endian ELF file that names no
+/// loader (no `PT_INTERP` header): a statically linked program, which reads
+/// nothing to start but itself.
+#[allow(
+    clippy::disallowed_types,
+    reason = "the header of the program a launcher is made for, read where it is made"
+)]
+fn is_static(program: &Path) -> bool {
+    /// `PT_INTERP`: the program header that names the loader.
+    const INTERP: u32 = 3;
+    /// The most program headers read.
+    const MOST: u64 = 256;
+    let read = || -> std::io::Result<bool> {
+        use std::io::{Seek, SeekFrom};
+        let mut file = std::fs::File::open(program)?;
+        let mut header = [0_u8; 64];
+        file.read_exact(&mut header)?;
+        // The magic number, 64-bit, little-endian.
+        if header[..4] != *b"\x7fELF" || header[4] != 2 || header[5] != 1 {
+            return Ok(false);
+        }
+        let word = |at: usize| u64::from(u16::from_le_bytes([header[at], header[at + 1]]));
+        let mut offset = [0_u8; 8];
+        offset.copy_from_slice(&header[0x20..0x28]);
+        let offset = u64::from_le_bytes(offset);
+        let (size, count) = (word(0x36), word(0x38).min(MOST));
+        if size < 4 {
+            return Ok(false);
+        }
+        for index in 0..count {
+            file.seek(SeekFrom::Start(offset + index * size))?;
+            let mut kind = [0_u8; 4];
+            file.read_exact(&mut kind)?;
+            if u32::from_le_bytes(kind) == INTERP {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    read().unwrap_or(false)
 }
 
 /// The body of the hidden subcommand: `arguments` are what follows it,

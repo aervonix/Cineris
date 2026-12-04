@@ -554,3 +554,41 @@ impl StopHandle {
         }
     }
 }
+
+/// A bare child's start ([`crate::bare`]), kept apart from
+/// [`Inner::spawn`] so that the two change apart.
+impl Inner {
+    /// As [`Inner::spawn`], with a console of its own that has no window
+    /// (`CREATE_NO_WINDOW`), never the harness's: a process on the
+    /// harness's console could read what the person types there.
+    pub(super) fn spawn_bare(
+        mut command: Command,
+        _guard: Option<&Guard>,
+        limits: Limits,
+    ) -> io::Result<Self> {
+        let job = create_job(limits)?;
+        // Suspended, so that it cannot start a process of its own before
+        // it is in the job, as in `spawn`.
+        command.creation_flags(
+            CREATE_NEW_PROCESS_GROUP
+                | windows_sys::Win32::System::Threading::CREATE_NO_WINDOW
+                | CREATE_SUSPENDED,
+        );
+        let mut child = command.spawn()?;
+        drop(command);
+        let pid = child.id();
+        let started = assign(&job, child.as_raw_handle()).and_then(|()| resume(pid));
+        if let Err(error) = started {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+        Ok(Self {
+            pid,
+            process: OwnedHandle::from(child),
+            job,
+            state: Mutex::new(false),
+            exit: Mutex::new(None),
+        })
+    }
+}

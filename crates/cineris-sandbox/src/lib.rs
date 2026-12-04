@@ -10,6 +10,7 @@
 //! | [`protect`] | The protected paths of a workspace, looked at before and after a sandboxed command. |
 //! | [`unfollowed`] | A folder read through handles that follow no link: what `cineris ext add` reads an extension with (since step 28). |
 //! | [`session`] | Whether this process runs under a session's command: what the subcommands that approve look at, and refuse under (since step 28). |
+//! | [`bare`] | A bare child: the harness's own program started under an internal subcommand with nothing it does not need, and [`shed`](bare::shed), what it gives up before it runs code nobody approved (since step 29). |
 //!
 //! The backends that confine, Landlock and seccomp on Linux, are behind the
 //! feature `backends`, off by default, so that `cineris-tools`, which needs
@@ -21,6 +22,7 @@
 //! module, for the operating-system interfaces nothing safe reaches
 //! (`docs/decisions/0030-process-tree-control-in-cineris-sandbox.md`).
 
+pub mod bare;
 #[cfg(all(target_os = "linux", feature = "backends"))]
 mod confine;
 pub mod explain;

@@ -271,6 +271,28 @@ impl Tree {
     }
 }
 
+impl Tree {
+    /// As [`spawn_limited`](Self::spawn_limited), for a bare child
+    /// ([`crate::bare`]): on Windows with a console of its own that has no
+    /// window (`CREATE_NO_WINDOW`), never the harness's.
+    pub(crate) fn spawn_bare(
+        command: Command,
+        guard: Option<&Guard>,
+        limits: Limits,
+    ) -> io::Result<Self> {
+        cineris_base::hook::started(command.get_program());
+        let described = cineris_base::hook::describe(&command);
+        #[cfg(windows)]
+        let inner = imp::Inner::spawn_bare(command, guard, limits)?;
+        #[cfg(not(windows))]
+        let inner = imp::Inner::spawn(command, guard, limits)?;
+        cineris_base::hook::spawned_tracked(inner.id(), described);
+        Ok(Self {
+            inner: Arc::new(inner),
+        })
+    }
+}
+
 /// The reading end of a pipe a command writes to: the one pipe it writes
 /// both its standard output and its standard error to, so that the two
 /// arrive in the order they were written ([`attach`](Self::attach)), or the

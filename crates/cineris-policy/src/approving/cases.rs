@@ -63,6 +63,10 @@ pub const CASES: &[(&str, &[ShellSyntax], bool)] = &[
     ("cineris attach", &[Posix], true),
     ("cineris __sandbox -- ls", &[Posix], true),
     ("cineris __tree-guard", &[Posix], true),
+    ("cineris __ext-check", &[Posix, PowerShell, Cmd], true),
+    ("cin __ext-check < proposal.json", &[Posix], true),
+    ("C:\\bin\\cineris.exe __ext-check", &[PowerShell, Cmd], true),
+    ("sudo -u me cineris __ext-check", &[Posix], true),
     // The application, and what reaches it.
     ("cineris", &[Posix, PowerShell], true),
     ("cin \"fix the bug\"", &[Posix], true),

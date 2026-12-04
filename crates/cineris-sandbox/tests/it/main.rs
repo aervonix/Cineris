@@ -16,6 +16,7 @@
     reason = "a process test starts processes, fails by panicking, and says what it measured"
 )]
 
+mod bare;
 #[cfg(all(target_os = "linux", feature = "backends"))]
 mod confined;
 #[cfg(target_os = "linux")]
@@ -70,6 +71,14 @@ const DENY: &str = "cin-deny";
 /// what came of it (`helpers::call`).
 const CALL: &str = "cin-call";
 
+/// The argument that makes this binary a bare child that sheds and then
+/// tries what it must not be able to do (`bare::shed_child`).
+const SHED: &str = "cin-shed";
+
+/// The argument that makes this binary a bare child that does not shed and
+/// says what it was started with (`bare::bare_child`).
+const BARE: &str = "cin-bare";
+
 /// What the test runner runs as an ordinary test, which passes at once, and
 /// what a test runs again as a child, as the guard, or as a harness.
 #[test]
@@ -83,7 +92,7 @@ fn child_entry() {
     // hold another, which is the role of the process it starts.
     let role = arguments
         .iter()
-        .position(|argument| [LAUNCH, NET, DENY, CALL].contains(&argument.as_str()));
+        .position(|argument| [LAUNCH, NET, DENY, CALL, SHED, BARE].contains(&argument.as_str()));
     match role.map(|at| (at, arguments[at].as_str())) {
         Some((at, LAUNCH)) => {
             let rest = std::env::args_os().skip(at + 1).collect();
@@ -100,6 +109,8 @@ fn child_entry() {
         Some((at, CALL)) => helpers::call(&arguments[at + 1]),
         #[cfg(all(target_os = "linux", feature = "backends"))]
         Some((at, DENY)) => helpers::deny(&arguments[at + 1], &arguments[at + 3..]),
+        Some((_, SHED)) => bare::shed_child(),
+        Some((_, BARE)) => bare::bare_child(),
         _ => {}
     }
     let harness = arguments
