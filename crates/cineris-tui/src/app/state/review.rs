@@ -75,11 +75,11 @@ impl Here {
 enum Call {
     Show {
         id: RequestId,
-        request: Box<ExtensionReviewRequest>,
+        request: Arc<ExtensionReviewRequest>,
     },
     Sign {
         id: RequestId,
-        request: Box<ExtensionReviewRequest>,
+        request: Arc<ExtensionReviewRequest>,
         password: Password,
         set_up: bool,
     },
@@ -89,7 +89,7 @@ enum Call {
 enum Answer {
     Shown {
         id: RequestId,
-        request: Box<ExtensionReviewRequest>,
+        request: Arc<ExtensionReviewRequest>,
         result: Result<ShownReview, String>,
     },
     Signed {
@@ -114,7 +114,7 @@ impl App {
         here.showing.push(id.clone());
         self.review_call(Call::Show {
             id,
-            request: Box::new(request),
+            request: Arc::new(request),
         });
     }
 
@@ -318,7 +318,7 @@ impl App {
                 match result {
                     Ok(shown) => {
                         let cannot_sign = self.approvals.is_none().then(|| CANNOT_SIGN.to_owned());
-                        self.show_dialog(Dialog::review(id, *request, shown, cannot_sign));
+                        self.show_dialog(Dialog::review(id, request, shown, cannot_sign));
                         self.review_to_viewer();
                     }
                     Err(why) => {
