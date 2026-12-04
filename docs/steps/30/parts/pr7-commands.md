@@ -36,6 +36,14 @@ The seventh of step 30's pull requests ([answered.md](../answered.md); [13-mcp.m
 
 **Time, locally** (on the reference machine, a `dev` build): the new tests of tiers 1 and 2 take about 0.08 s together (`mcp_manage` 0.03 s, the rest 0.01 s or less each); the one system test, `sys_mcp_…`, 0.75 s for its 15 runs of the binary and four of the server. Not yet measured on a Windows runner.
 
+## On the runners
+
+At this part's head, on `main` at d6db8c3 (the sandbox's fixes included):
+
+- **Breaks:** all 26 in `mutations/step-30-pr7-commands.breaks` did what the list expects on hosted runners of both systems (`try` 47292785711, `--jobs 2`).
+- **Stress:** `cineris-core`'s `mcp_manage` and `mcp_lifecycle` tests passed every one of 300 runs on both systems (47292788730), and `cineris-config`'s tests did earlier, at the part's first head (47272275916).
+- **`try --final`** (47292763391, against `main` at d6db8c3): Windows' tiers on one 6 ms runner, both trees in turn: tier 1 −0.3 s, tier 2 +0.3 s, tier 3 +0.3 s. Linux 22.04 green. The Linux binary (`musl`, `dist`) is 19,016,952 bytes, +184,320 against `main`'s 18,832,632, within its 20 MB budget.
+
 ## Left open, and decided here
 
 - **Decided: `${NAME}` is a whole value's reference, never expanded inside one** (the open item "a variable reference under a credential's name refuses its server", whose file is deleted). Its recommendation was to import `--api-key ${KEY}` as it is; that would pass the credential on the server's command line, where any process of the user's reads it, so the server is refused, now with words that say why and how to write its entry (`{ env = "NAME" }`). **This narrows step 25's import,** which took a shell script's argument holding `${IFS}` as it was: the other client expands it before the shell sees it, and Cineris expands nothing, so a server that relied on the expansion would not run the same; it is refused now. The maintainers agreed to this, to `add` writing its entry before the first question (on a no it stays unapproved and grants nothing, and the command says so with `cineris mcp approve NAME`), and to one yes over one hash for what `import` lists (`import NAME…` narrows the list first).
