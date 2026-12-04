@@ -3449,7 +3449,10 @@ pub(crate) fn assemble(
     // The key the stores' signatures are checked with, for the session's
     // first look: the one the person's approvals are open with now, read
     // once. The held table's stores read it again at each later look,
-    // proposal and commit.
+    // proposal and commit. A session's extensions read it live when the
+    // script engine finds them, so only the MCP servers and a build
+    // without the engine take it here.
+    #[cfg(any(feature = "mcp", not(feature = "scripts")))]
     let verifier = inner.person.verifier();
     // The held tools of the session's MCP servers, and where a person's yes
     // pins one: the user's pins for the user's servers, the project's trust
