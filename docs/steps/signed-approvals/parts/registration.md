@@ -76,3 +76,9 @@ For the outstanding item `docs/outstanding/approvals-signed-with-a-key-that-need
 > The registration cache is bound to the pins: an entry counts only where its hash is the registration the pin signed (`cineris ext add` binds it), and is otherwise evaluated again or, for a held gate, never narrows it. A project's pins carry none yet, since the trust question evaluates nothing before the yes; binding them would need the question to evaluate each script in the checks' child first.
 
 For `docs/steps/signed-approvals/answered.md`, finding 8's row: this part settles it; link `parts/registration.md`.
+
+## After the part
+
+- **Placed:** the cache's sentences in [security.md](../../../security.md), section 3. The open item [approvals-signed-with-a-key-that-needs-a-person](../../../outstanding/approvals-signed-with-a-key-that-needs-a-person.md) no longer lists the cache as unsigned, and says what binds it. Finding 8's row in [answered.md](../answered.md) is settled here.
+- **`cineris ext disable` names no gate before the password.** It asks for no password, so nothing signed can be checked, and it says only that the extension may hold gates. The system test `commands::sys_ext_add_disable_and_remove_act_only_on_what_is_shown` expects that now. It is the same before-the-password gap as `cineris mcp`'s, and the item [cineris-mcp-asks-no-password-before-it-judges](../../../outstanding/cineris-mcp-asks-no-password-before-it-judges.md) names it too (the maintainers).
+- **The core's tests without the script engine.** Since step 30's lifecycle (#151), the core's integration binary had not built without the `scripts` feature, so this part's `no_engine` tests could not run. The fixes to the nightly, merged before this pull request, mended that ([nightly-fixes.md](nightly-fixes.md)). On the branch, the nightly's `no-engine` job then passed (run 47326979283).
