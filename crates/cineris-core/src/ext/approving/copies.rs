@@ -16,6 +16,8 @@
 //!   root of extensions is in the state directory; it is read only into
 //!   [`ApprovedCopy`], which has no way to become a snapshot or a runtime's
 //!   source.
+//! - **Read for a review of a change** (`ext::propose`): the approved
+//!   version's files, shown beside the new ones.
 //!
 //! Each of these blocks on the file system: an approval's write runs on the
 //! blocking pool, as the cache's keep does, or on a subcommand's main
@@ -104,14 +106,6 @@ pub(crate) fn write(
 /// # Errors
 ///
 /// Why there is no copy of `hash` to read, in words that follow a colon.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "read by the diff of a change and `propose_extension`'s `source`, which come \
-                  with step 29's later pull requests"
-    )
-)]
 pub(crate) fn read(state: &StateDir, hash: &ContentHash) -> Result<ApprovedCopy, String> {
     let at = path_of(state, hash);
     let (file, _) = open_regular(&at).map_err(|error| format!("`{}`: {error}", at.display()))?;

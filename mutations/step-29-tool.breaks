@@ -156,3 +156,53 @@ find: && other.eq_ignore_ascii_case(name)
 replace: && false
 caught-by:
     cineris-core::it proposing::a_name_differing_only_in_case_from_a_users_extension_is_refused
+
+[break] a-review-does-not-name-its-destination
+rule: A review names the folder a yes writes, as the person is shown paths (section 3).
+file: crates/cineris-core/src/ext/propose.rs
+find: (shown_path(&target, home), there_now(&target, home))
+replace: (String::new(), there_now(&target, home))
+caught-by:
+    cineris-core::it proposing::a_review_says_what_a_yes_replaces_at_the_destination
+
+[break] nothing-there-is-read-as-unreadable
+rule: A destination with nothing at it is named as nothing: a yes replaces nothing there.
+file: crates/cineris-core/src/ext/propose.rs
+find: Err(error) if error.kind() == std::io::ErrorKind::NotFound =>
+replace: Err(error) if false && error.kind() == std::io::ErrorKind::NotFound =>
+caught-by:
+    cineris-core::it proposing::a_review_says_what_a_yes_replaces_at_the_destination
+
+[break] a-link-at-the-destination-is-followed
+rule: A link at the destination is named as a link, which a yes unlinks: it is not followed.
+os: linux
+file: crates/cineris-core/src/ext/propose.rs
+find: match std::fs::symlink_metadata(target) {
+replace: match std::fs::metadata(target) {
+caught-by:
+    cineris-core::it proposing::a_link_at_the_destination_is_named_as_a_link
+
+[break] the-folder-there-is-not-hashed
+rule: A folder at the destination is named by its hash, read unfollowed, so the person sees whether a yes replaces what they approved or something else.
+file: crates/cineris-core/src/ext/propose.rs
+find: hash: there.hash().to_hex()
+replace: hash: String::new()
+caught-by:
+    cineris-core::it proposing::a_review_says_what_a_yes_replaces_at_the_destination
+    cineris-core::it proposing::a_change_carries_the_approved_version_from_its_copy
+
+[break] the-approved-version-is-read-without-the-key
+rule: The approved version a review shows is the one the user's pins approve, counted with the session's key.
+file: crates/cineris-core/src/ext/propose.rs
+find: .pins(Some(verifier))
+replace: .pins(None)
+caught-by:
+    cineris-core::it proposing::a_change_carries_the_approved_version_from_its_copy
+
+[break] the-approved-files-are-not-read-from-the-copy
+rule: A change carries the approved version's files, read from its approved copy (section 5).
+file: crates/cineris-core/src/ext/propose.rs
+find: .and_then(|state| super::approving::copies::read(state, &hash).ok())
+replace: .and_then(|state| super::approving::copies::read(state, &hash).ok().filter(|_| false))
+caught-by:
+    cineris-core::it proposing::a_change_carries_the_approved_version_from_its_copy
