@@ -1344,6 +1344,36 @@ fn changing(
     })
 }
 
+/// The project of a change made in this process's own application (its
+/// approvals' calls), with the snapshot its session holds: the session
+/// `params` names, or its workspace. No client is asked for: the caller is
+/// the program itself, never a connection.
+fn in_process(
+    core: &Core,
+    params: &ProjectUpdateParams,
+) -> Result<(Project, ProjectKey, Option<Arc<Snapshot>>), OpError> {
+    match (&params.session_id, params.workspace.as_deref()) {
+        (Some(session), None) => {
+            let live = core.live(session)?;
+            let knowledge = live.knowledge.clone().ok_or_else(no_state)?;
+            Ok((
+                knowledge.project.clone(),
+                knowledge.key.clone(),
+                knowledge.peek(),
+            ))
+        }
+        (None, Some(workspace)) => {
+            let (project, key) = at(core, Path::new(workspace))?;
+            Ok((project, key, None))
+        }
+        _ => Err(error(
+            ErrorKind::Usage,
+            "invalid_params",
+            "Name the project by exactly one of `session_id` and `workspace`.",
+        )),
+    }
+}
+
 /// `project/propose`: what a `project/update` of the same changes would
 /// sign, and the lines the person reads first. Changes nothing. A change
 /// that grants nothing answers with no proposal: it is made unsigned.
@@ -1736,6 +1766,100 @@ impl Core {
             },
             summary,
         })
+    }
+    /// What the change of what was learned `params` would grant, worked out
+    /// with no key, for an application whose approvals are not open to show
+    /// before the one password that opens them and signs it
+    /// ([`Core::sign_project_change`]): the lines of each command that will
+    /// run without asking, and each entry it grants as shown. The project is
+    /// the session's that `params` names, or its workspace's. `None` when
+    /// the change grants nothing: it is made unsigned. Changes nothing.
+    /// Blocks.
+    ///
+    /// # Errors
+    ///
+    /// Of kind `usage` with `project/update`'s codes, when the change would
+    /// be refused, or the session is not open.
+    pub fn preview_project_change(
+        &self,
+        params: &ProjectUpdateParams,
+    ) -> Result<Option<ProjectProposeResult>, OpError> {
+        let (project, key, held) = in_process(self, params)?;
+        screen(
+            &project,
+            &self.inner.providers.filter,
+            held.as_deref(),
+            &params.changes,
+            &params.add,
+        )?;
+        let prepared = prepared(self, &project, &key, None, (&params.changes, &params.add))?;
+        if !prepared.grants() {
+            return Ok(None);
+        }
+        Ok(Some(ProjectProposeResult {
+            proposal: None,
+            summary: prepared.preview().to_vec(),
+            shown: shown_entries(&prepared),
+        }))
+    }
+
+    /// The change of what was learned `params` as `project/propose`
+    /// proposes it with the person's `key`, signed with it: what a
+    /// `project/update` with that signature makes, while nothing moves in
+    /// between. Refused `entry_changed` when an entry it grants is not at
+    /// its hash in `shown`, what the person was shown before their
+    /// password ([`Core::preview_project_change`]). Writes nothing. `None`
+    /// when, judged with the key, it grants nothing. Blocks.
+    ///
+    /// # Errors
+    ///
+    /// Of kind `usage`: the key may not sign here
+    /// ([`Core::signing_key_refusal`]), the change is refused, or an entry
+    /// is not as it was shown.
+    pub fn sign_project_change(
+        &self,
+        params: &ProjectUpdateParams,
+        shown: &[ShownEntry],
+        key: &PersonKey,
+    ) -> Result<Option<(ProjectProposeResult, String)>, OpError> {
+        if let Some(refusal) = self.signing_key_refusal(key) {
+            return Err(error(
+                ErrorKind::Usage,
+                "key_refused",
+                format!("Nothing was changed: {refusal}."),
+            ));
+        }
+        let (project, project_key, held) = in_process(self, params)?;
+        screen(
+            &project,
+            &self.inner.providers.filter,
+            held.as_deref(),
+            &params.changes,
+            &params.add,
+        )?;
+        let prepared = prepared(
+            self,
+            &project,
+            &project_key,
+            Some(key.verifier()),
+            (&params.changes, &params.add),
+        )?;
+        if !prepared.grants() {
+            return Ok(None);
+        }
+        as_shown(&prepared, shown)?;
+        let view = prepared.view();
+        let statement =
+            statement_of(&view).map_err(|why| error(ErrorKind::Internal, "not_signed", why))?;
+        let signature = key.sign(&statement).to_string();
+        Ok(Some((
+            ProjectProposeResult {
+                proposal: Some(view),
+                summary: prepared.summary().to_vec(),
+                shown: shown_entries(&prepared),
+            },
+            signature,
+        )))
     }
 }
 

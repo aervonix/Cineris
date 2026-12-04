@@ -220,6 +220,14 @@ pub(crate) trait Panel: std::fmt::Debug + Send {
     /// (a question in a row) is forgotten.
     fn focus_taken(&mut self) {}
 
+    /// Whether the person's approvals can sign here now: `None` when they
+    /// can, or why not (no password set up, or none can be asked for in
+    /// this program): a few words for the hint row, and the sentence to
+    /// say. A key whose change is signed is offered only when they can.
+    fn signing(&mut self, cannot: Option<(&str, &str)>) {
+        let _ = cannot;
+    }
+
     /// It is open and has nothing more to show, though nothing it saw said
     /// so: the time passed it by (a limit's reset). The mechanism closes it
     /// before the panels are laid out.
@@ -583,6 +591,14 @@ impl Panels {
     pub(crate) fn restart(&mut self) {
         for slot in &mut self.slots {
             slot.ready.hide();
+        }
+    }
+
+    /// Tells every panel whether the person's approvals can sign here now
+    /// ([`Panel::signing`]).
+    pub(crate) fn signing(&mut self, cannot: Option<(&str, &str)>) {
+        for slot in &mut self.slots {
+            slot.panel.signing(cannot);
         }
     }
 

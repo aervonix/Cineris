@@ -51,9 +51,9 @@ use super::Pending;
 use crate::app::Open;
 use crate::app::approvals::{
     Answer, Approvals, ApprovalsState, CANNOT_SIGN, HELD_CANNOT_SIGN, HELD_SKIPPED,
-    KNOWLEDGE_CANNOT_SIGN, KNOWLEDGE_SKIPPED, ProposedBy, Proposing, Refused, SETS_UP,
-    STORED_CANNOT_SIGN, Signing, UNLOCKS, UNLOCKS_TO_CHANGE, WITHOUT, held_not_signed,
-    stored_not_signed,
+    KNOWLEDGE_CANNOT_SIGN, KNOWLEDGE_NOT_HERE, KNOWLEDGE_NOT_SET_UP, KNOWLEDGE_SKIPPED, ProposedBy,
+    Proposing, Refused, SETS_UP, STORED_CANNOT_SIGN, Signing, UNLOCKS, UNLOCKS_TO_CHANGE, WITHOUT,
+    held_not_signed, stored_not_signed,
 };
 use crate::secret::{PasswordAsk, Purpose};
 
@@ -152,7 +152,11 @@ enum Call {
         password: Password,
         set_up: bool,
     },
-    UnlockFor {
+    /// What a change of what was learned grants, worked out with the
+    /// approvals not open.
+    Preview(Box<Proposing>),
+    /// One password that opens the approvals and signs the change.
+    UnlockAndSign {
         proposing: Box<Proposing>,
         password: Password,
     },
@@ -306,6 +310,29 @@ impl App {
                 app.approvals_release();
             }
         });
+    }
+
+    /// Tells the panels whether the approvals can sign here now, while a
+    /// panel has the focus (the only time a panel's key acts): none to sign
+    /// with, no password set up, or none may be asked for in this program.
+    pub(super) fn panels_signing(&mut self) {
+        if !matches!(self.input.focus().focused(), crate::focus::Target::Panel(_)) {
+            return;
+        }
+        let cannot = match self.approvals.as_ref() {
+            None => Some((KNOWLEDGE_NOT_HERE.0, KNOWLEDGE_NOT_HERE.1.to_owned())),
+            Some(here) if here.approvals.state() == ApprovalsState::NotSetUp => {
+                Some((KNOWLEDGE_NOT_SET_UP.0, KNOWLEDGE_NOT_SET_UP.1.to_owned()))
+            }
+            Some(here) => here.approvals.why_not_asked().map(|why| {
+                (
+                    KNOWLEDGE_NOT_HERE.0,
+                    format!("{} ({why})", KNOWLEDGE_NOT_HERE.1),
+                )
+            }),
+        };
+        self.panels
+            .signing(cannot.as_ref().map(|(hint, said)| (*hint, said.as_str())));
     }
 
     /// Why no password may be asked now, if none may: the program's word.
@@ -510,8 +537,11 @@ impl App {
                 let set_up = here.approvals.state() == ApprovalsState::NotSetUp;
                 self.ask_to_sign_knowledge(Box::new(proposing), set_up, None);
             }
+            // Set up and not open: what the change grants is worked out
+            // with no key, and one password opens the approvals and signs
+            // it (the maintainers' answer: no second password).
             Err(error) if error.code == "approvals_not_open" && self.approvals.is_some() => {
-                self.ask_unlock_for(Box::new(proposing), None);
+                self.approvals_call(Call::Preview(Box::new(proposing)));
             }
             Err(error) => self.knowledge_failed(&proposing, &error),
             Ok(_) => self.knowledge_failed(&proposing, &super::unexpected()),
@@ -596,19 +626,22 @@ impl App {
         });
     }
 
-    /// Asks for the password to open the approvals, so that `proposing`'s
-    /// change can be proposed again.
-    fn ask_unlock_for(&mut self, proposing: Box<Proposing>, warning: Option<String>) {
+    /// Asks for the one password that opens the approvals and signs
+    /// `proposing`'s change, what it grants (worked out with no key) above
+    /// the field, and `warning` above that.
+    fn ask_to_unlock_and_sign(&mut self, proposing: Box<Proposing>, warning: Option<String>) {
         if let Some(why) = self.approvals_refused_here() {
             self.knowledge_not_changed(&proposing, &format!("Nothing was changed: {why}"));
             return;
         }
-        let mut ask = PasswordAsk::new(Purpose::Unlock, vec![UNLOCKS_TO_CHANGE.to_owned()]);
+        let mut lines = proposing.lines();
+        lines.push(UNLOCKS_TO_CHANGE.to_owned());
+        let mut ask = PasswordAsk::new(Purpose::Sign, lines);
         if let Some(warning) = warning {
             ask = ask.warning(warning);
         }
         self.ask_password(ask, move |app, password| match password {
-            Some(password) => app.approvals_call(Call::UnlockFor {
+            Some(password) => app.approvals_call(Call::UnlockAndSign {
                 proposing,
                 password,
             }),
@@ -820,29 +853,40 @@ impl App {
                 proposing,
                 result: Err(Refused::Failed(said)),
             } => self.knowledge_not_changed(&proposing, &format!("Nothing was changed: {said}")),
-            Answer::UnlockedFor {
+            Answer::Previewed {
                 proposing,
-                result: Ok(()),
+                result: Ok(None),
+            } => self.knowledge_send(*proposing, None),
+            Answer::Previewed {
+                mut proposing,
+                result: Ok(Some(preview)),
             } => {
-                let Proposing {
-                    session,
-                    by,
-                    params,
-                    ..
-                } = *proposing;
-                self.propose(session, by, params);
+                proposing.proposed = preview;
+                self.ask_to_unlock_and_sign(proposing, None);
             }
-            Answer::UnlockedFor {
+            Answer::Previewed {
+                proposing,
+                result: Err(Refused::Failed(said) | Refused::NotThePassword(said)),
+            } => self.knowledge_not_changed(&proposing, &format!("Nothing was changed: {said}")),
+            Answer::UnlockedAndSigned {
+                mut proposing,
+                result: Ok(Some((proposed, signature))),
+            } => {
+                proposing.proposed = proposed;
+                self.knowledge_send(*proposing, Some(signature));
+            }
+            Answer::UnlockedAndSigned {
+                proposing,
+                result: Ok(None),
+            } => self.knowledge_send(*proposing, None),
+            Answer::UnlockedAndSigned {
                 proposing,
                 result: Err(Refused::NotThePassword(said)),
-            } => self.ask_unlock_for(proposing, Some(said)),
-            Answer::UnlockedFor {
+            } => self.ask_to_unlock_and_sign(proposing, Some(said)),
+            Answer::UnlockedAndSigned {
                 proposing,
                 result: Err(Refused::Failed(said)),
-            } => self.knowledge_not_changed(
-                &proposing,
-                &format!("Nothing was changed: your approvals were not opened: {said}"),
-            ),
+            } => self.knowledge_not_changed(&proposing, &format!("Nothing was changed: {said}")),
         }
     }
 }
@@ -873,7 +917,11 @@ fn guarded(approvals: &dyn Approvals, call: Call) -> Answer {
             proposing: proposing.clone(),
             result: Err(failed()),
         },
-        Call::UnlockFor { proposing, .. } => Answer::UnlockedFor {
+        Call::Preview(proposing) => Answer::Previewed {
+            proposing: proposing.clone(),
+            result: Err(failed()),
+        },
+        Call::UnlockAndSign { proposing, .. } => Answer::UnlockedAndSigned {
             proposing: proposing.clone(),
             result: Err(failed()),
         },
@@ -949,11 +997,21 @@ fn run(approvals: &dyn Approvals, call: Call) -> Answer {
             };
             Answer::SignedKnowledge { proposing, result }
         }
-        Call::UnlockFor {
+        Call::Preview(proposing) => Answer::Previewed {
+            result: approvals.preview_knowledge(&proposing.params),
+            proposing,
+        },
+        Call::UnlockAndSign {
             proposing,
             password,
-        } => Answer::UnlockedFor {
-            result: approvals.unlock(&password),
+        } => Answer::UnlockedAndSigned {
+            // Signed only at the entries as they were shown above the
+            // password.
+            result: approvals.unlock_and_sign_knowledge(
+                &password,
+                &proposing.params,
+                &proposing.proposed.shown,
+            ),
             proposing,
         },
     }

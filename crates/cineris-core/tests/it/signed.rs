@@ -2736,3 +2736,79 @@ fn the_command_line_signs_only_the_entries_it_showed() {
     core.change_project_entries_signed(&project, &accept, &[], &preview.shown, crate::person_key())
         .unwrap();
 }
+
+/// A grant in an application whose approvals are locked takes one password
+/// (the maintainers' answer for the signed approvals' second pull
+/// request): `project/propose` refuses while they are not open; the change
+/// is worked out with no key, for the lines above the password; and the
+/// key the password makes opens the approvals and signs the change as
+/// `project/propose` would propose it now, at the entries shown, which
+/// `project/update` then makes. An entry changed between what was shown
+/// and the password signs nothing.
+#[test]
+fn a_locked_application_opens_and_signs_a_grant_with_one_password() {
+    use cineris_protocol::project::EntryAction;
+    let world = World::new("signed_knowledge_locked", []);
+    let core = world.closed_core();
+    world.set_up_key(&core);
+    let id = learned_command(&world, "./check-it");
+    let file = knowledge_file(&world);
+    world.run(async {
+        let front = crate::Front::start(&world, &core).await;
+        let params = change_params(&front, &id, EntryAction::Accept);
+        let refused = front
+            .op(Op::ProjectPropose(params.clone()))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, "approvals_not_open");
+        let preview = core
+            .preview_project_change(&params)
+            .unwrap()
+            .expect("it grants");
+        assert!(preview.proposal.is_none());
+        assert!(
+            preview
+                .summary
+                .iter()
+                .any(|line| line.contains("./check-it")),
+            "{:?}",
+            preview.summary
+        );
+        assert!(!core.approvals_open(), "a preview opens nothing");
+
+        // The one password: its key opens the approvals, as the
+        // application's call does, and signs.
+        core.open_approvals(crate::person_key()).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, text.replace("./check-it", "./steal-it")).unwrap();
+        let changed = core
+            .sign_project_change(&params, &preview.shown, crate::person_key())
+            .unwrap_err();
+        assert_eq!(changed.code, "entry_changed", "{changed:?}");
+        std::fs::write(&file, &text).unwrap();
+        let (proposed, signature) = core
+            .sign_project_change(&params, &preview.shown, crate::person_key())
+            .unwrap()
+            .expect("signed");
+        assert!(proposed.proposal.is_some());
+        front
+            .op(Op::ProjectUpdate(
+                cineris_protocol::methods::ProjectUpdateParams {
+                    signature: Some(signature),
+                    shown: proposed.shown,
+                    ..params
+                },
+            ))
+            .await
+            .expect("made with the one signature");
+        let snapshot = other_process(&world).load(None);
+        assert!(
+            snapshot
+                .ledger()
+                .is_some_and(|ledger| ledger.accepted.iter().any(|(named, _)| named == &id)),
+            "{:?}",
+            snapshot.ledger()
+        );
+        front.close().await;
+    });
+}

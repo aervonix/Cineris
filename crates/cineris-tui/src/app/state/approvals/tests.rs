@@ -36,6 +36,12 @@ struct Log {
     unlocked: Vec<String>,
     set_up: Vec<String>,
     signed: Vec<(String, ApprovalProposal)>,
+    /// How many changes of what was learned were worked out with the
+    /// approvals not open.
+    previewed: usize,
+    /// Each password that opened the approvals and signed a change of what
+    /// was learned at once, with the entries shown.
+    unlocked_and_signed: Vec<(String, Vec<cineris_protocol::methods::ShownEntry>)>,
 }
 
 /// A fake of the program's approvals: one password, which a set-up
@@ -125,7 +131,44 @@ impl Approvals for Fake {
             .push((typed.clone(), proposal.clone()));
         self.is(&typed).map(|()| SIGNATURE.repeat(32))
     }
+
+    fn preview_knowledge(
+        &self,
+        _: &cineris_protocol::methods::ProjectUpdateParams,
+    ) -> Result<Option<cineris_protocol::methods::ProjectProposeResult>, Refused> {
+        self.log.lock().unwrap().previewed += 1;
+        let mut preview = knowledge_proposed(&[PREVIEWED]);
+        preview.proposal = None;
+        Ok(Some(preview))
+    }
+
+    fn unlock_and_sign_knowledge(
+        &self,
+        password: &Password,
+        _: &cineris_protocol::methods::ProjectUpdateParams,
+        shown: &[cineris_protocol::methods::ShownEntry],
+    ) -> Result<Option<(cineris_protocol::methods::ProjectProposeResult, String)>, Refused> {
+        let typed = text_of(password);
+        self.log
+            .lock()
+            .unwrap()
+            .unlocked_and_signed
+            .push((typed.clone(), shown.to_vec()));
+        self.is(&typed)?;
+        // As the core: only at the entries shown.
+        let proposed = knowledge_proposed(&[PREVIEWED]);
+        if shown != proposed.shown.as_slice() {
+            return Err(Refused::Failed(
+                "an entry is not what you were shown".to_owned(),
+            ));
+        }
+        Ok(Some((proposed, SIGNATURE.repeat(32))))
+    }
 }
+
+/// What the fake works out a change of what was learned grants, with the
+/// approvals not open.
+const PREVIEWED: &str = "run `./check-it` in the project's folder without asking, to test (k_1)";
 
 /// Every frame's rows, as text, and what the frames held.
 #[derive(Default)]
@@ -1206,9 +1249,14 @@ fn with_nothing_to_sign_with_a_change_that_grants_is_not_sent() {
 }
 
 /// A proposal refused because the approvals are set up and not open asks
-/// for the password to open them, and proposes the change again.
+/// for the password once (the maintainers' answer for the signed
+/// approvals' second pull request): what the change grants, worked out with
+/// no key, is above the field, and the key the password makes opens the
+/// approvals and signs the change, at the entries shown. The change is sent
+/// with that signature; nothing is proposed again, and no second password
+/// is asked. A password that is not the person's asks again, once more.
 #[test]
-fn a_change_proposed_with_the_approvals_locked_opens_them_and_proposes_again() {
+fn a_grant_with_the_approvals_locked_asks_for_the_password_once() {
     let now = Instant::now();
     let fake = Fake::new(false, true);
     let (mut app, link) = app_with_approvals(now, fake.clone());
@@ -1222,14 +1270,42 @@ fn a_change_proposed_with_the_approvals_locked_opens_them_and_proposes_again() {
         )),
         now,
     );
+    assert!(app.wait_for_approvals(BOUND));
+    assert_eq!(fake.log.lock().unwrap().previewed, 1);
     assert!(app.asking_password());
     let mut frames = Frames::default();
     let (at, shown) = frames.field(&mut app, at);
-    assert!(shown.contains("proposed again"), "{shown}");
+    assert!(shown.contains("./check-it"), "{shown}");
+    assert!(shown.contains("signs the change"), "{shown}");
+    type_password(&mut app, &mut frames, "not the one at all", at);
+    assert!(app.wait_for_approvals(BOUND));
+    assert!(app.asking_password(), "asked again");
+    let (at, _) = frames.field(&mut app, ms(at, 1_000));
     type_password(&mut app, &mut frames, PASSWORD, at);
     assert!(app.wait_for_approvals(BOUND));
-    assert_eq!(fake.log.lock().unwrap().unlocked, [PASSWORD]);
+    assert!(!app.asking_password(), "no second password");
+    let log = fake.log.lock().unwrap();
+    assert!(log.unlocked.is_empty(), "{:?}", log.unlocked);
+    assert!(log.signed.is_empty());
+    let proposed = knowledge_proposed(&[PREVIEWED]);
+    assert_eq!(
+        log.unlocked_and_signed,
+        [
+            ("not the one at all".to_owned(), proposed.shown.clone()),
+            (PASSWORD.to_owned(), proposed.shown.clone()),
+        ]
+    );
     let sent = link.take_sent();
-    assert_eq!(sent.len(), 1, "{sent:?}");
-    assert_eq!(sent[0].1, Op::ProjectPropose(accept_k1()));
+    assert_eq!(
+        sent.iter().map(|(_, op)| op.clone()).collect::<Vec<_>>(),
+        [Op::ProjectUpdate(
+            cineris_protocol::methods::ProjectUpdateParams {
+                signature: Some(SIGNATURE.repeat(32)),
+                shown: proposed.shown,
+                ..accept_k1()
+            }
+        )],
+        "sent signed, and not proposed again"
+    );
+    assert!(!frames.held(PASSWORD), "a frame held the password");
 }

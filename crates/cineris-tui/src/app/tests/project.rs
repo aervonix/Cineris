@@ -47,11 +47,68 @@ fn list(app: &mut App, link: &Scripted, entries: &[ProjectEntry], at: Instant) {
     drain(app, at);
 }
 
+/// The program's approvals as these tests have them: `state`, and never
+/// asked to sign (a command's `y` is offered only where they can sign: the
+/// signed approvals' second pull request).
+struct Approvals(crate::app::ApprovalsState);
+
+impl crate::app::Approvals for Approvals {
+    fn to_use(&self) -> bool {
+        false
+    }
+
+    fn state(&self) -> crate::app::ApprovalsState {
+        self.0
+    }
+
+    fn why_not_asked(&self) -> Option<String> {
+        None
+    }
+
+    fn unlock(&self, _: &cineris_base::Password) -> Result<(), crate::app::approvals::Refused> {
+        Ok(())
+    }
+
+    fn set_up(&self, _: &cineris_base::Password) -> Result<(), crate::app::approvals::Refused> {
+        Ok(())
+    }
+
+    fn sign(
+        &self,
+        _: &cineris_base::Password,
+        _: &cineris_protocol::methods::ApprovalProposal,
+    ) -> Result<String, crate::app::approvals::Refused> {
+        Err(crate::app::approvals::Refused::Failed(
+            "these tests sign nothing".to_owned(),
+        ))
+    }
+}
+
 /// An application `rows` high with its session open long before `at`, the
-/// project's entries listed as it opened, and a frame drawn.
+/// project's entries listed as it opened, and a frame drawn; its approvals
+/// open.
 fn with_entries(at: Instant, rows: usize, entries: &[ProjectEntry]) -> (App, Scripted) {
+    with_entries_and(
+        at,
+        rows,
+        entries,
+        Some(Arc::new(Approvals(crate::app::ApprovalsState::Open))),
+    )
+}
+
+/// [`with_entries`], with the program's `approvals`, or none
+/// (`cineris attach`).
+fn with_entries_and(
+    at: Instant,
+    rows: usize,
+    entries: &[ProjectEntry],
+    approvals: Option<Arc<dyn crate::app::Approvals>>,
+) -> (App, Scripted) {
     let long_before = at - Duration::from_secs(10);
-    let (mut app, link) = app(long_before);
+    let (mut app, link) = match approvals {
+        Some(approvals) => crate::testkit::app_with_approvals(long_before, approvals),
+        None => app(long_before),
+    };
     app.set_clock(clock());
     app.resize(98, rows);
     opened(&mut app, &link, long_before);
@@ -261,6 +318,67 @@ fn y_accepts_the_focused_entry_once_its_detail_was_drawn_and_the_result_replaces
             .any(|row| row.starts_with("  ✓ command  test: cargo test")),
         "{live:#?}"
     );
+}
+
+/// A command's `y` is offered only where the person's approvals can sign
+/// its acceptance (the maintainers' answer for the signed approvals'
+/// second pull request): with none to sign with, or no password set up,
+/// the hint row says why in its place, and `y` sends nothing and says
+/// nothing changed. A convention's acceptance grants nothing, and keeps its
+/// `y` with no approvals at all.
+#[test]
+fn a_commands_y_is_offered_only_where_the_approvals_can_sign() {
+    let now = Instant::now() + Duration::from_secs(20);
+    for (approvals, why) in [
+        (None, crate::app::approvals::KNOWLEDGE_NOT_HERE),
+        (
+            Some(Arc::new(Approvals(crate::app::ApprovalsState::NotSetUp))
+                as Arc<dyn crate::app::Approvals>),
+            crate::app::approvals::KNOWLEDGE_NOT_SET_UP,
+        ),
+    ] {
+        let (mut app, link) = with_entries_and(now, 60, &entries(), approvals);
+        let ready = project_focused(&mut app, &link, &entries(), now);
+        let live = live_text(&mut app, ready);
+        let hint = live.last().cloned().unwrap_or_default();
+        assert!(!hint.contains("y accepts"), "{hint}");
+        assert!(hint.contains(why.0), "{hint}");
+        key(&mut app, "y", ready);
+        let sent = link.take_sent();
+        assert!(
+            !sent
+                .iter()
+                .any(|(_, op)| matches!(op, Op::ProjectPropose(_) | Op::ProjectUpdate(_))),
+            "nothing sent: {sent:?}"
+        );
+        let said = notices(&mut app, ready);
+        assert!(said.contains("Nothing was changed"), "{said}");
+        assert!(said.contains(&why.1[..40]), "{said}");
+    }
+
+    // The convention below it, with no approvals: its `y` proposes.
+    let (mut app, link) = with_entries_and(now, 60, &entries(), None);
+    let ready = project_focused(&mut app, &link, &entries(), now);
+    press(&mut app, "down", ready);
+    let ready = ready + QUIET;
+    let _ = live_text(&mut app, ready);
+    let live = live_text(&mut app, ready + QUIET);
+    let hint = live.last().cloned().unwrap_or_default();
+    assert!(hint.contains("y accepts"), "{hint}");
+    press(&mut app, "y", ready + QUIET);
+    assert!(
+        link.take_sent()
+            .iter()
+            .any(|(_, op)| matches!(op, Op::ProjectPropose(_))),
+        "the convention's acceptance is proposed"
+    );
+
+    // With the approvals open, the command's `y` is offered.
+    let (mut app, link) = with_entries(now, 60, &entries());
+    let ready = project_focused(&mut app, &link, &entries(), now);
+    let live = live_text(&mut app, ready);
+    let hint = live.last().cloned().unwrap_or_default();
+    assert!(hint.contains("y accepts"), "{hint}");
 }
 
 /// Before the panel is ready, `y` is typing: it goes to the editor, and
