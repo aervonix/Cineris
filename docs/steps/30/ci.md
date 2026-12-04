@@ -7,6 +7,7 @@ Windows' tier 2 is the tier nearest its budget (40 s), so each of the step's pul
 | Pull request | Run, and the runner's start of a process | Tier 2, the PR | Tier 2, `main` | Change | Of it, the step's own tests |
 |---|---|---|---|---|---|
 | #141, the client | `try --final` 46004391500, 7 ms | 39.7 s | 37.5 s | +2.1 s | `cineris-mcp` +1.0 s, of which three listing-cap tests 0.8 s |
+| #142, the process and `[mcp]` | `try --final` 47229996098, 6 ms | 45.0 s | 43.7 s | +1.3 s | `cineris-core` +0.57 s, `cineris-config` +0.17 s, `cineris-mcp` −0.53 s (the listing cap made a client option) |
 
 ## The first pull request: the client
 
@@ -33,3 +34,29 @@ The PR's run is 46008929333, at `1fadf42`.
 | Tier 3, system (60 s on Linux, 90 s on Windows) | 34.5 s | 58.0 s | 85.4 s | 79.0 s |
 
 <!-- end of what cargo xtask ci-times wrote, section "The first pull request: the client" -->
+
+## The second pull request: the process and the configuration
+
+<!-- written by cargo xtask ci-times, section "The second pull request: the process and the configuration": it replaces this up to the end mark -->
+Pull request 142, on `main` at `9abe433`. "Main" is main's own run at `9abe433` (run 47228367508).
+The PR's run is 47233834250, at `d8b2fb7`.
+
+| Job | Main, `9abe433` | The PR at `d8b2fb7` |
+|---|---|---|
+| `lint-linux` | 128 s | 131 s |
+| `test-linux` | 185 s | 262 s |
+| `lint-windows` | 216 s | 105 s |
+| `build-windows` | 273 s | 131 s |
+| `test-windows-tiers` | 88 s | 113 s |
+| `test-windows-system` | 74 s | 74 s |
+| `pr-size-linux` (blocks nothing) | — | 229 s |
+| `ts-client` (blocks nothing) | 0 s | 12 s |
+| `pr-size-windows` (blocks nothing) | — | 455 s |
+
+| Time above process start, against the budget | Linux, main (3 ms) | Linux, `d8b2fb7` (4 ms) | Windows, main (6 ms; tier 3 5 ms) | Windows, `d8b2fb7` (9 ms; tier 3 5 ms) |
+|---|---|---|---|---|
+| Tier 1, unit (20 s on Linux, 25 s on Windows) | 10.1 s | 21.1 s | 21.7 s | 29.1 s |
+| Tier 2, integration (40 s) | 19.0 s | 33.4 s | 42.9 s | 59.9 s |
+| Tier 3, system (60 s on Linux, 90 s on Windows) | 32.2 s | 47.1 s | 70.8 s | 66.5 s |
+
+<!-- end of what cargo xtask ci-times wrote, section "The second pull request: the process and the configuration" -->
