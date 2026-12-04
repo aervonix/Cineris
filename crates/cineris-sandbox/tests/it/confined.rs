@@ -1174,7 +1174,9 @@ fn reading_each(paths: &[PathBuf]) -> String {
 /// by Landlock (`EACCES`), not by the device: `/dev/tty` would say "no such
 /// device" to a process with no terminal of its own (the sandbox fixes,
 /// finding 1). Of the paths, the terminal's own, `/dev/tty` and
-/// `/dev/ptmx` are what tell the change from `/` granted whole; the others
+/// `/dev/ptmx` are what tell the change from `/` granted whole, and
+/// `/dev/tty` and `/dev/ptmx` named as roots what tell it from a terminal
+/// named inside `/dev` granted (`pts` is a closed tree); the others
 /// are refused besides by Landlock's scope (`/proc/<pid>/fd`) or by their
 /// modes (`/dev/pts/ptmx`, the console), and are here so that no future
 /// grant reaches them.
@@ -1201,16 +1203,20 @@ fn sys_no_terminal_can_be_opened_from_inside_the_sandbox() {
     let script = reading_each(&paths);
 
     // Every way a policy names the roots: everything read, `/` as a read
-    // root, and `/dev` and the terminal itself as write roots.
+    // root, and `/dev`, the terminal itself, `/dev/tty` and `/dev/ptmx` as
+    // write roots.
     let everything = place.policy(Network::Off, landlock);
     let root_named = Policy {
         read: Reach::Only(vec![PathBuf::from("/")]),
         ..place.policy(Network::Off, landlock)
     };
     let mut dev_written = place.policy(Network::Off, landlock);
-    dev_written
-        .write
-        .extend([PathBuf::from("/dev"), follower_path.clone()]);
+    dev_written.write.extend([
+        PathBuf::from("/dev"),
+        follower_path.clone(),
+        PathBuf::from("/dev/tty"),
+        PathBuf::from("/dev/ptmx"),
+    ]);
     for policy in [everything, root_named, dev_written] {
         let ran = sh(&place, policy.clone(), &script);
         assert!(!ran.output.contains("typed"), "{policy:?}: {ran:?}");
@@ -1243,7 +1249,12 @@ fn sys_no_terminal_can_be_opened_from_inside_the_sandbox() {
 
 /// A bind of `/dev` elsewhere, made before the command starts (a chroot's
 /// `/dev`), is left out: nothing inside it is granted, at any depth, so a
-/// terminal is not reached through it either (`reach::closed`). The bind
+/// terminal is not reached through it either (`reach::closed`). Its `fuse`
+/// is what tells the bind closed from the bind split: Landlock's rules
+/// belong to inodes, so a build device (the bind's `null` is `/dev/null`)
+/// is reached through any bind, and the bind's `pts` is a `devpts` mount,
+/// closed either way. The roots named inside it are what tell a closed
+/// tree's depths from the tree alone. The bind
 /// is made in a mount namespace of the test's own, where the system allows
 /// one to a user (not on a runner whose AppArmor holds unprivileged user
 /// namespaces back); the control reads what was typed through it there.
@@ -1268,23 +1279,44 @@ fn sys_a_bind_of_dev_elsewhere_is_left_out() {
             .strip_prefix("/dev")
             .expect("a terminal in /dev"),
     );
-    let script = reading_each(std::slice::from_ref(&through));
+    // `fuse` opens for anyone, and refuses a read where nothing is mounted
+    // (`EPERM`): refused by the sandbox it says `EACCES` instead.
+    let mut paths = vec![through.clone()];
+    if Path::new("/dev/fuse").exists() {
+        paths.push(bind.join("fuse"));
+    }
+    let script = reading_each(&paths);
     let bound = "mount --rbind /dev \"$0\" && exec \"$@\"";
     let bind_text = bind.to_str().expect("text");
     let before = ["unshare", "-Urm", "sh", "-c", bound, bind_text];
 
-    let launcher = launcher(place.policy(Network::Off, landlock));
-    let stdin = launcher.policy().encode();
-    let ran = run_with(
-        &launcher,
-        &stdin,
-        &before,
-        &place.ws(),
-        "/bin/sh",
-        &["-c", &script],
-    );
-    assert!(!ran.output.contains("typed"), "{ran:?}");
-    assert!(ran.output.contains("Permission denied"), "{ran:?}");
+    let mut named_inside = place.policy(Network::Off, landlock);
+    named_inside.write.extend(paths.iter().cloned());
+    for policy in [place.policy(Network::Off, landlock), named_inside] {
+        let launcher = launcher(policy.clone());
+        let stdin = launcher.policy().encode();
+        let ran = run_with(
+            &launcher,
+            &stdin,
+            &before,
+            &place.ws(),
+            "/bin/sh",
+            &["-c", &script],
+        );
+        assert!(!ran.output.contains("typed"), "{policy:?}: {ran:?}");
+        for path in &paths {
+            let line = ran
+                .output
+                .lines()
+                .find(|line| line.starts_with(&format!("{}: ", path.display())))
+                .unwrap_or_else(|| panic!("nothing said of {}: {ran:?}", path.display()));
+            assert!(
+                line.contains("Permission denied"),
+                "{} was not refused by the sandbox under {policy:?}: {line}",
+                path.display()
+            );
+        }
+    }
 
     let direct = Command::new("unshare")
         .args([
@@ -1384,11 +1416,12 @@ fn reach(place: &Place, policy: Option<Policy>, name: &str, rest: &[&str]) -> St
 const CEILING: u32 = 471;
 
 /// The calls Linux 6.13 and 6.17 added that set what the older calls set
-/// are refused, and so is every call above the highest the filter was
-/// reviewed against, natively and in the x32 table: a newer kernel's calls
-/// fail closed (the sandbox fixes, finding 2). Outside the sandbox a number
-/// above the ceiling is no call at all (`ENOSYS`), which shows the refusal
-/// is the filter's.
+/// are refused, and every call above the highest the filter was reviewed
+/// against is answered as a kernel without it would answer (`ENOSYS`),
+/// natively and in the x32 table, by a filter of its own: a newer kernel's
+/// calls fail closed (the sandbox fixes, finding 2). That filter is seen
+/// loaded by the count of filters the process has, since on a kernel with
+/// no call above the ceiling the answer is the same without it.
 #[test]
 fn sys_the_newer_attribute_calls_and_every_call_above_the_ceiling_are_refused() {
     let Some(landlock) = enforcing() else { return };
@@ -1406,7 +1439,7 @@ fn sys_the_newer_attribute_calls_and_every_call_above_the_ceiling_are_refused() 
     for number in [&above, &far, &x32_above] {
         assert_eq!(
             reach(&place, policy(), "number", &[number]),
-            "EPERM",
+            "ENOSYS",
             "{number}"
         );
         assert_eq!(
@@ -1420,6 +1453,8 @@ fn sys_the_newer_attribute_calls_and_every_call_above_the_ceiling_are_refused() 
         reach(&place, policy(), "number", &[&CEILING.to_string()]),
         "EPERM"
     );
+    // The main filter, `clone3`'s, `setsid`'s and the ceiling's.
+    assert_eq!(reach(&place, policy(), "filters", &[]), "4");
 }
 
 /// System V IPC is refused unless the policy allows it: a segment, a set of
@@ -1495,12 +1530,15 @@ impl Drop for Outsider {
     }
 }
 
-/// The priority, CPUs, scheduling, I/O priority and limits of a process
-/// outside the sandbox cannot be changed, and a whole user's priority is
-/// never named; the command's own stay its to change, and another's limits
-/// can still be read (the sandbox fixes, finding 4). Outside the sandbox
-/// each change works on a process of the user's own, which shows the
-/// refusal is the filter's.
+/// The priority, I/O priority and limits of a process outside the sandbox
+/// cannot be changed, and a whole user's priority is never named; the
+/// command's own stay its to change, and another's limits can still be
+/// read (the sandbox fixes, finding 4). Outside the sandbox each change
+/// works on a process of the user's own, which shows the refusal is the
+/// filter's. The CPUs and the policy stay allowed, so that a thread can
+/// set its own by its id, as glibc's `pthread_setaffinity_np` does: that
+/// another process's can be set too is a stated limit (the full review of
+/// the sandbox fixes).
 #[test]
 fn sys_another_processs_scheduling_and_limits_cannot_be_changed() {
     let Some(landlock) = enforcing() else { return };
@@ -1508,16 +1546,7 @@ fn sys_another_processs_scheduling_and_limits_cannot_be_changed() {
     let outsider = Outsider::new();
     let target = outsider.id();
     let policy = || Some(place.policy(Network::Off, landlock));
-    for name in [
-        "nice-process",
-        "nice-group",
-        "affinity",
-        "setparam",
-        "setscheduler",
-        "setattr",
-        "ioprio",
-        "prlimit-set",
-    ] {
+    for name in ["nice-process", "nice-group", "ioprio", "prlimit-set"] {
         assert_eq!(reach(&place, policy(), name, &[&target]), "EPERM", "{name}");
         assert_eq!(
             reach(&place, None, name, &[&target]),
@@ -1535,6 +1564,12 @@ fn sys_another_processs_scheduling_and_limits_cannot_be_changed() {
     );
     // Its own: by 0 and by its own id.
     assert_eq!(reach(&place, policy(), "nice-self", &[]), "ok");
+    // A thread's own CPUs, by the thread's id.
+    assert_eq!(reach(&place, policy(), "thread-affinity", &[]), "ok");
+    // The stated limit: another's CPUs and policy.
+    for name in ["affinity", "setparam", "setscheduler", "setattr"] {
+        assert_eq!(reach(&place, policy(), name, &[&target]), "ok", "{name}");
+    }
     // Reading another's limits stays allowed.
     assert_eq!(reach(&place, policy(), "prlimit-get", &[&target]), "ok");
 }

@@ -12,6 +12,8 @@
 //! | `shmat` | `ID` | segment `ID` attached to read |
 //! | `nice-process`, `nice-group`, `nice-user` | `ID` | the niceness of process, group or user `ID` set to 19 |
 //! | `nice-self` | | this process's niceness set to what it is, by 0 and by its own id |
+//! | `thread-affinity` | | a new thread's CPUs set to what they are, by the thread's own id |
+//! | `filters` | | the number of seccomp filters this process has (`Seccomp_filters`), printed in place of a result |
 //! | `affinity`, `setparam`, `setscheduler`, `setattr` | `PID` | process `PID`'s CPUs, priority, policy and attributes set to the ordinary ones |
 //! | `ioprio` | `PID` | process `PID`'s I/O priority set to best effort |
 //! | `prlimit-set`, `prlimit-get` | `PID` | process `PID`'s limit on open files set to what it is, or read |
@@ -112,6 +114,27 @@ pub(crate) fn reach(name: &str, rest: &[String]) -> ! {
                 verdict
             }
             "number" => said(libc::syscall(id())),
+            "filters" => std::fs::read_to_string("/proc/self/status")
+                .expect("this process's status")
+                .lines()
+                .find_map(|line| line.strip_prefix("Seccomp_filters:"))
+                .map_or_else(|| "none".to_owned(), |count| count.trim().to_owned()),
+            "thread-affinity" => std::thread::scope(|scope| {
+                scope
+                    .spawn(|| {
+                        let mut set: libc::cpu_set_t = std::mem::zeroed();
+                        let size = std::mem::size_of::<libc::cpu_set_t>();
+                        let thread = libc::gettid();
+                        libc::sched_getaffinity(thread, size, &raw mut set);
+                        said(libc::c_long::from(libc::sched_setaffinity(
+                            thread,
+                            size,
+                            &raw const set,
+                        )))
+                    })
+                    .join()
+                    .expect("the thread ends")
+            }),
             "shmget" | "semget" | "msgget" => {
                 let made = match name {
                     "shmget" => libc::shmget(libc::IPC_PRIVATE, 4096, libc::IPC_CREAT | 0o600),

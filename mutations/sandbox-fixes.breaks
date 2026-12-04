@@ -76,7 +76,7 @@ caught-by:
 rule: Every call above the highest number the filter was reviewed against is refused.
 file: crates/cineris-sandbox/src/confine/filter.rs
 in: apply
-find: programs.push(ceiling(arch, eperm));
+find: programs.push(ceiling(arch, enosys)?);
 replace: let _ = ceiling;
 packages: cineris-sandbox, cineris-core
 caught-by:
@@ -130,16 +130,6 @@ file: crates/cineris-sandbox/src/confine/filter.rs
 in: main
 find: when(vec![condition(0, Dword, Eq, user)?])?
 replace: when(vec![condition(0, Dword, Eq, user + 9999)?])?
-packages: cineris-sandbox, cineris-core
-caught-by:
-    cineris-sandbox::it confined::sys_another_processs_scheduling_and_limits_cannot_be_changed
-
-[break] another-processs-scheduling-changed
-rule: A command changes the CPUs and scheduling of no process but its own.
-file: crates/cineris-sandbox/src/confine/filter.rs
-in: main
-find: refused.insert(call, vec![when(not_self(0)?)?]);
-replace: let _ = call;
 packages: cineris-sandbox, cineris-core
 caught-by:
     cineris-sandbox::it confined::sys_another_processs_scheduling_and_limits_cannot_be_changed
@@ -244,3 +234,33 @@ find: && first.sysv_ipc == second.sysv_ipc
 replace: && first.sysv_ipc == first.sysv_ipc
 caught-by:
     cineris-core policy::tests::a_command_is_within_only_where_it_runs_in_the_sandbox_it_was_judged_in
+
+[break] the-ceiling-answers-eperm
+rule: A call above the ceiling is answered `ENOSYS`, as a kernel without it would, so that a C library falls back to an older call.
+file: crates/cineris-sandbox/src/confine/filter.rs
+in: apply
+find: programs.push(ceiling(arch, enosys)?);
+replace: programs.push(ceiling(arch, eperm)?);
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it confined::sys_the_newer_attribute_calls_and_every_call_above_the_ceiling_are_refused
+
+[break] a-thread-cannot-set-its-own-cpus
+rule: A thread of the command sets its own CPUs by its own id.
+file: crates/cineris-sandbox/src/confine/filter.rs
+in: main
+find: refused.insert(libc::SYS_prlimit64, vec![when(prlimit)?]);
+replace: refused.insert(libc::SYS_prlimit64, vec![when(prlimit)?]); refused.insert(libc::SYS_sched_setaffinity, vec![when(not_self(0)?)?]);
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it confined::sys_another_processs_scheduling_and_limits_cannot_be_changed
+
+[break] the-entry-ioctls-allowed
+rule: btrfs's subvolume and snapshot requests and the encryption-policy request are refused.
+file: crates/cineris-sandbox/src/confine/filter.rs
+in: main
+find: requests.extend(ENTRY_IOCTLS.iter().map(|request| u64::from(*request)));
+replace: let _ = ENTRY_IOCTLS;
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox confine::filter::tests::the_entry_ioctls_are_the_kernels_numbers

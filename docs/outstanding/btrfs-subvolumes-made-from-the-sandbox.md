@@ -1,0 +1,8 @@
+The sandbox refuses btrfs's subvolume and snapshot requests and the encryption-policy request on reasoning from the kernel's source; that a confined command could otherwise make a subvolume outside the write roots has not been seen on a btrfs volume.
+
+- Area: cineris-sandbox
+- Owner: step 32
+
+| Item | Who | When |
+|---|---|---|
+| **See the btrfs hole, and the refusal of it, on a btrfs volume.** The full review of the sandbox fixes read in the kernel's source that btrfs makes a subvolume or a snapshot (`BTRFS_IOC_SUBVOL_CREATE`, `BTRFS_IOC_SNAP_CREATE` and their `_V2` forms) with a check of the user's rights alone (`btrfs_mksubvol`), outside the hook Landlock judges a new directory entry by, through a descriptor opened only to read the directory. So, on btrfs, a confined command could put one outside the write roots: a package in `~/.local/lib/python3/site-packages` that runs later, outside the sandbox. The filter now refuses those requests, the destroy, set-flags and set-received ones, and `FS_IOC_SET_ENCRYPTION_POLICY`, by number ([decision 0032](../decisions/0032-what-the-linux-sandbox-needs.md), "After the sandbox fixes"; the numbers are pinned by `confine::filter::tests::the_entry_ioctls_are_the_kernels_numbers`). Neither the hole nor the refusal has been seen: no machine the maintainers test on has btrfs. **Recommendation:** in the hardening pass, make a btrfs volume on a loop device on a hosted runner (it has `sudo`), mount it, and add a system test that tries each request inside the sandbox and outside it, skipped where there is no btrfs volume to use. | The maintainers, in step 32 | Before the first release |

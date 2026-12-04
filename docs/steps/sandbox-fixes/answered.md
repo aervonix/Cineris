@@ -7,6 +7,9 @@ A fix outside the numbered steps, given by the maintainers. On 2026-12-03 the ma
 - **`sandbox.sysv_ipc` is classed by its value**, a rule of its own (`ByAllowing`). A project's `false` is a preference; `true` widens access and waits for trust. A class that ignores the value would also hold a project's `false` back for trust, and would refuse a custom command's profile that turns it off. Settled by the maintainers on 2026-12-04.
 - **The lease's `sysv_ipc` is written only when true, and no capability was added.** A reader that does not know the field refuses only a lease that allows System V IPC, so the change fails closed. Every other lease is written as before, and the golden transcript is untouched. [11-rpc-protocol.md](../../architecture/11-rpc-protocol.md) records the exception. Settled by the maintainers on 2026-12-04.
 - **Who follows the setting:** the session's own commands and hooks. The harness's git, extensions' programs and MCP servers stay refused.
+- **Above the ceiling the answer is `ENOSYS`, not the brief's `EPERM`** (settled by the maintainers on 2026-12-04, after the full review). A C library or a runtime falls back to an older call only on `ENOSYS`, and the main filter judges that call. Docker's profile answered `EPERM` for `clone3` and `faccessat2`, and broke images with glibc 2.33 and 2.34. The three attribute calls keep `EPERM`.
+- **The CPUs and the policy of another process stay changeable** (settled by the maintainers on 2026-12-04). The brief refused `sched_setaffinity`, `sched_setparam`, `sched_setscheduler` and `sched_setattr` for any process but the command's own. glibc names a thread by its own id for them, so every thread but the first, and every thread of a child, was refused: OpenMP with `OMP_PROC_BIND` fails at a thread's start. They are allowed, as a stated limit. `setpriority`, `ioprio_set` and `prlimit64` stay held to the command's own.
+- **btrfs's subvolume and snapshot requests and `FS_IOC_SET_ENCRYPTION_POLICY` are refused** (settled by the maintainers on 2026-12-04; beyond the survey, found by the full review). This is reasoned from the kernel's source. Seeing it on a btrfs volume is left to step 32 ([outstanding/btrfs-subvolumes-made-from-the-sandbox.md](../../outstanding/btrfs-subvolumes-made-from-the-sandbox.md)).
 - **Locks are a stated limit.** `flock` and POSIX record locks are left alone: seccomp cannot see a path, and cargo, git and npm lock files in the workspace.
 
 ## The survey, before and after
@@ -19,7 +22,7 @@ The maintainers' survey is a throwaway test that runs a confined command under a
 | The same by `setxattrat` (Linux 6.13) | **set** | refused |
 | A POSIX ACL on that file, by `setxattrat` | **set** (the file's mode read 646) | refused |
 | The niceness of a process outside | **set** | refused |
-| The CPUs of a process outside | **set** | refused |
+| The CPUs of a process outside | **set** | set (a stated limit, settled after the full review; refused in the survey's run, before it) |
 | A System V segment | **made** | refused |
 | A POSIX message queue | refused | refused |
 | Another process's environment or memory | refused | refused |
@@ -57,6 +60,19 @@ The 25 failures on both trees are tests that bind a Unix socket or need a termin
 | 5 | A terminal named inside `/dev` was known by its name and by a list of major numbers only. | Its class in sysfs is asked too (`/sys/dev/char/M:m/subsystem` leads to `tty`). |
 
 Nothing it tried read a terminal: roots written with `//`, `.`, `..` or a trailing slash, `/dev/char`, `/proc/self/root`, the `ListOnly` grants, or `/proc/<pid>/fd`.
+
+**The full review of the whole change**, by a second independent reviewer:
+
+| # | Finding | What was done |
+|---|---|---|
+| 1 | The ceiling answered `EPERM`. A C library falls back to an older call only on `ENOSYS`, and Docker's `EPERM` for `clone3` and `faccessat2` broke images with glibc 2.33 and 2.34. | `ENOSYS` above the ceiling, settled by the maintainers. The three attribute calls keep `EPERM`. |
+| 2 | btrfs makes a subvolume or snapshot through a descriptor opened only to read the directory, outside Landlock's hooks; so may `FS_IOC_SET_ENCRYPTION_POLICY` act on an empty directory. | Refused by number, settled by the maintainers, with a unit test of the numbers. It is reasoned from the kernel's source; seeing it on btrfs is an open item. A search of the class for other such requests added `EXT4_IOC_MIGRATE`. |
+| 3 | Holding `sched_setaffinity` and its kin to the command's own id refused every thread but the first: glibc names a thread by its own id. OpenMP with `OMP_PROC_BIND` fails. The docs' "the C library uses `0`" was wrong. | Allowed again, as a stated limit, settled by the maintainers. A system test sets a thread's CPUs by its id. The docs are corrected. |
+| 4 | `same_scope`'s `sysv_ipc` term was tested by nothing. | A test, and a break. |
+| 5 | The `ioctl` numbers were written by hand, and the x32 `ioctl`'s rules were not checked against the native ones. | A unit test pins each number to libc's where libc names it, and to the kernel's `_IOC` encoding where it does not. It also checks the x32 rules against the native ones. |
+| 6 | ext4's own `EXT4_IOC_SETVERSION` is a second number for `FS_IOC_SETVERSION`. A jump in the ceiling's program too long for a byte was cut to 255, not refused. `fakeroot` needs System V IPC too. | Refused; an error, with a test; named in the docs and the setting's description. |
+
+**Found by the breaks:** four of the terminal fix's system tests did not tell their break from the fix, though a unit test caught each one. The terminal test now names `/dev/tty` and `/dev/ptmx` as roots. The bind test reads `fuse` through the bind and names roots inside it. Landlock's rules belong to inodes, so a build device is reached through a bind of `/dev` (the bind's `null` is `/dev/null`): that is stated in decision 0032.
 
 ## Breaks
 
