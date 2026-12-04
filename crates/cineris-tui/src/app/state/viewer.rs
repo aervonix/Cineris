@@ -335,7 +335,7 @@ impl App {
                 .filter(|dialog| &dialog.id == id)
                 .map(|dialog| dialog.whole(width, &self.look))
                 .unwrap_or_default();
-            return (0, std::sync::Arc::new(rows));
+            return (0, rows);
         }
         if state.text.is_some() {
             let rows = state
@@ -412,6 +412,10 @@ impl App {
         }
         let body = rows.saturating_sub(FRAME_ROWS).max(1);
         state.scroll.height = body;
+        // A review's rows are made once for the width (step 29).
+        if let Some(dialog) = self.dialogs.front_mut() {
+            dialog.prepare(width, &self.look, true);
+        }
         if std::mem::take(&mut state.find) {
             self.viewer_search(&mut state, width);
         }

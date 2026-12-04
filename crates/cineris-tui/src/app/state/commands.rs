@@ -24,13 +24,14 @@ use cineris_protocol::{ModelId, ProviderId, SessionId, Speed};
 use serde_json::Value;
 
 use super::{App, COMMANDS, Effect, Open, Pending};
-
-/// What `/extend` with nothing after it says (step 29).
-const EXTEND_USAGE: &str = "/extend <what it should do> asks the model to write an extension      that does it; you review it, whole, before anything of it runs.";
 use crate::app::ThemeChoice;
 use crate::complete::{Menu, Row, Toggle};
 use crate::keys::{ACTIONS, name};
 use crate::transcript::Block;
+
+/// What `/extend` with nothing after it says (step 29).
+const EXTEND_USAGE: &str = "/extend <what it should do> asks the model to write an extension \
+     that does it; you review it, whole, before anything of it runs.";
 
 /// A picker the application opened, with what each of its rows stands for.
 #[derive(Debug, Clone)]
