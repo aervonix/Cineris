@@ -474,6 +474,7 @@ impl App {
             return self.panel_passed(key, at);
         }
         let session = self.session.as_ref().map(|state| state.session_id.clone());
+        self.panels_signing();
         let act = self.panels.act(id, action, session.as_ref());
         if act == Act::Pass {
             return self.panel_passed(key, at);

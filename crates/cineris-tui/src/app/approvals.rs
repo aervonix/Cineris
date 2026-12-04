@@ -53,7 +53,10 @@
 //!   [`Approvals::sign_yes`], given the whole question.
 
 use cineris_base::Password;
-use cineris_protocol::methods::{ApprovalProposal, ToolDefinitionDetail, TrustRequest};
+use cineris_protocol::methods::{
+    ApprovalProposal, ProjectProposeResult, ProjectUpdateParams, ShownEntry, ToolDefinitionDetail,
+    TrustRequest,
+};
 
 /// A yes the person is asked to sign, as the question put it: what a
 /// program that builds the proposal on its own side
@@ -230,6 +233,51 @@ pub trait Approvals: Send + Sync {
             )),
         }
     }
+
+    /// What the change of what was learned `params` would grant, worked out
+    /// with no key, while the approvals are not open (`project/propose`
+    /// refuses then): the lines of each command that will run without
+    /// asking, for the person to read above the one password that opens
+    /// the approvals and signs it ([`unlock_and_sign_knowledge`](Self::unlock_and_sign_knowledge)),
+    /// and each entry it grants as shown. `None` when it grants nothing.
+    /// A program that cannot work it out says so, and nothing is asked.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Failed`], with why.
+    fn preview_knowledge(
+        &self,
+        params: &ProjectUpdateParams,
+    ) -> Result<Option<ProjectProposeResult>, Refused> {
+        let _ = params;
+        Err(Refused::Failed(
+            "this program cannot show the change before your approvals are open".to_owned(),
+        ))
+    }
+
+    /// Opens the approvals with the key `password` makes, and with the same
+    /// key signs the change `params` as the core proposes it once they are
+    /// open: one password for both, as the trust question's yes opens and
+    /// signs. Refused when an entry the change grants is not at its hash in
+    /// `shown`, what the person read above the password. The proposal and
+    /// its signature, `None` when it grants nothing once judged with the
+    /// key; the key is dropped when it returns.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::NotThePassword`] when it is not the person's password;
+    /// [`Refused::Failed`] otherwise.
+    fn unlock_and_sign_knowledge(
+        &self,
+        password: &Password,
+        params: &ProjectUpdateParams,
+        shown: &[ShownEntry],
+    ) -> Result<Option<(ProjectProposeResult, String)>, Refused> {
+        let _ = (password, params, shown);
+        Err(Refused::Failed(
+            "this program cannot open your approvals and sign the change at once".to_owned(),
+        ))
+    }
 }
 
 /// What a call made on its thread answered.
@@ -265,11 +313,17 @@ pub(crate) enum Answer {
         proposing: Box<Proposing>,
         result: Result<String, Refused>,
     },
-    /// The approvals were opened, or not, for a change of what was learned
-    /// that is proposed again once they are.
-    UnlockedFor {
+    /// What a change of what was learned grants, worked out while the
+    /// approvals are not open, or why it was not.
+    Previewed {
         proposing: Box<Proposing>,
-        result: Result<(), Refused>,
+        result: Result<Option<cineris_protocol::methods::ProjectProposeResult>, Refused>,
+    },
+    /// The approvals were opened and the change signed with one password,
+    /// or not.
+    UnlockedAndSigned {
+        proposing: Box<Proposing>,
+        result: Result<Option<(cineris_protocol::methods::ProjectProposeResult, String)>, Refused>,
     },
 }
 
@@ -316,6 +370,24 @@ pub(crate) const KNOWLEDGE_CANNOT_SIGN: &str = "Nothing was changed: a command t
      runs without asking is accepted with your approvals password, which this interface cannot \
      ask for. `cineris project accept`, in your own terminal, accepts it.";
 
+/// Why the project panel offers no `y` for a command, when the approvals
+/// cannot be opened in this program: none to sign with (`cineris attach`),
+/// or no password may be asked for here. The hint row's words, and the
+/// sentence `y` says.
+pub(crate) const KNOWLEDGE_NOT_HERE: (&str, &str) = (
+    "no accept: your approvals cannot be opened here",
+    "a command is accepted with your approvals password, which cannot be asked for here: \
+     `cineris project accept` in your own terminal accepts it",
+);
+
+/// Why the project panel offers no `y` for a command, when no approvals
+/// password is set up: the hint row's words, and the sentence `y` says.
+pub(crate) const KNOWLEDGE_NOT_SET_UP: (&str, &str) = (
+    "no accept: no approvals password is set up",
+    "a command is accepted with your approvals password, and none is set up: `cineris \
+     approvals setup` sets one",
+);
+
 /// Why a change of what was learned that grants was not made, when the
 /// password was not given.
 pub(crate) const KNOWLEDGE_SKIPPED: &str = "Nothing was changed: a command this project runs \
@@ -323,8 +395,8 @@ pub(crate) const KNOWLEDGE_SKIPPED: &str = "Nothing was changed: a command this 
 
 /// The line under the password when it opens the approvals for a change of
 /// what was learned.
-pub(crate) const UNLOCKS_TO_CHANGE: &str = "Your approvals are not open in this session: they \
-     open with your password, and the change is then proposed again, for you to approve.";
+pub(crate) const UNLOCKS_TO_CHANGE: &str = "Your approvals are not open in this session: this \
+     password opens them, and signs the change.";
 
 /// What a yes the person signs answers: the trust question, or an allow of
 /// a held MCP tool's definition (since step 30's tools; the signed

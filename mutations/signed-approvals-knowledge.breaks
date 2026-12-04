@@ -148,3 +148,40 @@ find: as_shown(&prepared, shown)?;
 replace: let _ = shown;
 caught-by:
     cineris-core::it signed::the_command_line_signs_only_the_entries_it_showed
+
+[break] the-locked-application-signs-what-it-did-not-show
+rule: The one password of a locked application signs a change of what was learned only at the entries shown above it: one changed since signs nothing.
+file: crates/cineris-core/src/knowledge.rs
+packages: cineris-core
+in: sign_project_change
+find: as_shown(&prepared, shown)?;
+replace: let _ = shown;
+caught-by:
+    cineris-core::it signed::a_locked_application_opens_and_signs_a_grant_with_one_password
+
+[break] the-locked-application-asks-a-second-password
+rule: With the approvals locked, a grant of what was learned asks for the password once: its key opens the approvals and signs the change, which is sent with that signature.
+file: crates/cineris-tui/src/app/state/approvals.rs
+in: approvals_answer
+find: self.knowledge_send(*proposing, Some(signature));
+replace: self.ask_to_sign_knowledge(proposing, false, None);
+caught-by:
+    cineris-tui app::state::approvals::tests::a_grant_with_the_approvals_locked_asks_for_the_password_once
+
+[break] the-panel-offers-a-commands-y-it-cannot-sign
+rule: The project panel offers a command's y only where the person's approvals can sign its acceptance, and says why where they cannot.
+file: crates/cineris-tui/src/app/panels/project.rs
+in: cannot_sign_for
+find: (entry.kind == EntryKind::Command)
+replace: (entry.kind == EntryKind::Command && entry.text.is_empty())
+caught-by:
+    cineris-tui app::tests::project::a_commands_y_is_offered_only_where_the_approvals_can_sign
+
+[break] the-panel-takes-a-facts-y-away
+rule: A fact's, a convention's or a flaky test's acceptance grants nothing, and keeps its y with no approvals to sign with.
+file: crates/cineris-tui/src/app/panels/project.rs
+in: cannot_sign_for
+find: (entry.kind == EntryKind::Command)
+replace: (entry.kind == EntryKind::Command || !entry.text.is_empty())
+caught-by:
+    cineris-tui app::tests::project::a_commands_y_is_offered_only_where_the_approvals_can_sign

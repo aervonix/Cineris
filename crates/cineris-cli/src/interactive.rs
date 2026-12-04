@@ -360,6 +360,37 @@ impl app::Approvals for CoreApprovals {
         self.fold(&key, own);
         Ok(key.sign(&statement).to_string())
     }
+
+    fn preview_knowledge(
+        &self,
+        params: &cineris_protocol::methods::ProjectUpdateParams,
+    ) -> Result<Option<cineris_protocol::methods::ProjectProposeResult>, Refused> {
+        self.core
+            .preview_project_change(params)
+            .map_err(|error| Refused::Failed(error.message))
+    }
+
+    fn unlock_and_sign_knowledge(
+        &self,
+        password: &cineris_base::Password,
+        params: &cineris_protocol::methods::ProjectUpdateParams,
+        shown: &[cineris_protocol::methods::ShownEntry],
+    ) -> Result<Option<(cineris_protocol::methods::ProjectProposeResult, String)>, Refused> {
+        (self.may_ask)().map_err(Refused::Failed)?;
+        // One password: its key opens the approvals, folds the project's
+        // other withdrawals, and signs the change as the core proposes it
+        // now that they are open, only at the entries shown. The key goes
+        // when this returns.
+        let key = self
+            .core
+            .person_key(password.expose_bytes())
+            .map_err(refused)?;
+        self.core.open_approvals(&key).map_err(refused)?;
+        self.fold(&key, Some(cineris_core::signed::Unit::Knowledge));
+        self.core
+            .sign_project_change(params, shown, &key)
+            .map_err(|error| Refused::Failed(error.message))
+    }
 }
 
 impl CoreApprovals {

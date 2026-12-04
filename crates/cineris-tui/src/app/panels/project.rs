@@ -38,7 +38,7 @@ use cineris_base::SharedClock;
 use cineris_protocol::event::Event;
 use cineris_protocol::ids::EntryId;
 use cineris_protocol::methods::{Op, OpResult, ProjectListParams, ProjectUpdateParams};
-use cineris_protocol::project::{EntryAction, EntryChange, EntryStatus, ProjectEntry};
+use cineris_protocol::project::{EntryAction, EntryChange, EntryKind, EntryStatus, ProjectEntry};
 use cineris_protocol::session::{SessionState, TrustStanding};
 use cineris_protocol::{ErrorData, SessionId};
 use cineris_term::Line;
@@ -76,6 +76,11 @@ pub(crate) struct ProjectPanel {
     asking: Option<EntryId>,
     /// The entry whose detail the last frame drew whole, with the focus.
     whole: Option<EntryId>,
+    /// Why the person's approvals cannot sign here now, when they cannot:
+    /// a command's `y` is then not offered, and the hint row says why (the
+    /// maintainers' answer for the signed approvals' second pull request).
+    /// The hint row's words, and the sentence `y` says.
+    cannot_sign: Option<(String, String)>,
     clock: SharedClock,
 }
 
@@ -92,6 +97,7 @@ impl ProjectPanel {
             trusted: false,
             asking: None,
             whole: None,
+            cannot_sign: None,
             clock,
         }
     }
@@ -142,6 +148,16 @@ impl ProjectPanel {
             trusted: self.trusted,
             yes,
         }
+    }
+
+    /// Why `entry`'s `y` is not offered, when its acceptance is signed (a
+    /// command, which then runs without asking) and the approvals cannot
+    /// sign here. A fact, a convention or a flaky test grants nothing, and
+    /// keeps its `y`.
+    fn cannot_sign_for(&self, entry: &ProjectEntry) -> Option<&(String, String)> {
+        (entry.kind == EntryKind::Command)
+            .then_some(self.cannot_sign.as_ref())
+            .flatten()
     }
 
     /// The key bound to `focus.accept`, as `keys` names it.
@@ -314,6 +330,10 @@ impl Panel for ProjectPanel {
         })
     }
 
+    fn signing(&mut self, cannot: Option<(&str, &str)>) {
+        self.cannot_sign = cannot.map(|(hint, said)| (hint.to_owned(), said.to_owned()));
+    }
+
     fn focus_taken(&mut self) {
         self.asking = None;
     }
@@ -351,6 +371,11 @@ impl Panel for ProjectPanel {
             }
             if acceptable(entry, now) {
                 match key(Action::FocusAccept) {
+                    // A command's acceptance is signed: no `y` where the
+                    // approvals cannot sign, and why.
+                    Some(_) if let Some(why) = self.cannot_sign_for(entry) => {
+                        keys.push(why.0.clone());
+                    }
                     Some(yes) if self.whole.as_ref() == Some(&entry.id) => {
                         keys.push(format!("{yes} accepts"));
                     }
@@ -419,6 +444,10 @@ impl Panel for ProjectPanel {
         }
         match action {
             Action::FocusAccept if !acceptable(entry, now) => Act::Taken,
+            // Signed, and nothing can sign it here: said, and nothing sent.
+            Action::FocusAccept if let Some(why) = self.cannot_sign_for(entry) => {
+                Act::Say(format!("Nothing was changed: {}.", why.1))
+            }
             // What is accepted is what was shown, whole.
             Action::FocusAccept if self.whole.as_ref() != Some(&id) => Act::Say(TALLER.to_owned()),
             Action::FocusAccept => Self::change(session, &id, EntryAction::Accept, None),

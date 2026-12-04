@@ -2808,6 +2808,7 @@ impl App {
     /// The frame for `now`: the lines that became final, the live region,
     /// and where the cursor goes in it.
     pub fn frame(&mut self, now: Instant) -> (Vec<Line>, Vec<Line>, Cursor) {
+        self.panels_signing();
         let width = self.width.max(1);
         let (commit, boxes) = self.prepare(now, width);
         let mut live = self.transcript.live(width, &self.look, self.tick);
