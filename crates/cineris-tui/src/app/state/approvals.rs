@@ -96,6 +96,10 @@ impl Here {
 /// A call to make on its thread.
 enum Call {
     Unlock(Password),
+    List {
+        id: RequestId,
+        request: Box<TrustRequest>,
+    },
     Review {
         id: RequestId,
         signing: Signing,
@@ -198,6 +202,23 @@ impl App {
         if let Some(open) = here.held.take() {
             self.send_open(open);
         }
+    }
+
+    /// Whether a trust question that comes is listed by the program on its
+    /// own side before it is shown ([`Approvals::list`]).
+    pub(super) fn approvals_list_trust(&self) -> bool {
+        self.approvals
+            .as_ref()
+            .is_some_and(|here| here.approvals.builds_its_own())
+    }
+
+    /// Asks the program what the trust question `id` lists, on a thread
+    /// of its own; the question is shown once it has answered.
+    pub(super) fn approvals_list(&mut self, id: RequestId, request: TrustRequest) {
+        self.approvals_call(Call::List {
+            id,
+            request: Box::new(request),
+        });
     }
 
     /// The person said yes to the trust question `id`, which proposes what
@@ -415,6 +436,19 @@ impl App {
                 self.say(WITHOUT);
                 self.approvals_release();
             }
+            Answer::Listed {
+                id,
+                mut request,
+                result: Ok(resources),
+            } => {
+                request.resources = resources;
+                self.show_trust(id, *request);
+            }
+            Answer::Listed {
+                id,
+                request,
+                result: Err(refused),
+            } => self.not_signed(id, &Signing::Trust(request), refused.said()),
             Answer::Reviewed {
                 id,
                 signing,
@@ -475,6 +509,11 @@ fn guarded(approvals: &dyn Approvals, call: Call) -> Answer {
     let failed = || Refused::Failed("it failed inside the program; the log says how".to_owned());
     let fallback = match &call {
         Call::Unlock(_) => Answer::Unlocked(Err(failed())),
+        Call::List { id, request } => Answer::Listed {
+            id: id.clone(),
+            request: request.clone(),
+            result: Err(failed()),
+        },
         Call::Review { id, signing } => Answer::Reviewed {
             id: id.clone(),
             signing: signing.clone(),
@@ -495,6 +534,14 @@ fn guarded(approvals: &dyn Approvals, call: Call) -> Answer {
 fn run(approvals: &dyn Approvals, call: Call) -> Answer {
     match call {
         Call::Unlock(password) => Answer::Unlocked(approvals.unlock(&password)),
+        Call::List { id, request } => {
+            let result = approvals.list(&request);
+            Answer::Listed {
+                id,
+                request,
+                result,
+            }
+        }
         Call::Review { id, signing } => {
             let result = match signing.yes() {
                 Some(yes) => approvals.review(yes),

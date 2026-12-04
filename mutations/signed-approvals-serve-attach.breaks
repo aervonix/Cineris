@@ -49,8 +49,8 @@ caught-by:
 rule: `attach` refuses a proposal whose pins or held list carry a registration, before the password: it cannot build one (the serve and attach part, "attach").
 file: crates/cineris-cli/src/attach/approvals.rs
 in: known
-find: .any(|pin| pin.registration.is_some())
-replace: .any(|pin| pin.registration.is_some() && pin.name.is_empty())
+find: .any(|pin| added(pin) && pin.registration.is_some())
+replace: .any(|pin| added(pin) && pin.registration.is_some() && pin.name.is_empty())
 caught-by:
     cineris-cli::bin/cineris attach::approvals::tests::a_proposal_with_a_registration_is_refused_before_the_password
 
@@ -58,8 +58,8 @@ caught-by:
 rule: `serve --socket` at a terminal asks for the approvals' password before it serves, when a key is set up and a signed approval is there to open (the serve and attach part, "serve").
 file: crates/cineris-cli/src/approvals.rs
 in: open_for_serve
-find: .is_ok_and(|held| serves_with(&held))
-replace: .is_ok_and(|held| serves_with(&held) && false)
+find: Ok(held) => serves_with(&held)
+replace: Ok(held) => serves_with(&held) && false
 caught-by:
     cineris-cli::system serve::sys_serve_socket_asks_at_its_terminal_and_the_signing_scenarios_pass_over_it
     cineris-cli::system serve::sys_ctrl_c_at_the_servers_password_ends_it
@@ -73,3 +73,104 @@ replace: approvals_open: true
 caught-by:
     cineris-cli::system serve::sys_serve_stdio_runs_without_approvals_and_says_so
     cineris-cli::system serve::sys_serve_with_no_terminal_runs_without_approvals_and_refuses_a_signed_yes
+
+[break] attach-refuses-every-registration
+rule: `attach` refuses a registration only on the pin the yes adds: an extension `cineris ext add` approved carries one among the user's pins, and a held tool's allow beside it is signed (the security review of the serve and attach part, L1).
+file: crates/cineris-cli/src/attach/approvals.rs
+in: known
+find: .any(|pin| added(pin) && pin.registration.is_some())
+replace: .any(|pin| pin.registration.is_some())
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::a_held_tools_allow_is_signed_beside_an_extension_ext_add_approved
+
+[break] serve-says-nothing-of-unreadable-stores
+rule: A server whose stores cannot be read goes on without the approvals and says why, once (the security review of the serve and attach part, L2).
+file: crates/cineris-cli/src/approvals.rs
+in: open_for_serve
+find: "your approvals could not be read ({why}): {SERVE_WITHOUT}"
+replace: "{}", { let _ = &why; "" }
+caught-by:
+    cineris-cli::bin/cineris approvals::tests::a_server_whose_stores_cannot_be_read_says_so_and_asks_nothing
+
+[break] attach-asks-again-for-a-changed-key
+rule: A key changed since `attach` first read with it is said, with a restart named, and not asked for again (the security review of the serve and attach part, L3).
+file: crates/cineris-cli/src/attach/approvals.rs
+in: refused
+find: KeyRefusal::NotTheOpenKey => Refused::Failed(KEY_CHANGED.to_owned())
+replace: KeyRefusal::NotTheOpenKey => Refused::NotThePassword(KEY_CHANGED.to_owned())
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::a_key_changed_since_is_said_and_not_asked_again
+
+[break] a-definition-shown-with-more-is-hashed-without-it
+rule: A held tool's definition shown with a field its hash does not cover is refused: what is shown is exactly what is hashed (the security review of the serve and attach part, nits).
+file: crates/cineris-core/src/mcp/standing.rs
+in: shown_definition
+find: (hash::tool_shown(&tool) == *shown)
+replace: (hash::tool_shown(&tool) == hash::tool_shown(&tool))
+packages: cineris-core,cineris-cli
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::a_held_tools_allow_is_signed_only_at_the_hash_of_the_definition_shown
+
+[break] attach-signs-a-proposal-as-it-came
+rule: `attach` never signs a proposal as it came: a yes is signed only through its own build (the security review of the serve and attach part, nits).
+file: crates/cineris-cli/src/attach/approvals.rs
+in: sign
+find: Err(Refused::Failed(UNKNOWN_KIND.to_owned()))
+replace: Ok(String::new())
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::a_held_tools_allow_is_signed_only_at_the_hash_of_the_definition_shown
+
+[break] attach-signs-for-a-closed-server
+rule: `attach` signs nothing for a server whose approvals are not open, at the password too (the security review of the serve and attach part, nits).
+file: crates/cineris-cli/src/attach/approvals.rs
+in: sign_yes
+find: if !self.server_open {
+replace: if false {
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::a_closed_server_or_no_key_here_signs_nothing
+
+[break] attach-shows-the-servers-words
+rule: The trust question `attach` shows lists what `attach` reads itself, each resource with its own detail, never the server's words (the security review of the serve and attach part, M1).
+file: crates/cineris-cli/src/attach/approvals.rs
+in: list
+find: Ok(own)
+replace: Ok(request.resources.clone())
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::the_trust_question_shows_what_attach_lists_never_the_servers_words
+
+[break] attach-takes-the-servers-list
+rule: A resource the server adds to what the trust question lists, leaves out of it, or names at another hash is refused before the password (the security review of the serve and attach part, M1).
+file: crates/cineris-cli/src/attach/approvals.rs
+in: same_listing
+find: if their_keys == own_keys {
+replace: if true {
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::a_resource_left_out_or_at_another_hash_is_refused_before_the_password
+
+[break] attach-lists-without-the-hash
+rule: What the trust question lists is compared with what `attach` reads at each resource's hash, not by its kind and name alone (the security review of the serve and attach part, M1).
+file: crates/cineris-cli/src/attach/approvals.rs
+in: same_listing
+find: resource.hash.clone()
+replace: None::<String>
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::a_resource_left_out_or_at_another_hash_is_refused_before_the_password
+
+[break] attach-signs-without-listing-again
+rule: After the password, `attach` lists the trust question again with the key and signs only when it is exactly what was shown: an entry signed with another key, which the listing before the password counted, hides nothing that is signed (the security review of the serve and attach part, M1).
+file: crates/cineris-cli/src/attach/approvals.rs
+in: sign_yes
+find: && shown.resources != own.resources
+replace: && false
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::an_entry_signed_with_another_key_hides_nothing_from_what_is_signed
+
+[break] the-unchecked-listing-counts-in-a-session
+rule: A session's trust reads the project's entry checked with the key; only the listing before the password of `attach` reads it as if checked, and approves nothing (the security review of the serve and attach part, M1).
+file: crates/cineris-core/src/core.rs
+find: assemble::look(&inner, &look, false)
+replace: assemble::look(&inner, &look, true)
+packages: cineris-core,cineris-cli
+caught-by:
+    cineris-cli::system approvals::sys_a_headless_run_with_no_terminal_asks_nothing_and_says_why
+    cineris-cli::system commands::sys_a_project_trusted_with_permissions_trust_is_trusted_on_the_next_start

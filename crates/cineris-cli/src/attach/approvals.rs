@@ -38,7 +38,9 @@ use std::sync::{Mutex, PoisonError};
 use cineris_base::Password;
 use cineris_core::signed::{PersonKey, Statement, statement_of};
 use cineris_core::{Core, KeyRefusal, OwnProposal};
-use cineris_protocol::methods::{ApprovalProposal, ProposedPin, TrustResourceKind};
+use cineris_protocol::methods::{
+    ApprovalProposal, ProposedPin, TrustRequest, TrustResource, TrustResourceKind,
+};
 use cineris_tui::app::approvals::Refused;
 use cineris_tui::app::{self, Yes};
 
@@ -60,6 +62,16 @@ pub(crate) const REGISTRATION: &str = "what the server asks you to sign names wh
 /// What `attach` says when the key the password makes is not the one it
 /// read the person's files with earlier: the password was reset since.
 pub(crate) const KEY_CHANGED: &str = "your approvals' key has changed since this terminal first      read your files with it (the password was reset in another terminal): nothing was signed.      Start `cineris attach` again to sign with the new one.";
+
+/// What `attach` says when its own files ask no trust question.
+pub(crate) const NOT_ASKED_HERE: &str = "your own files, as this terminal reads them, ask no \
+     trust for this project: nothing was asked. Answer in your own terminal.";
+
+/// What `attach` says when what it listed before the password is not what
+/// the files say read with the key.
+pub(crate) const LISTED_OTHERWISE: &str = "what your files ask trust for, read here with your \
+     key, is not what was shown before your password (the project's entry here does not count \
+     with your key): nothing was signed. Answer in your own terminal.";
 
 /// What `attach` says when it has no key to sign with.
 pub(crate) const NO_KEY: &str = "no password is set for your approvals here: `cineris approvals \
@@ -187,6 +199,22 @@ impl app::Approvals for AttachApprovals {
         true
     }
 
+    fn list(&self, request: &TrustRequest) -> Result<Vec<TrustResource>, Refused> {
+        let core = self.core()?;
+        let own = core
+            .own_trust_resources(&self.workspace)
+            .map_err(|error| {
+                Refused::Failed(format!(
+                    "this terminal could not read what your own files ask trust for: {}. \
+                     Nothing was asked.",
+                    error.message
+                ))
+            })?
+            .ok_or_else(|| Refused::Failed(NOT_ASKED_HERE.to_owned()))?;
+        same_listing(&request.resources, &own)?;
+        Ok(own)
+    }
+
     fn review(&self, yes: Yes<'_>) -> Result<Vec<String>, Refused> {
         if !self.server_open {
             return Err(Refused::Failed(CLOSED.to_owned()));
@@ -214,6 +242,15 @@ impl app::Approvals for AttachApprovals {
         // core's approvals are not open with another key.
         let key = core.person_key(password.expose_bytes()).map_err(refused)?;
         let own = self.own(&core, &key, yes)?;
+        // What was shown is what the files say, read now with the key: the
+        // listing before the password read the project's entry unchecked,
+        // and one whose signature is not the person's would have hidden
+        // what a yes pins (the security review of the part, M1).
+        if let Yes::Trust(shown) = yes
+            && shown.resources != own.resources
+        {
+            return Err(Refused::Failed(LISTED_OTHERWISE.to_owned()));
+        }
         let statement = same_statement(theirs, &own.proposal)?;
         Ok(key.sign(&statement).to_string())
     }
@@ -231,9 +268,7 @@ impl app::Approvals for AttachApprovals {
 /// terminal reads with the key (the security review of the part, L1).
 fn known<'a>(yes: Yes<'a>) -> Result<&'a ApprovalProposal, Refused> {
     let added = |pin: &ProposedPin| match yes {
-        Yes::HeldTool(detail) => {
-            pin.kind == TrustResourceKind::McpTool && pin.name == detail.tool
-        }
+        Yes::HeldTool(detail) => pin.kind == TrustResourceKind::McpTool && pin.name == detail.tool,
         _ => true,
     };
     match yes {
@@ -302,6 +337,51 @@ pub(crate) fn same_statement(
         "what the server asks you to sign is not what your own files make, read here with your \
          key ({}): nothing was signed. Answer in your own terminal.",
         difference(theirs, own)
+    )))
+}
+
+/// The server's list of what the trust question asks trust for is the
+/// list read here: the same resources, each of a kind and name at the same
+/// hash, in any order. What is shown is read here, never the server's
+/// words; a resource the server added, left out, or names at another hash
+/// is refused before the password.
+pub(crate) fn same_listing(theirs: &[TrustResource], own: &[TrustResource]) -> Result<(), Refused> {
+    let key = |resource: &TrustResource| {
+        (
+            resource.kind.to_string(),
+            resource.name.clone(),
+            resource.hash.clone(),
+        )
+    };
+    let mut their_keys: Vec<_> = theirs.iter().map(key).collect();
+    let mut own_keys: Vec<_> = own.iter().map(key).collect();
+    their_keys.sort();
+    own_keys.sort();
+    if their_keys == own_keys {
+        return Ok(());
+    }
+    let named = |(kind, name, hash): &(String, String, Option<String>)| match hash {
+        Some(hash) => format!(
+            "the {kind} `{}` at {}",
+            cineris_base::in_code(name),
+            cineris_base::visible(hash)
+        ),
+        None => format!("the {kind} `{}`", cineris_base::in_code(name)),
+    };
+    let difference = their_keys
+        .iter()
+        .find(|one| !own_keys.contains(one))
+        .map(|one| format!("the server lists {}, which your files do not", named(one)))
+        .or_else(|| {
+            own_keys
+                .iter()
+                .find(|one| !their_keys.contains(one))
+                .map(|one| format!("the server leaves out {}", named(one)))
+        })
+        .unwrap_or_else(|| "the server lists one twice".to_owned());
+    Err(Refused::Failed(format!(
+        "what the server asks trust for is not what your own files ask, read here \
+         ({difference}): nothing was asked. Answer in your own terminal."
     )))
 }
 

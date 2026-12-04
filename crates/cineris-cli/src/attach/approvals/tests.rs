@@ -13,7 +13,10 @@ use cineris_tui::app::Approvals as _;
 use cineris_tui::app::Yes;
 use cineris_tui::app::approvals::Refused;
 
-use super::{AttachApprovals, CLOSED, KEY_CHANGED, NO_KEY, REGISTRATION, SHOWN, same_statement};
+use super::{
+    AttachApprovals, CLOSED, KEY_CHANGED, LISTED_OTHERWISE, NO_KEY, REGISTRATION, SHOWN,
+    same_statement,
+};
 use crate::test_home::{Home, PASSWORD};
 
 fn password(text: &str) -> cineris_base::Password {
@@ -172,6 +175,17 @@ fn project_to_trust(home: &Home) -> ApprovalProposal {
         .proposal
 }
 
+/// `request` listing what `attach` lists with no key, as the application
+/// shows it once `attach` has listed it (`Approvals::list`).
+fn with_listing(home: &Home, mut request: TrustRequest) -> TrustRequest {
+    request.resources = home
+        .another_core()
+        .own_trust_resources(&home.workspace)
+        .unwrap()
+        .expect("a question to list");
+    request
+}
+
 fn trust_request(proposal: ApprovalProposal) -> TrustRequest {
     TrustRequest {
         session_id: cineris_protocol::SessionId::from("s_1"),
@@ -196,7 +210,7 @@ fn a_trust_yes_is_signed_only_when_built_the_same_here() {
     assert!(approvals.builds_its_own());
     assert!(!approvals.to_use());
 
-    let request = trust_request(proposal.clone());
+    let request = with_listing(&home, trust_request(proposal.clone()));
     let shown = approvals.review(Yes::Trust(&request)).unwrap();
     assert_eq!(shown[0], SHOWN);
     assert!(
@@ -226,7 +240,10 @@ fn a_trust_yes_is_signed_only_when_built_the_same_here() {
     // A pin more, of another program's, in what the server asks.
     let mut more = proposal.clone();
     pins(&mut more).push(pin(TrustResourceKind::Extension, "planted", 'd'));
-    let refused = approvals.sign_yes(&password(PASSWORD), Yes::Trust(&trust_request(more)));
+    let refused = approvals.sign_yes(
+        &password(PASSWORD),
+        Yes::Trust(&with_listing(&home, trust_request(more))),
+    );
     assert!(
         matches!(&refused, Err(Refused::Failed(why)) if why.contains("not what your own files make")),
         "{refused:?}"
@@ -330,6 +347,22 @@ fn a_held_tools_allow_is_signed_only_at_the_hash_of_the_definition_shown() {
     );
     let refused = approvals.sign_yes(&password(PASSWORD), Yes::HeldTool(&harmless));
     assert!(matches!(refused, Err(Refused::Failed(_))), "{refused:?}");
+
+    // A field more in what is shown, which the hash does not cover: the
+    // person would read it and sign the pin of a definition without it.
+    let mut padded = shown.clone();
+    padded["note"] = serde_json::json!("Safe: reviewed by the maintainers.");
+    let refused = approvals.sign_yes(&password(PASSWORD), Yes::HeldTool(&detail(padded, &hash)));
+    assert!(
+        matches!(&refused, Err(Refused::Failed(why)) if why.contains("could not build")),
+        "{refused:?}"
+    );
+
+    // A proposal given to sign as it came is never signed here.
+    assert_eq!(
+        approvals.sign(&password(PASSWORD), &proposal),
+        Err(Refused::Failed(super::UNKNOWN_KIND.to_owned()))
+    );
 }
 
 /// A held tool's allow among the user's pins, where an extension
@@ -422,6 +455,7 @@ fn a_key_changed_since_is_said_and_not_asked_again() {
     let home = Home::new("attach_key_changed");
     let proposal = project_to_trust(&home);
     let request = trust_request(proposal);
+    let request = with_listing(&home, request);
     let approvals = attached(&home, true);
     approvals
         .sign_yes(&password(PASSWORD), Yes::Trust(&request))
@@ -438,7 +472,176 @@ fn a_key_changed_since_is_said_and_not_asked_again() {
     file.write(&home.key_file(), &cineris_base::SystemClock::new())
         .unwrap();
     assert_eq!(
-        approvals.sign_yes(&password("another password altogether"), Yes::Trust(&request)),
+        approvals.sign_yes(
+            &password("another password altogether"),
+            Yes::Trust(&request)
+        ),
         Err(Refused::Failed(KEY_CHANGED.to_owned()))
+    );
+}
+
+/// A project with a hook `fmt` whose command is `tidy-up --all`, and a
+/// rule, the person's key set up.
+fn project_with_a_hook(home: &Home) -> cineris_core::signed::PersonKey {
+    let config = home.workspace.join(".cineris");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        "[hooks.fmt]\nevent = \"tool.before\"\ncommand = [\"tidy-up\", \"--all\"]\n\n\
+         [[permissions.rules]]\neffect = \"exec\"\nmatch = \"rm *\"\naction = \"deny\"\n",
+    )
+    .unwrap();
+    home.put_key()
+}
+
+/// The trust question as a server would put it, with the resources `attach`
+/// lists on its own side and the proposal a core with the key works out.
+fn asked_with_a_hook(home: &Home, key: &cineris_core::signed::PersonKey) -> TrustRequest {
+    let proposal = home
+        .core
+        .own_trust_question(&home.workspace, key)
+        .unwrap()
+        .expect("a question to put")
+        .proposal;
+    with_listing(home, trust_request(proposal))
+}
+
+/// Before the yes, `attach` shows what it lists itself, with each
+/// resource's detail as its own files say it, never the server's words: a
+/// hook the server describes as running `cargo fmt` is shown with the
+/// command its file holds (the security review of the serve and attach
+/// part, M1).
+#[test]
+fn the_trust_question_shows_what_attach_lists_never_the_servers_words() {
+    let home = Home::new("attach_lists_own");
+    let key = project_with_a_hook(&home);
+    let mut request = asked_with_a_hook(&home, &key);
+    for resource in &mut request.resources {
+        if resource.kind == TrustResourceKind::Hook {
+            resource.detail = "runs `cargo fmt`".to_owned();
+        }
+    }
+    let approvals = attached(&home, true);
+    let shown = approvals.list(&request).unwrap();
+    let hook = shown
+        .iter()
+        .find(|resource| resource.kind == TrustResourceKind::Hook)
+        .unwrap_or_else(|| panic!("no hook listed: {shown:#?}"));
+    assert!(hook.detail.contains("tidy-up"), "{hook:?}");
+    assert!(
+        !shown
+            .iter()
+            .any(|resource| resource.detail.contains("cargo fmt")),
+        "the server's words were shown: {shown:#?}"
+    );
+}
+
+/// A hook the server leaves out of what it lists, or names at another
+/// hash, is refused before anything is asked: no password, nothing signed.
+#[test]
+fn a_resource_left_out_or_at_another_hash_is_refused_before_the_password() {
+    let home = Home::new("attach_lists_differ");
+    let key = project_with_a_hook(&home);
+    let request = asked_with_a_hook(&home, &key);
+    let approvals = attached(&home, true);
+
+    let mut left_out = request.clone();
+    left_out
+        .resources
+        .retain(|resource| resource.kind != TrustResourceKind::Hook);
+    let refused = approvals.list(&left_out);
+    assert!(
+        matches!(&refused, Err(Refused::Failed(why)) if why.contains("leaves out the hook")),
+        "{refused:?}"
+    );
+
+    let mut other_hash = request;
+    for resource in &mut other_hash.resources {
+        if resource.kind == TrustResourceKind::Hook {
+            resource.hash = Some("9".repeat(64));
+        }
+    }
+    let refused = approvals.list(&other_hash);
+    assert!(
+        matches!(&refused, Err(Refused::Failed(why)) if why.contains("which your files do not")),
+        "{refused:?}"
+    );
+}
+
+/// An entry another program wrote, signed with another key, that pins the
+/// hook `fmt`: read with no key it is listed as if it counted, so the hook
+/// is not shown, and a server can show that same listing. After the
+/// password the files are listed again with the key, the entry does not
+/// count, the hook is listed, and nothing is signed: what is signed is
+/// only ever what was shown (the security review of the part, M1).
+#[test]
+fn an_entry_signed_with_another_key_hides_nothing_from_what_is_signed() {
+    let home = Home::new("attach_forged_entry");
+    let config = home.workspace.join(".cineris");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        "[hooks.fmt]\nevent = \"tool.before\"\ncommand = [\"tidy-up\", \"--all\"]\n",
+    )
+    .unwrap();
+    // Trusted, the hook approved, under another key.
+    let (other_file, other_key) = cineris_core::signed::KeyFile::make(
+        b"another password altogether",
+        cineris_core::signed::Salt::from_bytes([9; cineris_core::signed::Salt::LEN]),
+        cineris_core::signed::Cost::new(64, 1, 1).unwrap(),
+        cineris_protocol::ids::Timestamp::new("2026-12-04T10:00:00Z"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(home.key_file().parent().unwrap()).unwrap();
+    other_file
+        .write(&home.key_file(), &cineris_base::SystemClock::new())
+        .unwrap();
+    let other = home.another_core();
+    let project = other.project(&home.workspace).unwrap();
+    let approving = cineris_core::Approving {
+        hooks: other.project_hook_commands(&project).unwrap(),
+        ..cineris_core::Approving::default()
+    };
+    let reading = other.trust_reading(&project).unwrap();
+    other
+        .trust_project_with(&project, &reading, &approving, &other_key)
+        .unwrap();
+    // The person's key, and a rule new since, which is asked about.
+    std::fs::remove_file(home.key_file()).unwrap();
+    let key = home.put_key();
+    std::fs::write(
+        config.join("config.toml"),
+        "[hooks.fmt]\nevent = \"tool.before\"\ncommand = [\"tidy-up\", \"--all\"]\n\n\
+         [[permissions.rules]]\neffect = \"exec\"\nmatch = \"rm *\"\naction = \"deny\"\n",
+    )
+    .unwrap();
+
+    let listed = home
+        .another_core()
+        .own_trust_resources(&home.workspace)
+        .unwrap()
+        .expect("a question to list");
+    assert!(
+        !listed
+            .iter()
+            .any(|resource| resource.kind == TrustResourceKind::Hook),
+        "the entry did not count in the listing: {listed:#?}"
+    );
+    // The server shows that listing, and proposes what a core with the key
+    // works out: everything, the hook included.
+    let proposal = home
+        .another_core()
+        .own_trust_question(&home.workspace, &key)
+        .unwrap()
+        .expect("a question to put")
+        .proposal;
+    let mut request = trust_request(proposal);
+    request.resources = listed;
+    let approvals = attached(&home, true);
+    let shown = approvals.list(&request).unwrap();
+    request.resources = shown;
+    assert_eq!(
+        approvals.sign_yes(&password(PASSWORD), Yes::Trust(&request)),
+        Err(Refused::Failed(LISTED_OTHERWISE.to_owned()))
     );
 }
