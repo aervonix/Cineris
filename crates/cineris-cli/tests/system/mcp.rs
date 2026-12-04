@@ -19,7 +19,8 @@ fn hash_after(run: &Run, label: &str) -> String {
 }
 
 /// A server of the user's is added and approved with no terminal by the
-/// two hashes shown, in order, and started for nothing before the first:
+/// two hashes shown, in order, and started for nothing before the first
+/// (`inspect` of it unapproved shows it and starts nothing):
 /// the entry's hash alone starts it and shows its tools; both pin it and
 /// its tool; `inspect` starts it again and shows its standard error;
 /// `remove` takes its pins and its entry on its own hash. A project's
@@ -67,6 +68,15 @@ fn sys_mcp_adds_approves_inspects_and_removes_by_the_hashes_shown() {
         added.stderr
     );
     let entry = hash_after(&added, "Its entry's hash: ");
+    // Not approved: `inspect` shows it and starts nothing.
+    let shown = run(&["mcp", "inspect", "echo"]);
+    shown.expect_code(0);
+    assert!(
+        shown.stdout.contains("not started until it is approved") && !shown.stdout.contains(READY),
+        "{}\n{}",
+        shown.stdout,
+        shown.stderr
+    );
 
     // The entry's hash starts it and shows its tools; nothing is pinned.
     let started = run(&["mcp", "approve", "echo", "--hash", &entry]);
@@ -157,6 +167,11 @@ fn sys_mcp_adds_approves_inspects_and_removes_by_the_hashes_shown() {
     found.expect_code(2);
     assert!(
         found.stdout.contains("`tracker` from `~"),
+        "{}",
+        found.stdout
+    );
+    assert!(
+        found.stdout.contains("given the variable `T`"),
         "{}",
         found.stdout
     );

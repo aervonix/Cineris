@@ -160,9 +160,26 @@ pub fn removed_text(old: &str, name: &str) -> Result<Option<String>, WriteError>
     };
     let mut text = String::with_capacity(old.len());
     let mut inside = false;
+    // Comments and blank lines met inside the entry, kept until it is
+    // known whose they are: the next header's, when one that is not ours
+    // follows them, and the entry's, when a line of its own does (since the
+    // full review of part 7, L2).
+    let mut pending = String::new();
     for line in old.split_inclusive('\n') {
-        if let Some(path) = header_path(line) {
-            inside = ours(&path);
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('[') {
+            // Any header ends the entry, an array of tables' included.
+            let ours_now = header_path(line).is_some_and(|path| ours(&path));
+            if inside && !ours_now {
+                text.push_str(&pending);
+            }
+            pending.clear();
+            inside = ours_now;
+        } else if inside && (trimmed.is_empty() || trimmed.starts_with('#')) {
+            pending.push_str(line);
+            continue;
+        } else if inside {
+            pending.clear();
         }
         if !inside {
             text.push_str(line);
@@ -243,6 +260,14 @@ mod tests {
         assert!(first.contains("[mcp.servers.\"my.docs\"]"), "{first}");
         assert!(!first.contains("[mcp.servers.other]"), "{first}");
         assert_eq!(removed_text(old, "absent").unwrap(), None);
+        // A comment above the next header is the next header's, and an
+        // array of tables after the entry ends it.
+        let commented = "[mcp.servers.a]\ncommand = \"a\"\n# its comment\nargs = []\n\n# the \
+                         rules'\n[[permissions.rules]]\neffect = \"exec\"\nmatch = \"x\"\naction = \"allow\"\n";
+        assert_eq!(
+            removed_text(commented, "a").unwrap().unwrap(),
+            "\n# the rules'\n[[permissions.rules]]\neffect = \"exec\"\nmatch = \"x\"\naction = \"allow\"\n"
+        );
         let inline = "[mcp.servers]\ninline = { command = \"i\" }\n";
         let refused = removed_text(inline, "inline").unwrap_err();
         assert!(refused.to_string().contains("by hand"), "{refused}");

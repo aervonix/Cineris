@@ -165,7 +165,7 @@ Everything else (settings, permissions, hooks, key bindings, themes) uses Cineri
 | Kind | In the workspace | In the home directory |
 |---|---|---|
 | Instruction files | `AGENTS.md`, `CLAUDE.md` | |
-| MCP server definitions | `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json` | `.claude.json` (its `projects.<folder>.mcpServers` too, since step 30), `.cursor/mcp.json`, `.codex/config.toml`, and `Claude/claude_desktop_config.json` and (since step 30) VS Code's `Code/User/mcp.json` in the configuration folder |
+| MCP server definitions | `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json` | `.claude.json` (its `projects.<folder>.mcpServers` too, since step 30, only the folder's of the project `cineris mcp import` runs in), `.cursor/mcp.json`, `.codex/config.toml`, and `Claude/claude_desktop_config.json` and (since step 30) VS Code's `Code/User/mcp.json` in the configuration folder |
 | Agent Skills folders | `.agents/skills/`, `.claude/skills/` | `.agents/skills/`, `.claude/skills/` |
 
 The other tools' locations were written down on 2026-11-12 and go stale. The steps that read the files confirm them against each tool's current documentation.
