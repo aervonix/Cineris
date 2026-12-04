@@ -336,7 +336,7 @@ The configuration directory is closed to every tool by a built-in rule (`cineris
 
 **The request prefix** gains `propose_extension`'s definition in the sessions where it is declared, about 400 tokens, measured in the second pull request.
 
-**Size:** estimated at 150 to 300 KB on Linux and 200 to 400 KB on Windows, mostly the dialog and the checks' runner, measured on both systems for each pull request.
+**Size:** estimated at 150 to 300 KB on Linux and 200 to 400 KB on Windows, mostly the dialog and the checks' runner, measured on both systems for each pull request. The first pull request alone came to about that (Linux +304 KB, Windows +417 KB; [parts/checks.md](parts/checks.md)), so the estimate for the whole step was raised, with the maintainers, to about 0.6 to 0.9 MB, still measured with each pull request.
 
 **Windows tier 2:** each pull request keeps a tally against the 50 s margin. Tests that share a session are folded, and the checks' engine tests run in process, with one system test of the child per system.
 
