@@ -53,7 +53,7 @@ use cineris_tools::{
     BoxFuture, Concurrency, ConcurrencyClass, Effect, Plan, PlanCx, RunCx, SourceKind, Tool,
     ToolError, ToolOutput, ToolRegistry, ToolResult, ToolSpec, run_blocking,
 };
-use serde_json::{Value as Json, json};
+use serde_json::Value as Json;
 
 use super::approving::{Approval, Approve, Approved, NotApproved};
 use super::found::{shown_path, with_paths_shown};
@@ -226,52 +226,60 @@ pub(crate) fn spec() -> ToolSpec {
         .concurrency(ConcurrencyClass::Exclusive)
 }
 
-fn schema() -> Json {
-    json!({
-        "type": "object",
-        "properties": {
-            "action": {
-                "type": "string",
-                "enum": ["propose"],
-                "description": "`propose`, the default."
-            },
-            "name": {
-                "type": "string",
-                "description": "The extension's name, as its manifest gives it."
-            },
-            "files": {
-                "type": "array",
-                "description": "Every file of the extension, whole.",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "path": { "type": "string" },
-                        "text": { "type": "string" }
-                    },
-                    "required": ["path", "text"],
-                    "additionalProperties": false
-                }
-            },
-            "tests": {
-                "type": "array",
-                "description": "At most 32 tests, run before the person is asked.",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "name": { "type": "string" },
-                        "target": { "type": "object" },
-                        "input": {},
-                        "answers": { "type": "array", "items": { "type": "object" } },
-                        "expect": { "type": "object" }
-                    },
-                    "required": ["name", "target"],
-                    "additionalProperties": false
-                }
+/// The tool's argument schema, as JSON text read when the tool is made: in
+/// a session that declares it only. Text and not `json!`, which builds the
+/// value with code of its own (about 10 KiB of the shipped binary), where
+/// text is read by a reader the binary has already.
+const SCHEMA: &str = r#"{
+    "type": "object",
+    "properties": {
+        "action": {
+            "type": "string",
+            "enum": ["propose"],
+            "description": "`propose`, the default."
+        },
+        "name": {
+            "type": "string",
+            "description": "The extension's name, as its manifest gives it."
+        },
+        "files": {
+            "type": "array",
+            "description": "Every file of the extension, whole.",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "text": { "type": "string" }
+                },
+                "required": ["path", "text"],
+                "additionalProperties": false
             }
         },
-        "required": ["name", "files"],
-        "additionalProperties": false
-    })
+        "tests": {
+            "type": "array",
+            "description": "At most 32 tests, run before the person is asked.",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string" },
+                    "target": { "type": "object" },
+                    "input": {},
+                    "answers": { "type": "array", "items": { "type": "object" } },
+                    "expect": { "type": "object" }
+                },
+                "required": ["name", "target"],
+                "additionalProperties": false
+            }
+        }
+    },
+    "required": ["name", "files"],
+    "additionalProperties": false
+}"#;
+
+fn schema() -> Json {
+    // A literal, which `the_schema_is_the_text_read` reads in full: never
+    // the default.
+    serde_json::from_str(SCHEMA).unwrap_or_default()
 }
 
 impl Tool for ProposeTool {
@@ -1038,7 +1046,7 @@ mod tests {
     use serde_json::json;
 
     use super::super::approving::{Approved, Loaded};
-    use super::{MAX_ARGUMENT_BYTES, approved_result, read_arguments};
+    use super::{MAX_ARGUMENT_BYTES, approved_result, read_arguments, schema};
 
     /// The model is told the folder was written only when it was: an
     /// approval whose folder could not be written says it is pinned, and
@@ -1064,6 +1072,62 @@ mod tests {
         assert!(!text.contains("It was written to"), "{text}");
         assert!(text.contains("could not be written"), "{text}");
         assert!(text.contains("not as you approved it"), "{text}");
+    }
+
+    /// The schema's text reads, as the value it was written as with `json!`
+    /// before: the definition the model is given is the same, byte for byte.
+    #[test]
+    fn the_schema_is_the_text_read() {
+        let written = json!({
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["propose"],
+                    "description": "`propose`, the default."
+                },
+                "name": {
+                    "type": "string",
+                    "description": "The extension's name, as its manifest gives it."
+                },
+                "files": {
+                    "type": "array",
+                    "description": "Every file of the extension, whole.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "path": { "type": "string" },
+                            "text": { "type": "string" }
+                        },
+                        "required": ["path", "text"],
+                        "additionalProperties": false
+                    }
+                },
+                "tests": {
+                    "type": "array",
+                    "description": "At most 32 tests, run before the person is asked.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": { "type": "string" },
+                            "target": { "type": "object" },
+                            "input": {},
+                            "answers": { "type": "array", "items": { "type": "object" } },
+                            "expect": { "type": "object" }
+                        },
+                        "required": ["name", "target"],
+                        "additionalProperties": false
+                    }
+                }
+            },
+            "required": ["name", "files"],
+            "additionalProperties": false
+        });
+        assert_eq!(schema(), written);
+        assert_eq!(
+            serde_json::to_string(&schema()).unwrap(),
+            serde_json::to_string(&written).unwrap()
+        );
     }
 
     fn of_size(text: usize) -> serde_json::Value {
