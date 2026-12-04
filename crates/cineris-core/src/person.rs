@@ -589,8 +589,12 @@ impl Core {
     /// removes. A withdrawal another program deletes after that brings
     /// nothing back.
     ///
-    /// Every place the person types the password calls this one function,
-    /// with the project the password was typed in. `own` is the unit the
+    /// Every place the person types the password for a project in this
+    /// process calls this one function, with the project the password was
+    /// typed in. Two do not: `serve --socket`'s password, typed before it
+    /// serves any project, and a yes signed in `cineris attach`, which
+    /// writes no file; there withdrawals fold only in the unit the yes
+    /// signs (`docs/security.md`, section 3). `own` is the unit the
     /// yes signs itself, when it signs one of the two: that one folds in its
     /// own proposal, which a fold here first would move, and is left out,
     /// so that nothing is folded twice.

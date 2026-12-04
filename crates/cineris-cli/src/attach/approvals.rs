@@ -217,16 +217,20 @@ impl AttachApprovals {
         })
     }
 
-    /// What the change of what was learned `change` grants, as this
-    /// terminal reads the project's entries with no key: each command's
-    /// line, folder and purpose. Refused when the entries it grants are not
-    /// the ones the server says it showed (`proposed.shown`), or when it
-    /// grants nothing here.
+    /// What the change of what was learned `change` grants, and what the
+    /// ledger the server proposes (`theirs`) keeps running without asking
+    /// beside it, as this terminal reads the project's entries with no key:
+    /// each command's line, folder and purpose, the change's grants first.
+    /// Refused when the entries it grants are not the ones the server says
+    /// it showed (`proposed.shown`), when it grants nothing here, or when
+    /// the ledger names an entry this reading cannot place: a ledger put
+    /// back from before a withdrawal is shown, never signed unseen (the
+    /// review of `attach`'s grants, F1).
     fn knowledge_read_here(
         &self,
         core: &Core,
-        change: &ProjectUpdateParams,
-        proposed: &ProjectProposeResult,
+        (change, proposed): (&ProjectUpdateParams, &ProjectProposeResult),
+        theirs: &ApprovalProposal,
     ) -> Result<Vec<String>, Refused> {
         let unread = |why: String| {
             Refused::Failed(format!(
@@ -244,7 +248,17 @@ impl AttachApprovals {
             return Err(Refused::Failed(SHOWN_OTHERWISE.to_owned()));
         }
         same_shown(&proposed.shown, &preview.shown)?;
-        Ok(preview.lines)
+        let kept = core
+            .kept_by_project_proposal(&project, (&change.changes, &change.add), theirs)
+            .map_err(|error| {
+                Refused::Failed(format!(
+                    "{} Nothing was asked: answer in your own terminal.",
+                    error.message
+                ))
+            })?;
+        let mut lines = preview.lines;
+        lines.extend(kept);
+        Ok(lines)
     }
 }
 
@@ -311,9 +325,13 @@ impl app::Approvals for AttachApprovals {
             Err(why) => return Err(Refused::Failed(format!("{why}. Nothing was signed."))),
         }
         let mut lines = vec![SHOWN.to_owned()];
-        lines.extend(summary_of(proposal));
+        let added = match yes {
+            Yes::Stored(request) => added_rules(request),
+            _ => Vec::new(),
+        };
+        lines.extend(summary_of(proposal, &added));
         if let Yes::Knowledge { change, proposed } = yes {
-            lines.extend(self.knowledge_read_here(&core, change, proposed)?);
+            lines.extend(self.knowledge_read_here(&core, (change, proposed), proposal)?);
         }
         Ok(lines)
     }
@@ -334,6 +352,12 @@ impl app::Approvals for AttachApprovals {
         }
         let theirs = known(yes)?;
         let core = self.core()?;
+        // A grant is held to this terminal's own reading here too, whether
+        // or not the review ran first: the entries shown, and every entry
+        // the ledger keeps (the review of `attach`'s grants, L2).
+        if let Yes::Knowledge { change, proposed } = yes {
+            self.knowledge_read_here(&core, (change, proposed), theirs)?;
+        }
         // The key may sign: the password opens the key file, and this
         // core's approvals are not open with another key.
         let key = core.person_key(password.expose_bytes()).map_err(refused)?;
@@ -697,8 +721,11 @@ fn difference(theirs: &ApprovalProposal, own: &ApprovalProposal) -> String {
 }
 
 /// What `attach` shows of `proposal` before the password, a line each,
-/// derived from its content alone: never the server's words.
-pub(crate) fn summary_of(proposal: &ApprovalProposal) -> Vec<String> {
+/// derived from its content alone: never the server's words. `added` are
+/// the rules "always allow here" adds, as its question names them: the
+/// approvals of the proposal with one of them are said to be added, the
+/// rest kept.
+pub(crate) fn summary_of(proposal: &ApprovalProposal, added: &[Rule]) -> Vec<String> {
     let pin_line = |verb: &str, pin: &ProposedPin| {
         format!(
             "{verb} the {} `{}`, by the hash {}.",
@@ -748,8 +775,13 @@ pub(crate) fn summary_of(proposal: &ApprovalProposal) -> Vec<String> {
                 cineris_base::visible(key.as_str())
             ));
             for approval in approvals {
+                let how = if added.contains(&approval.rule) {
+                    "added by this yes"
+                } else {
+                    "kept as it was"
+                };
                 lines.push(format!(
-                    "{} {} `{}` ({}).",
+                    "{} {} `{}` ({}), {how}.",
                     cineris_base::visible(approval.rule.action.as_str()),
                     cineris_base::visible(approval.rule.effect.as_str()),
                     cineris_base::in_code(&approval.rule.pattern),
@@ -767,7 +799,8 @@ pub(crate) fn summary_of(proposal: &ApprovalProposal) -> Vec<String> {
             lines.push(format!(
                 "Accept what was learned in the project of the key {}, as revision {revision} \
                  of its ledger: {} of its entries and {} of the shared file's, and no others. \
-                 What runs without asking after it, as this terminal reads your files:",
+                 What runs without asking after it, as this terminal reads your files, what \
+                 this change grants first and then every other entry it keeps:",
                 cineris_base::visible(key.as_str()),
                 accepted.len(),
                 decisions.len()
