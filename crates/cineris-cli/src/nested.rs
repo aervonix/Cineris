@@ -24,9 +24,8 @@ use cineris_core::approving::{Invocation, Kind, OwnCommands, Refusal, Standing};
 
 use crate::args::{
     AuthCommand, Choice, Command, ConfigCommand, EXT_CHECK, ExtCommand, FLAGS, Format, GUARD,
-    McpCommand,
-    Nested, PermissionsCommand, ProjectCommand, Run, SANDBOX, SessionsCommand, SetupCommand,
-    StatsCommand, parse,
+    McpCommand, Nested, PermissionsCommand, ProjectCommand, Run, SANDBOX, SessionsCommand,
+    SetupCommand, StatsCommand, parse,
 };
 
 fn refused(what: impl Into<String>, kind: Kind) -> Standing {

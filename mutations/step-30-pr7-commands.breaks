@@ -247,3 +247,12 @@ find: self.start_newly_standing(&now, &pins);
 replace: let _ = (&now, &pins);
 caught-by:
     cineris-core::it mcp_manage::what_newly_stands_starts_at_the_next_look
+
+[break] a-newly-standing-server-takes-an-extensions-name
+rule: A server that newly stands at a look keeps its name by the extensions' names, as one at the open does.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Servers::start_newly_standing
+find: let decided = super::names::decide(candidates, &shared.parts.names);
+replace: let decided = super::names::decide(candidates, &Default::default());
+caught-by:
+    cineris-core::it mcp_manage::what_newly_stands_starts_at_the_next_look
