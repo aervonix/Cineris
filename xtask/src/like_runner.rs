@@ -47,7 +47,10 @@ pub(crate) const RUNNER_THREADS: &str = "4";
 /// `c1e9ea3`, five rounds, start 4 ms on Linux and 6 ms on Windows). Only a
 /// crate and tier with at least 0.05 s at the desk is listed. The fifth
 /// tooling step's table, of three system tests at a time, read Windows'
-/// system tier 84 s where runners read 39 to 71.
+/// system tier 84 s where runners read 39 to 71. Windows' tiers 1 and 2
+/// ran four at a time then, and run one at a time since 2026-12-04, so
+/// their factors overstate a runner's time and want measuring again
+/// (`docs/steps/windows-one-at-a-time/answered.md`).
 const FACTORS: &[(&str, Tier, f64, f64)] = &[
     ("cineris-agent", Tier::Integration, 1.56, 3.04),
     ("cineris-base", Tier::Unit, 1.73, 3.62),
