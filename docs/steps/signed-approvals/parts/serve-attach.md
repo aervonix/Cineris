@@ -15,17 +15,21 @@ Calls 8, 9 and B of the second pull request ([second-pr-calls.md](second-pr-call
   - `TrustResource.hash` is the hash a yes pins the resource by: an extension, a hook, an MCP server, or the project rules' pin, which is the same hash on each rule listed. For a resource listed as removed it is the hash it was approved at. It is absent for git and for held-back settings.
   - The schema and TypeScript declarations are regenerated. Two golden values are added: an `InitializeResult` with the capability, and a `TrustRequest` whose resources carry hashes. The golden transcript is unchanged.
 - **`attach` signs in its own process, only a proposal it builds itself** (`crates/cineris-cli/src/attach/approvals.rs`, `AttachApprovals`). This applies at a yes to a trust question, and at a held MCP tool's allow, when the yes proposes what it writes.
-  - **Before the password,** it shows lines its own code derives from the proposal's content: the root and key, the revision, git, each pin's kind, name and hash, and the held list. It never shows the server's summary or detail text. Why a derived summary, checked after:
+  - **When a trust question comes, before it is shown** (since the security review of this part, M1), `attach` lists what it asks trust for with its own core over the workspace (`Core::own_trust_resources`): each resource, a hook's command, an MCP server's, an extension's, the rules' text and the held-back settings, with its detail and hash as the in-process question builds them (`assemble::listed`, the same path as a session's question). The dialog shows only that listing, never the server's `resources` or their words. When the server's resources differ from it as a set of kind, name and hash (one added, one left out, one at another hash), the question is answered not now at once, with what differs said, before any yes or password (`same_listing`).
+    - **The listing reads the project's entry with no key,** as if its signature were checked (`ProjectTrust::listing_unchecked` in `cineris-policy`), so that a trusted project lists only what is new in it, as the server's core with the key lists it. It approves nothing: its result is a list of resources, and the trust worked out with it is dropped. A session's question never reads the entry so (a break holds that).
+  - **At the yes, before the password,** it shows lines its own code derives from the proposal's content: the root and key, the revision, git, each pin's kind, name and hash, and the held list. It never shows the server's summary. Why a derived summary, checked after:
     - the stores cannot be read for a proposal before the password, because a verifier is made only from the key (finding 10);
     - so the summary cannot come from the person's own files before the yes;
     - and the check after the password makes what was shown exactly what is signed.
   - **After the password,** it makes the key with `Core::person_key`, which refuses a password that is not the person's, so the dialog asks again. Then it starts a core of its own over the person's files, opens it with that key, and builds the proposal there:
     - for a trust yes, with `Core::own_trust_question` (`crates/cineris-core/src/own_proposal.rs`), which puts the trust question a session opening in the workspace would put;
     - for a held tool, with `Core::own_held_tool`, which first hashes the definition shown again (`mcp::standing::shown_definition`, which refuses a definition shown with fields the hash would not cover). `attach` refuses when that hash is not the one the question names.
+  - **It lists the trust question again with the key,** after the password and before signing (the security review, M1), and signs only when that listing is exactly the one shown, each resource with its detail. An entry another program wrote, signed with another key, counts in the listing before the password and hides what it pins there; read with the key it does not count, everything is listed, and the yes is refused with nothing signed. The listing before the password only decides what to show and what to refuse early: what is signed is what the key-checked listing shows.
   - **It signs only when the two statements are equal, byte for byte:** `statement_of(own) == statement_of(server's)`. Otherwise it names the first difference (another project's key, another root, another revision, git trusted otherwise, a pin more, another hash, a held list changed, a pin dropped), and signs nothing.
   - **It refuses:**
     - any other kind of yes;
-    - a proposal whose pins or held list carry a registration, before the password: it cannot build one, since the trust question evaluates nothing;
+    - a registration on the pin the yes adds, before the password: the trust question's pins and a held tool's own pin carry none. The rest of a held tool's proposal is the user's whole pins, or the project's entry, where an extension `cineris ext add` approved carries what it registered; those are held to the signed store by byte equality (the security review, L1: refusing every registration refused every user-scope held tool's allow from the first `ext add`);
+    - a key that is not the one its core opened the approvals with (the password reset in another terminal since): said, with `attach` to be started again, and not asked for again (L3);
     - any yes to a server whose `approvals_open` is false, with no password asked.
   - **It holds no key.** `set_up` refuses and `unlock` is not offered. No second dialog holds a `PersonKey`. The application asks through two new `Approvals` methods, `review` and `sign_yes`, with defaults that keep the in-process application as it was.
 - **The conformance scenarios that sign run on the real binary,** over `serve --socket` started on a pseudo-terminal with the password typed. Their outcomes are checked:
@@ -39,6 +43,13 @@ Calls 8, 9 and B of the second pull request ([second-pr-calls.md](second-pr-call
 - `serve --socket` at a terminal, with a key set up, now asks for the password before it serves, with something signed or not. A script that starts it from a terminal must type it, or start it with no terminal.
 - `attach` asks for the password at a trust yes or a held tool's allow, where it used to answer not now. It refuses at a server whose approvals are closed.
 - A trust question's resources carry `hash`. A client that does not know the field ignores it.
+- `serve` says once on standard error when its stores cannot be read, and goes on without the approvals (the security review, L2: it said nothing).
+- `attach` shows its own listing of a trust question and refuses one that differs before anything is asked.
+
+## What is left
+
+- **What a removed extension gated is "not known" before the password.** The listing has no key, so the registration cache does not count in it (the registration part), and a project's extension approved and since removed is listed with "What it gated is not known" where the server's core with the key names its gates. The resource is the same by kind, name and hash, so the comparison passes; the check after the password compares the listing with the key whole, details included, so the yes to such a question is refused, nothing signed, and the person answers in their own terminal.
+- **A held tool's definition** is the server's JSON, shown as sent: `attach` hashes it again and refuses one with a field the hash does not cover, so what is shown is what is pinned.
 
 ## The tests
 
@@ -55,6 +66,16 @@ Each fails with its rule broken (the breaks below).
 - `a_proposal_with_a_registration_is_refused_before_the_password`.
 - `a_closed_server_or_no_key_here_signs_nothing`.
 - `a_held_tools_allow_is_signed_only_at_the_hash_of_the_definition_shown`: another named hash is refused, and so is a definition shown with another field.
+
+**Since the security review of the part** (the same file, and `crates/cineris-cli/src/approvals/tests.rs`):
+
+- `the_trust_question_shows_what_attach_lists_never_the_servers_words`: a hook the server describes as running `cargo fmt` is shown with its file's command.
+- `a_resource_left_out_or_at_another_hash_is_refused_before_the_password`.
+- `an_entry_signed_with_another_key_hides_nothing_from_what_is_signed`: an entry signed with another key pins the hook `fmt`, the server shows the listing made without the key, and the password is typed; the listing with the key differs, and nothing is signed.
+- `a_held_tools_allow_is_signed_beside_an_extension_ext_add_approved` (L1), with the held tool's own pin with a registration refused before the password.
+- `a_key_changed_since_is_said_and_not_asked_again` (L3).
+- `a_server_whose_stores_cannot_be_read_says_so_and_asks_nothing` (L2).
+- The held tool's test also refuses a definition shown with a field the hash does not cover, and `sign` refuses a proposal given as it came.
 
 **System tests of `serve`** (`crates/cineris-cli/tests/system/serve.rs`):
 

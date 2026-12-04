@@ -24,8 +24,20 @@
 //!   statement of its own proposal is the statement of the server's, byte
 //!   for byte ([`same_statement`]): what was shown is then exactly what is
 //!   signed. Any difference refuses, and nothing is signed.
-//! - **A proposal with a registration** is refused before the password: the
-//!   trust question and a held tool's pin carry none (the calls' call 7).
+//! - **What a trust question lists** is `attach`'s own ([`same_listing`];
+//!   the security review of the part, M1): when it comes, its own core
+//!   lists it over the workspace (`Core::own_trust_resources`), each
+//!   resource's detail and hash as the files say them, and only that is
+//!   shown. A server's list that differs by kind, name or hash is refused
+//!   before anything is asked. That listing reads the project's entry with
+//!   no key, as if its signature were checked, and approves nothing: after
+//!   the password the question is listed again with the key, and the yes
+//!   is signed only when that listing is the one shown.
+//! - **A registration on the pin the yes adds** is refused before the
+//!   password: the trust question's pins and a held tool's own carry none
+//!   (the calls' call 7). The rest of a held tool's proposal, an extension
+//!   `cineris ext add` approved among them, is held to the signed store by
+//!   byte equality (the security review, L1).
 //! - **A server whose approvals are not open** (`approvals_open` false at
 //!   `initialize`) is said to be so, and no password is asked.
 //! - **Only what it knows:** the trust question and a held MCP tool's
