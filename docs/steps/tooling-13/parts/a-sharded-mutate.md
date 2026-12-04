@@ -33,9 +33,17 @@ An independent reviewer read the whole diff against the item before the first pu
 - **`origin/main` at dispatch** is no ref GitHub knows: `try`'s usage says to name the branch as GitHub knows it.
 - **A stale `shard.json.partial`** is removed with the record when a share starts.
 
+## The second review, of the fixes
+
+Found when the step paused; the two break lists that named a test that could not fail were corrected at once, and the rest are the first work when it resumes:
+
+- **To fix:** a known flake's second run is a run with nothing broken too, and forgets the first run's held report, so when that second run ends with no verdict the run fails with no report kept. The second run should leave the held report alone.
+- **To test:** the time kept for a break that does not compile or could not be judged (the equivalence test compares lines without their times); the workflow's paths for the shares' reports and `overwrite: true`; the real runner's holding and keeping of a report, which only the pretend runner's count covers.
+- **To weigh:** after "Re-run all jobs", a share that fails before it chooses uploads nothing, and the gathering reads the first attempt's record. Uploading an empty record first, or the attempt's number in the record, would tell them apart.
+
 ## Measured
 
-The verdicts on the runners, unshared and shared out, and the time saved, are added below once the runs have finished.
+Dispatched as the step paused, on Linux: `mutate step-12-fixes step-13a` unshared (run 47393426959) and with `shards=5` (run 47393433093). The verdicts break by break, the exit statuses, what `try-result` reads of each, and the wall times are compared here when the step resumes.
 
 ## Breaks
 
