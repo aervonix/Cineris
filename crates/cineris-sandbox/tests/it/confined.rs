@@ -24,7 +24,7 @@ use crate::{DENY, ENTRY, LAUNCH, NET};
 /// would not enforce. On CI it must enforce: a runner without Landlock is a
 /// failure here, never a skip, so the tests below cannot be turned off by a
 /// change of image.
-fn enforcing() -> Option<u8> {
+pub(crate) fn enforcing() -> Option<u8> {
     match detect().assess() {
         Assessment::Enforcing { landlock, .. } => Some(landlock),
         other => {

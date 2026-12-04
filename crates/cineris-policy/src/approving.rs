@@ -13,7 +13,7 @@
 //!   `ext add|remove|disable`, `permissions trust|untrust|revoke|forget`,
 //!   `project accept|add|edit|promote|disable|delete`, `auth login|logout`,
 //!   `stats reset`, `setup`, `serve` and `attach`; and the internal
-//!   `__sandbox` and `__tree-guard`;
+//!   `__sandbox`, `__tree-guard` and `__ext-check`;
 //! - the application itself (no subcommand, not headless, not the help or
 //!   the version), which answers a project's trust question;
 //! - a headless run that trusts or widens: `--trust-project`,
@@ -340,6 +340,12 @@ const APPROVING: [(&str, Option<&[&str]>); 8] = [
     ("attach", None),
 ];
 
+/// The harness's own internal subcommands, which it starts itself and
+/// which nothing else may: the sandbox launcher, the guard of process
+/// trees, and the bare child that runs a proposed extension's checks (step
+/// 29). Each is dispatched before the arguments are read.
+const INTERNAL: [&str; 3] = ["__sandbox", "__tree-guard", "__ext-check"];
+
 /// The topics whose action is the next word: with that word not known, so
 /// is what runs.
 const WITH_ACTIONS: [&str; 7] = [
@@ -422,7 +428,7 @@ fn fallback(rest: &[String], open: bool, exact: bool) -> Standing {
         })
     };
     if let Some(first) = rest.first().map(String::as_str) {
-        if first == "__sandbox" || first == "__tree-guard" {
+        if INTERNAL.contains(&first) {
             return refused(format!("cineris {first}"), Kind::Internal);
         }
         if let Some(topic) = TOPICS.iter().find(|topic| **topic == first) {

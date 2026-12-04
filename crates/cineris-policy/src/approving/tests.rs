@@ -172,6 +172,18 @@ fn each_refusal_names_the_run_it_refuses() {
             Kind::Internal,
         ),
         (
+            "cineris __ext-check",
+            Posix,
+            "cineris __ext-check",
+            Kind::Internal,
+        ),
+        (
+            "timeout 30 cin __ext-check < proposal.json",
+            Posix,
+            "cineris __ext-check",
+            Kind::Internal,
+        ),
+        (
             "cineris -p --allow 'exec:*' go",
             Posix,
             "cineris -p --allow",
