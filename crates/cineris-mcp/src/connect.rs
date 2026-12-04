@@ -417,7 +417,7 @@ enum Heard {
 /// the client speaks: a server of the legacy era that says so, as `rmcp`'s
 /// servers narrowed to the legacy revisions do. A list naming any modern
 /// revision is a modern server's.
-fn only_legacy(supported: &[String]) -> bool {
+pub(crate) fn only_legacy(supported: &[String]) -> bool {
     let first_modern = wire::MODERN_VERSIONS
         .iter()
         .copied()
@@ -440,7 +440,7 @@ fn refusal_words(refusal: ClientError) -> String {
 }
 
 /// What the client reports for a refused handshake.
-fn declined(declined: Declined) -> ClientError {
+pub(crate) fn declined(declined: Declined) -> ClientError {
     match declined {
         Declined::Answered(ClientError::Server { code, message }) => ClientError::NotStarted(
             format!("it refused `initialize` with error {code}: {message}"),

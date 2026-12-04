@@ -13,13 +13,14 @@
 //! | [`client`] | [`Client`]: one connected server, its tools, its calls and its changes. |
 //! | [`process`] | [`Spawner`]: how the harness starts a local server, and the pipes it gives back. |
 //! | [`StdioClient`] | Our own client of the protocol, both eras, over a local server's standard input and output. |
+//! | [`http`] | [`HttpClient`]: a remote server, both eras, over Streamable HTTP, through the harness's checked HTTP ([`http::Connector`]). |
 //! | [`tool`] | [`McpTool`]: one server tool as the registry holds it; [`admit_all`], which says which of a server's tools are registered; [`register`]. |
 //! | [`hash`] | What a server's and a tool's pins are of. |
-//! | `fake` (feature `test-kit`) | Fake servers of both eras, scripted, for tests; and `fake::client::FakeClient`, a [`Client`] the test scripts. |
+//! | `fake` (feature `test-kit`) | Fake servers of both eras, scripted, for tests, local (`fake::FakeServer`) and remote (`fake::http::FakeHttp`); and `fake::client::FakeClient`, a [`Client`] the test scripts. |
 //!
 //! Inside, the client is in layers: `jsonrpc` reads and writes the
-//! messages; a `transport` carries them (`stdio` here, Streamable HTTP
-//! later) and matches answers to requests; a `session` speaks the protocol
+//! messages; a `transport` carries them (`stdio`, or Streamable HTTP in
+//! [`http`]) and matches answers to requests; a `session` speaks the protocol
 //! over any transport; `connect` finds a local server's era and makes the
 //! [`StdioClient`]; `wire` reads the tools part of the protocol's types.
 
@@ -29,6 +30,7 @@ pub mod definition;
 #[cfg(feature = "test-kit")]
 pub mod fake;
 pub mod hash;
+pub mod http;
 mod jsonrpc;
 pub mod process;
 mod session;
@@ -40,6 +42,7 @@ mod wire;
 pub use cineris_tools::Hold;
 pub use client::{CallOutput, Client, ClientError, Content, Era, ServerInfo, ToolDefinition};
 pub use connect::{Respawn, StdioClient, respawn_with};
+pub use http::{HttpClient, HttpServer};
 pub use definition::{EnvEntry, Expose, Launch, Origin, ServerDefinition, ValueSource};
 pub use process::{LineError, ServerPipes, ServerProcess, SpawnError, Spawner};
 pub use session::{
