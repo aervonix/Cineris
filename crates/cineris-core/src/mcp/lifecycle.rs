@@ -243,6 +243,9 @@ pub(crate) struct Server {
     last: Mutex<Option<Arc<dyn ServerProcess>>>,
     /// Starts with a kept era that ran out of time, in a row.
     timeouts: AtomicU32,
+    /// What a remote start races, cancelled when it leaves: a start cut
+    /// short opens no link and sends no listing.
+    stop: Mutex<CancelToken>,
 }
 
 /// What ends the client's refusal of a server known to be modern that
@@ -270,6 +273,12 @@ struct Shared {
     /// Every process the session started that may not have ended: its end
     /// waits for each, whatever let it go.
     processes: Mutex<Vec<Arc<dyn ServerProcess>>>,
+    /// Every remote client a start connected: its end ends each that is
+    /// still held, started or not.
+    remotes: Mutex<Vec<std::sync::Weak<dyn Live>>>,
+    /// The clients being ended in a task of their own: its end waits for
+    /// each.
+    closing: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
 /// A server's process as the session keeps it: the same process, shared.
@@ -513,6 +522,7 @@ impl Servers {
                         registering: Mutex::new(()),
                         last: Mutex::new(None),
                         timeouts: AtomicU32::new(0),
+                        stop: Mutex::new(CancelToken::new()),
                     });
                     (named.server.name, server)
                 })
@@ -522,6 +532,8 @@ impl Servers {
                 servers,
                 others: planned.others,
                 processes: Mutex::new(Vec::new()),
+                remotes: Mutex::new(Vec::new()),
+                closing: Mutex::new(Vec::new()),
             }
         });
         Self { shared }
@@ -635,7 +647,27 @@ impl Servers {
                 }
             })
             .collect();
+        let mut clients = clients;
+        let remotes = std::mem::take(
+            &mut *self
+                .shared
+                .remotes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        for remote in remotes.iter().filter_map(std::sync::Weak::upgrade) {
+            if !clients.iter().any(|client| Arc::ptr_eq(client, &remote)) {
+                clients.push(remote);
+            }
+        }
         crate::core::together(clients.iter().map(|client| client.shutdown())).await;
+        let closing = std::mem::take(
+            &mut *self
+                .shared
+                .closing
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
         let processes: Vec<Arc<dyn ServerProcess>> = std::mem::take(
             &mut *self
                 .shared
@@ -643,9 +675,16 @@ impl Servers {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner),
         );
-        let ended = crate::core::together(processes.iter().map(|process| async move {
-            let _ = process.exited().await;
-        }));
+        let ended = async {
+            crate::core::together(processes.iter().map(|process| async move {
+                let _ = process.exited().await;
+            }))
+            .await;
+            crate::core::together(closing.into_iter().map(|closed| async move {
+                let _ = closed.await;
+            }))
+            .await;
+        };
         let bound = self
             .shared
             .parts
@@ -658,6 +697,15 @@ impl Servers {
 }
 
 impl Shared {
+    /// Ends `client` in a task of its own, which the session's end waits
+    /// for.
+    fn close(&self, client: Arc<dyn Live>) {
+        let closed = tokio::spawn(async move { client.shutdown().await });
+        let mut closing = self.closing.lock().unwrap_or_else(PoisonError::into_inner);
+        closing.retain(|closed| !closed.is_finished());
+        closing.push(closed);
+    }
+
     /// The approvals as they are now, read on the blocking pool.
     async fn read_pins(self: &Arc<Self>) -> PinsNow {
         let shared = Arc::clone(self);
@@ -939,8 +987,6 @@ impl Server {
                 return Err("it no longer stands as it was started".to_owned());
             }
         }
-        let limit = self.definition.start_timeout;
-        let mut deadline = std::pin::pin!(shared.parts.timer.sleep(limit));
         let connect = |era| {
             super::remote::connect(
                 &self.definition,
@@ -967,20 +1013,11 @@ impl Server {
                 if shared.parts.eras.forget(&self.key) {
                     shared.write_eras().await;
                 }
-                // Out of time, the next start probes.
-                if timeouts > 0 {
-                    return Err(failure.to_string());
-                }
-                match either(connect(None), deadline.as_mut()).await {
-                    Either::Left(probed) => probed.map_err(|failure| failure.to_string())?,
-                    Either::Right(()) => {
-                        return Err(ClientError::TimedOut {
-                            what: "start",
-                            limit,
-                        }
-                        .to_string());
-                    }
-                }
+                // The next start probes. Only running out of time forgets
+                // it here: the HTTP client probes both eras itself, so its
+                // failure never names the other era, and there is no probe
+                // at once as a local server's.
+                return Err(failure.to_string());
             }
             (Err(failure), None) => return Err(failure.to_string()),
         };
@@ -988,7 +1025,13 @@ impl Server {
         if shared.parts.eras.note(&self.key, client.info().era) {
             shared.write_eras().await;
         }
-        Ok(Arc::new(client))
+        let client: Arc<dyn Live> = Arc::new(client);
+        shared
+            .remotes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Arc::downgrade(&client));
+        Ok(client)
     }
 
     /// Lists its tools and registers them, each judged against its pin, in
@@ -1181,8 +1224,12 @@ impl Server {
             });
             // An older start finds it is no longer its own.
             self.attempt.fetch_add(1, Ordering::SeqCst);
+            self.stop
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .cancel();
             if let Phase::Ready(client) = before {
-                tokio::spawn(async move { client.shutdown().await });
+                shared.close(client);
             }
             if let Some(registry) = shared.parts.registry.upgrade() {
                 unregister(&registry, &self.definition.name);
@@ -1376,7 +1423,13 @@ async fn start(server: Arc<Server>, attempt: u64, again: bool) {
             return;
         }
     }
-    let cancel = shared.parts.cancel.clone();
+    let cancel = if matches!(server.definition.launch, Launch::Remote { .. }) {
+        let cancel = shared.parts.cancel.child();
+        *server.stop.lock().unwrap_or_else(PoisonError::into_inner) = cancel.clone();
+        cancel
+    } else {
+        shared.parts.cancel.clone()
+    };
     let Some(connected) = cancel.race(server.connect(&shared, attempt)).await else {
         return;
     };
@@ -1414,7 +1467,7 @@ async fn start(server: Arc<Server>, attempt: u64, again: bool) {
         None => false,
     };
     if !ready {
-        client.shutdown().await;
+        shared.close(client);
         return;
     }
     watch(server, shared, client, changes, expired, attempt).await;
@@ -1434,8 +1487,7 @@ async fn watch(
     let cancel = shared.parts.cancel.clone();
     let (mut seen, mut lapsed) = (*changes.borrow(), *expired.borrow());
     let stopped = |why: ClientError| {
-        let client = Arc::clone(&client);
-        tokio::spawn(async move { client.shutdown().await });
+        shared.close(Arc::clone(&client));
         server.failed(&shared, &why.to_string(), true, attempt);
     };
     loop {
