@@ -19,7 +19,7 @@ rule: A server's pin tells an absent `tools` list from an empty one.
 file: crates/cineris-mcp/src/hash.rs
 in: server_parts
 find: None => parts.field("tools", "none")
-replace: None => parts.list("tools", std::iter::empty())
+replace: None => { parts.field("tools", "some"); parts.list("tools", std::iter::empty::<&str>()) }
 caught-by:
     cineris-mcp hash::tests::no_two_different_entries_have_the_same_parts
 
@@ -183,7 +183,7 @@ rule: A yes pins the definition as it was shown, and a tool changed meanwhile is
 file: crates/cineris-core/src/policy.rs
 in: EnginePolicy::ask_held
 find: Ok(crate::mcp::held::Approval::ChangedMeanwhile) | Err(_) => {
-replace: Ok(crate::mcp::held::Approval::ChangedMeanwhile) | Err(_) if false => {
+replace: Ok(crate::mcp::held::Approval::ChangedMeanwhile) => {} Err(_) => {
 caught-by:
     cineris-core::it mcp_held::a_tool_changed_while_it_is_asked_about_is_not_pinned
 
