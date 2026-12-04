@@ -202,6 +202,11 @@ struct Inputs {
     /// it was read at the look's start, so that one look reads both stores
     /// with one key.
     verifier: Option<Verifier>,
+    /// The key the project's trust is read with: the open key as the
+    /// session opened, never read again. A project's trust stays as the
+    /// session opened with it (call 10 of step 29); the user's own pins
+    /// are read with [`verifier`](Self::verifier).
+    trust_verifier: Option<Verifier>,
     /// Where the open key is read at each look.
     person: Arc<crate::person::Opened>,
     uncounted: Option<Uncounted>,
@@ -221,10 +226,11 @@ struct Decided {
     approved: Vec<(ApprovedExtension, Option<String>)>,
     /// Approved, and missing from the cache at the registration its pin
     /// signed: registered now, from the snapshot whose hash is the approved
-    /// one; with whether the session is told so (its pin carries a
-    /// registration the cache does not match: a real miss, or a forgery).
-    /// One whose pin carries none is evaluated each session, silently.
-    missing: Vec<(Listed, Arc<Snapshot>, bool)>,
+    /// one, and loaded only if it registers what the person signed; with
+    /// that registration, where the pin carries one, and then the session
+    /// is told (a real miss, or a forgery). One whose pin carries none is
+    /// evaluated each session, silently.
+    missing: Vec<(Listed, Arc<Snapshot>, Option<ContentHash>)>,
     /// The cache, when it was read: written and pruned after.
     cache: Option<RegistrationCache>,
     /// What everything was found in, stamped before it was read.
@@ -337,6 +343,7 @@ async fn first(extensions: &Extensions, finding: Finding) {
         for_the_run,
         trust_project,
         verifier: person.verifier(),
+        trust_verifier: person.verifier(),
         person,
         uncounted,
         disabled,
@@ -547,6 +554,7 @@ impl Shared {
             (
                 Approved {
                     destination: written.destination,
+                    written: written.folder.is_ok(),
                     loaded,
                     left_aside: written.folder.ok().flatten(),
                 },
@@ -796,7 +804,7 @@ impl Held {
             new.push(one);
         }
         let mut written: Vec<(ContentHash, Entry)> = Vec::new();
-        for (listed, snapshot, said) in missing {
+        for (listed, snapshot, signed) in missing {
             let hash = listed.hash;
             if self
                 .loaded
@@ -812,7 +820,7 @@ impl Held {
             // registered and the cache does not match it. One whose pin
             // carries nothing is evaluated at each session's start, and
             // nothing is said: there is no miss to tell of.
-            if said {
+            if signed.is_some() {
                 (self.parts.tell)(format!(
                     "Registering the extension `{name}` (`{}`): what it registers is not in \
                      the registration cache, so it is evaluated once before the turn starts.",
@@ -820,8 +828,12 @@ impl Held {
                 ));
             }
             cineris_base::hook::await_point!(BEFORE_AN_EXTENSION_IS_REGISTERED);
-            match cineris_ext::engine::register(Arc::clone(&snapshot), self.parts.timer.as_ref())
-                .await
+            let registered = match cineris_ext::engine::register_found(
+                Arc::clone(&snapshot),
+                listed.source,
+                self.parts.timer.as_ref(),
+            )
+            .await
             {
                 Ok((manifest, registration)) => {
                     // The prompt's text as the runtime reads it: from the
@@ -831,11 +843,39 @@ impl Held {
                         .as_deref()
                         .and_then(|file| snapshot.file(file))
                         .map(|bytes| String::from_utf8_lossy(bytes).into_owned());
+                    let entry = Entry::new(&manifest, registration.clone(), prompt.clone());
+                    // What the person signed it registers, where the pin
+                    // says: a script that registers otherwise now than when
+                    // it was checked is not what was approved (call 8, and
+                    // the design's "a lie fails closed"). It is held as one
+                    // that could not be registered: not loaded, not kept in
+                    // the cache, not evaluated again until its folder
+                    // changes.
+                    match signed {
+                        Some(signed) if entry.hash() != signed => Err(format!(
+                            "The extension `{name}` (`{}`) is not loaded: what its script \
+                             registers now is not what the person approved, so its gates hold \
+                             until it is approved again.",
+                            listed.shown
+                        )),
+                        _ => Ok((manifest, registration, prompt, entry)),
+                    }
+                }
+                // What a script threw, escaped.
+                Err(error) => Err(format!(
+                    "The extension `{name}` (`{}`) could not be registered, so it is not loaded: \
+                     {}",
+                    listed.shown,
+                    visible(&error.to_string())
+                )),
+            };
+            match registered {
+                Ok((manifest, registration, prompt, entry)) => {
                     if let Some(text) = &prompt {
                         self.texts
                             .push(((listed.source, manifest.name.clone(), hash), text.clone()));
                     }
-                    written.push((hash, Entry::new(&manifest, registration.clone(), prompt)));
+                    written.push((hash, entry));
                     new.push(ApprovedExtension {
                         source: listed.source,
                         folder: listed.folder,
@@ -844,15 +884,9 @@ impl Held {
                         registration,
                     });
                 }
-                Err(error) => {
+                Err(said) => {
                     self.failed.push(hash);
-                    // What a script threw, escaped; and said once.
-                    let said = format!(
-                        "The extension `{name}` (`{}`) could not be registered, so it is not \
-                         loaded: {}",
-                        listed.shown,
-                        visible(&error.to_string())
-                    );
+                    // Said once.
                     not_loaded.push((listed.source, listed.manifest.name.clone(), said.clone()));
                     self.tell(said);
                     // What it registers is known nowhere: each gating event
@@ -1823,9 +1857,7 @@ fn decide(inputs: &Inputs, project_found: Option<Looked>) -> Decided {
                 });
                 match snapshot {
                     Some(snapshot) if snapshot.hash() == listed.hash => {
-                        decided
-                            .missing
-                            .push((listed, snapshot, registration.is_some()));
+                        decided.missing.push((listed, snapshot, registration));
                     }
                     _ => {
                         let said = not_loaded(
@@ -2339,7 +2371,7 @@ fn read_trust(inputs: &Inputs) -> (ProjectTrust, Option<String>) {
     let Some(key) = &inputs.project else {
         return (ProjectTrust::untrusted(), None);
     };
-    match store.project(key, inputs.verifier.as_ref()) {
+    match store.project(key, inputs.trust_verifier.as_ref()) {
         Ok(trust) => (trust, None),
         Err(_) => (
             ProjectTrust::untrusted(),
@@ -2357,7 +2389,7 @@ fn read_trust(inputs: &Inputs) -> (ProjectTrust, Option<String>) {
 fn project_trust(inputs: &Inputs) -> ProjectTrust {
     match (&inputs.state, &inputs.project) {
         (Some(state), Some(key)) => TrustStore::new(state.trust_file(), Arc::clone(&inputs.clock))
-            .project(key, inputs.verifier.as_ref())
+            .project(key, inputs.trust_verifier.as_ref())
             .unwrap_or_default(),
         _ => ProjectTrust::untrusted(),
     }
@@ -2513,6 +2545,7 @@ mod tests {
             for_the_run: Vec::new(),
             trust_project: false,
             verifier: Some(cineris_policy::test_support::Person::new().verifier()),
+            trust_verifier: Some(cineris_policy::test_support::Person::new().verifier()),
             person: Arc::default(),
             uncounted: None,
             disabled: Vec::new(),

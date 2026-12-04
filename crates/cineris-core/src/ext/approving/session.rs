@@ -121,6 +121,16 @@ pub(crate) fn write(
                 _ => not(said),
             }
         })?;
+    // Another session's prune between 1 and 2, when no pin named the hash
+    // yet, may have taken the copy: the pin names it now, so it is written
+    // again and no prune takes it after. At best effort: without it, a
+    // later change's review says the approved files are not kept. (A cache
+    // entry taken so is written again by the settle that follows this
+    // write, which registers the extension from its code and keeps that
+    // only as signed.)
+    if copies::read(state, &hash).is_err() {
+        let _ = copies::write(state, &snapshot, &**places.clock);
+    }
     // A process that left a thread of this hash running refuses to start
     // it again until it is approved anew: this is that approval.
     cineris_ext::engine::forget_abandoned(&hash);
