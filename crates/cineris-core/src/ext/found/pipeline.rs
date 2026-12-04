@@ -87,11 +87,15 @@ pub(crate) struct Finding {
     /// The project is trusted for the run by the command line
     /// (`--trust-project`), which approves no extension.
     pub(crate) trust_project: bool,
-    /// The key the person opened their approvals with in this core, when
-    /// they had as the session opened: what the stores' signatures are
-    /// checked with (the signed approvals step). With none, nothing in them
-    /// counts, and what they pin holds its gates.
-    pub(crate) verifier: Option<Verifier>,
+    /// Where the core keeps the key the person opened their approvals with:
+    /// read at each look (a turn's start, an approval's settle), never once
+    /// for the session, so that approvals opened while it runs count from
+    /// the next look (the signed approvals step; the maintainers, step 29).
+    /// The stores' signatures are checked with it; with none open, nothing
+    /// in them counts, and what they pin holds its gates. Only the open key
+    /// ever counts: it is opened once, and another is refused
+    /// (`Core::open_approvals`).
+    pub(crate) person: Arc<crate::person::Opened>,
     /// The project's entry in the trust store, when it is there and does
     /// not count: each extension it pins holds its gates.
     pub(crate) uncounted: Option<Uncounted>,
@@ -185,6 +189,7 @@ struct Held {
 }
 
 /// What the blocking look is given.
+#[derive(Clone)]
 struct Inputs {
     resolver: Arc<PathResolver>,
     config_dir: Option<PathBuf>,
@@ -193,7 +198,12 @@ struct Inputs {
     project: Option<ProjectKey>,
     for_the_run: Vec<Definition>,
     trust_project: bool,
+    /// The key the look counts the stores' signatures with: `person`'s, as
+    /// it was read at the look's start, so that one look reads both stores
+    /// with one key.
     verifier: Option<Verifier>,
+    /// Where the open key is read at each look.
+    person: Arc<crate::person::Opened>,
     uncounted: Option<Uncounted>,
     disabled: Vec<String>,
     skills: Vec<skills::Root>,
@@ -306,7 +316,7 @@ async fn first(extensions: &Extensions, finding: Finding) {
         project_found,
         for_the_run,
         trust_project,
-        verifier,
+        person,
         uncounted,
         disabled,
         registry,
@@ -326,7 +336,8 @@ async fn first(extensions: &Extensions, finding: Finding) {
         project,
         for_the_run,
         trust_project,
-        verifier,
+        verifier: person.verifier(),
+        person,
         uncounted,
         disabled,
         skills,
@@ -449,7 +460,9 @@ impl Shared {
             if skills_changed {
                 held.find_skills().await;
             }
-            if changed.is_none() {
+            // Approvals opened since the last look are a change too: what
+            // the open key signed counts from this look on.
+            if changed.is_none() && held.inputs.person.verifier() == held.inputs.verifier {
                 return;
             }
             match held.settle(None).await {
@@ -637,6 +650,12 @@ impl Held {
     /// Why they could not be found: the work that finds them did not
     /// finish.
     async fn settle(&mut self, project_found: Option<Looked>) -> Result<Option<Kept>, String> {
+        // The key is read live, once for the look: the open key, if the
+        // approvals were opened since the session opened.
+        let key = self.inputs.person.verifier();
+        if key != self.inputs.verifier {
+            Arc::make_mut(&mut self.inputs).verifier = key;
+        }
         let inputs = Arc::clone(&self.inputs);
         let Decided {
             told,
@@ -2484,6 +2503,7 @@ mod tests {
             for_the_run: Vec::new(),
             trust_project: false,
             verifier: Some(cineris_policy::test_support::Person::new().verifier()),
+            person: Arc::default(),
             uncounted: None,
             disabled: Vec::new(),
             skills: Vec::new(),
