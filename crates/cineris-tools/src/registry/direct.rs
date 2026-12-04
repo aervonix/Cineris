@@ -107,7 +107,9 @@ impl ToolRegistry {
                 }
             }
         }
-        exposed.specs.sort_by(|one, other| one.name.cmp(&other.name));
+        exposed
+            .specs
+            .sort_by(|one, other| one.name.cmp(&other.name));
         exposed
     }
 }
@@ -163,7 +165,8 @@ impl Tool for ExposedTool {
                 self.spec.name, self.full
             )));
         }
-        self.call.plan(&json!({"tool": self.full, "arguments": args}), cx)
+        self.call
+            .plan(&json!({"tool": self.full, "arguments": args}), cx)
     }
 
     fn run<'a>(
@@ -243,21 +246,39 @@ mod tests {
                 tool(&long, "", None),
             ],
         );
-        source("my__docs", true, vec![tool("a", "", None), tool("b", "", None)]);
+        source(
+            "my__docs",
+            true,
+            vec![tool("a", "", None), tool("b", "", None)],
+        );
         source("quiet", false, vec![tool("find", "", None)]);
         let exposed = registry.exposed();
-        let names: Vec<&str> = exposed.specs.iter().map(|spec| spec.name.as_str()).collect();
+        let names: Vec<&str> = exposed
+            .specs
+            .iter()
+            .map(|spec| spec.name.as_str())
+            .collect();
         assert_eq!(names, ["docs__find"]);
         let spec = &exposed.specs[0];
         assert_eq!(spec.description.len(), MAX_DESCRIPTION_BYTES);
         assert_eq!(spec.parameters, *shown_schema(&spec.parameters));
-        assert!(spec.parameters["description"].as_str().unwrap().ends_with('…'));
+        assert!(
+            spec.parameters["description"]
+                .as_str()
+                .unwrap()
+                .ends_with('…')
+        );
         assert_eq!(spec.permission, RuleAction::Ask);
         assert_eq!(spec.concurrency, ConcurrencyClass::Exclusive);
         assert_eq!(exposed.refused.len(), 2, "{:?}", exposed.refused);
         assert!(exposed.refused[0].contains(&format!("longer than {MAX_DIRECT_NAME}")));
         assert!(exposed.refused[1].contains("`my__docs`"));
-        assert!(exposed.refused.iter().all(|why| why.contains("`tool_search`")));
+        assert!(
+            exposed
+                .refused
+                .iter()
+                .all(|why| why.contains("`tool_search`"))
+        );
         // The pair still reaches them all.
         assert!(registry.get("my__docs/a").is_some());
 

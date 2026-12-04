@@ -9,7 +9,7 @@
 [break] a-name-of-the-other-kind-is-taken
 rule: A source of one kind is refused a name a source of the other kind holds, so an MCP server and an extension never replace each other's tools.
 file: crates/cineris-tools/src/registry.rs
-in: ToolRegistry::set_source_with_holds
+in: ToolRegistry::set_source_exposed
 find: && holder != kind
 replace: && false
 caught-by:
@@ -486,7 +486,7 @@ caught-by:
 [break] a-sources-description-is-kept-as-written
 rule: A source's description is made one line, with what acts unseen taken out, when it is registered: every view of it is clean.
 file: crates/cineris-tools/src/registry.rs
-in: ToolRegistry::set_source_with_holds
+in: ToolRegistry::set_source_exposed
 find: one_line(description.lines().next().unwrap_or(""), SOURCE_DESCRIPTION_BYTES)
 replace: if SOURCE_DESCRIPTION_BYTES > 0 { description.lines().next().unwrap_or("").trim().to_owned() } else { one_line(description, 0) }
 packages: cineris-tools, cineris-mcp

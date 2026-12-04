@@ -278,3 +278,87 @@ A reviewer who had not seen the note's reasoning read it against the specificati
 | No list of the pages and decisions changed | Point 9 |
 | The order of the pull requests; early reviews of 6 and 7; what waits on step 28's fixes; the `no-mcp` check last | Point 7 |
 | Low: a dev-dependency cannot be optional; the outlook's method and what it leaves out; a schema shown whole past the description cap; direct exposure's rules; the probe's limit; the echo of a credential; `.mcp.json` not protected; a notice each turn from a flapping server | Points 1, 3.4, 3.5, 3.7, 5a, 8 (item 10) |
+
+# The step's report, at its close
+
+Step 30 built the MCP client the build plan gives it in eight pull requests, from 2026-11-27 to 2026-12-04, each with a record of its own in [parts/](parts/). This report gathers them: what each built, the done criteria with their evidence, what it changed of what it must not change, its budgets, and the open items it leaves. **A number only the hosted runners can give is marked RUNNER**, for the maintainers to fill once the close's pull request has run.
+
+## What step 30 built
+
+- **#142, the process and the configuration** ([parts/pr1-process-config.md](parts/pr1-process-config.md)): the sandbox launcher's live input, read by its exact length; a local server started as the harness starts a program, with an explicit environment, a working folder by trust, the 4 MiB line cap and the staged end; `[mcp]` declared, a project's servers kept apart, the display rules.
+- **#143, the registry and the tool** ([parts/pr2-registry-tool.md](parts/pr2-registry-tool.md)): kinds of source and held tools in the registry, `McpTool` (exclusive, labelled, cleaned, its results through the output policy once), section 6 in every build, the prefix's tests, and the two items of outside tools beside other calls settled.
+- **#146, hashing and approval** ([parts/pr3-approval.md](parts/pr3-approval.md)): canonical hashes, pins of servers and tools, a held tool's question to a person at every level, a project's servers in the trust question, the guards' entries, `TrustResourceKind::McpTool` and the `tool_definition` detail.
+- **#141, the client** ([parts/pr4-client.md](parts/pr4-client.md)): our own client (the owner's choice, point 1), JSON-RPC, both eras over standard I/O, the probe and its fallback, listing, calling, cancellation, changes, the allowance of messages, and the fake servers of both eras; `rmcp`'s server as the nightly interoperability check.
+- **The lifecycle** ([parts/pr5-lifecycle.md](parts/pr5-lifecycle.md)): servers started in the background once a session is open, the era kept, changes into the registry, a crash started again after its wait, servers that no longer stand stopped, `mcp/status`, and start-up measured.
+- **Remote servers** ([parts/pr6-http.md](parts/pr6-http.md)): Streamable HTTP in both eras over `cineris-llm`, static credentials, the URL rules and the lookup cap.
+- **Configuring and managing** ([parts/pr7-commands.md](parts/pr7-commands.md)): `.mcp.json` read live and proposed, what `${NAME}` means, the import widened, `cineris mcp add|list|inspect|import|approve|remove`, `/mcp`, and an MCP server of the test kit's.
+- **Direct exposure and the close** ([parts/pr8-close.md](parts/pr8-close.md)): `server__tool` declared from the next epoch and fixed for it, the share's warning, an outside tool running alone tested in the loop, the conformance scenario of a held tool's question on every carrier, the items, and the size with and without `mcp`.
+
+## The done criteria
+
+From the build plan ([build-plan.md](../../build-plan.md), "Step 30: MCP client", "Done when").
+
+| Criterion | Evidence | Met |
+|---|---|---|
+| Tests against in-process fake servers of both eras: list, search, call, cancellation, change notification, crash and restart | `cineris-mcp::it` `legacy`, `modern`, `calls`, `probe` and `flood` against `cineris_mcp::fake` in both eras ([parts/pr4-client.md](parts/pr4-client.md), "The tests, by rule"); search and call through the registry in `cineris-mcp::it tool` and `cineris-core::it mcp_sources`; a crash and its restart in `cineris-core::it mcp_lifecycle::a_crash_is_started_again_at_the_next_call_after_its_wait`, change notifications in `mcp_lifecycle::list_changes_reach_the_registry_coalesced_and_the_prefix_holds` | Met |
+| The request prefix is unchanged when servers connect, disconnect or change tools | `cineris-core::it mcp_sources::a_servers_tools_change_the_index_by_notice_and_never_the_prefix` (part 2), `mcp_lifecycle::list_changes_reach_the_registry_coalesced_and_the_prefix_holds` (part 5); for a server exposed directly, `mcp_sources::a_direct_servers_tools_are_declared_at_an_epochs_start_and_fixed_for_it` and `cineris-agent context::tests::an_epochs_exposed_tools_are_its_own_across_a_resume` (part 8) | Met |
+| A changed tool definition needs approval again | `cineris-core::it mcp_held` (part 3): a tool changed since its pin is held and asked about as `changed`, whatever the rules or the level; over RPC, the conformance scenario's question (part 8) | Met |
+| A project's `.mcp.json` yields proposed servers that run only after trust and approval | `cineris-core::it mcp_manage::servers_are_started_and_pinned_only_by_the_hashes_shown`; `cineris-config::it mcp::a_projects_mcp_json_is_read_as_its_servers` (part 7) | Met |
+| Output limits apply | `cineris-mcp::it tool::the_output_policy_is_applied_once_by_tool_call` (part 2); a tool declared directly runs as `tool_call`'s call, under the same policy (part 8) | Met |
+| The build without the `mcp` feature works and the size difference is recorded | `cargo xtask check` lints the binary without `mcp` (part 2); its size, 819,328 bytes on Linux musl ([parts/pr8-close.md](parts/pr8-close.md), "The size"); Windows RUNNER | Linux met; Windows RUNNER |
+| Identical behaviour on Windows | Every pull request's tests on both systems in its CI; the close's RUNNER | RUNNER |
+
+## What must not change
+
+**The `Tool` trait and the output policy:** neither changed. A server's tool is a `Tool` like any other (`McpTool`), and its results go through the output policy once, by `tool_call` (part 2). Direct exposure adds three methods to `cineris_agent::ToolSet`, each with a default, and a tool declared directly is planned and run as `tool_call`'s, so it meets the same policy (part 8).
+
+## The budgets
+
+| Budget | What step 30 measured | Where | Against it |
+|---|---|---|---|
+| **Start-up:** a headless run's start to its first request, 40 ms on a Linux runner, 100 ms on a Windows runner; `--version` 15 and 50 ms | At the lifecycle's head, `dist`, on hosted runners: headless 8.06 ms on Linux and 17.96 ms on Windows; with an MCP server configured 8.28 and 16.89 ms, within the run's spread; `--version` 0.78 and 5.39 ms. No server is waited for before the first request | [parts/pr5-lifecycle.md](parts/pr5-lifecycle.md), "Measured" | Within |
+| **The application's first frame:** 50 ms on a Linux runner | 2.58 to 3.00 ms under both names, three rounds against `main` on one Linux runner, the ranges overlapping | The same | Within |
+| **A turn's start** (no budget set) | Not measured by the step. What it adds: at an epoch's start only, one pass over the registry's exposed sources; at each turn's start, the look at the servers (part 5), which reads the stores only while a server runs. RUNNER, if the maintainers want it measured | [parts/pr8-close.md](parts/pr8-close.md) | — |
+| **The binary:** 20 MiB on Linux musl, 25 MiB on Windows | At the close's head 18,644,224 bytes on Linux (2,327,296 left), Windows RUNNER; by pull request in [parts/pr8-close.md](parts/pr8-close.md), "The size" (#146 +143,360 and the lifecycle +438,400 on Linux; the rest RUNNER). The outlook to step 34 is drafted for the owner in [decision 0039](../../decisions/0039-the-binary-s-budgets-are-20-mib-on-linux-and-25-on-windows.md), "Revisited at step 30's close" | [parts/pr8-close.md](parts/pr8-close.md) | Within on Linux; Windows RUNNER |
+| **Windows' tier 2:** 40 s, a failure at one and a half times | The tally in [ci.md](ci.md): #141 +2.1 s, #142 +1.3 s, #143 −0.1 s, #146 +1.1 s; the lifecycle +0.0 s ([parts/pr5-lifecycle.md](parts/pr5-lifecycle.md)); parts 6 to 8 RUNNER. Part 8's own tier-2 tests take about 0.06 s on the reference machine (the direct and the running-alone tests about 0.02 s each, the agent's and the registry's unit tests under 0.01 s); its conformance scenario with a server runs in tier 3 | [ci.md](ci.md) | +4.4 s so far, `main`'s own baseline moving between (#144); RUNNER for the rest |
+
+## Tests, by section of the specification
+
+By [13-mcp.md](../../architecture/13-mcp.md)'s sections; each part's record has its table of tests by rule.
+
+| Section | Tests |
+|---|---|
+| Implementation (the client, both eras) | `cineris-mcp::it` `calls`, `flood`, `probe`, `legacy`, `modern`, `http` ([parts/pr4-client.md](parts/pr4-client.md), [parts/pr6-http.md](parts/pr6-http.md)); `cineris-llm::it mcp_http` |
+| Configuration | `cineris-config` `mcp::tests`, `mcp_json::tests`, `::it mcp`, `::it reloading`, `import::tests`, `write::mcp_server::tests` ([parts/pr1-process-config.md](parts/pr1-process-config.md), [parts/pr7-commands.md](parts/pr7-commands.md)) |
+| Lifecycle | `cineris-core::it mcp_servers` (the process, `sys_`), `mcp_lifecycle` ([parts/pr1-process-config.md](parts/pr1-process-config.md), [parts/pr5-lifecycle.md](parts/pr5-lifecycle.md)) |
+| How MCP tools reach the model (search, the pair, direct exposure, the prefix) | `cineris-mcp::it tool`, `cineris-core::it mcp_sources`, `cineris-tools registry::direct::tests`, `cineris-agent context::tests` ([parts/pr2-registry-tool.md](parts/pr2-registry-tool.md), [parts/pr8-close.md](parts/pr8-close.md)) |
+| Safety (pins, held tools, the question, trust) | `cineris-mcp hash::tests`, `cineris-core::it mcp_held`, `mcp::standing::tests`, the guards' `CASES` ([parts/pr3-approval.md](parts/pr3-approval.md)) |
+| Managing servers | `cineris-core::it mcp_manage`, `cineris-cli::system mcp::sys_mcp_adds_approves_inspects_and_removes_by_the_hashes_shown`, `nested::tests` ([parts/pr7-commands.md](parts/pr7-commands.md)) |
+| Over RPC (`mcp/status`, a held tool's question) | The conformance scenarios "a project's MCP server in mcp/status" and "a held MCP tool asked about over RPC", in process, over the wire and through the binary ([parts/pr8-close.md](parts/pr8-close.md)) |
+
+## Untested on Windows
+
+- **By the parts' own runs** (each says so in its record): part 1's shim test, `NoDefaultCurrentDirectoryInExePath` with a planted program, the environment's Windows list in a child, and the staged end through a Job Object; everything else is written for both systems and runs on both in CI.
+- **The close:** RUNNER (its `try --final` and its pull request's CI).
+
+## The open items
+
+**Settled by the step, and deleted:** `a-tool-that-makes-links-beside-other-calls` and `a-kept-run-adopted-after-its-call-moved` (part 2), `a-variable-reference-under-a-credentials-name-refuses-its-server` (part 7), and `an-extensions-tool-running-alone-has-no-end-to-end-test` (part 8).
+
+**Left, with their owners** (the items in [outstanding/](../../outstanding/README.md) that the step opened or took):
+
+- **Step 32 (hardening pass):**
+  - [an-extensions-progress-is-shown-only-when-its-tool-call-ends](../../outstanding/an-extensions-progress-is-shown-only-when-its-tool-call-ends.md): neither an extension's nor an MCP server's progress is streamed; one change for both is recommended.
+  - [system-lookups-wait-in-turn-behind-names-that-never-answer](../../outstanding/system-lookups-wait-in-turn-behind-names-that-never-answer.md): MCP's side capped by part 6; an extension's fetches still have no share of their own.
+  - [an-mcp-message-is-parsed-whole-before-it-is-counted](../../outstanding/an-mcp-message-is-parsed-whole-before-it-is-counted.md): a page of up to 4 MiB is held as JSON values before it is counted.
+  - [the-first-runs-import-and-writer-corners](../../outstanding/the-first-runs-import-and-writer-corners.md): its points (3) to (5).
+- **The maintainers:**
+  - [a-local-mcp-server-cannot-write-the-workspace](../../outstanding/a-local-mcp-server-cannot-write-the-workspace.md) (a later step): no `write` for a server in this release.
+  - [an-mcp-servers-own-text-is-not-masked-everywhere](../../outstanding/an-mcp-servers-own-text-is-not-masked-everywhere.md).
+  - [legacy-mcp-http-stream-resumption-and-polling](../../outstanding/legacy-mcp-http-stream-resumption-and-polling.md): the cut in scope that point 1 agreed.
+- **A later step:** [a-proxy-for-remote-mcp-servers-that-keeps-the-address-checks](../../outstanding/a-proxy-for-remote-mcp-servers-that-keeps-the-address-checks.md).
+- **Step 34:** [the-binary-near-its-size-budget](../../outstanding/the-binary-near-its-size-budget.md), with this step's numbers.
+
+## The close's runs
+
+RUNNER: the close's `try --final`, its pull request's CI, and the sizes on both systems, to be written here and in [ci.md](ci.md) once they have run.

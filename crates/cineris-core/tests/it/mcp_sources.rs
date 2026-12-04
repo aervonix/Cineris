@@ -483,7 +483,11 @@ fn a_direct_servers_tools_are_declared_at_an_epochs_start_and_fixed_for_it() {
             &registry,
             &server,
             "docs",
-            &[("find_0", None), ("find_1", None), ("find_2", Some(Hold::New))],
+            &[
+                ("find_0", None),
+                ("find_1", None),
+                ("find_2", Some(Hold::New)),
+            ],
         );
         serve_direct(&registry, &server, "my__docs", &[("find", None)]);
         front.turn("first").await;

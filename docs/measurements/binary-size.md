@@ -275,3 +275,5 @@ Decimal megabytes added by each step, from the build plan's scope of the step an
 | **28 to 34 in all** | | **+2.95 to +5.6** | **+3.8 to +7.3** | |
 
 **At step 34, with the three cuts and nothing else:** Linux 17.5 to 20.1 MB (16.6 to 19.2 MiB), against 16 MiB; Windows 21.3 to 24.8 MB (20.3 to 23.6 MiB), against 18 MiB. **Both are over their budgets at the low end of the range:** Linux by 0.7 MB, Windows by 2.4 MB. Windows is over from step 28 on, at any point of the range. The size step's record has the proposal of budgets and reserves that follows from it ([steps/size-step/answered.md](../steps/size-step/answered.md)).
+
+**Since then** the outlook has been taken again twice, each time in [decision 0039](../decisions/0039-the-binary-s-budgets-are-20-mib-on-linux-and-25-on-windows.md): when step 28 merged (2026-11-26), and at step 30's close (2026-12-04), where Linux musl measured 18,644,224 bytes, the MCP client behind `mcp` 819,328 of them, and the rest to step 34 was priced at +1.0 to +2.6 MB on Linux and +1.3 to +3.65 MB on Windows.
