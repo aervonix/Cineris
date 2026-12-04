@@ -845,12 +845,13 @@ fn a_rewritten_registration_is_not_taken_over_the_one_signed() {
 /// project trusted for the run, whose entry the person signed, in a session
 /// opened with the approvals locked, has none of its pinned extensions
 /// loaded when the approvals open in the middle of the session. Its trust
-/// given again belongs to the next session.
+/// given again belongs to the next session. Not approved as the session
+/// sees it, the extension holds both gates, since nothing signed says what
+/// it registered: each prompt is refused before the model is asked, and no
+/// tool runs.
 #[test]
 fn a_projects_trust_stays_as_the_session_opened_when_the_approvals_open_later() {
-    use crate::extensions_found::{
-        cache, definition, found_probe, projects, searches_times, trust,
-    };
+    use crate::extensions_found::{cache, definition, projects, searches_times, trust};
     let world = World::new("approving_trust_stays", searches_times(2));
     crate::extensions_found::write_extension(&projects(&world), "", "one of the project");
     trust(&world, &[definition(&projects(&world))]);
@@ -860,13 +861,18 @@ fn a_projects_trust_stays_as_the_session_opened_when_the_approvals_open_later() 
     world.run(async {
         let front = start(&world, &core).await;
         front.turn("look for the probe").await;
-        assert!(!found_probe(&front), "the entry does not count, locked");
+        assert!(
+            front.results().is_empty(),
+            "the entry does not count, locked: {:?}",
+            front.results()
+        );
         core.open_approvals(crate::person().key())
             .expect("the approvals open");
         front.turn("look for it again").await;
         assert!(
-            !found_probe(&front),
-            "the project's trust is read as the session opened"
+            front.results().is_empty(),
+            "the project's trust is read as the session opened: {:?}",
+            front.results()
         );
         front.close().await;
     });
