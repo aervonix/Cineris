@@ -140,14 +140,17 @@ pub enum HttpError {
 
 /// The texts of a header's value that are masked wherever a server's text
 /// is shown: the value, and the credential after a scheme word (`Bearer`,
-/// `Basic`, any first word and a space), which a server may echo alone.
+/// `Basic`, any first word and a space), which a server may echo alone,
+/// when it is at least [`cineris_base::redact::MIN_VALUE_LEN`] bytes.
 #[must_use]
 pub fn secret_parts(value: &str) -> Vec<String> {
     let value = value.trim();
     let mut parts = vec![value.to_owned()];
     if let Some((_, credential)) = value.split_once(' ') {
         let credential = credential.trim();
-        if !credential.is_empty() {
+        // A short credential is left, as the session's filter leaves it: it
+        // would mask ordinary words in every text the server sent.
+        if credential.len() >= cineris_base::redact::MIN_VALUE_LEN {
             parts.push(credential.to_owned());
         }
     }

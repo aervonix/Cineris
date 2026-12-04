@@ -231,7 +231,10 @@ fn a_response_is_read_by_its_type_with_its_caps_and_a_redirect_is_refused() {
                 .header("content-type", "text/plain")
                 .send("e".repeat(70_000)),
         );
-        server.push(ServerReply::status(307).header("location", "https://elsewhere.example/x"));
+        // Kept whole past 256 bytes, for the transport to mask before it
+        // cuts.
+        let location = format!("https://elsewhere.example/?{}end", "q".repeat(300));
+        server.push(ServerReply::status(307).header("location", &location));
         server.push(ServerReply::sse().send(format!("data: {big}\n\n")));
         server.push(
             ServerReply::status(200)
@@ -264,7 +267,7 @@ fn a_response_is_read_by_its_type_with_its_caps_and_a_redirect_is_refused() {
         assert_eq!(text.len(), 66 * 1024);
         let redirect = send("{}").await.unwrap_err();
         assert!(
-            matches!(&redirect, McpHttpError::Refused(words) if words.contains("elsewhere.example")),
+            matches!(&redirect, McpHttpError::Refused(words) if words.contains(&location)),
             "{redirect:?}"
         );
         let McpBody::Events(mut events) = send("{}").await.unwrap().body else {

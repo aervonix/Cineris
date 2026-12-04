@@ -410,3 +410,64 @@ find: check_peer(response.remote_addr(), &self.checked)
 replace: Ok::<(), crate::fetch::Refusal>(())
 caught-by:
     cineris-llm mcp_http::tests::a_response_from_a_peer_that_was_not_checked_is_refused
+
+# ------------------------------------------------------ the second round
+
+[break] an-error-on-a-200-is-shown
+rule: A JSON-RPC error the server answers with on a 200 has its credentials masked.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::take
+find: message: self.shown(&error.message)
+replace: message: error.message.clone()
+caught-by:
+    cineris-mcp::it http::an_error_on_a_200_and_a_long_redirect_mask_the_credential_and_a_short_one_masks_nothing
+
+[break] a-short-credential-is-masked
+rule: A credential after a scheme word shorter than the filter's least is not masked on its own.
+file: crates/cineris-mcp/src/http/mod.rs
+in: secret_parts
+find: if credential.len() >= cineris_base::redact::MIN_VALUE_LEN {
+replace: if !credential.is_empty() {
+caught-by:
+    cineris-mcp::it http::an_error_on_a_200_and_a_long_redirect_mask_the_credential_and_a_short_one_masks_nothing
+
+[break] a-location-is-cut-before-it-is-masked
+rule: A redirect's `Location` is kept whole up to the other bodies' cap, for the transport to mask before it cuts.
+file: crates/cineris-llm/src/mcp_http.rs
+in: McpLink::send
+find: cineris_base::text::truncate_bytes(&location, OTHER_BODY_CAP)
+replace: cineris_base::text::truncate_bytes(&location, 256)
+caught-by:
+    cineris-llm::it mcp_http::a_response_is_read_by_its_type_with_its_caps_and_a_redirect_is_refused
+
+[break] a-get-over-its-cap-is-opened-again
+rule: A GET answered with a body over its cap ends the connection as misbehaving.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::listen
+find:
+    Err(HttpError::TooLarge(words)) => {
+        self.too_large(&words);
+        return;
+    }
+    Err(_) => {
+replace:
+    Err(_) => {
+caught-by:
+    cineris-mcp::it http::a_get_answered_over_its_cap_ends_the_connection
+
+[break] a-reopening-costs-nothing
+rule: Each attempt to open the GET stream again is counted against the server's budget.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::listen
+find: if self.spend(0).is_err() {
+replace: if false {
+caught-by:
+    cineris-mcp::it http::each_reopening_of_the_stream_is_counted
+
+[break] a-post-is-never-given-up
+rule: A POST the server never takes frees its place after five seconds.
+file: crates/cineris-mcp/src/http/transport.rs
+find: const POST_LIMIT: Duration = Duration::from_secs(5);
+replace: const POST_LIMIT: Duration = Duration::from_secs(3600);
+caught-by:
+    cineris-mcp::it http::an_answer_the_server_never_takes_frees_its_place_after_its_limit
