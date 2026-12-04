@@ -98,7 +98,7 @@ use super::watched::Watched;
 #[cfg(not(feature = "scripts"))]
 pub(crate) use super::without_engine::SessionView;
 #[cfg(feature = "scripts")]
-pub(crate) use pipeline::{Finding, SessionView, start};
+pub(crate) use pipeline::{Finding, SessionView, start, user_extensions_folder};
 
 impl crate::Core {
     /// Ends the session `session`'s finding of its extensions where it

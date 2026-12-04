@@ -2768,6 +2768,21 @@
     "ExtensionReviewRequest": {
       "description": "`extension/review` (since step 29): may this extension the model wrote,\nwhich passed its checks, be approved? Put only to the session's `user`\nclients that declared `reviews`. A front end works out the hash of the\nfiles, the manifest in words, the broad capabilities and the prompt's\ntext itself, from the files it shows, and signs only what it showed\n(`docs/steps/29/answered.md`, section 3).",
       "properties": {
+        "approved": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReviewApproved"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For a change of an extension the person approved: the version their\npins approve now, counted with the session's key. Absent when the\nuser's pins approve nothing of this name."
+        },
+        "destination": {
+          "description": "The folder a yes writes the files to, as the person is shown paths:\nunder `~` where it is in the home directory, with `/` between names.",
+          "type": "string"
+        },
         "files": {
           "description": "The proposal's files, whole, by path.",
           "items": {
@@ -2809,6 +2824,10 @@
           },
           "type": "array"
         },
+        "there": {
+          "$ref": "#/$defs/ReviewThere",
+          "description": "What is at `destination` now, which a yes replaces, read afresh each\ntime the review is put."
+        },
         "turn_id": {
           "anyOf": [
             {
@@ -2826,6 +2845,8 @@
         "name",
         "files",
         "hash",
+        "destination",
+        "there",
         "proposal",
         "registered"
       ],
@@ -6468,6 +6489,29 @@
       ],
       "type": "object"
     },
+    "ReviewApproved": {
+      "description": "The version of an extension the user's pins approve now, for a review\nof a change to it.",
+      "properties": {
+        "files": {
+          "description": "The approved version's files, whole, by path, read from the copy\nkept when it was approved. Absent when no copy is kept or it does not\nhash to its name: a front end then says that the approved version's\nfiles are not kept.",
+          "items": {
+            "$ref": "#/$defs/ReviewFile"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "hash": {
+          "description": "The approved version's hash, lowercase hexadecimal: the pin's.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "hash"
+      ],
+      "type": "object"
+    },
     "ReviewCall": {
       "description": "One host call a test's script made.",
       "properties": {
@@ -6644,6 +6688,154 @@
       "required": [
         "name",
         "passed"
+      ],
+      "type": "object"
+    },
+    "ReviewThere": {
+      "anyOf": [
+        {
+          "allOf": [
+            {
+              "properties": {
+                "kind": {
+                  "const": "nothing"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "$ref": "#/$defs/Empty"
+            }
+          ],
+          "description": "Nothing: a yes makes the folder."
+        },
+        {
+          "allOf": [
+            {
+              "properties": {
+                "kind": {
+                  "const": "link"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "$ref": "#/$defs/Empty"
+            }
+          ],
+          "description": "A link, which a yes unlinks and does not follow."
+        },
+        {
+          "allOf": [
+            {
+              "properties": {
+                "kind": {
+                  "const": "file"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "$ref": "#/$defs/Empty"
+            }
+          ],
+          "description": "A file, not a folder."
+        },
+        {
+          "allOf": [
+            {
+              "properties": {
+                "kind": {
+                  "const": "folder"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "$ref": "#/$defs/ReviewThereFolder"
+            }
+          ],
+          "description": "A folder, read as an extension's."
+        },
+        {
+          "allOf": [
+            {
+              "properties": {
+                "kind": {
+                  "const": "unreadable"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "$ref": "#/$defs/ReviewThereUnreadable"
+            }
+          ],
+          "description": "Something that could not be read as an extension's folder."
+        },
+        {
+          "description": "A variant this version of the protocol does not know. Receivers skip it or show it generically.",
+          "properties": {
+            "kind": {
+              "not": {
+                "enum": [
+                  "nothing",
+                  "link",
+                  "file",
+                  "folder",
+                  "unreadable"
+                ]
+              },
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object",
+          "x-cineris-open": true
+        }
+      ],
+      "description": "What is at an extension review's destination now: what a yes replaces there."
+    },
+    "ReviewThereFolder": {
+      "description": "A folder at an [`ExtensionReviewRequest`]'s destination.",
+      "properties": {
+        "hash": {
+          "description": "Its hash as an extension's folder, lowercase hexadecimal, read\nwithout following links: the hash a pin of it would name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "hash"
+      ],
+      "type": "object"
+    },
+    "ReviewThereUnreadable": {
+      "description": "Something at an [`ExtensionReviewRequest`]'s destination that could not\nbe read as an extension's folder.",
+      "properties": {
+        "why": {
+          "description": "Why, in words.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "why"
       ],
       "type": "object"
     },

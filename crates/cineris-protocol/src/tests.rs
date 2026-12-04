@@ -317,6 +317,17 @@ fn the_golden_values_round_trip_exactly() {
                 assert!(request.resources[2].hash.is_none());
                 assert!(request.proposal.is_some());
             }
+            Some("ReviewThere") => {
+                // Since step 29: what a yes to a review replaces. The
+                // transcript's review has a folder there; these are the rest.
+                let there = round_trip::<crate::methods::ReviewThere>(value);
+                assert!(!matches!(there, crate::methods::ReviewThere::Unknown(_)));
+            }
+            Some("ReviewApproved") => {
+                // An approved version whose copy is not kept: no files.
+                let approved = round_trip::<crate::methods::ReviewApproved>(value);
+                assert_eq!(approved.files, None);
+            }
             other => panic!("the values file names a type this test does not read: {other:?}"),
         }
     }
@@ -625,6 +636,9 @@ fn unknown_union_variants_are_kept_whole() {
     assert_eq!(delta.tag(), "image");
     let _: PlanEdit = round_trip(json!({"kind": "split", "id": "p1", "into": 2}));
     let _: ApprovalDetail = round_trip(json!({"kind": "merge", "branch": "main"}));
+    let there: crate::methods::ReviewThere =
+        round_trip(json!({"kind": "socket", "owner": "someone"}));
+    assert_eq!(there.tag(), "socket");
 }
 
 #[test]

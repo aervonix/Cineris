@@ -12,11 +12,14 @@ use std::sync::{Arc, Mutex};
 
 use cineris_core::ext::approvals_recording::{Recorder, Then};
 use cineris_core::{ClientInfo, Core, OpError, Outgoing};
+use cineris_ext::approved::ApprovedCopy;
+use cineris_ext::folder::Snapshot;
 use cineris_policy::{PinStore, Standing};
 use cineris_protocol::jsonrpc::RequestId;
 use cineris_protocol::lease::{Level, RuleAction};
 use cineris_protocol::methods::{
-    ApprovalChoice, ApprovalProposal, ClientRole, ExtensionReviewRequest, ExtensionReviewResponse,
+    ApprovalChoice, ApprovalProposal, ClientRole, Empty, ExtensionReviewRequest,
+    ExtensionReviewResponse, ReviewApproved, ReviewFile, ReviewThere, ReviewThereFolder,
     ServerRequest, ServerResponse,
 };
 use cineris_protocol::session::SessionSettings;
@@ -243,6 +246,162 @@ fn a_signed_yes_hands_the_approval_exactly_what_was_shown() {
         assert!(text.contains("`probe/t`"), "{text}");
         assert!(text.contains("tool_call"), "{text}");
     });
+}
+
+/// The version of `probe` the user has before the model proposes one: its
+/// tool answers 0.
+const OLDER: &str = "cineris.tool({ name: 't', description: 'a tool', run: () => 0 });";
+
+/// Writes the user's `probe` at [`OLDER`] by hand, as it would be after an
+/// approval or an `ext add`, and gives its snapshot.
+fn users_older(world: &World) -> Snapshot {
+    let folder = crate::extensions_found::users(world);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("extension.toml"), MANIFEST).unwrap();
+    std::fs::write(folder.join("main.js"), OLDER).unwrap();
+    Snapshot::read(&folder).unwrap()
+}
+
+/// The first review a session of `world` is put for its model's proposal,
+/// which the person then rejects.
+fn first_review(world: &World) -> ExtensionReviewRequest {
+    let recorder = Recorder::answering([]);
+    let core = reviewing_core(world, &recorder);
+    world.run(async {
+        let front = open(world, &core).await;
+        front.prompt("Write me a probe.").await;
+        let (id, request) = review(&front, 0).await;
+        answer(&front, &id, ExtensionReviewResponse::default()).unwrap();
+        front.turns(1).await;
+        request
+    })
+}
+
+fn files_of(files: &[ReviewFile]) -> Vec<(&str, &str)> {
+    files
+        .iter()
+        .map(|file| (file.path.as_str(), file.text.as_str()))
+        .collect()
+}
+
+/// A review names the folder a yes writes, under `~`, and what is there
+/// now, which a yes replaces (section 3): nothing for a new name, read
+/// afresh when the pins moved under a yes and the person is asked again;
+/// and a hand-made folder the user never approved, by its hash, with no
+/// approved version.
+#[test]
+fn a_review_says_what_a_yes_replaces_at_the_destination() {
+    // A new name: nothing there, and nothing approved. Asked again after
+    // the pins moved, what is there is read again.
+    let world = World::new("propose_there_new", proposing("c1", proposal_of(ONE_TOOL)));
+    let recorder = Recorder::answering([Then::Moved]);
+    let core = reviewing_core(&world, &recorder);
+    world.run(async {
+        let front = open(&world, &core).await;
+        front.prompt("Write me a probe.").await;
+        let (id, request) = review(&front, 0).await;
+        assert_eq!(
+            request.destination,
+            crate::extensions_found::users_shown(&world)
+        );
+        assert_eq!(request.there, ReviewThere::Nothing(Empty {}));
+        assert_eq!(request.approved, None);
+        let meanwhile = users_older(&world);
+        answer(&front, &id, yes_by(&crate::person(), &request.proposal)).unwrap();
+        let (again, asked_again) = review(&front, 1).await;
+        assert_eq!(
+            asked_again.there,
+            ReviewThere::Folder(ReviewThereFolder {
+                hash: meanwhile.hash().to_hex()
+            }),
+            "what is there was not read again"
+        );
+        answer(&front, &again, ExtensionReviewResponse::default()).unwrap();
+        front.turns(1).await;
+    });
+
+    // A folder the user made by hand and never approved: replaced, and
+    // shown by its hash; nothing is approved of the name.
+    let world = World::new(
+        "propose_there_by_hand",
+        proposing("c1", proposal_of(ONE_TOOL)),
+    );
+    let by_hand = users_older(&world);
+    let request = first_review(&world);
+    assert_eq!(
+        request.there,
+        ReviewThere::Folder(ReviewThereFolder {
+            hash: by_hand.hash().to_hex()
+        })
+    );
+    assert_eq!(request.approved, None);
+}
+
+/// A link at the destination is named as one: a yes unlinks it, and it
+/// is not followed.
+#[cfg(unix)]
+#[test]
+fn a_link_at_the_destination_is_named_as_a_link() {
+    let world = World::new("propose_there_link", proposing("c1", proposal_of(ONE_TOOL)));
+    let at = crate::extensions_found::users(&world);
+    std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+    let elsewhere = world.dir.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("extension.toml"), MANIFEST).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &at).unwrap();
+    let request = first_review(&world);
+    assert_eq!(request.there, ReviewThere::Link(Empty {}));
+}
+
+/// A change of an approved extension carries the version the user's pins
+/// approve, by the pin's hash, with its files from its approved copy, so
+/// that the change can be shown as a diff (sections 3 and 5); with no copy
+/// kept, the approved version is named and its files are not.
+#[test]
+fn a_change_carries_the_approved_version_from_its_copy() {
+    let world = World::new(
+        "propose_approved_kept",
+        proposing("c1", proposal_of(ONE_TOOL)),
+    );
+    let approved = users_older(&world);
+    crate::extensions_found::pin(&world, &crate::extensions_found::users(&world));
+    let state = crate::extensions_found::state(&world);
+    std::fs::create_dir_all(state.approved_copies_dir()).unwrap();
+    std::fs::write(
+        state.approved_copies_dir().join(approved.hash().to_hex()),
+        ApprovedCopy::encode(&approved),
+    )
+    .unwrap();
+    let request = first_review(&world);
+    assert_eq!(
+        request.there,
+        ReviewThere::Folder(ReviewThereFolder {
+            hash: approved.hash().to_hex()
+        })
+    );
+    let shown = request.approved.expect("the approved version");
+    assert_eq!(shown.hash, approved.hash().to_hex());
+    assert_eq!(
+        files_of(&shown.files.expect("the approved version's files")),
+        [("extension.toml", MANIFEST), ("main.js", OLDER)]
+    );
+    assert_ne!(shown.hash, request.hash, "the proposal is a change");
+
+    // Its copy gone: the version is named, its files are not.
+    let world = World::new(
+        "propose_approved_gone",
+        proposing("c1", proposal_of(ONE_TOOL)),
+    );
+    let approved = users_older(&world);
+    crate::extensions_found::pin(&world, &crate::extensions_found::users(&world));
+    let request = first_review(&world);
+    assert_eq!(
+        request.approved,
+        Some(ReviewApproved {
+            hash: approved.hash().to_hex(),
+            files: None,
+        })
+    );
 }
 
 /// A yes with no signature, one that is not one, one by another key, or

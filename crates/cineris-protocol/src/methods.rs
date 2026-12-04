@@ -1861,7 +1861,7 @@ pub struct TrustResponse {
 /// files, the manifest in words, the broad capabilities and the prompt's
 /// text itself, from the files it shows, and signs only what it showed
 /// (`docs/steps/29/answered.md`, section 3).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ExtensionReviewRequest {
     /// The session.
@@ -1875,6 +1875,17 @@ pub struct ExtensionReviewRequest {
     pub files: Vec<ReviewFile>,
     /// The hash of the files, lowercase hexadecimal: what the pin names.
     pub hash: String,
+    /// The folder a yes writes the files to, as the person is shown paths:
+    /// under `~` where it is in the home directory, with `/` between names.
+    pub destination: String,
+    /// What is at `destination` now, which a yes replaces, read afresh each
+    /// time the review is put.
+    pub there: ReviewThere,
+    /// For a change of an extension the person approved: the version their
+    /// pins approve now, counted with the session's key. Absent when the
+    /// user's pins approve nothing of this name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved: Option<ReviewApproved>,
     /// What a yes writes, which the person signs: the user's pins with this
     /// extension pinned at `hash`, with what it registered.
     pub proposal: ApprovalProposal,
@@ -1889,6 +1900,56 @@ pub struct ExtensionReviewRequest {
     /// those cases, not what it will do.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tests: Vec<ReviewTest>,
+}
+
+/// A folder at an [`ExtensionReviewRequest`]'s destination.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ReviewThereFolder {
+    /// Its hash as an extension's folder, lowercase hexadecimal, read
+    /// without following links: the hash a pin of it would name.
+    pub hash: String,
+}
+
+/// Something at an [`ExtensionReviewRequest`]'s destination that could not
+/// be read as an extension's folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ReviewThereUnreadable {
+    /// Why, in words.
+    pub why: String,
+}
+
+open_union! {
+    /// What is at an extension review's destination now: what a yes
+    /// replaces there.
+    pub enum ReviewThere [kind] {
+        /// Nothing: a yes makes the folder.
+        Nothing(Empty) => "nothing",
+        /// A link, which a yes unlinks and does not follow.
+        Link(Empty) => "link",
+        /// A file, not a folder.
+        File(Empty) => "file",
+        /// A folder, read as an extension's.
+        Folder(ReviewThereFolder) => "folder",
+        /// Something that could not be read as an extension's folder.
+        Unreadable(ReviewThereUnreadable) => "unreadable",
+    }
+}
+
+/// The version of an extension the user's pins approve now, for a review
+/// of a change to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ReviewApproved {
+    /// The approved version's hash, lowercase hexadecimal: the pin's.
+    pub hash: String,
+    /// The approved version's files, whole, by path, read from the copy
+    /// kept when it was approved. Absent when no copy is kept or it does not
+    /// hash to its name: a front end then says that the approved version's
+    /// files are not kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<ReviewFile>>,
 }
 
 /// One file of an [`ExtensionReviewRequest`].
