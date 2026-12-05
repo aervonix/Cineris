@@ -1,3 +1,4 @@
+# From mutations/small-fixes-4-schemas.breaks (part `schemas`).
 # Small fixes IV, the built-in tools' schemas as JSON text: each tool's
 # schema, read from its text, is the one the model was sent when `json!`
 # built it. One word of each text changed must fail its tool's test.
