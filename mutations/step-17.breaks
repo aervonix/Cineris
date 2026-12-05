@@ -112,7 +112,6 @@ in: check_version
 find: version == SHARED_VERSION
 replace: version >= SHARED_VERSION
 caught-by:
-    cineris-knowledge file::tests::a_file_this_build_does_not_understand_in_full_is_refused_whole
     cineris-knowledge file::tests::a_shared_file_past_its_cap_or_of_a_later_version_is_refused
 
 [break] the-entry-cap-is-not-held
@@ -238,7 +237,6 @@ find: !entry.is_accepted()
 replace: false
 caught-by:
     cineris-knowledge::it project::only_an_entry_the_user_stands_behind_is_promoted
-    cineris-knowledge::it project::an_update_is_all_or_nothing
 
 [break] a-linked-cineris-directory-is-read-through
 rule: The shared file is read only from a `.cineris` that is a directory of the workspace itself.

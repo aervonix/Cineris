@@ -816,6 +816,21 @@ fn only_an_entry_the_user_stands_behind_is_promoted() {
         assert!(error.to_string().contains(why), "{entry}: {error}");
         assert_eq!(error.code(), "not_promotable");
     }
+    // A learned fact made active without the person's yes is not theirs to
+    // share: no ledger is asked of a fact, so its own acceptance decides.
+    world.write_signed(&MIXED.replace(
+        "status = \"proposed\"\nbasis = \"proposed\"",
+        "status = \"active\"\nbasis = \"proposed\"",
+    ));
+    let error = refused(
+        project
+            .update(&[change("k_3", EntryAction::Promote)], &[], None)
+            .unwrap_err(),
+    );
+    assert!(
+        error.to_string().contains("you have not accepted it"),
+        "{error}"
+    );
     assert!(
         !world.scratch.join("work/.cineris").exists(),
         "nothing was made"

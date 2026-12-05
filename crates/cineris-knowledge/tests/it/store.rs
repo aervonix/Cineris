@@ -208,9 +208,12 @@ fn an_invalid_store_is_reported_and_never_written_over() {
 #[test]
 fn a_session_keeps_what_it_had_when_an_edit_goes_wrong() {
     let world = World::new(scratch!("store_previous"));
-    world.write_store(MIXED);
+    // Signed, so that the command it accepted runs without asking while
+    // the store reads as it is: what the edit gone wrong must take away.
+    world.write_signed(MIXED);
     let project = world.project();
     let held = project.load(None);
+    assert_eq!(unasked(&world, &held), ["cargo test"]);
     world.write_store("version = 1\n[[entry]\n");
     assert!(
         !project.is_current(&held),

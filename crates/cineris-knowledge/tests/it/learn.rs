@@ -72,6 +72,12 @@ fn a_command_seen_to_succeed_twice_becomes_active_and_can_be_undone() {
     // Active is in the prompt, and it still asks: nobody accepted it.
     assert_eq!(in_use(&world, &second.snapshot), ["k_1"]);
     assert!(unasked(&world, &second.snapshot).is_empty());
+    // Nor is it listed as accepted: the listings read the entry's own
+    // acceptance, which only the person's yes sets. The ledger the person
+    // signed would hold the command back anyway; what a learned command
+    // must not get is the word.
+    assert!(!entry.is_accepted());
+    assert_eq!(entry.to_wire().accepted_at, None);
     assert!(
         render(&second.snapshot, world.now(), 1_500)
             .text

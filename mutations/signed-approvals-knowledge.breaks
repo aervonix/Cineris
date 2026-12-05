@@ -250,3 +250,12 @@ find: private.insert((id.clone(), *hash));
 replace: if !after.withdrawals.iter().any(|withdrawn| matches!(withdrawn, Withdrawal::Private { id: named, hash: at } if named == id && at == hash)) { private.insert((id.clone(), *hash)); }
 caught-by:
     cineris-knowledge::it ledger::a_planted_withdrawal_does_not_cancel_the_persons_yes
+
+[break] a-private-store-of-a-newer-version-is-read
+rule: The private store is read in the versions this build knows, the oldest to its own, and a newer one is refused whole; the shared file keeps its one version.
+file: crates/cineris-knowledge/src/file.rs
+in: check_private_version
+find: (OLDEST_PRIVATE..=PRIVATE_VERSION).contains(&version)
+replace: version >= OLDEST_PRIVATE
+caught-by:
+    cineris-knowledge file::tests::a_file_this_build_does_not_understand_in_full_is_refused_whole
