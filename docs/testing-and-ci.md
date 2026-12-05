@@ -537,6 +537,7 @@ That one is from `mutations/step-07.breaks`.
 | `caught-by` | The tests that must fail, one a line: a test's name as nextest prints it, or its binary and its name (`cineris-agent::it denials::…`). A `*` at the end stands for any ending. Without it, any failing test catches the break. |
 | `expect: survives` | Marks a break that changes nothing a test can see, kept so that nobody tries it again. Its `rule` says why. |
 | `os` | `windows` or `linux` (since the seventh tooling step): the break is of code only that system builds, and only that system runs it. `windows` is what `cfg!(windows)` decides and `linux` is every `cfg!(unix)` system; anything else is an error. On the other system the break is applied in memory by the pre-flight, as on every system, and then left alone ("Breaks of code one system builds", below). Optional: without it the break runs everywhere. |
+| `needs` | What the machine must have for the break to be judged on it (since the thirteenth tooling step), separated by commas, each of which must be met: `user-namespaces`, `landlock>=N` (N a number), `btrfs`, `windows-admin`, `sudo-on-runner`. One of them may be alternatives separated by `|`, any of which meets it (`user-namespaces \| sudo-on-runner`). A word that is not one of these, or a need given twice, is an error with the break and its line, which `mutate --check` and `check` report. Where a need is not met the break is not built or run, and is reported as not judged here ("Breaks a machine cannot judge", below). Optional. |
 
 A value is on the key's line, or on the indented lines after a key that ends its line. A line that begins with `#` is a comment. Anything else is an error with its line: an unknown key, a key given twice, a break without a required key.
 
@@ -737,7 +738,7 @@ cargo xtask mutate --break crates/cineris-agent/src/turn.rs \
     --test transitions::an_interruption_is_taken_in_every_state_that_waits
 ```
 
-`--break FILE`, `--find CODE` and `--replace CODE` are the break; `--in ITEM`, `--occurrence N` and `--packages A,B` are the keys `in`, `occurrence` and `packages`, and `--test NAME` is a `caught-by` entry, given once for each (the same matching, a `*` at the end). With no `--test` any failing test catches it.
+`--break FILE`, `--find CODE` and `--replace CODE` are the break; `--in ITEM`, `--occurrence N` and `--packages A,B` are the keys `in`, `occurrence` and `packages`, and `--test NAME` is a `caught-by` entry, given once for each (the same matching, a `*` at the end). With no `--test` any failing test catches it. `--needs NEEDS` is the key `needs` (`--needs landlock>=6`).
 
 - **It is the same run as a list's break:** the same pre-flight (the `find` by token, exactly once; a `find` that ends in a comma, an `in` of several items, a `--test` that no test has where a fresh list of tests is kept), the same baseline of the crates' tests, the same compile, the same judging and the same verdicts. It reads no list and writes none: `mutations/` is not touched, so there is nothing to forget and `check` has nothing to fail on.
 - **It is named `one-off/<file's name>-<eight hex digits>`,** the digits from the break's own text (every key given, `--test`s included), as in `[ 1/1] one-off/turn-3fa9c2d1  caught by 1 test(s): ...`.
@@ -771,6 +772,27 @@ Run one on a hosted Windows runner: `gh workflow run try --ref <branch> -f os=wi
 
   It is neither a pass nor a failure: it is not counted among the breaks that did what the list expects or did not, and the run's status is as if the break were not there. A run whose every chosen break is of the other system runs nothing and **fails**, saying so (since the review of the step: an exit of 0 would read as every break caught). (A run on Windows, where `os: windows` is run, the same for a break marked `linux`.)
 - **Where it is run, it is judged as any break is,** against the tests that system builds: the Windows-only tests of the crate (a `#[cfg(windows)]` module) are in the Windows build and not in the Linux one, so a break of Windows-only code is caught only by a test that is built and run there. `mutations/tooling-7.breaks` has one as the demonstration: `nofollow-windows-follows-a-reparse-point` makes `cineris-base`'s Windows-only open follow a symbolic link or a junction, and the three Windows-only tests of `nofollow` must fail.
+
+**Breaks a machine cannot judge (`needs:`)** (since the thirteenth tooling step). Some breaks can be judged only on some machines: the code `step-26/signals-not-scoped` breaks runs only on a kernel with Landlock ABI 6 or newer, and the one test that catches three breaks of `sandbox-fixes` skips where no mount namespace can be made (`ubuntu-24.04`'s AppArmor holds unprivileged user namespaces back; on a CI runner the test takes root through `sudo` instead). Run where it cannot be judged, such a break came out NOT CAUGHT, which reads as a hole in the tests when it is the machine. A break with `needs:` says what it needs, and `mutate` asks the machine first:
+
+- **Each need has a probe,** run at most once in a run and only when a chosen break has the need:
+  - `user-namespaces`: an unprivileged user can make a user namespace with a mount namespace in it. The kernel's switches are read first (`kernel.apparmor_restrict_unprivileged_userns`, `kernel.unprivileged_userns_clone`, `user.max_user_namespaces`), then `unshare -Urm true` is run, in a child process, never in `xtask`'s own. Linux only.
+  - `landlock>=N`: the kernel's Landlock ABI, read as the sandbox reads it, with the `landlock_create_ruleset` system call and its `LANDLOCK_CREATE_RULESET_VERSION` flag. `xtask` has no unsafe code and links no `libc` (the workspace denies `unsafe_code` outside the crates that own the system's interfaces), so the call is made by `python3 -I` through `ctypes`, in a child process. **`python3` must be present for this need to be judged:** without it the need is not met and the break is not judged here, saying why. Any failure to ask is not met, never met: no `python3`, an exit that is not 0, an answer that cannot be read, or a refusal (`EOPNOTSUPP`: Landlock is turned off; `ENOSYS`: the kernel has none). Linux only.
+  - `btrfs`: the file system of the temporary directory, or of the tree, is btrfs (`stat -f -c %T`). Linux only.
+  - `windows-admin`: the process is elevated (`net session` exits 0). Windows only.
+  - `sudo-on-runner`: a CI runner (`CI` or `GITHUB_ACTIONS` is `true`) where `sudo -n true` succeeds.
+- **A break whose needs are not met is not built or run.** It is named in a block of its own before the run, with what it lacks and where it can be judged: the `try` command for the first hosted runner that has every need (`ubuntu-24.04`, `-f os=linux`, for Landlock up to 8 and `sudo-on-runner`; `ubuntu-22.04`, `-f os=linux-22.04`, for `user-namespaces`; the Windows runner for `windows-admin`), or the machine it needs where no runner has it:
+
+```text
+1 break(s) are not judged here: this machine does not have what they need. They are neither a pass nor a failure of this run:
+  step-26/signals-not-scoped  (mutations/step-26.breaks:66)  not judged here: needs landlock>=6 (the kernel has Landlock ABI 4)
+    Judge it on ubuntu-24.04: `gh workflow run try --ref <branch> -f os=linux -f command="mutate step-26/signals-not-scoped"`.
+```
+
+- **It is counted apart, and fails nothing.** The report's line counts it on its own (`97 break(s): 96 did what the list expects, 0 flagged, 1 not judged here.`); it is neither good nor flagged, and the exit status is as if it were not there. A run that ends with such breaks says so on its **last line**, whatever its status, so that an exit of 0 is never read as every break judged. A run whose every chosen break is not judged here runs nothing, and ends with 0 and that line. Under `--budget` each class's report leaves them out, and the last line says them.
+- **A run shared out carries them:** each share probes its own machine and keeps the breaks it could not judge in its record; the gathering says them, and counts them, as the run whole does, and names shares whose machines differed in what the breaks need.
+- **`CINERIS_NEEDS_OVERRIDE`** gives probes' answers in their place, for a test or to see what a run would do elsewhere: `CINERIS_NEEDS_OVERRIDE="landlock=4,user-namespaces=no"`. `landlock=N` is the ABI (0: none), the others `yes` or `no`; a probe it does not name runs, and a value it cannot read stops the run. `xtask`'s tests give the same text to the probes and run none.
+- **A need is not part of what the break does:** a result is kept by the break's code and text without its `needs`, so adding `needs:` to a break keeps the result it had, and `--changed` does not count it as a changed break.
 
 **What it cannot tell.**
 

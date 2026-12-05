@@ -1,0 +1,704 @@
+//! What a break needs of the machine it is judged on (`needs:` in a list,
+//! `--needs` with `--break`), and the probes that say whether this machine
+//! has it.
+//!
+//! Some breaks cannot be judged everywhere: the code they break never runs
+//! on a kernel without Landlock's signal scope, or the one test that
+//! catches them skips where no mount namespace can be made. Run there, such
+//! a break would be reported NOT CAUGHT, which reads as a hole in the tests
+//! when it is the machine. A break whose needs are not met here is not
+//! built or run: it is reported as **not judged here**, with the need and
+//! why it is not met, counted apart, and neither a pass nor a failure.
+//!
+//! # The needs
+//!
+//! - `user-namespaces`: an unprivileged user can make a user namespace and
+//!   a mount namespace in it. Probed by running `unshare -Urm true` in a
+//!   child process (never in xtask's own), after reading the switches that
+//!   hold such namespaces back: `kernel.apparmor_restrict_unprivileged_userns`
+//!   (Ubuntu 24.04's AppArmor), `kernel.unprivileged_userns_clone` and
+//!   `user.max_user_namespaces`. Linux only.
+//! - `landlock>=N`: the kernel's Landlock ABI is N or newer. Read as the
+//!   sandbox reads it: the `landlock_create_ruleset` system call (444 on
+//!   every architecture) with no attributes and the
+//!   `LANDLOCK_CREATE_RULESET_VERSION` flag. **xtask has no unsafe code and
+//!   no libc** (the workspace denies `unsafe_code` outside the crates that
+//!   own the system's interfaces), so the call is made by `python3 -I`
+//!   through `ctypes`, in a child process. **Without `python3` the need is
+//!   not met**, and a break that has it is not judged here. A failure to ask
+//!   (no `python3`, an exit that is not 0, an answer that cannot be read, a
+//!   negative answer) is never read as met: `EOPNOTSUPP` is Landlock turned
+//!   off, `ENOSYS` a kernel without it. Linux only.
+//! - `btrfs`: the file system of the temporary directory, or of the tree, is
+//!   btrfs (`stat -f -c %T`). Linux only.
+//! - `windows-admin`: the process is elevated (`net session` exits 0).
+//!   Windows only.
+//! - `sudo-on-runner`: a CI runner (`CI` or `GITHUB_ACTIONS` is `true`)
+//!   where `sudo -n true` succeeds: root is to be had without a password.
+//!
+//! A `needs:` value is the needs separated by commas, all of which must be
+//! met. One of them may be alternatives separated by `|`, any of which
+//! meets it: `user-namespaces | sudo-on-runner` is a mount namespace made
+//! either way.
+//!
+//! Each probe runs at most once in a run, and only when a chosen break needs
+//! it.
+//!
+//! # The seam
+//!
+//! [`OVERRIDE`] (`CINERIS_NEEDS_OVERRIDE`) gives probes' answers in their
+//! place: `landlock=4,user-namespaces=no,btrfs=yes`. `landlock=N` is the
+//! ABI (0: none); the others are `yes` or `no`. A probe it does not name
+//! runs. A value it cannot read stops the run, naming it. The tests use the
+//! same text through [`Probes::with_override`], and run no probe.
+
+use std::collections::BTreeMap;
+use std::process::{Command, Stdio};
+
+use crate::Result;
+
+/// The variable that gives probes' answers in their place.
+pub(crate) const OVERRIDE: &str = "CINERIS_NEEDS_OVERRIDE";
+
+/// One thing a break may need of the machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Need {
+    UserNamespaces,
+    /// The kernel's Landlock ABI is this or newer.
+    Landlock(u32),
+    Btrfs,
+    WindowsAdmin,
+    SudoOnRunner,
+}
+
+/// The words a list writes, for an error. `landlock>=N` stands for every N.
+pub(crate) const WORDS: &str =
+    "`user-namespaces`, `landlock>=N` (N a number), `btrfs`, `windows-admin`, `sudo-on-runner`";
+
+impl Need {
+    /// Reads one word of a `needs:` value.
+    pub(crate) fn parse(word: &str) -> Option<Self> {
+        match word {
+            "user-namespaces" => Some(Self::UserNamespaces),
+            "btrfs" => Some(Self::Btrfs),
+            "windows-admin" => Some(Self::WindowsAdmin),
+            "sudo-on-runner" => Some(Self::SudoOnRunner),
+            _ => {
+                let number = word.strip_prefix("landlock>=")?;
+                if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return None;
+                }
+                number
+                    .parse()
+                    .ok()
+                    .filter(|abi| *abi > 0)
+                    .map(Self::Landlock)
+            }
+        }
+    }
+
+    /// The word a list writes.
+    pub(crate) fn word(self) -> String {
+        match self {
+            Self::UserNamespaces => "user-namespaces".to_owned(),
+            Self::Landlock(abi) => format!("landlock>={abi}"),
+            Self::Btrfs => "btrfs".to_owned(),
+            Self::WindowsAdmin => "windows-admin".to_owned(),
+            Self::SudoOnRunner => "sudo-on-runner".to_owned(),
+        }
+    }
+}
+
+/// One entry of `needs:`: met when any of its needs is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AnyOf(pub(crate) Vec<Need>);
+
+impl AnyOf {
+    /// As a list writes it: `user-namespaces | sudo-on-runner`.
+    pub(crate) fn word(&self) -> String {
+        self.0
+            .iter()
+            .map(|need| need.word())
+            .collect::<Vec<_>>()
+            .join(" | ")
+    }
+}
+
+/// Reads a `needs:` value: entries separated by commas or lines, each one
+/// or more needs separated by `|`. An error says what is wrong, without the
+/// place, which the caller adds.
+pub(crate) fn parse(value: &str) -> std::result::Result<Vec<AnyOf>, String> {
+    let mut entries = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for entry in value.split([',', '\n']) {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let mut any = Vec::new();
+        for word in entry.split('|') {
+            let word = word.trim();
+            let Some(need) = Need::parse(word) else {
+                return Err(format!(
+                    "`{word}` is not a need. The needs are: {WORDS}; alternatives are separated \
+                     by `|`"
+                ));
+            };
+            let word = need.word();
+            let kind = kind(need);
+            if seen.contains(&kind) {
+                return Err(format!("`{word}` is given twice"));
+            }
+            seen.push(kind);
+            any.push(need);
+        }
+        entries.push(AnyOf(any));
+    }
+    if entries.is_empty() {
+        return Err(format!("`needs:` is empty. The needs are: {WORDS}"));
+    }
+    Ok(entries)
+}
+
+/// A need's kind, so that `landlock>=4` and `landlock>=6` count as one.
+fn kind(need: Need) -> String {
+    match need {
+        Need::Landlock(_) => "landlock".to_owned(),
+        other => other.word(),
+    }
+}
+
+/// `needs` as a list writes it, for a break's definition and a share's
+/// record: `landlock>=6, user-namespaces | sudo-on-runner`.
+pub(crate) fn words(needs: &[AnyOf]) -> String {
+    needs.iter().map(AnyOf::word).collect::<Vec<_>>().join(", ")
+}
+
+/// What a probe found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Answer {
+    Met,
+    /// Not met, and why.
+    NotMet(String),
+}
+
+/// The probes of one run: each asked at most once, and an override's
+/// answers in place of those it names.
+#[derive(Debug, Default)]
+pub(crate) struct Probes {
+    /// The kernel's Landlock ABI, or why it is not known: the override's,
+    /// or the probe's once it has run.
+    landlock: Option<std::result::Result<u32, String>>,
+    /// The other probes' answers, by the need's word.
+    answers: BTreeMap<String, Answer>,
+    /// Whether the probes may be run: false in a test, where a probe the
+    /// override does not name is not met.
+    live: bool,
+}
+
+impl Probes {
+    /// The probes of a run, with [`OVERRIDE`]'s answers when it is set.
+    pub(crate) fn from_environment() -> Result<Self> {
+        let given = std::env::var(OVERRIDE).ok();
+        let mut probes = Self::with_override(given.as_deref().unwrap_or(""))
+            .map_err(|why| format!("{OVERRIDE}: {why}"))?;
+        probes.live = true;
+        Ok(probes)
+    }
+
+    /// Probes whose answers are `text`'s (the override's format), which run
+    /// nothing: a need `text` does not name is not met.
+    pub(crate) fn with_override(text: &str) -> Result<Self> {
+        let mut probes = Self::default();
+        for item in text.split(',') {
+            let item = item.trim();
+            if item.is_empty() {
+                continue;
+            }
+            let Some((key, value)) = item.split_once('=') else {
+                return Err(format!(
+                    "`{item}` is not `name=value` (`landlock=4`, `user-namespaces=no`)"
+                ));
+            };
+            let (key, value) = (key.trim(), value.trim());
+            let said = || format!("set by {OVERRIDE}");
+            if key == "landlock" {
+                let abi: u32 = value.parse().map_err(|_| {
+                    format!("`landlock={value}`: the ABI is a number (0: no Landlock)")
+                })?;
+                probes.landlock = Some(if abi == 0 {
+                    Err(format!("no Landlock ({})", said()))
+                } else {
+                    Ok(abi)
+                });
+                continue;
+            }
+            if !matches!(
+                key,
+                "user-namespaces" | "btrfs" | "windows-admin" | "sudo-on-runner"
+            ) {
+                return Err(format!(
+                    "`{key}` is not a probe: say `landlock`, `user-namespaces`, `btrfs`, \
+                     `windows-admin` or `sudo-on-runner`"
+                ));
+            }
+            let answer = match value {
+                "yes" => Answer::Met,
+                "no" => Answer::NotMet(format!("no ({})", said())),
+                other => {
+                    return Err(format!("`{key}={other}`: say `yes` or `no`"));
+                }
+            };
+            probes.answers.insert(key.to_owned(), answer);
+        }
+        Ok(probes)
+    }
+
+    /// Whether `need` is met here, asking its probe the first time.
+    pub(crate) fn answer(&mut self, need: Need) -> Answer {
+        if let Need::Landlock(wanted) = need {
+            let live = self.live;
+            let abi = self.landlock.get_or_insert_with(|| {
+                if live {
+                    landlock_abi()
+                } else {
+                    Err("not probed in a test".to_owned())
+                }
+            });
+            return match abi {
+                Ok(abi) if *abi >= wanted => Answer::Met,
+                Ok(abi) => Answer::NotMet(format!("the kernel has Landlock ABI {abi}")),
+                Err(why) => Answer::NotMet(why.clone()),
+            };
+        }
+        let key = need.word();
+        if let Some(answer) = self.answers.get(&key) {
+            return answer.clone();
+        }
+        let answer = if self.live {
+            probe(need)
+        } else {
+            Answer::NotMet("not probed in a test".to_owned())
+        };
+        self.answers.insert(key, answer.clone());
+        answer
+    }
+
+    /// What `needs` lacks here: each entry none of whose needs is met, with
+    /// why. Empty: every need is met.
+    pub(crate) fn unmet(&mut self, needs: &[AnyOf]) -> Vec<(String, String)> {
+        let mut unmet = Vec::new();
+        for entry in needs {
+            let mut whys = Vec::new();
+            for need in &entry.0 {
+                match self.answer(*need) {
+                    Answer::Met => {
+                        whys.clear();
+                        break;
+                    }
+                    Answer::NotMet(why) => whys.push(why),
+                }
+            }
+            if !whys.is_empty() {
+                unmet.push((entry.word(), whys.join("; ")));
+            }
+        }
+        unmet
+    }
+}
+
+/// The text said of a break whose needs `unmet` are not met here:
+/// `needs landlock>=6 (the kernel has Landlock ABI 4)`.
+pub(crate) fn said(unmet: &[(String, String)]) -> String {
+    unmet
+        .iter()
+        .map(|(need, why)| format!("needs {need} ({why})"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// A hosted runner of the `try` workflow, by its `os` input, and what it
+/// has, as measured: `ubuntu-24.04` (Linux 7.0, Landlock 8, AppArmor holds
+/// unprivileged user namespaces back, `sudo` with no password);
+/// `ubuntu-22.04` (Linux 6.8, Landlock 4, user namespaces allowed); the
+/// Windows runner, whose user is an administrator.
+const RUNNERS: [(&str, &str); 3] = [
+    ("linux", "ubuntu-24.04"),
+    ("linux-22.04", "ubuntu-22.04"),
+    ("windows", "the hosted Windows runner"),
+];
+
+/// Whether the runner whose `os` input is `os` has `need`.
+fn runner_has(os: &str, need: Need) -> bool {
+    match (os, need) {
+        ("linux", Need::Landlock(abi)) => abi <= 8,
+        ("linux-22.04", Need::Landlock(abi)) => abi <= 4,
+        ("linux-22.04", Need::UserNamespaces)
+        | ("linux" | "linux-22.04", Need::SudoOnRunner)
+        | ("windows", Need::WindowsAdmin) => true,
+        _ => false,
+    }
+}
+
+/// Where a break that needs `needs` can be judged: the `try` command that
+/// runs it (`id`) on the first hosted runner that has every need, or what
+/// machine it needs when none has.
+pub(crate) fn where_to_judge(id: &str, needs: &[AnyOf]) -> String {
+    let runner = RUNNERS.iter().find(|(os, _)| {
+        needs
+            .iter()
+            .all(|entry| entry.0.iter().any(|need| runner_has(os, *need)))
+    });
+    match runner {
+        Some((os, name)) => format!(
+            "on {name}: `gh workflow run try --ref <branch> -f os={os} -f command=\"mutate {id}\"`"
+        ),
+        None => format!(
+            "on a machine that has {}: no hosted runner does",
+            words(needs)
+        ),
+    }
+}
+
+/// The probe of every need but Landlock's, run.
+fn probe(need: Need) -> Answer {
+    match need {
+        Need::UserNamespaces => user_namespaces(),
+        Need::Btrfs => btrfs(),
+        Need::WindowsAdmin => windows_admin(),
+        Need::SudoOnRunner => sudo_on_runner(),
+        Need::Landlock(_) => Answer::NotMet("asked of the wrong probe".to_owned()),
+    }
+}
+
+/// What a command printed and how it ended, or why it could not be run.
+fn run(program: &str, arguments: &[&str]) -> std::result::Result<(bool, String, String), String> {
+    let output = Command::new(program)
+        .args(arguments)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                format!("`{program}` is not installed")
+            } else {
+                format!("could not run `{program}`: {error}")
+            }
+        })?;
+    Ok((
+        output.status.success(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    ))
+}
+
+/// The first line of what a command said on its error output, for a reason.
+fn first_line(text: &str) -> &str {
+    text.lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+}
+
+/// The script `python3` runs to ask the kernel its Landlock ABI: the call's
+/// answer and `errno`, on one line.
+const LANDLOCK_SCRIPT: &str = "\
+import ctypes
+libc = ctypes.CDLL(None, use_errno=True)
+libc.syscall.restype = ctypes.c_long
+answer = libc.syscall(ctypes.c_long(444), None, ctypes.c_size_t(0), ctypes.c_uint(1))
+print(answer, ctypes.get_errno())
+";
+
+/// The kernel's Landlock ABI, asked through `python3` (see the module's
+/// description), or why it is not known. Linux only.
+fn landlock_abi() -> std::result::Result<u32, String> {
+    if !cfg!(target_os = "linux") {
+        return Err("Landlock is Linux's".to_owned());
+    }
+    let (ok, out, err) = run("python3", &["-I", "-c", LANDLOCK_SCRIPT])
+        .map_err(|why| format!("could not ask the kernel: {why}"))?;
+    if !ok {
+        return Err(format!(
+            "could not ask the kernel: python3 failed: {}",
+            first_line(&err)
+        ));
+    }
+    read_landlock_answer(&out)
+}
+
+/// `ENOSYS` and `EOPNOTSUPP`, as Linux numbers them.
+const ENOSYS: i64 = 38;
+const EOPNOTSUPP: i64 = 95;
+
+/// Reads the Landlock script's line: `<answer> <errno>`.
+pub(crate) fn read_landlock_answer(text: &str) -> std::result::Result<u32, String> {
+    let unreadable = || {
+        format!(
+            "could not read the kernel's answer from python3: `{}`",
+            text.trim()
+        )
+    };
+    let mut words = text.split_whitespace();
+    let (Some(answer), Some(errno), None) = (words.next(), words.next(), words.next()) else {
+        return Err(unreadable());
+    };
+    let answer: i64 = answer.parse().map_err(|_| unreadable())?;
+    let errno: i64 = errno.parse().map_err(|_| unreadable())?;
+    if answer > 0 {
+        return u32::try_from(answer).map_err(|_| unreadable());
+    }
+    Err(match (answer, errno) {
+        (-1, ENOSYS) => "the kernel has no Landlock (ENOSYS)".to_owned(),
+        (-1, EOPNOTSUPP) => "Landlock is turned off in this kernel (EOPNOTSUPP)".to_owned(),
+        (-1, errno) => format!("the kernel refused to say its Landlock ABI (errno {errno})"),
+        _ => unreadable(),
+    })
+}
+
+/// Whether an unprivileged user may make a user namespace with a mount
+/// namespace in it.
+fn user_namespaces() -> Answer {
+    if !cfg!(target_os = "linux") {
+        return Answer::NotMet("user namespaces are Linux's".to_owned());
+    }
+    let read = |path: &str| {
+        std::fs::read_to_string(path)
+            .ok()
+            .map(|text| text.trim().to_owned())
+    };
+    if let Some(why) = held_back(
+        read("/proc/sys/kernel/apparmor_restrict_unprivileged_userns").as_deref(),
+        read("/proc/sys/kernel/unprivileged_userns_clone").as_deref(),
+        read("/proc/sys/user/max_user_namespaces").as_deref(),
+    ) {
+        return Answer::NotMet(why);
+    }
+    match run("unshare", &["-Urm", "true"]) {
+        Ok((true, _, _)) => Answer::Met,
+        Ok((false, _, err)) => {
+            Answer::NotMet(format!("`unshare -Urm true` failed: {}", first_line(&err)))
+        }
+        Err(why) => Answer::NotMet(format!("cannot try one: {why}")),
+    }
+}
+
+/// Why the kernel's switches hold unprivileged user namespaces back, from
+/// their values (none where the file is not there).
+pub(crate) fn held_back(
+    apparmor: Option<&str>,
+    clone: Option<&str>,
+    most: Option<&str>,
+) -> Option<String> {
+    if apparmor == Some("1") {
+        return Some(
+            "AppArmor holds unprivileged user namespaces back \
+             (kernel.apparmor_restrict_unprivileged_userns = 1)"
+                .to_owned(),
+        );
+    }
+    if clone == Some("0") {
+        return Some("kernel.unprivileged_userns_clone is 0".to_owned());
+    }
+    if most == Some("0") {
+        return Some("user.max_user_namespaces is 0".to_owned());
+    }
+    None
+}
+
+/// Whether the temporary directory or the tree is on btrfs.
+fn btrfs() -> Answer {
+    if !cfg!(target_os = "linux") {
+        return Answer::NotMet("btrfs is probed on Linux only".to_owned());
+    }
+    let temporary = std::env::temp_dir();
+    let tree = crate::workspace::root();
+    let mut found = Vec::new();
+    for place in [&temporary, &tree] {
+        let shown = place.display().to_string();
+        match run("stat", &["-f", "-c", "%T", &shown]) {
+            Ok((true, out, _)) if is_btrfs(&out) => return Answer::Met,
+            Ok((true, out, _)) => found.push(format!("{shown} is on {}", out.trim())),
+            Ok((false, _, err)) => {
+                found.push(format!("`stat -f {shown}` failed: {}", first_line(&err)))
+            }
+            Err(why) => return Answer::NotMet(format!("cannot tell: {why}")),
+        }
+    }
+    Answer::NotMet(found.join("; "))
+}
+
+/// Whether `stat -f -c %T`'s answer is btrfs.
+pub(crate) fn is_btrfs(answer: &str) -> bool {
+    answer.trim() == "btrfs"
+}
+
+/// Whether the process is elevated: `net session` exits 0 only then.
+fn windows_admin() -> Answer {
+    if !cfg!(windows) {
+        return Answer::NotMet("not Windows".to_owned());
+    }
+    match run("net", &["session"]) {
+        Ok((true, _, _)) => Answer::Met,
+        Ok((false, _, _)) => Answer::NotMet("the process is not elevated".to_owned()),
+        Err(why) => Answer::NotMet(format!("cannot tell: {why}")),
+    }
+}
+
+/// Whether this is a CI runner where `sudo` asks for no password.
+fn sudo_on_runner() -> Answer {
+    let set = |name: &str| std::env::var(name).is_ok_and(|value| value == "true");
+    if !set("CI") && !set("GITHUB_ACTIONS") {
+        return Answer::NotMet("not a CI runner (`CI` is not `true`)".to_owned());
+    }
+    match run("sudo", &["-n", "true"]) {
+        Ok((true, _, _)) => Answer::Met,
+        Ok((false, _, err)) => {
+            Answer::NotMet(format!("`sudo -n true` failed: {}", first_line(&err)))
+        }
+        Err(why) => Answer::NotMet(why),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_needs_value_is_read_with_its_alternatives_and_refuses_what_it_does_not_know() {
+        assert_eq!(
+            parse("landlock>=6, user-namespaces | sudo-on-runner").unwrap(),
+            [
+                AnyOf(vec![Need::Landlock(6)]),
+                AnyOf(vec![Need::UserNamespaces, Need::SudoOnRunner]),
+            ]
+        );
+        assert_eq!(
+            parse("btrfs\nwindows-admin").unwrap(),
+            [AnyOf(vec![Need::Btrfs]), AnyOf(vec![Need::WindowsAdmin])]
+        );
+        for wrong in [
+            "landlock>=",
+            "landlock>=x",
+            "landlock>=0",
+            "landlock>=+6",
+            "Btrfs",
+            "root",
+        ] {
+            let error = parse(wrong).unwrap_err();
+            assert!(
+                error.contains(&format!("`{wrong}` is not a need")),
+                "{error}"
+            );
+            assert!(error.contains("`sudo-on-runner`"), "{error}");
+        }
+        for twice in ["btrfs, btrfs", "landlock>=4, landlock>=6", "btrfs | btrfs"] {
+            assert!(parse(twice).unwrap_err().contains("given twice"), "{twice}");
+        }
+        assert!(parse(" , ").unwrap_err().contains("empty"));
+        assert_eq!(
+            words(&parse("landlock>=6,user-namespaces|sudo-on-runner").unwrap()),
+            "landlock>=6, user-namespaces | sudo-on-runner"
+        );
+    }
+
+    #[test]
+    fn the_override_answers_in_the_probes_place_and_a_wrong_one_is_refused() {
+        let mut probes =
+            Probes::with_override("landlock=4, user-namespaces=no, sudo-on-runner=yes").unwrap();
+        assert_eq!(probes.answer(Need::Landlock(4)), Answer::Met);
+        assert_eq!(
+            probes.answer(Need::Landlock(6)),
+            Answer::NotMet("the kernel has Landlock ABI 4".to_owned())
+        );
+        assert_eq!(probes.answer(Need::SudoOnRunner), Answer::Met);
+        assert!(
+            matches!(probes.answer(Need::UserNamespaces), Answer::NotMet(why) if why.contains("CINERIS_NEEDS_OVERRIDE"))
+        );
+        // Not named, and not probed in a test: never met.
+        assert!(matches!(probes.answer(Need::Btrfs), Answer::NotMet(_)));
+        // Any of an entry meets it.
+        let needs = parse("user-namespaces | sudo-on-runner, landlock>=6").unwrap();
+        assert_eq!(
+            probes.unmet(&needs),
+            [(
+                "landlock>=6".to_owned(),
+                "the kernel has Landlock ABI 4".to_owned()
+            )]
+        );
+        assert_eq!(
+            said(&probes.unmet(&needs)),
+            "needs landlock>=6 (the kernel has Landlock ABI 4)"
+        );
+        let mut none = Probes::with_override("landlock=0").unwrap();
+        assert!(
+            matches!(none.answer(Need::Landlock(1)), Answer::NotMet(why) if why.contains("no Landlock"))
+        );
+        for wrong in ["landlock", "landlock=six", "btrfs=maybe", "root=yes"] {
+            assert!(Probes::with_override(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn the_kernels_landlock_answer_is_read_and_a_failure_is_never_a_version() {
+        assert_eq!(read_landlock_answer("8 0\n"), Ok(8));
+        assert_eq!(read_landlock_answer("4 2"), Ok(4));
+        assert!(
+            read_landlock_answer("-1 38\n")
+                .unwrap_err()
+                .contains("no Landlock")
+        );
+        assert!(
+            read_landlock_answer("-1 95\n")
+                .unwrap_err()
+                .contains("turned off")
+        );
+        assert!(
+            read_landlock_answer("-1 1\n")
+                .unwrap_err()
+                .contains("errno 1")
+        );
+        for garbage in ["", "8", "eight 0", "8 0 1", "0 0", "-2 0", "Traceback"] {
+            assert!(
+                read_landlock_answer(garbage)
+                    .unwrap_err()
+                    .contains("could not read"),
+                "{garbage}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_switches_that_hold_user_namespaces_back_are_read() {
+        assert!(
+            held_back(Some("1"), None, None)
+                .unwrap()
+                .contains("AppArmor")
+        );
+        assert!(
+            held_back(Some("0"), Some("0"), None)
+                .unwrap()
+                .contains("clone")
+        );
+        assert!(
+            held_back(None, None, Some("0"))
+                .unwrap()
+                .contains("max_user")
+        );
+        assert_eq!(held_back(Some("0"), Some("1"), Some("63000")), None);
+        assert_eq!(held_back(None, None, None), None);
+        assert!(is_btrfs("btrfs\n"));
+        assert!(!is_btrfs("ext2/ext3\n"));
+    }
+
+    #[test]
+    fn a_break_not_judged_here_is_sent_to_a_runner_that_has_its_needs() {
+        let at = |text: &str| where_to_judge("step-26/x", &parse(text).unwrap());
+        assert!(at("landlock>=6").contains("-f os=linux -f command=\"mutate step-26/x\""));
+        assert!(at("user-namespaces").contains("-f os=linux-22.04 "));
+        assert!(at("user-namespaces | sudo-on-runner").contains("-f os=linux "));
+        assert!(at("windows-admin").contains("-f os=windows "));
+        assert!(at("landlock>=6, user-namespaces").contains("no hosted runner"));
+        assert!(at("btrfs").contains("no hosted runner"));
+        assert!(at("landlock>=9").contains("no hosted runner"));
+    }
+}

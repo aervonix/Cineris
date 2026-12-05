@@ -45,6 +45,9 @@ pub(crate) struct Options {
     /// The known flaky tests (`crate::flaky`): one that fails with nothing
     /// broken, beside no other failure, is run again once.
     pub(crate) flaky: Vec<Listed>,
+    /// How many of the chosen breaks were set apart as not judged here
+    /// (their needs not met), for the report to count.
+    pub(crate) not_judged: usize,
 }
 
 /// What a test run of the copy came to.
@@ -1692,7 +1695,7 @@ pub(crate) fn drive_jobs(
         return Ok(plan.stop(&results, say));
     }
 
-    Ok(report(breaks, &keys, &results, say))
+    Ok(report(breaks, &keys, &results, options.not_judged, say))
 }
 
 /// Where a run with nothing broken that failed left what its tests wrote,
@@ -1839,13 +1842,14 @@ pub(crate) fn report_only(
     root: &Path,
     scratch: &Path,
     breaks: &[Break],
+    not_judged: usize,
     say: &mut dyn FnMut(&str),
 ) -> Result<Finished> {
     let files = tree_files(root)?;
     let code = code_hash(root, &files)?;
     let results = Results::load(&scratch.join("results.jsonl"));
     let keys = Keys::all(code, breaks)?;
-    Ok(report(breaks, &keys, &results, say))
+    Ok(report(breaks, &keys, &results, not_judged, say))
 }
 
 /// What the code of the tree at `root` is, as kept results are keyed by
@@ -1906,8 +1910,13 @@ pub(crate) fn kept_lines(scratch: &Path, breaks: &[Break], code: u64) -> Result<
 /// What a run of `breaks` would say once it had their results, from what
 /// was kept for each by the shares that ran them (`--gather`): a line for
 /// each break with a result, in their order, as a run says it when the
-/// break's tests end, then the report. Nothing is run or written.
-pub(crate) fn gathered(breaks: &[(Break, KeptLines)], say: &mut dyn FnMut(&str)) -> Finished {
+/// break's tests end, then the report, which counts `not_judged` breaks set
+/// apart as the run's does. Nothing is run or written.
+pub(crate) fn gathered(
+    breaks: &[(Break, KeptLines)],
+    not_judged: usize,
+    say: &mut dyn FnMut(&str),
+) -> Finished {
     let mut results = Results {
         path: PathBuf::new(),
         lines: BTreeMap::new(),
@@ -1955,15 +1964,17 @@ pub(crate) fn gathered(breaks: &[(Break, KeptLines)], say: &mut dyn FnMut(&str))
         ));
     }
     let breaks: Vec<Break> = breaks.iter().map(|(one, _)| one.clone()).collect();
-    report(&breaks, &keys, &results, say)
+    report(&breaks, &keys, &results, not_judged, say)
 }
 
 /// Prints what is known of every break, and the flagged ones with what to
-/// do about each.
+/// do about each. `not_judged` breaks were chosen and set apart, their needs
+/// not met here: they are counted, apart, and are neither good nor flagged.
 fn report(
     breaks: &[Break],
     keys: &[Keys],
     results: &Results,
+    not_judged: usize,
     say: &mut dyn FnMut(&str),
 ) -> Finished {
     let mut good = 0;
@@ -1982,11 +1993,16 @@ fn report(
         }
     }
     say(&format!(
-        "\n{} break(s): {good} did what the list expects, {} flagged{}.",
-        breaks.len(),
+        "\n{} break(s): {good} did what the list expects, {} flagged{}{}.",
+        breaks.len() + not_judged,
         flagged.len(),
         if unknown > 0 {
             format!(", {unknown} not run yet")
+        } else {
+            String::new()
+        },
+        if not_judged > 0 {
+            format!(", {not_judged} not judged here")
         } else {
             String::new()
         }
@@ -2397,6 +2413,8 @@ replace: \"inside\"
         scratch: PathBuf,
         runner: Pretend,
         said: String,
+        /// The breaks set apart as not judged here, for the report.
+        not_judged: usize,
     }
 
     impl Drop for Run {
@@ -2430,6 +2448,7 @@ replace: \"inside\"
                 root,
                 runner: Pretend::default(),
                 said: String::new(),
+                not_judged: 0,
             }
         }
 
@@ -2441,6 +2460,7 @@ replace: \"inside\"
                 compile_check: true,
                 pause: Some(|_| {}),
                 flaky: Vec::new(),
+                not_judged: self.not_judged,
             };
             drive(
                 &self.root,
@@ -2882,6 +2902,7 @@ replace: \"inside\"
             compile_check: true,
             pause: Some(|_| {}),
             flaky: Vec::new(),
+            not_judged: 0,
         }
     }
 
@@ -3044,6 +3065,7 @@ error: could not compile `demo` (lib test) due to 2 previous errors
                 compile_check: true,
                 pause: Some(|_| {}),
                 flaky: Vec::new(),
+                not_judged: 0,
             },
             &mut runners,
             &mut || {
@@ -3113,6 +3135,7 @@ error: could not compile `demo` (lib test) due to 2 previous errors
                 compile_check: true,
                 pause: Some(|_| {}),
                 flaky: Vec::new(),
+                not_judged: 0,
             },
             &mut again,
             &mut || false,
@@ -3410,6 +3433,7 @@ error: could not compile `demo` (lib test) due to 2 previous errors
             compile_check: true,
             pause: Some(|_| {}),
             flaky: Vec::new(),
+            not_judged: 0,
         };
 
         drive(
@@ -3480,6 +3504,7 @@ error: could not compile `demo` (lib test) due to 2 previous errors
             compile_check: false,
             pause: Some(|_| {}),
             flaky: Vec::new(),
+            not_judged: 0,
         };
 
         let finished = drive(
@@ -3707,6 +3732,7 @@ error: could not compile `demo` (lib test) due to 2 previous errors
                 compile_check: false,
                 pause: Some(|_| {}),
                 flaky: Vec::new(),
+                not_judged: 0,
             },
             &mut runners,
             &mut || false,
@@ -3893,7 +3919,7 @@ error: could not compile `demo` (lib test) due to 2 previous errors
             ));
         }
         let mut said = String::new();
-        let _ = gathered(&gathered_in, &mut |line| {
+        let _ = gathered(&gathered_in, 0, &mut |line| {
             said.push_str(line);
             said.push('\n');
         });
@@ -4088,7 +4114,7 @@ error: could not compile `demo` (lib test) due to 2 previous errors
 
         // One break of the four, by itself: its tests are still known, so
         // it is still "caught", and nothing is run for it.
-        let finished = report_only(&run.root, &run.scratch, &all[..1], &mut |line| {
+        let finished = report_only(&run.root, &run.scratch, &all[..1], 0, &mut |line| {
             said.push_str(line);
         })
         .unwrap();
@@ -4144,6 +4170,7 @@ error: could not compile `demo` (lib test) due to 2 previous errors
             compile_check: false,
             pause: Some(|_| {}),
             flaky: Vec::new(),
+            not_judged: 0,
         };
         let mut runner = Together(Pretend::default());
 
@@ -4187,7 +4214,7 @@ error: could not compile `demo` (lib test) due to 2 previous errors
         run.runner.asked.clear();
         let mut said = String::new();
 
-        let finished = report_only(&run.root, &run.scratch, &list, &mut |line| {
+        let finished = report_only(&run.root, &run.scratch, &list, 0, &mut |line| {
             said.push_str(line);
         })
         .unwrap();
@@ -4359,6 +4386,7 @@ error: could not compile `demo` (lib test) due to 2 previous errors
             compile_check: true,
             pause: Some(|_| {}),
             flaky: Vec::new(),
+            not_judged: 0,
         };
         let mut said = String::new();
 
@@ -4431,6 +4459,7 @@ error: could not compile `demo` (lib test) due to 2 previous errors
             compile_check: false,
             pause: Some(|_| {}),
             flaky: Vec::new(),
+            not_judged: 0,
         };
         let mut said = String::new();
         let met_in_its_run = drive(
@@ -4499,6 +4528,7 @@ error: could not compile `demo` (lib test) due to 2 previous errors
 
     // ------------------------------------------------------------ shares
 
+    use super::super::needs;
     use super::super::shard::{self, Shard};
 
     /// A list whose verdicts are known: two breaks caught, one that no test
@@ -4568,6 +4598,7 @@ replace: const _: &str = \"does not compile\"; pub fn label
             compile_check: true,
             pause: Some(|_| {}),
             flaky: Vec::new(),
+            not_judged: 0,
         }
     }
 
@@ -4590,6 +4621,13 @@ os: {other}
     /// What `mutate` says and ends with, run whole on `list`, as its `run`
     /// does: the breaks of the other system's code left aside and said so.
     fn whole(test: &str, list: &[Break]) -> (Result<Finished>, String) {
+        whole_on(test, list, "")
+    }
+
+    /// [`whole`], on a machine whose probes answer as `machine` (the
+    /// override's text) says: the breaks whose needs it does not meet set
+    /// apart and said so, as `run` does.
+    fn whole_on(test: &str, list: &[Break], machine: &str) -> (Result<Finished>, String) {
         let mut run = Run::new(test);
         let (here, elsewhere): (Vec<Break>, Vec<Break>) =
             list.iter().cloned().partition(Break::runs_here);
@@ -4597,13 +4635,26 @@ os: {other}
             run.said.push_str(&said);
             run.said.push('\n');
         }
-        let finished = match super::super::nothing_run_here(&here, &elsewhere) {
+        let mut probes = needs::Probes::with_override(machine).unwrap();
+        let (here, not_judged) = super::super::set_apart_needs(here, &mut probes);
+        if let Some(said) = super::super::not_judged_here(&not_judged) {
+            run.said.push_str(&said);
+            run.said.push('\n');
+        }
+        run.not_judged = not_judged.len();
+        let finished = match super::super::nothing_run_here(&here, &not_judged, &elsewhere) {
             Some(refusal) => Err(refusal),
+            None if here.is_empty() => Ok(Finished::Complete { flagged: 0 }),
             None => run.go(&here),
         };
         if !elsewhere.is_empty() && finished.is_ok() {
             run.said
                 .push_str(&super::super::left_elsewhere_at_the_end(elsewhere.len()));
+            run.said.push('\n');
+        }
+        if !not_judged.is_empty() && finished.is_ok() {
+            run.said
+                .push_str(&super::super::not_judged_at_the_end(not_judged.len()));
             run.said.push('\n');
         }
         let said = run.said.clone();
@@ -4623,29 +4674,58 @@ os: {other}
         skip: &[usize],
         unfinished: &[usize],
     ) {
+        run_shares_on(test, list, of, records, skip, unfinished, "");
+    }
+
+    /// [`run_shares`], each share on a machine whose probes answer as
+    /// `machine` says.
+    fn run_shares_on(
+        test: &str,
+        list: &[Break],
+        of: usize,
+        records: &Path,
+        skip: &[usize],
+        unfinished: &[usize],
+        machine: &str,
+    ) {
         for index in 1..=of {
             let mut run = Run::new(&format!("{test}-share-{index}"));
             let mut state =
                 shard::State::new(Shard { index, of }, &run.root, &run.scratch).unwrap();
             let (here, elsewhere): (Vec<Break>, Vec<Break>) =
                 list.iter().cloned().partition(Break::runs_here);
-            let mine =
-                super::super::take_share(&mut state, list, &elsewhere, &here, &mut |_| {}).unwrap();
+            let mut probes = needs::Probes::with_override(machine).unwrap();
+            let (here, not_judged) = super::super::set_apart_needs(here, &mut probes);
+            let mine = super::super::take_share(
+                &mut state,
+                list,
+                &elsewhere,
+                &not_judged,
+                &here,
+                &mut |_| {},
+            )
+            .unwrap();
             if !unfinished.contains(&index) {
                 let outcome = match mine {
                     None => Ok(Finished::Complete { flagged: 0 }),
-                    Some(mine) => match super::super::nothing_run_here(&mine, &elsewhere) {
-                        Some(refusal) => Err(refusal),
-                        None => drive(
-                            &run.root,
-                            &run.scratch,
-                            &mine,
-                            &options(),
-                            &mut run.runner,
-                            &mut || false,
-                            &mut |_| {},
-                        ),
-                    },
+                    Some(mine) => {
+                        match super::super::nothing_run_here(&mine, &not_judged, &elsewhere) {
+                            Some(refusal) => Err(refusal),
+                            None if mine.is_empty() => Ok(Finished::Complete { flagged: 0 }),
+                            None => drive(
+                                &run.root,
+                                &run.scratch,
+                                &mine,
+                                &Options {
+                                    not_judged: not_judged.len(),
+                                    ..options()
+                                },
+                                &mut run.runner,
+                                &mut || false,
+                                &mut |_| {},
+                            ),
+                        }
+                    }
                 };
                 let (status, message) = super::super::conclusion(&outcome, false);
                 state.finish(&outcome, status, message.as_deref()).unwrap();
@@ -4776,6 +4856,176 @@ os: {other}
         fs::remove_dir_all(&folder).unwrap();
     }
 
+    /// `KNOWN` with two breaks that need what a machine may not have: one
+    /// that needs Landlock 6, and one that needs a mount namespace made
+    /// either way.
+    fn needing() -> String {
+        format!(
+            "{KNOWN}
+[break] needs-landlock
+rule: Caught where it can be judged.
+file: crates/demo/src/lib.rs
+find: 1.5 * budget
+replace: 3.5 * budget
+needs: landlock>=6
+
+[break] needs-a-namespace
+rule: Not caught: no test reads the label.
+file: crates/demo/src/lib.rs
+find: if over
+replace: if !over || false
+needs: user-namespaces | sudo-on-runner
+"
+        )
+    }
+
+    #[test]
+    fn a_break_whose_needs_are_not_met_is_not_judged_counted_apart_and_fails_nothing() {
+        let list = breaks("demo", &needing());
+        assert_eq!(list.len(), 7);
+
+        // Landlock 4, no namespace: both set apart, neither run.
+        let machine = "landlock=4,user-namespaces=no,sudo-on-runner=no";
+        let (finished, said) = whole_on("needs-unmet", &list, machine);
+        let (status, message) = super::super::conclusion(&finished, false);
+        assert_eq!(finished, Ok(Finished::Complete { flagged: 2 }), "{said}");
+        assert_eq!(
+            status, 1,
+            "the two flagged of KNOWN, and not these: {message:?}"
+        );
+        for expected in [
+            "2 break(s) are not judged here",
+            "demo/needs-landlock  (mutations/demo.breaks:",
+            ")  not judged here: needs landlock>=6 (the kernel has Landlock ABI 4)",
+            "-f os=linux -f command=\"mutate demo/needs-landlock\"",
+            ")  not judged here: needs user-namespaces | sudo-on-runner (no (set by \
+             CINERIS_NEEDS_OVERRIDE); no (set by CINERIS_NEEDS_OVERRIDE))",
+            "7 break(s): 3 did what the list expects, 2 flagged, 2 not judged here.",
+        ] {
+            assert!(said.contains(expected), "`{expected}` is not in:\n{said}");
+        }
+        assert!(!said.contains("NOT CAUGHT: demo/needs"), "{said}");
+        assert!(
+            said.trim_end().ends_with(
+                "2 break(s) were not judged here, as listed above: this machine does not have \
+                 what they need. They are neither a pass nor a failure of this run."
+            ),
+            "the last line says it:\n{said}"
+        );
+        let (lines, _) = said_of_breaks(&said);
+        assert!(
+            lines.iter().all(|line| !line.contains("needs-")),
+            "{lines:?}"
+        );
+
+        // Met: both run, and judged as any break is.
+        let machine = "landlock=8,user-namespaces=no,sudo-on-runner=yes";
+        let (finished, said) = whole_on("needs-met", &list, machine);
+        assert_eq!(finished, Ok(Finished::Complete { flagged: 3 }), "{said}");
+        assert!(
+            said.contains("NOT CAUGHT: demo/needs-a-namespace"),
+            "{said}"
+        );
+        assert!(!said.contains("not judged here"), "{said}");
+        assert!(
+            said.contains("7 break(s): 4 did what the list expects, 3 flagged."),
+            "{said}"
+        );
+
+        // Every break chosen not judged: nothing run, exit 0, and the last
+        // line says why it is not a pass.
+        let only: Vec<Break> = list
+            .iter()
+            .filter(|one| !one.needs.is_empty())
+            .cloned()
+            .collect();
+        let (finished, said) = whole_on("needs-only", &only, "landlock=4,user-namespaces=no");
+        assert_eq!(finished, Ok(Finished::Complete { flagged: 0 }), "{said}");
+        assert_eq!(super::super::conclusion(&finished, false), (0, None));
+        assert!(
+            said.trim_end()
+                .ends_with("They are neither a pass nor a failure of this run."),
+            "{said}"
+        );
+
+        // Cut into shares on the same machine, and gathered: the same lines,
+        // report, verdicts and exit status as the run whole.
+        for (machine, name) in [
+            ("landlock=4,user-namespaces=no,sudo-on-runner=no", "unmet"),
+            ("landlock=8,sudo-on-runner=yes", "met"),
+        ] {
+            let (finished, said_whole) = whole_on(&format!("needs-whole-{name}"), &list, machine);
+            let whole_said = said_of_breaks(&said_whole);
+            for of in [2, 3, 7] {
+                let folder = records(&format!("needs-{name}-{of}"));
+                run_shares_on(
+                    &format!("needs-{name}-{of}"),
+                    &list,
+                    of,
+                    &folder,
+                    &[],
+                    &[],
+                    machine,
+                );
+                let (gathered, said) = gather(&folder, of);
+                assert_eq!(gathered, finished, "{name}, {of} shares:\n{said}");
+                assert_eq!(
+                    super::super::conclusion(&gathered, false),
+                    super::super::conclusion(&finished, false)
+                );
+                assert_eq!(said_of_breaks(&said), whole_said, "{name}, {of} shares");
+                let block = |text: &str| {
+                    text.find(" are not judged here")
+                        .map(|at| text[at..].split("\n\n").next().unwrap_or("").to_owned())
+                };
+                assert_eq!(block(&said), block(&said_whole), "{name}, {of} shares");
+                assert_eq!(
+                    said.trim_end().lines().last(),
+                    said_whole.trim_end().lines().last(),
+                    "{name}, {of} shares"
+                );
+                fs::remove_dir_all(&folder).unwrap();
+            }
+        }
+
+        // Every break chosen not judged, in shares: exit 0, said last.
+        let folder = records("needs-only");
+        run_shares_on(
+            "needs-only",
+            &only,
+            2,
+            &folder,
+            &[],
+            &[],
+            "landlock=4,user-namespaces=no",
+        );
+        let (gathered, said) = gather(&folder, 2);
+        assert_eq!(gathered, Ok(Finished::Complete { flagged: 0 }), "{said}");
+        assert!(
+            said.trim_end()
+                .ends_with("They are neither a pass nor a failure of this run."),
+            "{said}"
+        );
+        fs::remove_dir_all(&folder).unwrap();
+
+        // Shares that judged on machines that differ are named.
+        let folder = records("needs-differ");
+        run_shares_on("needs-differ", &list, 2, &folder, &[1], &[], "landlock=4");
+        run_shares_on(
+            "needs-differ-b",
+            &list,
+            2,
+            &folder,
+            &[2],
+            &[],
+            "landlock=8,user-namespaces=yes",
+        );
+        let (gathered, said) = gather(&folder, 2);
+        let error = gathered.unwrap_err();
+        assert!(error.contains("machines that differ"), "{error}\n{said}");
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
     #[test]
     fn a_share_is_told_its_part_and_one_with_none_of_several_runs_nothing() {
         let list = breaks("demo", KNOWN);
@@ -4783,7 +5033,7 @@ os: {other}
         let mut said = String::new();
         let mut state =
             shard::State::new(Shard { index: 2, of: 2 }, &run.root, &run.scratch).unwrap();
-        let mine = super::super::take_share(&mut state, &list, &[], &list, &mut |line| {
+        let mine = super::super::take_share(&mut state, &list, &[], &[], &list, &mut |line| {
             said.push_str(line);
             said.push('\n');
         })
@@ -4807,11 +5057,12 @@ os: {other}
         let mut said = String::new();
         let mut state =
             shard::State::new(Shard { index: 3, of: 4 }, &run.root, &run.scratch).unwrap();
-        let none = super::super::take_share(&mut state, &list[..1], &[], &list[..1], &mut |line| {
-            said.push_str(line);
-            said.push('\n');
-        })
-        .unwrap();
+        let none =
+            super::super::take_share(&mut state, &list[..1], &[], &[], &list[..1], &mut |line| {
+                said.push_str(line);
+                said.push('\n');
+            })
+            .unwrap();
         assert_eq!(none, None);
         assert!(said.contains("This share has none"), "{said}");
     }
@@ -4959,7 +5210,7 @@ os: {other}
             }
             let mut state =
                 shard::State::new(Shard { index, of: 2 }, &run.root, &run.scratch).unwrap();
-            let mine = state.choose(&list, &[], &list).unwrap();
+            let mine = state.choose(&list, &[], &[], &list).unwrap();
             let outcome = drive(
                 &run.root,
                 &run.scratch,

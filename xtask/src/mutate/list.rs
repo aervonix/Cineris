@@ -59,6 +59,11 @@
 //!   builds, and only that system runs it: on the other `mutate` reports it
 //!   as left to a run there. The pre-flight applies it on every system.
 //!   Optional: without it the break is run everywhere.
+//! - `needs`: what the machine must have for the break to be judged on it,
+//!   separated by commas: `user-namespaces`, `landlock>=N`, `btrfs`,
+//!   `windows-admin`, `sudo-on-runner`, or alternatives of them separated by
+//!   `|`. Where one is not met the break is not built or run, and is
+//!   reported as not judged here ([`super::needs`]). Optional.
 //!
 //! Anything else is an error, with its line: a key that is not known, a key
 //! given twice, a break without a required key.
@@ -68,6 +73,7 @@ use std::ops::Range;
 use std::path::Path;
 
 use super::lex;
+use super::needs::{self, AnyOf};
 use crate::Result;
 
 /// The directory of the break lists, relative to the repository.
@@ -150,6 +156,8 @@ pub(crate) struct Break {
     pub(crate) expect: Expect,
     /// The one system that builds the code it changes. `None`: any.
     pub(crate) os: Option<Os>,
+    /// What the machine must have for the break to be judged on it.
+    pub(crate) needs: Vec<AnyOf>,
 }
 
 impl Break {
@@ -244,6 +252,8 @@ impl Break {
         if self.in_string {
             text.push_str("\nin-string");
         }
+        // `needs` is left out: it says where the break can be judged, not
+        // what it does, so a result found where it was met stays its own.
         if self.is_one_off() {
             text.push_str("\none-off");
         }
@@ -304,7 +314,7 @@ pub(crate) fn load_all(root: &Path) -> Result<Vec<Break>> {
 }
 
 /// The keys of a break, in the order the format's description gives them.
-const KEYS: [&str; 11] = [
+const KEYS: [&str; 12] = [
     "rule",
     "file",
     "in",
@@ -316,6 +326,7 @@ const KEYS: [&str; 11] = [
     "caught-by",
     "expect",
     "os",
+    "needs",
 ];
 
 /// A break as it is being read: its keys, with the line of each.
@@ -545,6 +556,16 @@ pub(crate) fn parse(list: &str, text: &str) -> Result<Vec<Break>> {
                 }
             },
         };
+        let needs = match draft.take("needs") {
+            None => Vec::new(),
+            Some((line, value)) => match needs::parse(&value) {
+                Ok(needs) => needs,
+                Err(why) => {
+                    error(line, format!("break `{}`: {why}", draft.name));
+                    Vec::new()
+                }
+            },
+        };
         if expect == Expect::Survives && !caught_by.is_empty() {
             error(
                 draft.line,
@@ -581,6 +602,7 @@ pub(crate) fn parse(list: &str, text: &str) -> Result<Vec<Break>> {
                 caught_by,
                 expect,
                 os,
+                needs,
             });
         }
     }
@@ -613,6 +635,8 @@ pub(crate) struct OneOff {
     pub(crate) occurrence: Option<usize>,
     pub(crate) packages: Vec<String>,
     pub(crate) tests: Vec<String>,
+    /// `--needs`: what the machine must have, as a list's `needs:`.
+    pub(crate) needs: Option<String>,
 }
 
 impl OneOff {
@@ -654,6 +678,10 @@ impl OneOff {
         if self.occurrence == Some(0) {
             return Err("`--occurrence 0`: a number counted from 1".to_owned());
         }
+        let needs = match &self.needs {
+            None => Vec::new(),
+            Some(text) => needs::parse(text).map_err(|why| format!("`--needs {text}`: {why}"))?,
+        };
         let mut one = Break {
             id: String::new(),
             list: ONE_OFF.to_owned(),
@@ -676,6 +704,7 @@ impl OneOff {
             caught_by: self.tests.clone(),
             expect: Expect::Caught,
             os: None,
+            needs,
         };
         let mut hash = super::drive::Fnv::new();
         hash.add(one.definition().as_bytes());
@@ -855,6 +884,7 @@ expect: survives
                     ],
                     expect: Expect::Caught,
                     os: None,
+                    needs: vec![],
                 },
                 Break {
                     id: "loop/no-difference".to_owned(),
@@ -871,6 +901,7 @@ expect: survives
                     caught_by: vec![],
                     expect: Expect::Survives,
                     os: None,
+                    needs: vec![],
                 },
             ]
         );
@@ -906,6 +937,70 @@ expect: survives
         // has none keeps the results it has.
         assert_ne!(windows[0].definition(), any[0].definition());
         assert!(!any[0].definition().contains("os "));
+    }
+
+    #[test]
+    fn a_break_says_what_it_needs_and_an_unknown_or_repeated_need_is_refused() {
+        use super::super::needs::{AnyOf, Need};
+        let list =
+            |needs: &str| format!("[break] a\nrule: r\nfile: f\nfind: x\nreplace: y\n{needs}");
+
+        let one = parse(
+            "mutations/x.breaks",
+            &list("needs: landlock>=6, user-namespaces | sudo-on-runner\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            one[0].needs,
+            [
+                AnyOf(vec![Need::Landlock(6)]),
+                AnyOf(vec![Need::UserNamespaces, Need::SudoOnRunner])
+            ]
+        );
+        let none = parse("mutations/x.breaks", &list("")).unwrap();
+        assert!(none[0].needs.is_empty());
+        // A need says where the break can be judged, not what it does: its
+        // results are the same break's, with a need or without.
+        assert_eq!(one[0].definition(), none[0].definition());
+
+        errors(
+            &list("needs: root\n"),
+            &["mutations/x.breaks:6: break `a`: `root` is not a need"],
+        );
+        let error = parse("mutations/x.breaks", &list("needs: root\n")).unwrap_err();
+        assert!(
+            error.contains(
+                "`user-namespaces`, `landlock>=N` (N a number), `btrfs`, `windows-admin`, \
+                 `sudo-on-runner`"
+            ),
+            "{error}"
+        );
+        errors(
+            &list("needs: btrfs, btrfs\n"),
+            &["mutations/x.breaks:6: break `a`: `btrfs` is given twice"],
+        );
+        errors(
+            &list("needs: btrfs\nneeds: user-namespaces\n"),
+            &["mutations/x.breaks:7: `needs` is given twice in break `a`"],
+        );
+        errors(
+            &list("needs:\n"),
+            &["mutations/x.breaks:6: break `a`: `needs:` is empty"],
+        );
+
+        let mut given = OneOff {
+            file: Some("crates/a/src/lib.rs".to_owned()),
+            find: Some("x".to_owned()),
+            replace: Some("y".to_owned()),
+            ..OneOff::default()
+        };
+        let plain = given.to_break().unwrap();
+        given.needs = Some("landlock>=6".to_owned());
+        let needing = given.to_break().unwrap();
+        assert_eq!(needing.needs, [AnyOf(vec![Need::Landlock(6)])]);
+        assert_eq!(plain.id, needing.id);
+        given.needs = Some("landlock".to_owned());
+        assert!(given.to_break().unwrap_err().contains("`--needs landlock`"));
     }
 
     #[test]
