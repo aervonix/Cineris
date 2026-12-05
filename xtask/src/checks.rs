@@ -1356,6 +1356,13 @@ fn ci_tiers(arguments: &[String]) -> Result<()> {
         )
     };
     let starts_to_clear = starts.clone();
+    // The tests that skipped here are counted as `ci` counts them, so that a
+    // `try` run of `test` says them too. Not beside a base's run, whose
+    // skips would be counted with these.
+    let skips = match &base {
+        None => crate::skips::Run::start(&workspace::root()),
+        Some(_) => None,
+    };
     let mut all = vec![Step::closure("build tests", move || {
         forget_reports(&workspace::root())?;
         if like_runner {
@@ -1364,6 +1371,7 @@ fn ci_tiers(arguments: &[String]) -> Result<()> {
         steps::cargo(&build)
     })];
     all.extend(run_steps_with(runs, false, variables));
+    all.push(skips_step(skips));
     if let Some(base) = &base {
         let (base, packages, rest) = (base.clone(), request.packages.clone(), rest.clone());
         all.push(Step::closure("the base's tests", move || {
