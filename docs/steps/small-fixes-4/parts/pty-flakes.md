@@ -28,6 +28,10 @@ Tests only; no product code.
 - **The breaks whose catch moved,** the whole list `signed-approvals-full-review-fronts` on a Linux runner (try run 47546476066): 27 of 27 did what the list expects (one of Windows' code left to that system). `the-store-named-it-is-said-approved` was caught by `sys_permissions_trust_shows_what_it_approved_again_unchecked` alone; `ctrl-c-at-a-runs-password-goes-on-without` and `the-prompt-does-not-tell-ctrl-c-from-esc` each by `sys_a_headless_runs_approvals_password_answered_with_esc_or_ctrl_c`, beside the unit tests and `serve::sys_ctrl_c_at_the_servers_password_ends_it`.
 - **The tiers' cost on Windows,** an A/B against `main` on one runner, three rounds each (try run 47544753209): tier 3 of `cineris-cli` 23.3 s to 23.6 s (+0.3 s, 76 to 78 tests; the two new tests 0.26 and 0.15 s, the two shortened ones 0.23 and 0.08 s less), tier 1 0.9 to 1.0 s (no test of it changed), the job's wall time 26.7 to 27.1 s.
 
+## The review
+
+An independent review compared the old tests with the new line by line: every assertion is in one of the new tests (the trust test's second half gained one, on the server's pin), the split trust test starts from a state the first half proves equal to the command's no and yes, no wait was lengthened and no limit raised, and the three moved breaks are caught by the tests they now name. It found the first frame's helper said more than the change does: only the two attach tests of approvals that the approvals' runs under load take in leave its time unjudged, and `attach`'s start is still judged in three tests, one of them in a trust and approval context. The comment now says that. It also noted that the headless test's second half starts on a fresh machine, not after a run that unlocked the key; every start of the binary is a new process, so nothing is shown less.
+
 ## Left open
 
 - The trust test's slowest repeat is still 44 s of its 60 under the squeeze: two runs at a terminal of about 20 s each. A third answer added to it would bring the failures back.
