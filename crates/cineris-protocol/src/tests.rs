@@ -1522,6 +1522,9 @@ fn a_reasoning_block_is_sent_trimmed_and_only_when_it_is_an_object() {
     let part = ReasoningPart::new(text.clone(), Some(RawJson::new(block)));
     let clone = part.clone();
     assert!(part.shares_text_with(&clone));
+    let text_only = part.text_only();
+    assert!(part.shares_text_with(&text_only));
+    assert_eq!(text_only, part.clone().without_raw());
     assert!(!part.shares_text_with(&ReasoningPart::new(text, None)));
 }
 
