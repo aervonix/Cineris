@@ -7,9 +7,12 @@
 //!   core makes of a session's configuration, the session's open, each look
 //!   at its files (focus, a key, a turn's start, `/reload`), and the core's
 //!   own reload, verifies `user-config.toml` with the key the person's
-//!   approvals are open with ([`pin_state`]). With none, or a store that
-//!   does not check, the file is judged against the defaults, unless the
-//!   front end chose otherwise ([`UserFileWithoutPin`]).
+//!   approvals are open with ([`pin_state`]). With approvals open and a
+//!   store that does not check (missing, unsigned, another key's,
+//!   unreadable), the file is judged against the defaults whole, where a
+//!   provider's key is sent included. With them not open, nobody could
+//!   approve: the defaults but for the providers, unless the front end
+//!   chose otherwise ([`UserFileWithoutPin`]).
 //! - **The question.** When the file widens past the verified pin, a
 //!   person who can sign is asked, through the trust question's request with
 //!   a proposal of the unit `user_config` ([`look`]); a signed yes is
@@ -81,15 +84,24 @@ pub(crate) fn approvals_opened(inner: &Inner) {
 }
 
 /// [`pin_state`], from its parts.
+///
+/// With no verified pin, who could approve decides: where the person's
+/// approvals are open (`verifier`), someone could, and the file is judged
+/// against the defaults whole, where a provider's key is sent included
+/// ([`UserPinState::AwaitingYes`]): a store deleted, unsigned, re-keyed or
+/// corrupted by the model's code never lets the file's destination through.
+/// Where they are not open (no key set up, no terminal, Esc at the
+/// password, `serve --stdio`), nobody could, and `without` says.
 pub(crate) fn pin_state_with(
     state: Option<&StateDir>,
     verifier: Option<&Verifier>,
     clock: &cineris_base::SharedClock,
     without: UserFileWithoutPin,
 ) -> UserPinState {
-    let none = || match without {
-        UserFileWithoutPin::Defaults => UserPinState::NoPin,
-        UserFileWithoutPin::AsIs => UserPinState::FileAsIs,
+    let none = || match (verifier, without) {
+        (Some(_), _) => UserPinState::AwaitingYes,
+        (None, UserFileWithoutPin::Defaults) => UserPinState::NoPin,
+        (None, UserFileWithoutPin::AsIs) => UserPinState::FileAsIs,
     };
     let Some(state) = state else {
         return none();
@@ -109,7 +121,7 @@ pub(crate) fn pin_state_with(
 pub(crate) fn allows(state: &UserPinState) -> Option<Vec<Rule>> {
     match state {
         UserPinState::Verified(pin) => Some(pin.allow_rules()),
-        UserPinState::NoPin => Some(Vec::new()),
+        UserPinState::NoPin | UserPinState::AwaitingYes => Some(Vec::new()),
         UserPinState::FileAsIs => None,
     }
 }
@@ -155,6 +167,17 @@ pub(crate) fn look(
 ) -> Option<Question> {
     let verifier = inner.person.verifier()?;
     let state = state?;
+    // A yes signs the file's whole pinned part, so it is asked only over a
+    // load that listed every pinned value not in force: one judged against
+    // the verified pin, or against the defaults whole. A load that took
+    // where a provider's key is sent as written (nobody could approve when
+    // it was made) would sign a destination it never showed.
+    if !matches!(
+        options.user_pin,
+        UserPinState::Verified(_) | UserPinState::AwaitingYes
+    ) {
+        return None;
+    }
     let (resources, entries) = listing(inner, options, loaded)?;
     let store = UserConfigStore::new(state.user_config_file(), Arc::clone(&inner.options.clock));
     let proposal = store
@@ -366,18 +389,34 @@ fn shown(path: &Path, home: Option<&Path>) -> String {
 
 /// The store's content read with no key, taken as if its signature
 /// checked: the pin a listing shows the file against before the person's
-/// password. It approves nothing: a yes is worked out again with the key
+/// password. With none, as the load with the key would judge it: where
+/// approvals are set up, the defaults whole ([`UserPinState::AwaitingYes`]),
+/// since the password opens them; otherwise with nobody to approve
+/// ([`UserPinState::NoPin`]). It approves nothing: a yes is worked out
+/// again with the key
 /// ([`Core::approve_user_config`](crate::core::Core::approve_user_config)).
 pub(crate) fn unchecked_pin(inner: &Inner, state: Option<&StateDir>) -> UserPinState {
     let Some(state) = state else {
         return UserPinState::NoPin;
     };
+    let set_up = matches!(
+        cineris_policy::signed::KeyFile::read(
+            &state.root().join(cineris_policy::signed::KEY_FILE)
+        ),
+        Ok(Some(_))
+    );
+    let none = if set_up {
+        UserPinState::AwaitingYes
+    } else {
+        UserPinState::NoPin
+    };
     match UserConfigStore::new(state.user_config_file(), Arc::clone(&inner.options.clock))
         .unchecked()
     {
-        Ok(Some(unchecked)) => UserPin::from_canonical(&unchecked.content)
-            .map_or(UserPinState::NoPin, UserPinState::Verified),
-        _ => UserPinState::NoPin,
+        Ok(Some(unchecked)) => {
+            UserPin::from_canonical(&unchecked.content).map_or(none, UserPinState::Verified)
+        }
+        _ => none,
     }
 }
 
