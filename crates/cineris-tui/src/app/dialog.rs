@@ -142,7 +142,8 @@ pub(crate) enum Asks {
     /// what the program worded of it, never from the request's own words.
     Review {
         request: std::sync::Arc<ExtensionReviewRequest>,
-        shown: Box<ShownReview>,
+        /// Shared with the thread that makes its rows for a width.
+        shown: std::sync::Arc<ShownReview>,
         /// Why a yes cannot be signed here, when it cannot (the program
         /// gave no approvals): approving is not offered.
         cannot_sign: Option<String>,
@@ -214,15 +215,15 @@ pub(crate) struct Dialog {
     /// that goes on where it was going.
     was_ready: bool,
     /// A review's sections' rows, made once for the width they were made
-    /// at (step 29): the dialog and the viewer draw from them, never a
-    /// proposal's thousands of rows again at each frame.
+    /// at, on a thread of their own (step 29): the dialog and the viewer
+    /// draw from them, and no frame makes a proposal's thousands of rows.
     review_rows: Option<(usize, std::sync::Arc<Vec<Line>>)>,
     /// A review's rows whole, for the viewer: for the width and whether it
     /// was being signed.
     review_whole: Option<(usize, bool, std::sync::Arc<Vec<Line>>)>,
-    /// How many times a review's rows were made.
-    #[cfg(test)]
-    pub(crate) rows_made: usize,
+    /// A call is making a review's rows: no other is asked for until it
+    /// answers, however often the width changes meanwhile.
+    rows_asked: bool,
 }
 
 /// What a key did to a dialog.
@@ -263,8 +264,7 @@ impl Dialog {
             was_ready: false,
             review_rows: None,
             review_whole: None,
-            #[cfg(test)]
-            rows_made: 0,
+            rows_asked: false,
         }
     }
 
@@ -306,25 +306,29 @@ impl Dialog {
     }
 
     /// The review of a self-written extension (step 29), as the program
-    /// worded it; `cannot_sign` says why a yes cannot be signed here, when
-    /// it cannot.
+    /// worded it, with its sections' rows for a width when the call that
+    /// worded it made them; `cannot_sign` says why a yes cannot be signed
+    /// here, when it cannot.
     pub(crate) fn review(
         id: RequestId,
         request: std::sync::Arc<ExtensionReviewRequest>,
-        shown: ShownReview,
+        shown: std::sync::Arc<ShownReview>,
+        rows: Option<(usize, std::sync::Arc<Vec<Line>>)>,
         cannot_sign: Option<String>,
     ) -> Self {
-        Self::new(
+        let mut dialog = Self::new(
             DialogId::Request(id),
             Asks::Review {
                 request,
-                shown: Box::new(shown),
+                shown,
                 cannot_sign,
                 signing: false,
                 opened: false,
             },
             false,
-        )
+        );
+        dialog.review_rows = rows;
+        dialog
     }
 
     /// The window's width changed: a review's rows changed with it, so
@@ -339,27 +343,14 @@ impl Dialog {
         }
     }
 
-    /// A review's sections' rows at `width`, made now unless they were made
-    /// for it already: before a frame draws the dialog; and, for the
-    /// viewer (`whole`), its rows whole.
-    pub(crate) fn prepare(&mut self, width: usize, look: &Look, whole: bool) {
-        let Asks::Review { shown, signing, .. } = &self.asks else {
+    /// A review's rows whole at `width`, for the viewer, kept: once its
+    /// sections are made for the width.
+    pub(crate) fn prepare_whole(&mut self, width: usize, look: &Look) {
+        let Asks::Review { signing, .. } = &self.asks else {
             return;
         };
         let signing = *signing;
-        if !self
-            .review_rows
-            .as_ref()
-            .is_some_and(|(made, _)| *made == width)
-        {
-            self.review_rows = Some((width, dialog::review_sections(shown, width, look)));
-            self.review_whole = None;
-            #[cfg(test)]
-            {
-                self.rows_made += 1;
-            }
-        }
-        if whole
+        if self.rows_made_for(width)
             && !self
                 .review_whole
                 .as_ref()
@@ -372,8 +363,51 @@ impl Dialog {
         }
     }
 
+    /// Whether what the viewer shows of it at `width` is all of it: for a
+    /// review, once its sections are made for the width.
+    pub(crate) fn rows_made_for(&self, width: usize) -> bool {
+        !matches!(self.asks, Asks::Review { .. })
+            || self
+                .review_rows
+                .as_ref()
+                .is_some_and(|(made, _)| *made == width)
+    }
+
+    /// A review whose sections are not made for `width`, and that no call
+    /// is making rows for: what to make them from, and from now on a call
+    /// is (step 29). They are made on a thread, never at a frame: at a
+    /// proposal's cap they take tens of milliseconds.
+    pub(crate) fn rows_wanted(&mut self, width: usize) -> Option<std::sync::Arc<ShownReview>> {
+        let Asks::Review { shown, .. } = &self.asks else {
+            return None;
+        };
+        if self.rows_asked || self.rows_made_for(width) {
+            return None;
+        }
+        self.rows_asked = true;
+        Some(std::sync::Arc::clone(shown))
+    }
+
+    /// Whether a call is making a review's rows.
+    #[cfg(test)]
+    pub(crate) fn laying_out(&self) -> bool {
+        self.rows_asked
+    }
+
+    /// The call that made a review's rows answered: with its sections for
+    /// `width`, or with none when what they were made for has changed (the
+    /// look). The next frame asks again for its own width.
+    pub(crate) fn rows_came(&mut self, width: usize, rows: Option<std::sync::Arc<Vec<Line>>>) {
+        self.rows_asked = false;
+        if let Some(rows) = rows {
+            self.review_rows = Some((width, rows));
+            self.review_whole = None;
+            self.cache = None;
+        }
+    }
+
     /// A review's rows at `width`: its head made now, its sections those
-    /// made for the width, or made now when they were not.
+    /// made for the width, or a line that says they are being made.
     fn rows_at(&self, width: usize, look: &Look) -> dialog::ReviewRows {
         let Asks::Review {
             shown,
@@ -384,12 +418,17 @@ impl Dialog {
         else {
             return dialog::ReviewRows::default();
         };
+        let (sections, made) = match &self.review_rows {
+            Some((made, rows)) if *made == width => (std::sync::Arc::clone(rows), true),
+            _ => (
+                std::sync::Arc::new(dialog::review_laying_out(width, look)),
+                false,
+            ),
+        };
         dialog::ReviewRows {
             head: dialog::review_head(shown, cannot_sign.as_deref(), *signing, width, look),
-            sections: match &self.review_rows {
-                Some((made, rows)) if *made == width => std::sync::Arc::clone(rows),
-                _ => dialog::review_sections(shown, width, look),
-            },
+            sections,
+            made,
         }
     }
 
@@ -835,7 +874,6 @@ impl Dialog {
         look: &Look,
         now: Instant,
     ) -> Vec<Line> {
-        self.prepare(width, look, false);
         let ready = self.ready.ready(now);
         let drawn_for = Drawn {
             rows,
@@ -941,7 +979,7 @@ impl Dialog {
         ready: bool,
     ) -> (Vec<Line>, bool, Vec<Pick>) {
         // Rows are kept for every answer there could be; fewer take no more.
-        let every = self.answers(keymap, false);
+        let every = self.answers(keymap, false, width);
         let mut shape = Shape {
             answers: every.iter().map(|(_, answer)| answer.clone()).collect(),
             hidden: !ready,
@@ -981,7 +1019,7 @@ impl Dialog {
         let mut drawn = fitted;
         let mut offered = Vec::new();
         if ready {
-            let answers = self.answers(keymap, clipped);
+            let answers = self.answers(keymap, clipped, width);
             shape.answers = answers.iter().map(|(_, answer)| answer.clone()).collect();
             shape.hidden = false;
             drawn = self.render(&shape, width, look);
@@ -1029,7 +1067,7 @@ impl Dialog {
 
     /// The answers on offer, each with what picks it and its key as the key
     /// map names it.
-    fn answers(&self, keymap: &KeyMap, clipped: bool) -> Vec<(Pick, Answer)> {
+    fn answers(&self, keymap: &KeyMap, clipped: bool, width: usize) -> Vec<(Pick, Answer)> {
         let key = |action: Action| {
             keymap
                 .keys_of(action)
@@ -1129,14 +1167,19 @@ impl Dialog {
             }
             // Approving only once every row of the review has been on
             // screen, here or in the viewer at this width, and only where
-            // it can be signed; never while it is being signed.
+            // it can be signed; never while it is being signed, nor while
+            // its rows for the width are being made.
             Asks::Review {
                 cannot_sign,
                 signing,
                 ..
             } => {
                 let mut answers = Vec::new();
-                if !*signing && cannot_sign.is_none() && (!clipped || self.seen_whole) {
+                if !*signing
+                    && cannot_sign.is_none()
+                    && self.rows_made_for(width)
+                    && (!clipped || self.seen_whole)
+                {
                     answers.push(act(Action::AllowOnce, "Approve and sign"));
                 }
                 answers.push(act(Action::Deny, "Reject"));
