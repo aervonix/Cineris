@@ -107,6 +107,9 @@ pub(crate) fn gather(
             Some((hash.to_owned(), short.to_owned(), subject.to_owned()))
         })
         .flatten();
+    // A pull request's merge is measured against its base whatever git can
+    // say: never compared with `origin/main`, never warned of.
+    let pull_request = base.map(|base| Main::PullRequest(base.chars().take(8).collect()));
     let Some((hash, short, subject)) = from_git else {
         let commit = match github_sha.map(str::trim).filter(|sha| !sha.is_empty()) {
             Some(sha) => Commit::Github(sha.to_owned()),
@@ -116,7 +119,7 @@ pub(crate) fn gather(
         return Measured {
             commit,
             uncommitted: false,
-            main: Main::NotCompared,
+            main: pull_request.unwrap_or(Main::NotCompared),
         };
     };
     // A commit's own tree has no changes but its own.
@@ -126,8 +129,8 @@ pub(crate) fn gather(
             &["--no-optional-locks", "status", "--porcelain"],
         )
         .is_some_and(|status| !status.is_empty());
-    let main = if let Some(base) = base {
-        Main::PullRequest(base.chars().take(8).collect())
+    let main = if let Some(pull_request) = pull_request {
+        pull_request
     } else if git(
         repository,
         &[
@@ -436,12 +439,6 @@ mod tests {
             at_git(false, Main::Missing),
             at_git(false, Main::PullRequest("e73ef24a".to_owned())),
             without_git(Commit::Github("abc".to_owned())),
-            // A pull request's merge is never warned of, whatever git said.
-            Measured {
-                commit: Commit::Unreadable,
-                uncommitted: false,
-                main: Main::PullRequest("e73ef24a".to_owned()),
-            },
         ] {
             assert_eq!(warning(&quiet), None, "{quiet:?}");
         }
@@ -637,12 +634,30 @@ mod tests {
             gather(&copy, None, None, Some(" "), now).commit,
             Commit::Unknown
         );
+        // A pull request's merge with no git is still measured against its
+        // base, and not warned of.
+        let pull_request = [
+            "measured: the commit is not known here: not a git checkout",
+            "  the pull request merged into its base e73ef24a",
+        ];
+        let none = gather(&copy, None, Some("e73ef24ab"), None, now);
+        assert_eq!(header(&none, None), pull_request);
+        assert_eq!(warning(&none), None);
         // A `.git` git cannot read.
         std::fs::write(copy.join(".git"), "not a repository\n").unwrap();
         assert_eq!(
             gather(&copy, None, None, None, now).commit,
             Commit::Unreadable
         );
+        let unreadable = gather(&copy, None, Some("e73ef24ab"), None, now);
+        assert_eq!(
+            header(&unreadable, None),
+            [
+                "measured: the commit is not known here: git could not read this checkout",
+                pull_request[1],
+            ]
+        );
+        assert_eq!(warning(&unreadable), None);
         let _ = std::fs::remove_dir_all(&directory);
     }
 }

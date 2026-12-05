@@ -533,6 +533,13 @@ impl SizeRequest {
                 "`--base` says what `--against-main`'s record should be of: give both".to_owned(),
             );
         }
+        if request.base.is_some() && request.at.is_some() {
+            return Err(
+                "`--base` says the checkout is a pull request's merge, and `--at` measures \
+                 another commit: give one"
+                    .to_owned(),
+            );
+        }
         if request.profile != PROFILE {
             for (given, flag, why) in [
                 (
@@ -648,6 +655,9 @@ struct Plan {
     measured_at: Option<String>,
     /// The pull request's base (`--base`).
     base: Option<String>,
+    /// The measured build's environment: what makes a profile other than
+    /// the shipped one stripped as it is.
+    stripping: Vec<(String, &'static str)>,
 }
 
 impl SizeRequest {
@@ -680,11 +690,32 @@ impl SizeRequest {
             cargo_features: self.feature_arguments(),
             measured_at: archive.map(|(_, hash)| hash.to_owned()),
             base: self.base.clone(),
+            stripping: stripped_as_shipped(&self.profile),
         }
     }
 }
 
 impl Plan {
+    /// Where the measured build's binary is: in this plan's build directory,
+    /// never another build's.
+    fn binary(&self) -> PathBuf {
+        binary_in(&self.target_dir, &self.target, &self.profile)
+    }
+
+    /// The measured build's environment, for [`Plan::build`].
+    fn build_variables(&self) -> Vec<(&str, &str)> {
+        self.stripping
+            .iter()
+            .map(|(name, value)| (name.as_str(), *value))
+            .collect()
+    }
+
+    /// What [`crate::measured::gather`] is told: the commit measured, when it
+    /// is not the head (`--at`), and the pull request's base (`--base`).
+    fn measured_inputs(&self) -> (Option<&str>, Option<&str>) {
+        (self.measured_at.as_deref(), self.base.as_deref())
+    }
+
     /// The measured build, with `variables` (the profile's stripping).
     fn build<'a>(&'a self, variables: &'a [(&'a str, &'a str)]) -> shipped::Options<'a> {
         shipped::Options {
@@ -902,14 +933,10 @@ pub(crate) fn size(arguments: &[String]) -> Result<()> {
     );
     let target_directory = plan.target_dir.clone();
     let features_label = request.features_label();
-    let stripping = stripped_as_shipped(&request.profile);
-    let variables: Vec<(&str, &str)> = stripping
-        .iter()
-        .map(|(name, value)| (name.as_str(), *value))
-        .collect();
+    let variables = plan.build_variables();
     shipped::build_with(&plan.build(&variables))?;
 
-    let binary = binary_in(&target_directory, &target, &request.profile);
+    let binary = plan.binary();
     let bytes = fs::metadata(&binary)
         .map_err(|error| format!("could not read {}: {error}", binary.display()))?
         .len();
@@ -918,10 +945,11 @@ pub(crate) fn size(arguments: &[String]) -> Result<()> {
 
     // What was measured, first: a size of a tree far behind `main` reads like
     // one of `main`'s.
+    let (at, base) = plan.measured_inputs();
     let measured = crate::measured::gather(
         &workspace::root(),
-        plan.measured_at.as_deref(),
-        plan.base.as_deref(),
+        at,
+        base,
         std::env::var("GITHUB_SHA").ok().as_deref(),
         std::time::SystemTime::now(),
     );
@@ -1749,6 +1777,10 @@ cineris-protocol v0.0.0 (/repo/crates/cineris-protocol) (*)
                 "records the `dist` build",
             ),
             (&["--top", "0"], "above zero"),
+            (
+                &["--at", "abc", "--against-main", "--base", "e73ef24ab"],
+                "`--base` says the checkout is a pull request's merge",
+            ),
             (&["--at", "-x"], "not a commit's name"),
             (&["--at", "a b"], "not a commit's name"),
             (&["--at", "main; rm"], "not a commit's name"),
@@ -1938,6 +1970,36 @@ cineris-protocol v0.0.0 (/repo/crates/cineris-protocol) (*)
                 .as_deref(),
             Some("e73ef24ab")
         );
+        // The binary is read where its own build put it.
+        assert_eq!(
+            shipped.binary(),
+            own.join(LINUX).join("dist").join("cineris")
+        );
+        assert_eq!(
+            set.binary(),
+            features.join(LINUX).join("dist").join("cineris")
+        );
+        assert_eq!(
+            plan(
+                &["--profile", "release", "--at", "abc"],
+                Some((&extracted, "abc123"))
+            )
+            .binary(),
+            commit.join(LINUX).join("release").join("cineris")
+        );
+        // The shipped profile is stripped by its manifest; another is told to.
+        assert!(shipped.build_variables().is_empty());
+        assert_eq!(
+            plan(&["--profile", "release"], None).build_variables(),
+            [("CARGO_PROFILE_RELEASE_STRIP", "symbols")]
+        );
+        // What was measured is told the commit named and the base.
+        assert_eq!(both.measured_inputs(), (Some("abc123"), None));
+        assert_eq!(
+            plan(&["--against-main", "--base", "e73ef24ab"], None).measured_inputs(),
+            (None, Some("e73ef24ab"))
+        );
+        assert_eq!(shipped.measured_inputs(), (None, None));
         // Every build and the count of crates take the feature set.
         let variables = [("CARGO_PROFILE_DIST_STRIP", "none")];
         for (plan, features) in [
