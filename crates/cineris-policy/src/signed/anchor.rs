@@ -31,8 +31,11 @@
 //! There is no constructor from bytes, from text or from a file the check
 //! did not pass, and none for tests in a build another crate can turn on:
 //! this crate's own unit tests make one in their `#[cfg(test)]` module.
-//! The repository's rules fail on any other constructor of an `Anchor` or
-//! of a `Verifier` (`cargo xtask rules`, `xtask/src/rules/makers.rs`).
+//! `Anchor` is declared in a module of its own with no module below it
+//! (`anchor/made.rs`), with the one function that makes one, so that the
+//! compiler keeps its key to that file; the repository's rules fail on any
+//! other way to an `Anchor` or a `Verifier` (`cargo xtask rules`,
+//! `xtask/src/rules/makers.rs`).
 //!
 //! # Where it holds
 //!
@@ -67,7 +70,6 @@
     reason = "a few small reads of /proc and /etc, and of the anchor, where a session opens or set-up runs"
 )]
 
-use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -75,22 +77,17 @@ use cineris_base::admin_file::{self, AdminFileError, ElevationType, WindowsToken
 use cineris_protocol::ids::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use super::{PersonKey, Verifier, from_hex, to_hex};
+use super::{PersonKey, Verifier, to_hex};
+
+mod made;
+
+pub use made::Anchor;
 
 /// The folder of the anchors, under the managed folder, on Linux.
 pub const LINUX_FOLDER: &str = "/etc/cineris/anchors";
 
 /// The anchor's file name after the user's id or SID.
 const EXTENSION: &str = "pub";
-
-/// The person's public key, read from a file only an administrator can
-/// change: see the [module documentation](self). Made only by
-/// [`Anchor::read`].
-#[derive(Clone, PartialEq, Eq)]
-pub struct Anchor {
-    key: [u8; Verifier::LEN],
-    made_at: Timestamp,
-}
 
 /// Why an anchor was not read.
 #[derive(Debug, thiserror::Error)]
@@ -154,30 +151,6 @@ impl Anchor {
     pub fn read(path: &Path) -> Result<Option<Self>, AnchorError> {
         read(path, &holds_here())
     }
-
-    /// The first eight bytes of the key, in hexadecimal, as
-    /// [`Verifier::fingerprint`] gives a key's.
-    #[must_use]
-    pub fn fingerprint(&self) -> String {
-        to_hex(&self.key[..8])
-    }
-
-    /// When set-up wrote it.
-    #[must_use]
-    pub fn made_at(&self) -> &Timestamp {
-        &self.made_at
-    }
-}
-
-impl fmt::Debug for Anchor {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "Anchor({}, made {})",
-            self.fingerprint(),
-            self.made_at.as_str()
-        )
-    }
 }
 
 /// [`Anchor::read`] with `holding` for where it holds: the seam its tests
@@ -185,7 +158,7 @@ impl fmt::Debug for Anchor {
 /// machine. Private: no other crate can reach it in any build, and it
 /// takes a path, never bytes, and reads only through the administrator's
 /// check. Named `read` because it is the one caller of
-/// [`anchor_from_text`].
+/// `made::anchor_from_text`.
 fn read(path: &Path, holding: &Holding) -> Result<Option<Anchor>, AnchorError> {
     if let Some(reason) = &holding.refusal {
         return Err(AnchorError::DoesNotHold {
@@ -216,29 +189,12 @@ fn read(path: &Path, holding: &Holding) -> Result<Option<Anchor>, AnchorError> {
             });
         }
     };
-    anchor_from_text(&bytes)
+    made::anchor_from_text(&bytes)
         .map(Some)
         .map_err(|problem| AnchorError::NotUnderstood {
             path: shown(),
             problem,
         })
-}
-
-/// An anchor's text, from its file's bytes: the only place an [`Anchor`]
-/// is put together, and called only by [`Anchor::read`].
-fn anchor_from_text(bytes: &[u8]) -> Result<Anchor, String> {
-    let text = std::str::from_utf8(bytes).map_err(|_| "it is not text".to_owned())?;
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let disk: OnDisk = toml::from_str(text).map_err(|error| error.message().to_owned())?;
-    let key = from_hex::<{ Verifier::LEN }>(&disk.public_key)
-        .ok_or_else(|| "its public key is not 64 hexadecimal digits".to_owned())?;
-    // Printed to the person, so a time and nothing else.
-    cineris_base::UtcTime::parse(disk.made_at.as_str())
-        .map_err(|_| "its `made_at` is not a time in UTC (`2026-12-05T10:15:02Z`)".to_owned())?;
-    Ok(Anchor {
-        key,
-        made_at: disk.made_at,
-    })
 }
 
 /// The text of an anchor of `key`, written at `made_at`: what set-up
@@ -247,7 +203,7 @@ fn anchor_from_text(bytes: &[u8]) -> Result<Anchor, String> {
 #[must_use]
 pub fn anchor_text(key: &Verifier, made_at: &Timestamp) -> String {
     let disk = OnDisk {
-        public_key: to_hex(&key.0),
+        public_key: to_hex(key.as_bytes()),
         made_at: made_at.clone(),
     };
     // Two strings serialise, always.
@@ -270,7 +226,7 @@ impl Verifier {
     /// (`xtask/src/rules/makers.rs`). Pending the owner.
     #[must_use]
     pub fn from_anchor(anchor: &Anchor) -> Self {
-        Self(anchor.key)
+        Self::from_key_bytes(made::anchor_key(anchor))
     }
 }
 
@@ -281,7 +237,7 @@ impl Anchor {
     /// replaced).
     #[must_use]
     pub fn is_made_by(&self, key: &PersonKey) -> bool {
-        key.verifier().0 == self.key
+        key.verifier().as_bytes() == &made::anchor_key(self)
     }
 }
 
@@ -803,12 +759,12 @@ mod tests {
     fn an_anchors_text_is_read_back_strictly() {
         let person = key(b"correct horse battery", 1);
         let text = anchor_text(&person.verifier(), &at());
-        let anchor = anchor_from_text(text.as_bytes()).unwrap();
+        let anchor = made::anchor_from_text(text.as_bytes()).unwrap();
         assert_eq!(anchor.fingerprint(), person.verifier().fingerprint());
         assert_eq!(anchor.made_at(), &at());
         assert!(format!("{anchor:?}").contains(&person.verifier().fingerprint()));
         // With a byte-order mark, as an editor on Windows writes it.
-        assert!(anchor_from_text(format!("\u{feff}{text}").as_bytes()).is_ok());
+        assert!(made::anchor_from_text(format!("\u{feff}{text}").as_bytes()).is_ok());
 
         for malformed in [
             text.replace("public_key = \"", "public_key = \"0"),
@@ -816,15 +772,15 @@ mod tests {
             format!("{text}extra = 1\n"),
             text.replace("2026-12-05T10:00:00Z", "now\\ntype your password"),
             text.lines().next().unwrap().to_owned(),
-            to_hex(&person.verifier().0),
+            to_hex(person.verifier().as_bytes()),
             String::new(),
         ] {
             assert!(
-                anchor_from_text(malformed.as_bytes()).is_err(),
+                made::anchor_from_text(malformed.as_bytes()).is_err(),
                 "{malformed}"
             );
         }
-        assert!(anchor_from_text(&[0xff, 0xfe, 0x00]).is_err());
+        assert!(made::anchor_from_text(&[0xff, 0xfe, 0x00]).is_err());
     }
 
     /// Where the anchor holds, for the tests of the file: [`holding`]'s
@@ -1436,7 +1392,7 @@ mod tests {
     /// The anchor of a key made as this crate's tests make one: read from
     /// its text, since no test can install a file of root's.
     fn anchor_of(key: &PersonKey) -> Anchor {
-        anchor_from_text(anchor_text(&key.verifier(), &at()).as_bytes()).unwrap()
+        made::anchor_from_text(anchor_text(&key.verifier(), &at()).as_bytes()).unwrap()
     }
 
     /// Stores signed with the anchor's key verify with the verifier the

@@ -37,12 +37,14 @@ use serde::{Deserialize, Serialize};
 
 pub mod anchor;
 mod key;
+mod verifier;
 
 pub use anchor::{Anchor, AnchorError};
 pub use key::{
     Cost, KEY_FILE, KeyError, KeyFile, MIN_PASSWORD_CHARS, PersonKey, Salt, fresh_salt,
     password_chars,
 };
+pub use verifier::Verifier;
 
 /// The label every statement starts with: what these bytes are, and which
 /// version of the form they are in.
@@ -268,47 +270,6 @@ impl<'de> Deserialize<'de> for Signature {
         Self::from_hex(&text).ok_or_else(|| {
             serde::de::Error::custom("a signature is 128 lowercase hexadecimal digits")
         })
-    }
-}
-
-/// The person's public key: what a session checks signatures with. It
-/// signs nothing.
-///
-/// **It can be made only from a [`PersonKey`]** ([`PersonKey::verifier`]),
-/// which only a typed password makes: there is no way to read one from a
-/// file, from bytes or from text, so that no call can take what a session
-/// checks with from something another program wrote (the review of the
-/// design, finding 10). The key file's record of the key is kept apart, and
-/// can only say whether a typed password is the chosen one
-/// ([`KeyFile::opens`]). **The one exception** (the fourth pull request,
-/// pending the owner): [`Verifier::from_anchor`], from an [`Anchor`],
-/// which only the check that its file is an administrator's makes.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Verifier([u8; Self::LEN]);
-
-impl Verifier {
-    /// Its length in bytes.
-    pub const LEN: usize = 32;
-
-    /// Whether `signature` is this key's, over exactly `statement`.
-    #[must_use]
-    pub fn verify(&self, statement: &Statement, signature: &Signature) -> bool {
-        ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &self.0)
-            .verify(&statement.bytes, &signature.0)
-            .is_ok()
-    }
-
-    /// The first eight bytes, in hexadecimal: enough for a person to tell
-    /// two keys apart.
-    #[must_use]
-    pub fn fingerprint(&self) -> String {
-        to_hex(&self.0[..8])
-    }
-}
-
-impl fmt::Debug for Verifier {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Verifier({})", self.fingerprint())
     }
 }
 
@@ -709,7 +670,7 @@ mod tests {
         bytes[10] ^= 1;
         assert!(!verifier.verify(&statement, &Signature::from_bytes(bytes)));
         // A key that is not a point of the curve checks nothing.
-        assert!(!Verifier([0xff; 32]).verify(&statement, &signature));
+        assert!(!Verifier::from_key_bytes([0xff; 32]).verify(&statement, &signature));
     }
 
     #[test]
