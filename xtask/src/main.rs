@@ -194,6 +194,11 @@ On the runners, without a pull request (the `try` workflow runs this)
                     starts the run, --against REF resolved to its commit
                     first, and names a run on BRANCH that has sat queued with
                     no jobs past --queued-warn MIN (10).
+  try --scratch CRATE FILE [--ignored] [--profile release|dist] [--against REF]
+      [--count N] [--os OS] (--dry-run|--dispatch BRANCH)
+                    A throwaway test file run on a runner, its text sent in the
+                    workflow's `scratch` input (32,000 characters at most);
+                    with --against, its ignored tests of both trees compared.
   try --final [--against REF] [--count N] [--commit SHA] [--dry-run|--dispatch BRANCH]
                     The checks before a pull request, as one run of three
                     jobs: the Windows A/B against REF (main), the tests on
@@ -217,13 +222,14 @@ On the runners, without a pull request (the `try` workflow runs this)
                     `test --job` with --against.
 
   perf-ab --base DIR [--label NAME] [--count N] [--cargo-profile release|dist]
-          -p CRATE... [NAME]...
+          -p CRATE... [NAME]... | -p CRATE --scratch FILE
                     The crates' ignored perf_ tests of this tree and of the tree
                     at DIR, each built once, run in turn N rounds on this
                     machine, and the measurements they print (`perf: NAME VALUE
                     UNIT`) compared: each side's median and range, and the
                     difference. `try` runs it for `perf -p CRATE` with
-                    --against.
+                    --against. --scratch FILE compares FILE's ignored tests,
+                    in a copy of each tree.
 
 Reviews
   scratch-test CRATE FILE [--cargo-profile P] [--ignored|--include-ignored]

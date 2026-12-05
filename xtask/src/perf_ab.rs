@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
@@ -34,6 +34,8 @@ use crate::workspace;
 const USAGE: &str = "\
 usage: cargo xtask perf-ab --base DIR [--label NAME] [--count N]
                            [--cargo-profile release|dist] -p CRATE... [NAME]...
+       cargo xtask perf-ab --base DIR [--label NAME] [--count N]
+                           [--cargo-profile release|dist] -p CRATE --scratch FILE
 
 Builds the ignored `perf_` tests of the crates in this tree (the head) and in
 the tree at DIR (the base), once each, as `cargo xtask perf -p CRATE` builds
@@ -45,6 +47,14 @@ range, the difference and whether the two sides' ranges are apart. A NAME
 narrows the tests, as it does for `perf -p`. NAME is what the base is called in
 the report (its directory when not given). `cargo xtask try` runs this on a
 hosted runner with the input `against`, for `perf -p CRATE`.
+
+--scratch FILE compares the ignored tests of FILE, a throwaway test file, in
+place of the crate's `perf_` tests: FILE is put beside CRATE's integration
+tests (one crate) in a copy of each tree, as `scratch-test` puts it, under
+target/perf-ab-scratch/ of that tree, and both copies are built and run there.
+Nothing is written to either tree, and the copies are made like their trees
+again afterwards, pass or fail. No NAME narrows them. `try` runs it for
+`scratch-test CRATE FILE --ignored` with --against.
 
 The pinned corpus of real code must be in place (`cargo xtask corpus fetch`;
 `try` does it first). A run that fails ends the command.";
@@ -72,6 +82,9 @@ pub(crate) struct Request {
     pub(crate) packages: Vec<String>,
     /// Test names that narrow the tests.
     pub(crate) names: Vec<String>,
+    /// A throwaway test file whose ignored tests are compared in place of
+    /// the crate's `perf_` tests.
+    pub(crate) scratch: Option<PathBuf>,
 }
 
 impl Request {
@@ -84,6 +97,7 @@ impl Request {
             profile: "release".to_owned(),
             packages: Vec::new(),
             names: Vec::new(),
+            scratch: None,
         };
         let mut words = arguments.iter();
         while let Some(word) = words.next() {
@@ -119,6 +133,7 @@ impl Request {
                     request.profile.clone_from(profile);
                 }
                 "-p" | "--package" => request.packages.push(value("a crate")?.clone()),
+                "--scratch" => request.scratch = Some(PathBuf::from(value("a file")?)),
                 "--help" | "-h" => return Err(USAGE.to_owned()),
                 option if option.starts_with('-') => {
                     return Err(format!("unknown argument `{option}`\n\n{USAGE}"));
@@ -132,6 +147,21 @@ impl Request {
                 "name the crates whose `perf_` tests to compare, with -p\n\n{USAGE}"
             ));
         }
+        if request.scratch.is_some() {
+            if request.packages.len() != 1 {
+                return Err(format!(
+                    "`--scratch` puts its file beside one crate's integration tests: name one \
+                     crate with -p, not {}",
+                    request.packages.len()
+                ));
+            }
+            if let Some(name) = request.names.first() {
+                return Err(format!(
+                    "`{name}`: `--scratch` runs every ignored test of its file, and no name \
+                     narrows them (a file of the tests to compare is the narrowing)"
+                ));
+            }
+        }
         Ok(request)
     }
 }
@@ -144,7 +174,9 @@ pub(crate) fn check_arguments(arguments: &[String]) -> Result<()> {
 
 /// The arguments of `cargo nextest run` for the crates' performance tests: the
 /// build alone (`no_run`), or a run of them, one at a time, their output shown.
-fn nextest_arguments(request: &Request, no_run: bool) -> Vec<String> {
+/// `filter` chooses them: [`crate::try_run::PERF_TESTS`], or a scratch file's
+/// module.
+fn nextest_arguments(request: &Request, filter: &str, no_run: bool) -> Vec<String> {
     let mut command: Vec<String> = ["nextest", "run", "--locked", "--cargo-profile"]
         .map(str::to_owned)
         .to_vec();
@@ -154,7 +186,7 @@ fn nextest_arguments(request: &Request, no_run: bool) -> Vec<String> {
         command.extend(["-p".to_owned(), package.clone()]);
     }
     command.extend(workspace::implied_features(&request.packages));
-    command.extend(["--run-ignored", "only", "-E", crate::try_run::PERF_TESTS].map(str::to_owned));
+    command.extend(["--run-ignored", "only", "-E", filter].map(str::to_owned));
     if no_run {
         command.push("--no-run".to_owned());
     } else {
@@ -513,10 +545,10 @@ pub(crate) fn record_path() -> PathBuf {
 /// The name `try-result` looks for in a run's artifact.
 pub(crate) const RECORD_PATH_NAMES: [&str; 2] = ["perf-ab", "results.json"];
 
-/// One run of `cargo` in `tree`: its standard output is shown as it comes and
-/// is returned.
-fn run_in(tree: &Path, arguments: &[String], what: &str) -> Result<String> {
-    let mut child = ab::nextest(tree, arguments)
+/// One run of `cargo`, `command`, in `tree`: its standard output is shown as it
+/// comes and is returned.
+fn run_in(mut command: Command, tree: &Path, what: &str) -> Result<String> {
+    let mut child = command
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|error| format!("could not run cargo in {}: {error}", tree.display()))?;
@@ -559,18 +591,60 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
         .label
         .clone()
         .unwrap_or_else(|| base.display().to_string());
-    let tree = |which: Which| if which == Which::Base { &base } else { &head };
+    let Some(file) = &request.scratch else {
+        let trees = [base.clone(), head.clone()];
+        return measure(
+            &request,
+            label,
+            crate::try_run::PERF_TESTS,
+            |which, arguments| {
+                let tree = &trees[side(which)];
+                (ab::nextest(tree, arguments), tree.clone())
+            },
+        );
+    };
+    in_scratch_copies(
+        &[&base, &head],
+        &request.packages[0],
+        file,
+        |copies, filter| {
+            measure(&request, label, filter, |which, arguments| {
+                let copy = &copies[side(which)];
+                (scratch_nextest(copy, arguments), copy.clone())
+            })
+        },
+    )
+}
+
+/// Where a side's tree is in a pair given base first: 0 for the base, 1 for
+/// the head.
+fn side(which: Which) -> usize {
+    match which {
+        Which::Base => 0,
+        Which::Head => 1,
+    }
+}
+
+/// Builds both sides' tests that `filter` chooses, runs them in turn for the
+/// rounds asked, and reports and keeps the comparison. `command` gives a
+/// side's `cargo` command with the arguments, and the tree it runs in.
+fn measure(
+    request: &Request,
+    label: String,
+    filter: &str,
+    command: impl Fn(Which, &[String]) -> (Command, PathBuf),
+) -> Result<()> {
     let name = |which: Which| match which {
         Which::Base => format!("base ({label})"),
         Which::Head => "head (this tree)".to_owned(),
     };
-
-    let build = nextest_arguments(&request, true);
+    let build = nextest_arguments(request, filter, true);
     for which in [Which::Base, Which::Head] {
         println!("== building the {} ==", name(which));
-        run_in(tree(which), &build, "the build")?;
+        let (cargo, tree) = command(which, &build);
+        run_in(cargo, &tree, "the build")?;
     }
-    let run_arguments = nextest_arguments(&request, false);
+    let run_arguments = nextest_arguments(request, filter, false);
     let rounds = drive(request.rounds, |which, round| {
         println!(
             "== round {} of {}: the {} ==",
@@ -578,7 +652,8 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
             request.rounds,
             name(which)
         );
-        run_in(tree(which), &run_arguments, "the performance tests")
+        let (cargo, tree) = command(which, &run_arguments);
+        run_in(cargo, &tree, "the performance tests")
     })?;
     let results = Results {
         label,
@@ -591,11 +666,89 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
     report_and_keep(&results, "Performance tests of two trees on one runner")
 }
 
+/// Where a tree's copy for a scratch file is, with its build directory beside
+/// it: under that tree's own build directory, which git ignores.
+fn scratch_dir(tree: &Path) -> PathBuf {
+    tree.join("target").join("perf-ab-scratch")
+}
+
+/// `cargo` in a scratch copy, building in the build directory beside the copy
+/// ([`scratch_dir`]), not in one inside it, which `ab::nextest` would choose.
+fn scratch_nextest(copy: &Path, arguments: &[String]) -> Command {
+    let target = copy
+        .parent()
+        .map_or_else(|| copy.join("target"), |dir| dir.join("target"));
+    let mut command = Command::new(workspace::cargo());
+    command
+        .current_dir(copy)
+        .env("CARGO_TARGET_DIR", target)
+        .env_remove("CARGO_BUILD_TARGET_DIR")
+        .args(arguments);
+    command
+}
+
+/// Runs `run` with a copy of each of `trees` that holds `file` as a module of
+/// `package`'s integration tests, as `scratch-test` puts one
+/// ([`crate::scratch_test::place`]), and the filter that chooses its tests.
+/// The trees are only read. Each copy is made like its tree before the run,
+/// and again after it, whatever the run did.
+pub(crate) fn in_scratch_copies<T>(
+    trees: &[&Path],
+    package: &str,
+    file: &Path,
+    run: impl FnOnce(&[PathBuf], &str) -> Result<T>,
+) -> Result<T> {
+    let source = std::fs::read_to_string(file)
+        .map_err(|error| format!("could not read {}: {error}", file.display()))?;
+    let module = crate::scratch_test::module_name(file)?;
+    let mut locks = Vec::new();
+    let mut made: Vec<(&Path, PathBuf, Vec<String>)> = Vec::new();
+    let mut filter = String::new();
+    let mut placed = Ok(());
+    for tree in trees {
+        let dir = scratch_dir(tree);
+        let step = workspace::lock_for_one_run(&dir, &mut std::thread::sleep, || {
+            format!(
+                "another `cargo xtask perf-ab --scratch` is running on {}: wait for it to end",
+                dir.display()
+            )
+        })
+        .and_then(|lock| {
+            locks.push(lock);
+            let copy = dir.join("tree");
+            let files = crate::mutate::tree_files(tree)?;
+            crate::mutate::sync(tree, &copy, &files)?;
+            made.push((*tree, copy.clone(), files));
+            crate::scratch_test::place(&copy, package, &module, &source)
+        });
+        match step {
+            Ok(chosen) => filter = chosen,
+            Err(error) => {
+                placed = Err(error);
+                break;
+            }
+        }
+    }
+    let copies: Vec<PathBuf> = made.iter().map(|(_, copy, _)| copy.clone()).collect();
+    let ran = placed.and_then(|()| run(&copies, &filter));
+    // The module goes again from each copy, pass or fail.
+    let mut tidied = Ok(());
+    for (tree, copy, files) in &made {
+        let synced = crate::mutate::sync(tree, copy, files);
+        if tidied.is_ok() {
+            tidied = synced;
+        }
+    }
+    drop(locks);
+    let ran = ran?;
+    tidied.map(|()| ran)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        Numbers, Request, Results, Series, collect, drive, from_json, median, nextest_arguments,
-        numbers_in, render, to_json, verdict,
+        Numbers, Request, Results, Series, collect, drive, from_json, in_scratch_copies, median,
+        nextest_arguments, numbers_in, render, to_json, verdict,
     };
     use crate::ab::Which;
 
@@ -633,6 +786,7 @@ mod tests {
                 profile: "dist".to_owned(),
                 packages: strings(&["cineris-index", "cineris-tools"]),
                 names: strings(&["warm"]),
+                scratch: None,
             }
         );
         let plain = Request::parse(&strings(&["--base", "b", "-p", "c"])).unwrap();
@@ -669,12 +823,12 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(
-            nextest_arguments(&request, true).join(" "),
+            nextest_arguments(&request, crate::try_run::PERF_TESTS, true).join(" "),
             "nextest run --locked --cargo-profile release --profile perf -p cineris-index \
              --run-ignored only -E test(/(^|::)perf_/) --no-run"
         );
         assert_eq!(
-            nextest_arguments(&request, false).join(" "),
+            nextest_arguments(&request, crate::try_run::PERF_TESTS, false).join(" "),
             "nextest run --locked --cargo-profile release --profile perf -p cineris-index \
              --run-ignored only -E test(/(^|::)perf_/) --no-capture --test-threads 1 warm cold"
         );
@@ -906,5 +1060,161 @@ perf: index.rate 50.5 MB/s
         assert!(!empty.contains("No test printed"), "{empty}");
         assert!(from_json("{\"label\": \"x\"}").is_err());
         assert!(from_json("not json").is_err());
+    }
+
+    #[test]
+    fn a_scratch_file_is_compared_for_one_crate_and_no_name_narrows_it() {
+        let request = Request::parse(&strings(&[
+            "--base",
+            "../ab-base",
+            "--cargo-profile",
+            "dist",
+            "-p",
+            "cineris-index",
+            "--scratch",
+            "/tmp/perf_x.rs",
+        ]))
+        .unwrap();
+        assert_eq!(request.scratch, Some("/tmp/perf_x.rs".into()));
+        assert_eq!(
+            nextest_arguments(&request, "test(/^scratch_perf_x::/)", true).join(" "),
+            "nextest run --locked --cargo-profile dist --profile perf -p cineris-index \
+             --run-ignored only -E test(/^scratch_perf_x::/) --no-run"
+        );
+        for (words, expected) in [
+            (
+                &["--base", "b", "-p", "c", "-p", "d", "--scratch", "f.rs"][..],
+                "name one crate with -p, not 2",
+            ),
+            (
+                &["--base", "b", "-p", "c", "--scratch", "f.rs", "warm"],
+                "`warm`: `--scratch` runs every ignored test",
+            ),
+            (&["--base", "b", "-p", "c", "--scratch"], "needs a file"),
+        ] {
+            let error = Request::parse(&strings(words)).unwrap_err();
+            assert!(error.contains(expected), "{words:?}: {error}");
+        }
+    }
+
+    /// A tree with git's files, as a checkout has them: a crate with an
+    /// integration-test binary, its `main.rs` saying `side`.
+    fn tree(name: &str, side: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "xtask-perf-ab-scratch-{name}-{side}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let it = root.join("crates/demo/tests/it");
+        std::fs::create_dir_all(&it).unwrap();
+        std::fs::write(it.join("main.rs"), format!("// {side}\nmod one;\n")).unwrap();
+        std::fs::write(it.join("one.rs"), "#[test]\nfn one() {}\n").unwrap();
+        std::fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
+        root
+    }
+
+    /// Every file under `dir` with its content, but the build directory.
+    fn contents(dir: &std::path::Path) -> Vec<(String, String)> {
+        fn walk(dir: &std::path::Path, base: &std::path::Path, out: &mut Vec<(String, String)>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                let relative = path
+                    .strip_prefix(base)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if relative == "target" {
+                    continue;
+                }
+                if path.is_dir() {
+                    walk(&path, base, out);
+                } else {
+                    out.push((relative, std::fs::read_to_string(&path).unwrap()));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(dir, dir, &mut out);
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn a_scratch_file_runs_in_a_copy_of_each_tree_and_leaves_neither_written() {
+        let base = tree("copies", "base");
+        let head = tree("copies", "head");
+        let outside = base.with_extension("files");
+        std::fs::create_dir_all(&outside).unwrap();
+        let file = outside.join("perf_x.rs");
+        std::fs::write(&file, "#[test]\n#[ignore]\nfn perf_x() {}\n").unwrap();
+        let before = (contents(&base), contents(&head));
+        let mut seen = Vec::new();
+        let outcome: Result<(), String> =
+            in_scratch_copies(&[&base, &head], "demo", &file, |copies, filter| {
+                assert_eq!(
+                    (contents(&base), contents(&head)),
+                    before,
+                    "a tree was written"
+                );
+                assert_eq!(filter, "test(/^scratch_perf_x::/)");
+                for copy in copies {
+                    let it = copy.join("crates/demo/tests/it");
+                    seen.push((
+                        copy.clone(),
+                        std::fs::read_to_string(it.join("main.rs")).unwrap(),
+                        std::fs::read_to_string(it.join("scratch_perf_x.rs")).unwrap(),
+                    ));
+                }
+                Err("a test failed".to_owned())
+            });
+        assert_eq!(outcome, Err("a test failed".to_owned()));
+        // Each tree's own copy, under its own build directory, with the
+        // module beside that tree's own tests.
+        assert_eq!(seen.len(), 2);
+        for ((copy, main, module), (tree, side)) in
+            seen.iter().zip([(&base, "base"), (&head, "head")])
+        {
+            assert_eq!(copy, &tree.join("target/perf-ab-scratch/tree"));
+            assert!(
+                main.starts_with(&format!("// {side}\nmod one;\n"))
+                    && main.ends_with("mod scratch_perf_x;\n"),
+                "{main}"
+            );
+            assert!(module.contains("fn perf_x"), "{module}");
+        }
+        // Afterwards, pass or fail, the trees are as they were and each copy
+        // is its tree again.
+        assert_eq!((contents(&base), contents(&head)), before);
+        assert_eq!(
+            contents(&base.join("target/perf-ab-scratch/tree")),
+            before.0
+        );
+        assert_eq!(
+            contents(&head.join("target/perf-ab-scratch/tree")),
+            before.1
+        );
+
+        // A clash in the second tree is refused, and the first copy made
+        // like its tree again.
+        std::fs::write(
+            head.join("crates/demo/tests/it/scratch_perf_x.rs"),
+            "// the crate's own\n",
+        )
+        .unwrap();
+        let error = in_scratch_copies(
+            &[&base, &head],
+            "demo",
+            &file,
+            |_, _| -> Result<(), String> { panic!("nothing should run") },
+        )
+        .unwrap_err();
+        assert!(error.contains("a file of the crate's own"), "{error}");
+        assert_eq!(
+            contents(&base.join("target/perf-ab-scratch/tree")),
+            before.0
+        );
+        for dir in [base, head, outside] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }

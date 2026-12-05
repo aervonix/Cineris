@@ -995,3 +995,250 @@ find: if file.extension().is_none_or(|extension| extension != "rs")
 replace: if file.extension().is_none()
 caught-by:
     try_run::tests::perf_tests_are_read_from_the_crates_sources_with_their_files_and_modules
+
+# Part E: a scratch test on the runners.
+
+[break] try-scratch-size-unlimited
+rule: A scratch file over 32,000 characters is refused, locally and in the job.
+file: xtask/src/try_run.rs
+in: check_scratch_text
+find: if size > SCRATCH_MOST {
+replace: if size > SCRATCH_MOST * 2 {
+caught-by:
+    try_run::tests::a_scratch_file_over_the_limit_or_empty_is_refused_locally_and_in_the_job
+
+[break] try-scratch-size-in-bytes
+rule: The limit counts characters, as GitHub and Windows count them, not bytes.
+file: xtask/src/try_run.rs
+in: characters
+find: text.chars().count()
+replace: text.len()
+caught-by:
+    try_run::tests::a_scratch_file_over_the_limit_or_empty_is_refused_locally_and_in_the_job
+
+[break] try-scratch-empty-file-sent
+rule: An empty scratch file is refused locally.
+file: xtask/src/try_run.rs
+in: check_scratch_text
+find: if text.is_empty() {
+replace: if text.is_empty() && false {
+caught-by:
+    try_run::tests::a_scratch_file_over_the_limit_or_empty_is_refused_locally_and_in_the_job
+
+[break] try-scratch-name-takes-a-capital-or-digit
+rule: A scratch file's NAME starts with a lower-case letter.
+file: xtask/src/try_run.rs
+in: check_scratch_name
+find: .is_some_and(|first| first.is_ascii_lowercase())
+replace: .is_some_and(|first| first.is_ascii_alphanumeric())
+caught-by:
+    try_run::tests::a_scratch_files_name_is_sanitised_locally_and_checked_again_in_the_job
+
+[break] try-scratch-name-takes-path-marks
+rule: A scratch file's NAME is of a-z, 0-9 and _ only: no folder, drive or dot.
+file: xtask/src/try_run.rs
+in: check_scratch_name
+find: character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_'
+replace: character.is_ascii_lowercase() || character.is_ascii_digit() || "_./\\:-".contains(character)
+caught-by:
+    try_run::tests::a_scratch_files_name_is_sanitised_locally_and_checked_again_in_the_job
+
+[break] try-scratch-name-unchecked-locally
+rule: A dry run refuses a file whose name makes no NAME, before anything is sent.
+file: xtask/src/try_run.rs
+in: scratch_name_of
+find: check_scratch_name(name).map_err(|error| {
+replace: Ok::<(), String>(()).map_err(|error: String| {
+caught-by:
+    try_run::tests::a_scratch_files_name_is_sanitised_locally_and_checked_again_in_the_job
+
+[break] try-scratch-name-unchecked-in-the-job
+rule: The job checks the NAME in the command again: anyone who can dispatch may type it.
+file: xtask/src/try_run.rs
+in: sent_scratch_name
+find: check_scratch_name(name)?;
+replace: let _ = check_scratch_name;
+caught-by:
+    try_run::tests::a_scratch_files_name_is_sanitised_locally_and_checked_again_in_the_job
+    try_run::tests::the_job_writes_the_scratch_input_to_its_name_in_its_folder_and_nowhere_else
+
+[break] try-scratch-file-not-read-locally
+rule: A dry run reads the file the command names, and sends its text.
+file: xtask/src/try_run.rs
+in: plan
+find: std::fs::read_to_string(file)
+replace: Err::<String, std::io::Error>(std::io::ErrorKind::NotFound.into())
+caught-by:
+    try_run::tests::a_scratch_test_is_read_locally_and_sent_as_its_name_and_its_text
+
+[break] try-scratch-text-not-dispatched
+rule: A dispatch sends the file's text in the `scratch` input.
+file: xtask/src/try_run.rs
+in: dispatch_arguments
+find: field("scratch", text.clone());
+replace: let _ = text;
+caught-by:
+    try_run::tests::a_scratch_test_is_read_locally_and_sent_as_its_name_and_its_text
+
+[break] try-scratch-input-empty-taken
+rule: The job refuses an empty `scratch` input, saying where it comes from.
+file: xtask/src/try_run.rs
+in: write_scratch
+find: let text = text.filter(|text| !text.is_empty()).ok_or(NO_SCRATCH)?;
+replace: let text = text.ok_or(NO_SCRATCH)?;
+caught-by:
+    try_run::tests::the_job_writes_the_scratch_input_to_its_name_in_its_folder_and_nowhere_else
+    try_run::tests::the_job_reads_the_scratch_input_from_its_variable_and_runs_the_file_it_wrote
+
+[break] try-scratch-variable-not-read
+rule: The job reads the `scratch` input from the variable the workflow gives it in.
+file: xtask/src/try_run.rs
+in: scratch_for_job
+find: let text = variable(SCRATCH_VARIABLE);
+replace: let text = variable("TRY_SCRATCH_TEXT");
+caught-by:
+    try_run::tests::the_job_reads_the_scratch_input_from_its_variable_and_runs_the_file_it_wrote
+
+[break] try-scratch-path-not-put-in-the-command
+rule: The job runs the file it wrote, its path in place of the one a dry run shows.
+file: xtask/src/try_run.rs
+in: scratch_for_job
+find: *argument = written.display().to_string();
+replace: let _ = &written;
+caught-by:
+    try_run::tests::the_job_reads_the_scratch_input_from_its_variable_and_runs_the_file_it_wrote
+
+[break] try-scratch-against-without-ignored
+rule: A scratch file run against a ref is a measurement, and needs --ignored.
+file: xtask/src/try_run.rs
+in: Inputs::scratch_test
+find: if !words.ignored {
+replace: if false {
+caught-by:
+    try_run::tests::a_scratch_test_against_a_ref_is_a_measurement_of_both_trees
+
+[break] try-scratch-against-is-not-perf-ab
+rule: A scratch file run against a ref is perf-ab of the file on both trees.
+file: xtask/src/try_run.rs
+in: Inputs::scratch_test
+find: command.extend(["-p".to_owned(), words.package, "--scratch".to_owned(), path]);
+replace: command.extend(["-p".to_owned(), words.package, path]);
+caught-by:
+    try_run::tests::a_scratch_test_against_a_ref_is_a_measurement_of_both_trees
+
+[break] try-scratch-measurement-without-corpus
+rule: A scratch file's ignored tests fetch the corpus of real code first.
+file: xtask/src/try_run.rs
+in: reads_the_corpus
+find: command.first().is_some_and(|verb| verb == "scratch-test")
+replace: command.first().is_some_and(|verb| verb == "no-such-command")
+caught-by:
+    try_run::tests::a_scratch_tests_measurement_fetches_the_corpus_and_a_plain_one_does_not
+
+[break] try-scratch-any-crate
+rule: A scratch test's crate must be the workspace's, before a dispatch.
+file: xtask/src/try_run.rs
+in: check_with_tree
+find: if !packages.iter().any(|package| package.name == words.package) {
+replace: if packages.is_empty() {
+caught-by:
+    try_run::tests::a_scratch_tests_crate_must_be_the_workspaces
+
+[break] perf-ab-scratch-base-not-placed
+rule: perf-ab --scratch puts the file in a copy of the base as well as of the head.
+file: xtask/src/perf_ab.rs
+in: in_scratch_copies
+find: for tree in trees {
+replace: for tree in trees.iter().skip(1) {
+caught-by:
+    perf_ab::tests::a_scratch_file_runs_in_a_copy_of_each_tree_and_leaves_neither_written
+
+[break] perf-ab-scratch-head-not-placed
+rule: perf-ab --scratch puts the file in a copy of the head as well as of the base.
+file: xtask/src/perf_ab.rs
+in: in_scratch_copies
+find: for tree in trees {
+replace: for tree in trees.iter().take(1) {
+caught-by:
+    perf_ab::tests::a_scratch_file_runs_in_a_copy_of_each_tree_and_leaves_neither_written
+
+[break] perf-ab-scratch-copies-left-with-the-file
+rule: perf-ab --scratch makes each copy like its tree again afterwards, pass or fail.
+file: xtask/src/perf_ab.rs
+in: in_scratch_copies
+find: let synced = crate::mutate::sync(tree, copy, files);
+replace: let synced: Result<()> = Ok(());
+caught-by:
+    perf_ab::tests::a_scratch_file_runs_in_a_copy_of_each_tree_and_leaves_neither_written
+
+[break] perf-ab-scratch-names-taken
+rule: perf-ab --scratch is one crate, and no name narrows it.
+file: xtask/src/perf_ab.rs
+in: Request::parse
+find: if request.packages.len() != 1 {
+replace: if request.packages.is_empty() {
+caught-by:
+    perf_ab::tests::a_scratch_file_is_compared_for_one_crate_and_no_name_narrows_it
+
+[break] rules-scratch-input-not-seen
+rule: A workflow that reads the `scratch` input is held to the scratch rule.
+file: xtask/src/rules/workflows.rs
+in: scratch_input
+find: .any(|(_, line)| SCRATCH_INPUT.iter().any(|input| line.contains(input)))
+replace: .any(|(_, line)| line.contains("no-such-input"))
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-on-pull-requests
+rule: A workflow that reads the `scratch` input has no pull-request trigger.
+file: xtask/src/rules/workflows.rs
+in: scratch_input
+find: if runs_on_pull_requests(text) {
+replace: if false {
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-reads-a-secret
+rule: A workflow that reads the `scratch` input reads no secret.
+file: xtask/src/rules/workflows.rs
+in: scratch_input
+find: if line.contains("secrets.") {
+replace: if false {
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-writes
+rule: A workflow that reads the `scratch` input gives no permission that writes, in any job.
+file: xtask/src/rules/workflows.rs
+in: scratch_input
+find: if permission_entry(line).is_some_and(|(_, level)| level == "write")
+replace: if permission_entry(line).is_some_and(|(_, level)| level == "never")
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-token-unchecked
+rule: A workflow that reads the `scratch` input gives its token only to a `size` command.
+file: xtask/src/rules/workflows.rs
+in: scratch_input
+find: if !tokens_go_to_size_alone(line) {
+replace: if false {
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-token-in-any-expression
+rule: The token's expression must hold it to a `size` command.
+file: xtask/src/rules/workflows.rs
+in: tokens_go_to_size_alone
+find: if expression.contains("github.token") && !expression.contains(SIZE_ONLY) {
+replace: if expression.contains("github.token") && expression.is_empty() {
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-bare-token
+rule: The token outside an expression is refused too.
+file: xtask/src/rules/workflows.rs
+in: tokens_go_to_size_alone
+find: !outside.contains("github.token")
+replace: !outside.is_empty() || true
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
