@@ -1,6 +1,6 @@
 # Signed approvals, part: the console test that ran out of time
 
-A record of an investigation that has stopped part-way, with no fix yet. It says what is known and what is left.
+A record of why a Windows console test ran out of its time limit: node's slow first start on a fresh runner, not a hang. It says what was measured, the remedy the maintainers chose, and how the remedy was checked.
 
 ## What failed, and how often
 
@@ -23,7 +23,7 @@ Both failures say the same. The runner was waiting only on the command's time li
 
 ## What the probes measured
 
-The probes were throwaway tests, run on hosted Windows runners through `try`, from a probe branch the maintainers keep for when the work resumes. The bench's limit there is 52 s, so that the test kit's watch would report the process tree and each thread's wait reason at 48 s.
+The probes were throwaway tests, run on hosted Windows runners through `try`, from a probe branch since deleted. The bench's limit there is 52 s, so that the test kit's watch would report the process tree and each thread's wait reason at 48 s.
 
 - **Warm, with nothing to wait for, every way of starting node is quick.** In try 47387935497, `node -e` run straight from PowerShell, the node shim alone, the shim through `cmd /d /c`, a shim that only exits, the shim under PowerShell 7, and a shim running only `cmd echo` each took 0.20 to 0.35 s as a whole test. Repeated 30 times in a row on one runner (try 47388325720, a `stress` of the crate's `console::` tests), every test passed every time, at 1.5 to 2.4 s a round for all twelve.
 - **Cold, it is node's first start.** Each try run is a fresh runner, so the test's first run there is cold.
@@ -45,7 +45,7 @@ The probes were throwaway tests, run on hosted Windows runners through `try`, fr
 
   The first start costs seconds whichever way it is made, and a warm start costs 43 to 77 ms either way.
 
-**No run caught a process stuck.** No probe run went past the watch's 48 s, so there is no process tree and no wait reason to read. A `stress` of the same tests, 60 rounds on two cores beside six busy loops (try 47388411253), was still running after more than half an hour and was cancelled when the work paused, unread.
+**No run waited long enough for the watch.** No probe run went past the watch's 48 s, so there is no process tree and no wait reason to read. A `stress` of the same tests, 60 rounds on two cores beside six busy loops (try 47388411253), was still running after more than half an hour and was cancelled unread.
 
 ## What was ruled out in the harness
 
@@ -57,22 +57,29 @@ By reading the code at `main` (6f28b3916):
 - **The helper is not on this path.** It runs only after the time limit or a cancel, and is waited for at most 5 s (`crates/cineris-sandbox/src/tree/windows.rs:110`).
 - **The job makes nothing wait.** Its limits (1,024 processes, `crates/cineris-sandbox/src/tree/mod.rs:109`, and three quarters of memory; `create_job`, `crates/cineris-sandbox/src/tree/windows.rs:632`) make a start or an allocation fail, never wait. The command's job has no UI limits.
 
-## The suspects, as they stand
+## The other suspects
 
 - **`CREATE_NO_WINDOW`** (commit 287000962: the command's tree, `crates/cineris-sandbox/src/tree/windows.rs:150`, and `cineris_base::program::without_console`, `crates/cineris-base/src/program.rs:344`). Not supported by the measurements:
   - node's cold start was the same with the flag and without it (the table above);
   - warm, a shim under the flag ran in a quarter of a second, 30 times over.
 - **The access list on the harness's process** (the same commit, the process-hardening part). Ruled out for this test: it is set only by the `cineris` binary (`crates/cineris-cli/src/main.rs:86`), and the test binary of `cineris-tools` never sets it.
 
-So the evidence points to slowness, not a hang: node's first start on a fresh hosted runner, which here took 2 to 10 s and once reached about 40 s, against a call limit of 30 s. That the 42.6 s run ended by itself is the strongest evidence. It is not proof: no run caught the process while it was waiting, so a rare stall inside node's first start has not been excluded.
+So the evidence points to slowness, not a hang: node's first start on a fresh hosted runner, which here took 2 to 10 s and once 42.6 s, against a call limit of 30 s. The 42.6 s run ended by itself. No run caught the process while it was waiting, so a rare stall inside node's first start is not excluded by these runs; the check below that stays in the test is what would catch one.
 
-## What is left
+## The remedy: warm node outside the timed call
 
-- **Choose the remedy, with the maintainers:**
-  - start node once before the timed call (a warm-up outside the bench's limit, which keeps the test about the console and not about the runner's disk);
-  - or give this test a longer limit of its own;
-  - or record it as a known flake (an open item with a `- Flaky:` line).
+The maintainers chose to start node once before the timed call. When the test finds `node` on the `PATH`, it runs `node --version` itself, through `std::process::Command`, before `bench.command(…)`, with no time limit of the bench's own. The shim's node is then a warm start (43 to 77 ms in the table above), and the call times what the test is about: the commands and the console they run on. With no node the shim runs `cmd`, which needs no warming, and the test starts nothing extra.
 
-  The first changes only the test.
-- **Catch the long tail once, if wanted:** run the test cold with the stopwatch probe and a limit past 48 s until a run takes more than 30 s. Read which step took the time, and the watch's wait reasons if it passes 48 s.
-- **Whether CI's archive job pays the same cold start:** it runs the tests from a prebuilt archive on a fresh runner too, and the 12 CI times above (2.3 to 5.7 s) are lower than the cold `try` runs' (3.7 to 42.6 s). Why is not known.
+**Why only the test changes.** The time went to node's own first start on a fresh runner's disk, which the harness neither causes nor can shorten: a console of the command's own, or none, made no difference to it. The harness's code is left as it is.
+
+**The stalled-process check stays.** The bench's 30 s call limit is not raised, and the test kit's watch, which prints the process tree and each thread's wait reason, is unchanged. A real stall of a command in the call still fails the test, with the tree printed. The warm-up is a real start of node, not a wait, so it does not touch the rule against real sleeps in tests.
+
+The other two choices were not taken: a longer limit of the test's own would have kept timing the runner's disk and hidden a stall for longer, and a known flake would have run a failing test again rather than remove the cause.
+
+**Breaks:** none. A warm-up has no rule of the harness to break, so this part adds nothing to `mutations/`.
+
+## The regression runs
+
+Five `try` runs of `test -p cineris-tools console` on Windows, each dispatched on its own so that each is a fresh runner and node's first start there is cold:
+
+RESULTS_TABLE
