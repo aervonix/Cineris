@@ -270,10 +270,13 @@ mod tests {
                 "workspace-build-Windows-t-s-newer",
                 "2026-12-05T09:30:00Z",
             ),
+            // Another cache of the same name's shape, older: not this
+            // command's, and kept whatever its age.
+            entry(11, "corpus-0", "2026-10-01T00:00:00Z"),
         ];
         let (kept, gone) = superseded(&entries);
         let ids = |list: &[&Entry]| list.iter().map(|entry| entry.id).collect::<Vec<_>>();
-        assert_eq!(ids(&kept), [7, 6, 4, 3, 10]);
+        assert_eq!(ids(&kept), [7, 6, 4, 3, 10, 11]);
         assert_eq!(ids(&gone), [9, 8, 5, 2]);
         // Two of one time: the larger id is the later.
         let tied = [
