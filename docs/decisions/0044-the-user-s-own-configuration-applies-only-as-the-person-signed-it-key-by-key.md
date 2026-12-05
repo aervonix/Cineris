@@ -30,8 +30,9 @@ The owner chose to pin the file whole, before step 29. A first design pinned a l
 **The signed version** is a store of its own (`user-config.toml`, its own unit in the signed statement). It is read again at every look and signed whole at the person's yes, with the key of decision 0043. It is signed by:
 - the application, at a session's open and at a look;
 - `cineris config approve` at a terminal, under the guards of the approving subcommands;
-- `serve --socket` at its own terminal;
 - the harness's own writers of the file, at their own yes.
+
+`serve --socket` opens with the person's key at its own terminal, so its sessions use the signed version, and `attach` does not sign it yet.
 
 A narrowing applies with no password.
 
