@@ -28,6 +28,8 @@ use crate::junit::{self, TestCase};
 use crate::runs::{self, Measured, RunInfo};
 use crate::tiers::{self, Os, Tier};
 
+pub(crate) mod paired;
+
 /// The heading of the pull request's section of a `ci.md`.
 pub(crate) const PR_SECTION: &str = "On the pull request";
 
@@ -974,29 +976,185 @@ pub(crate) fn ab_detail_text(one: &Compared, against: &str, top: usize) -> Strin
 /// The OSes an A/B left out, each with the note that says why.
 pub(crate) type LeftOut = Vec<(Os, String)>;
 
-/// The A/B of each OS a `try` run has, as far as any round was finished by
-/// both sides. An OS with none is named in the returned notes, with why.
-pub(crate) fn ab_compared(run: u64) -> Result<(Vec<Compared>, LeftOut)> {
-    let mut compared = Vec::new();
-    let mut notes = Vec::new();
-    for os in [Os::Windows, Os::Linux] {
-        if let Some(sides) = ab_reports(run, os)? {
-            let left_out = sides.left_out.clone();
-            match complete_rounds(sides) {
-                Some(sides) => compared.push(compare(os, &sides)),
-                None => notes.push((
-                    os,
-                    format!(
-                        "run {run}: {} has no round that both sides finished (a test that \
-                         fails ends an A/B round), so it is left out. {}",
-                        os_name(os),
-                        left_out.join("; ")
-                    ),
-                )),
+/// The artifacts of a `try` run that can hold an A/B, each with the OS whose
+/// budgets its tiers are held to, in the order they are read. A final run's
+/// `try-windows` is its A/B; its `try-linux` (the size) and
+/// `try-linux-22.04` (the tests) hold none and are passed over.
+const AB_ARTIFACTS: [(&str, Os); 3] = [
+    ("try-windows", Os::Windows),
+    ("try-linux", Os::Linux),
+    ("try-linux-22.04", Os::Linux),
+];
+
+/// What a `try` run's A/B came to.
+#[derive(Default)]
+pub(crate) struct AbRead {
+    pub(crate) compared: Vec<Compared>,
+    /// The job (its artifact's name) each of `compared` is of.
+    pub(crate) jobs: Vec<String>,
+    /// The OSes an A/B left out, each with why: written into the page.
+    pub(crate) notes: LeftOut,
+    /// The jobs passed over, each with why: printed, and not written.
+    pub(crate) passed: Vec<String>,
+}
+
+/// Whether an artifact's files hold an A/B's reports: a round's, or a
+/// broken run's.
+pub(crate) fn holds_ab(files: &[PathBuf]) -> bool {
+    files.iter().any(|path| {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                runs::ab_report_name(name).is_some() || runs::ab_broke_name(name).is_some()
+            })
+    })
+}
+
+/// The A/B of each artifact in `artifacts` (its name, its OS and its files)
+/// that holds one, as far as any round was finished by both sides. An
+/// artifact with none, or a second one of an OS already read, is passed
+/// over with a note; an OS with no round both sides finished is named in
+/// the notes, with why. Only a run whose artifacts hold no A/B at all is an
+/// error.
+pub(crate) fn read_abs(run: u64, artifacts: &[(&str, Os, Vec<PathBuf>)]) -> Result<AbRead> {
+    let mut read = AbRead::default();
+    let mut seen: Vec<(Os, &str)> = Vec::new();
+    for (name, os, files) in artifacts {
+        if !holds_ab(files) {
+            read.passed.push(format!(
+                "run {run}'s `{name}` holds no A/B reports (its job ran something else): passed \
+                 over"
+            ));
+            continue;
+        }
+        if let Some((_, first)) = seen.iter().find(|(read_os, _)| read_os == os) {
+            read.passed.push(format!(
+                "run {run}'s `{name}` holds an A/B of {} too, and `{first}`'s is the one read: \
+                 passed over",
+                os_name(*os)
+            ));
+            continue;
+        }
+        seen.push((*os, name));
+        let sides = sides_of(run, name, files)?;
+        let left_out = sides.left_out.clone();
+        match complete_rounds(sides) {
+            Some(sides) => {
+                read.compared.push(compare(*os, &sides));
+                read.jobs.push((*name).to_owned());
             }
+            None => read.notes.push((
+                *os,
+                format!(
+                    "run {run}: {} has no round that both sides finished (a test that fails \
+                     ends an A/B round), so it is left out. {}",
+                    os_name(*os),
+                    left_out.join("; ")
+                ),
+            )),
         }
     }
-    Ok((compared, notes))
+    if seen.is_empty() {
+        let names: Vec<String> = artifacts
+            .iter()
+            .map(|(name, _, _)| format!("`{name}`"))
+            .collect();
+        return Err(format!(
+            "run {run} holds no A/B reports in any job ({}): was it a `try` run with `-f \
+             against=…`?",
+            if names.is_empty() {
+                "it kept no `try-<runner>` artifact".to_owned()
+            } else {
+                names.join(", ")
+            }
+        ));
+    }
+    Ok(read)
+}
+
+/// The A/B of each job of a `try` run that holds one ([`read_abs`]), its
+/// artifacts downloaded.
+pub(crate) fn ab_compared(run: u64) -> Result<AbRead> {
+    let mut artifacts = Vec::new();
+    for (name, os) in AB_ARTIFACTS {
+        if let Some(directory) = runs::artifact_dir(run, name)? {
+            artifacts.push((name, os, runs::files_under(&directory)?));
+        }
+    }
+    read_abs(run, &artifacts)
+}
+
+/// Whether `text` may stand in a URL's path as a commit's name: a hash, a
+/// branch or a tag, and nothing a path or a query does something with.
+fn commit_like(text: &str) -> bool {
+    !text.is_empty()
+        && !text.starts_with('-')
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-./".contains(&byte))
+        && !text.contains("..")
+}
+
+/// Which crates the diff of run `run`'s A/B touches, read from GitHub: the
+/// commits from `job`'s log, the files from the compare between them, and
+/// the crates from the workspace's packages. What could not be read is the
+/// reason it is not known.
+fn touched_of(run: u64, job: &str) -> paired::Touched {
+    let read = || -> Result<paired::Touched> {
+        let jobs = crate::ci_log::parse_jobs(&runs::gh(&[
+            "api",
+            &format!("repos/{{owner}}/{{repo}}/actions/runs/{run}/jobs?per_page=100"),
+        ])?)?;
+        let id = jobs
+            .iter()
+            .find(|each| each.name == job)
+            .map(|each| each.id)
+            .ok_or_else(|| format!("run {run} has no job `{job}`"))?;
+        let log = runs::gh(&[
+            "api",
+            &format!("repos/{{owner}}/{{repo}}/actions/jobs/{id}/logs"),
+        ])?;
+        let (head, base) = paired::checkouts_of(&crate::ci_log::log_lines(&log));
+        let base = base.ok_or_else(|| format!("`{job}`'s log names no checkout of the base"))?;
+        let head = match head {
+            Some(head) => head,
+            None => runs::run_info(run)?.sha,
+        };
+        if !commit_like(&base) || !commit_like(&head) {
+            return Err(format!("`{base}` and `{head}` are not both commits' names"));
+        }
+        let json = runs::gh(&[
+            "api",
+            &format!("repos/{{owner}}/{{repo}}/compare/{base}...{head}?per_page=1"),
+        ])?;
+        let (files, count, notes) = paired::compared_files(&json, &base)?;
+        let metadata = crate::workspace::metadata(&crate::workspace::root())?;
+        let manifests: Vec<(String, String)> = metadata
+            .packages
+            .iter()
+            .map(|package| (package.name.clone(), package.manifest.clone()))
+            .collect();
+        let (crates, outside) =
+            paired::touched_crates(&files, &paired::package_folders(&manifests));
+        Ok(paired::Touched::Known {
+            base,
+            head,
+            crates,
+            files: count,
+            outside,
+            notes,
+        })
+    };
+    read().unwrap_or_else(paired::Touched::Unknown)
+}
+
+/// One OS's section of an A/B: its tier table, then its paired tables.
+fn ab_body(run: u64, against: &str, one: &Compared, touched: &paired::Touched) -> String {
+    format!(
+        "{}\n{}",
+        ab_section(run, against, one),
+        paired::tables(one, against, touched)
+    )
 }
 
 /// The sections `--write` puts an A/B's tables in: one for each OS, or,
@@ -1009,10 +1167,17 @@ fn ab_sections(
     compared: &[Compared],
     notes: &[(Os, String)],
     placing: &Placing,
+    touched: &paired::Touched,
 ) -> Vec<Section> {
     let mut parts: Vec<(Os, String, String)> = compared
         .iter()
-        .map(|one| (one.os, ab_heading(one.os), ab_section(run, against, one)))
+        .map(|one| {
+            (
+                one.os,
+                ab_heading(one.os),
+                ab_body(run, against, one, touched),
+            )
+        })
         .chain(
             notes
                 .iter()
@@ -1059,7 +1224,15 @@ pub(crate) fn ab_times(
     if placing.is_given() && write.is_none() {
         return Err("`--section` and `--heading` say where `--write` puts the tables".to_owned());
     }
-    let (compared, notes) = ab_compared(run)?;
+    let AbRead {
+        compared,
+        jobs,
+        notes,
+        passed,
+    } = ab_compared(run)?;
+    for line in &passed {
+        println!("{line}");
+    }
     for (_, note) in &notes {
         println!("{note}");
     }
@@ -1068,12 +1241,14 @@ pub(crate) fn ab_times(
             "run {run} has no A/B round that both sides finished, on any OS"
         ));
     }
-    let sections = ab_sections(run, against, &compared, &notes, placing);
+    // One diff for the run: every A/B job of it compared the same commits.
+    let touched = touched_of(run, &jobs[0]);
+    let sections = ab_sections(run, against, &compared, &notes, placing, &touched);
     for one in &compared {
         println!(
             "## {}\n\n{}",
             ab_heading(one.os),
-            ab_section(run, against, one)
+            ab_body(run, against, one, &touched)
         );
     }
     println!("{}", pr_ab_section(run, &compared));
@@ -1086,6 +1261,31 @@ pub(crate) fn ab_times(
     }
     if let Some(file) = write {
         write_sections(file, &sections)?;
+    }
+    Ok(())
+}
+
+/// The heading of the section `ci-times --sizes` writes.
+pub(crate) const SIZES_SECTION: &str = "The binary's size on the pull requests";
+
+/// What `ci-times --sizes PR…` prints and, with `--write`, writes: the
+/// table of each pull request's size on each OS.
+pub(crate) fn sizes_times(table: &str, write: Option<&Path>, placing: &Placing) -> Result<()> {
+    placing.check()?;
+    if placing.is_given() && write.is_none() {
+        return Err("`--section` and `--heading` say where `--write` puts the tables".to_owned());
+    }
+    println!("## {SIZES_SECTION}\n\n{table}");
+    if let Some(file) = write {
+        let (name, heading) = placing.resolve(SIZES_SECTION);
+        write_sections(
+            file,
+            &[Section {
+                name,
+                heading,
+                body: table.to_owned(),
+            }],
+        )?;
     }
     Ok(())
 }
@@ -1690,6 +1890,10 @@ mod tests {
         let _ = std::fs::remove_file(file);
     }
 
+    fn unknown() -> paired::Touched {
+        paired::Touched::Unknown("not read in a test".to_owned())
+    }
+
     fn compared_of(os: Os, rounds: usize) -> Compared {
         let sides = Sides {
             base: (0..rounds).map(|_| cases(1.004, 2.004, 3.004)).collect(),
@@ -1706,7 +1910,7 @@ mod tests {
     fn an_abs_sections_are_one_for_each_os_or_one_named_with_a_part_for_each() {
         let compared = [compared_of(Os::Windows, 3), compared_of(Os::Linux, 3)];
         // As ever: a section a heading, between the plain marks.
-        let plain = ab_sections(43, "main", &compared, &[], &Placing::default());
+        let plain = ab_sections(43, "main", &compared, &[], &Placing::default(), &unknown());
         let headings: Vec<&str> = plain.iter().map(|each| each.heading.as_str()).collect();
         assert_eq!(
             headings,
@@ -1721,7 +1925,7 @@ mod tests {
             section: Some("fixes".to_owned()),
             heading: Some("The fixes' A/B".to_owned()),
         };
-        let named = ab_sections(43, "main", &compared, &[], &placing);
+        let named = ab_sections(43, "main", &compared, &[], &placing, &unknown());
         assert_eq!(named.len(), 1);
         assert_eq!(named[0].name.as_deref(), Some("fixes"));
         assert_eq!(named[0].heading, "The fixes' A/B");
@@ -1736,6 +1940,18 @@ mod tests {
             body.contains("\n\n### Linux, both trees on one runner\n\n"),
             "{body}"
         );
+        // Each OS's tier table is followed by its rounds as pairs, written
+        // as they are printed.
+        for each in plain.iter().map(|section| &section.body).chain([body]) {
+            assert!(
+                each.contains("Round by round, each pair measured"),
+                "{each}"
+            );
+            assert!(
+                each.contains("Each crate (which crates the diff touches is not known"),
+                "{each}"
+            );
+        }
     }
 
     #[test]
@@ -1745,7 +1961,14 @@ mod tests {
             Os::Windows,
             "run 43: Windows has no round that both sides finished".to_owned(),
         )];
-        let plain = ab_sections(43, "main", &compared, &notes, &Placing::default());
+        let plain = ab_sections(
+            43,
+            "main",
+            &compared,
+            &notes,
+            &Placing::default(),
+            &unknown(),
+        );
         assert_eq!(plain.len(), 2);
         assert_eq!(plain[0].heading, "Windows, both trees on one runner");
         assert_eq!(
@@ -1757,7 +1980,7 @@ mod tests {
             section: Some("fixes".to_owned()),
             heading: Some("The fixes' A/B".to_owned()),
         };
-        let named = ab_sections(43, "main", &compared, &notes, &placing);
+        let named = ab_sections(43, "main", &compared, &notes, &placing, &unknown());
         assert!(
             named[0].body.starts_with(
                 "### Windows, both trees on one runner\n\nrun 43: Windows has no round that \
@@ -2005,5 +2228,145 @@ mod tests {
             text.contains("| Tier 3, system (60 s on Linux, 90 s on Windows) | 5.0 s |"),
             "{text}"
         );
+    }
+
+    /// An artifact's files under `dir`: each name written with a report
+    /// that passed, as a runner's paths keep them.
+    fn artifact(dir: &Path, names: &[&str]) -> Vec<PathBuf> {
+        names
+            .iter()
+            .map(|name| {
+                let path = dir.join("runner").join(name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, report_with(false)).unwrap();
+                path
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_final_runs_ab_is_read_from_the_job_that_holds_one_and_the_others_are_passed_over() {
+        let dir = scratch("final");
+        let rounds = ["ab/base-round-1.xml", "ab/head-round-1.xml"];
+        let windows = artifact(&dir.join("windows"), &rounds);
+        let size = artifact(&dir.join("size"), &["size/x86_64-unknown-linux-musl.json"]);
+        let tests = artifact(&dir.join("tests"), &["nextest/ci/junit.xml"]);
+
+        // A final run: the A/B on Windows, the size and the tests passed over.
+        let read = read_abs(
+            7,
+            &[
+                ("try-windows", Os::Windows, windows.clone()),
+                ("try-linux", Os::Linux, size.clone()),
+                ("try-linux-22.04", Os::Linux, tests.clone()),
+            ],
+        )
+        .unwrap();
+        assert_eq!(read.compared.len(), 1);
+        assert_eq!(read.compared[0].os, Os::Windows);
+        assert_eq!(read.jobs, ["try-windows"]);
+        assert!(read.notes.is_empty());
+        assert_eq!(
+            read.passed,
+            [
+                "run 7's `try-linux` holds no A/B reports (its job ran something else): passed \
+                 over",
+                "run 7's `try-linux-22.04` holds no A/B reports (its job ran something else): \
+                 passed over",
+            ]
+        );
+
+        // A plain A/B of Windows: read as it was, with nothing passed over.
+        let plain = read_abs(7, &[("try-windows", Os::Windows, windows.clone())]).unwrap();
+        assert_eq!(plain.compared.len(), 1);
+        assert!(plain.passed.is_empty(), "{:?}", plain.passed);
+
+        // Both Linux runners with an A/B: the first is read.
+        let linux = artifact(&dir.join("linux"), &rounds);
+        let both = read_abs(
+            7,
+            &[
+                ("try-linux", Os::Linux, linux.clone()),
+                ("try-linux-22.04", Os::Linux, linux),
+            ],
+        )
+        .unwrap();
+        assert_eq!(both.jobs, ["try-linux"]);
+        assert!(
+            both.passed[0].contains("`try-linux-22.04` holds an A/B of Linux too"),
+            "{:?}",
+            both.passed
+        );
+
+        // An A/B with no round both sides finished is a note, not an error.
+        let lone = artifact(&dir.join("lone"), &["ab/base-round-1.xml"]);
+        let noted = read_abs(7, &[("try-windows", Os::Windows, lone)]).unwrap();
+        assert!(noted.compared.is_empty());
+        assert!(
+            noted.notes[0].1.contains("round 1: head kept no report"),
+            "{:?}",
+            noted.notes
+        );
+
+        // Both sides of its one round broke: it holds an A/B all the same,
+        // and says so, rather than being passed over.
+        let broke = artifact(
+            &dir.join("broke"),
+            &["ab/base-round-1-broke.xml", "ab/head-round-1-broke.xml"],
+        );
+        let noted = read_abs(7, &[("try-windows", Os::Windows, broke)]).unwrap();
+        assert!(noted.passed.is_empty(), "{:?}", noted.passed);
+        assert!(
+            noted.notes[0].1.contains("the base and the head run broke"),
+            "{:?}",
+            noted.notes
+        );
+
+        // No job with an A/B at all: the run is refused, naming the jobs.
+        let none = read_abs(
+            7,
+            &[
+                ("try-linux", Os::Linux, size),
+                ("try-linux-22.04", Os::Linux, tests),
+            ],
+        )
+        .err()
+        .unwrap();
+        assert!(
+            none.contains("run 7 holds no A/B reports in any job (`try-linux`, `try-linux-22.04`)"),
+            "{none}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_sizes_table_is_written_as_a_section_of_its_own() {
+        let root = std::env::temp_dir().join(format!("xtask-ci-sizes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let file = root.join("docs").join("steps").join("31").join("ci.md");
+        sizes_times("| PR | OS |\n", Some(&file), &Placing::default()).unwrap();
+        let page = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            page.contains("## The binary's size on the pull requests\n\n<!-- written by"),
+            "{page}"
+        );
+        assert!(page.contains("| PR | OS |\n"), "{page}");
+        let placing = Placing {
+            section: Some("sizes".to_owned()),
+            heading: None,
+        };
+        assert!(sizes_times("x", None, &placing).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_a_commits_name_goes_into_the_compares_url() {
+        assert!(commit_like("8bac0cd3b0fc917c8e9b8b0e8f9aeec0a7e3f9ba"));
+        assert!(commit_like("origin/main"));
+        assert!(!commit_like(""));
+        assert!(!commit_like("-x"));
+        assert!(!commit_like("a...b"));
+        assert!(!commit_like("a?b=c"));
+        assert!(!commit_like("a b"));
     }
 }

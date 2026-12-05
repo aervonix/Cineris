@@ -17,6 +17,8 @@ use crate::junit::{self, TestCase};
 use crate::tiers::Os;
 use crate::workspace;
 
+mod sizes;
+
 /// Where a report comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Source {
@@ -973,7 +975,7 @@ pub(crate) fn seconds_of(time: &str) -> Option<u64> {
     u64::try_from(days * 86_400 + hour * 3_600 + minute * 60 + second).ok()
 }
 
-fn run_info(run: u64) -> Result<RunInfo> {
+pub(crate) fn run_info(run: u64) -> Result<RunInfo> {
     let id = run.to_string();
     parse_run(&gh(&[
         "run",
@@ -995,6 +997,8 @@ pub(crate) struct TimesRequest {
     placing: crate::records::Placing,
     /// The tests of each tier that an A/B's detail lists.
     top: usize,
+    /// `--sizes`: the pull requests whose binary sizes are read.
+    sizes: Vec<u64>,
 }
 
 /// How many of each tier's tests that moved most `ci-times --ab` lists.
@@ -1005,6 +1009,8 @@ const TIMES_USAGE: &str =
                             [--section NAME] [--heading TEXT]
        cargo xtask ci-times --ab <TRY RUN ID> [--against REF] [--write FILE]
                             [--section NAME] [--heading TEXT] [--top N]
+       cargo xtask ci-times --sizes <PR>... [--write FILE] [--section NAME]
+                            [--heading TEXT]
 
 The first writes the section \"On the pull request\" of a step's ci.md (with
 --write), and prints it: which pull request and which main, each job's time,
@@ -1012,9 +1018,18 @@ and each tier's time above the start against its budget. The second does the
 same for each OS's section \"<OS>, both trees on one runner\" from a try run
 made with -f against=REF, prints the pull request's CI section from it, and
 prints, for each OS, each tier's crates and tests that moved (--top N tests a
-tier, 8 when not given; 0 prints no detail). What it writes goes between two
-marks, and writing again replaces only that; a section of that name it did not
-write is refused, and nothing is written.
+tier, 8 when not given; 0 prints no detail). Below each OS's tier table it
+prints and writes the rounds as pairs (base / head, each round measured on one
+runner), each tier's and each crate's, with the median of the rounds'
+differences and each side's median: the crates the diff touches first (the
+files GitHub's compare lists between the commits the run checked out). A final
+run (`try --final`) is read from its job that holds the A/B, and its other
+jobs are passed over with a note. The third reads each pull request's latest CI
+run's two size jobs, and prints one table: the binary's size on each OS, its
+change against main and its budget, or that it was not built (the binary did
+not change) or has not run yet. What it writes goes between two marks, and
+writing again replaces only that; a section of that name it did not write is
+refused, and nothing is written.
 
 --section NAME makes what it writes one section called NAME, with marks that
 carry the name: a step with several sections (the pull request's, then the
@@ -1041,6 +1056,20 @@ impl TimesRequest {
             };
             match argument.as_str() {
                 "--ab" => request.ab = Some(value()?.clone()),
+                "--sizes" => {
+                    let first = value()?;
+                    let number = |text: &str| {
+                        text.trim_start_matches('#').parse::<u64>().map_err(|_| {
+                            format!("`--sizes {text}`: a pull request's number\n{TIMES_USAGE}")
+                        })
+                    };
+                    request.sizes.push(number(first)?);
+                    while let Some(next) = rest.clone().next().filter(|word| !word.starts_with('-'))
+                    {
+                        request.sizes.push(number(next)?);
+                        rest.next();
+                    }
+                }
                 "--against" => request.against = Some(value()?.clone()),
                 "--pr" => {
                     let text = value()?;
@@ -1074,6 +1103,16 @@ impl TimesRequest {
         if request.ab.is_some() && (request.run.is_some() || request.pr.is_some()) {
             return Err(format!("--ab takes a try run alone\n{TIMES_USAGE}"));
         }
+        if !request.sizes.is_empty()
+            && (request.run.is_some()
+                || request.ab.is_some()
+                || request.pr.is_some()
+                || request.against.is_some())
+        {
+            return Err(format!(
+                "--sizes takes pull requests' numbers alone\n{TIMES_USAGE}"
+            ));
+        }
         Ok(request)
     }
 }
@@ -1088,8 +1127,12 @@ pub(crate) fn ci_times(arguments: &[String]) -> Result<()> {
         write,
         placing,
         top,
+        sizes,
     } = TimesRequest::parse(arguments)?;
     const USAGE: &str = TIMES_USAGE;
+    if !sizes.is_empty() {
+        return sizes::sizes(&sizes, write.as_deref(), &placing);
+    }
     if let Some(ab) = ab {
         let Source::Run(id) = Source::parse(&ab) else {
             return Err(format!("`{ab}` is not a run's id\n{USAGE}"));
@@ -1833,10 +1876,40 @@ mod try_artifact_tests {
             (&["--ab", "9", "--pr", "1"], "--ab takes a try run alone"),
             (&["--top", "x"], "`--top x`: a number"),
             (&["--section"], "needs a value"),
+            (&["--sizes"], "needs a value"),
+            (&["--sizes", "x"], "`--sizes x`: a pull request's number"),
+            (
+                &["--sizes", "1", "y"],
+                "`--sizes y`: a pull request's number",
+            ),
+            (
+                &["--sizes", "1", "--ab", "9"],
+                "--sizes takes pull requests' numbers alone",
+            ),
+            (
+                &["--sizes", "1", "--pr", "2"],
+                "--sizes takes pull requests' numbers alone",
+            ),
+            (
+                &["--sizes", "1", "--against", "main"],
+                "--sizes takes pull requests' numbers alone",
+            ),
+            (
+                &["7", "--sizes", "1"],
+                "--sizes takes pull requests' numbers alone",
+            ),
         ] {
             let error = TimesRequest::parse(&strings(arguments)).unwrap_err();
             assert!(error.contains(expected), "{arguments:?}: {error}");
         }
+        // Each number after `--sizes` up to the next option, a `#` allowed.
+        let sizes = TimesRequest::parse(&strings(&[
+            "--sizes", "159", "#160", "162", "--write", "ci.md",
+        ]))
+        .unwrap();
+        assert_eq!(sizes.sizes, [159, 160, 162]);
+        assert_eq!(sizes.write.as_deref(), Some(Path::new("ci.md")));
+        assert_eq!(sizes.run, None);
     }
 
     /// A split run's two parts are made one report, tiers 1 and 2 first,
