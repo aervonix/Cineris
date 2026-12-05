@@ -814,8 +814,17 @@ fn ask_at_look(core: &Core, live: &Arc<Live>) {
                 ))
             })
             .await;
-            let Ok(Some(question)) = question else {
-                return;
+            let question = match question {
+                Ok(Ok(Some(question))) => question,
+                Ok(Err(failure)) => {
+                    // Said at the session's open; a yes could not be kept.
+                    tracing::warn!(
+                        error = %crate::user_config::said(&failure),
+                        "the user's file could not be asked about"
+                    );
+                    return;
+                }
+                Ok(Ok(None)) | Err(_) => return,
             };
             let Ok(Some(signature)) = core.ask_user_config(client, &session, &question).await
             else {
