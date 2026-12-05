@@ -443,6 +443,17 @@ fn file_outline(path: &AbsPath, outliner: &dyn Outliner) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// The schema's limits hold a call to them: at each limit a call is
+    /// valid, and one past it is refused. The limits are written in the
+    /// schema's text alone, which the argument check reads.
+    #[test]
+    fn a_call_past_the_schemas_limits_is_refused() {
+        let schema = crate::contract::schema_from_text(SCHEMA);
+        let call = |depth: u64| serde_json::json!({"path": "src", "depth": depth});
+        assert!(crate::schema::validate(&schema, &call(8)).is_ok());
+        assert!(crate::schema::validate(&schema, &call(9)).is_err());
+    }
+
     /// The schema read from its text is the one the model was sent when
     /// `json!` built it, value and bytes (`fixtures/schemas/outline.json`,
     /// captured from that code).
