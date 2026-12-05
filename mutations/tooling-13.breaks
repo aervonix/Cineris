@@ -1189,6 +1189,15 @@ replace: if request.packages.is_empty() {
 caught-by:
     perf_ab::tests::a_scratch_file_is_compared_for_one_crate_and_no_name_narrows_it
 
+[break] try-scratch-local-path-checked-as-a-word
+rule: A scratch file's local path is read, not passed on, so its characters (a Windows path's backslashes) are not refused.
+file: xtask/src/try_run.rs
+in: Inputs::parse
+find: !(local_scratch && *at == 2)
+replace: !(local_scratch && *at == 99)
+caught-by:
+    try_run::tests::a_scratch_files_path_is_read_whatever_its_characters_and_not_sent
+
 [break] try-scratch-device-name-taken
 rule: A scratch file is not named for a Windows device.
 file: xtask/src/try_run.rs
