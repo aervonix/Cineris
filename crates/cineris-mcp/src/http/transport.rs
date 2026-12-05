@@ -38,11 +38,13 @@ use tokio::sync::{Semaphore, watch};
 use tokio::task::AbortHandle;
 
 use super::headers::{self, ParamHeader};
-use super::{Body, ERROR_BODY_CAP, HttpError, Link, Method, Redact, Request, Response};
+use super::{Body, ERROR_BODY_CAP, Event, HttpError, Link, Method, Redact, Request, Response};
 use crate::client::{ClientError, Era};
 use crate::jsonrpc::{self, Answer, Decoded, Message, RpcError};
 use crate::session::LISTEN_AGAIN;
-use crate::transport::{BUDGET_WINDOW, Budget, Ending, SharedInbound, Transport, lock};
+use crate::transport::{
+    self, BUDGET_WINDOW, Budget, Charge, Ending, SharedInbound, Sorted, Transport, lock,
+};
 
 /// What a POST accepts.
 const ACCEPT_BOTH: &str = "application/json, text/event-stream";
@@ -79,6 +81,8 @@ pub(crate) enum Failure {
     Broken(String),
     /// The rules refused it.
     Refused(String),
+    /// It could not be sent as it is, and was not: it fails alone.
+    Unsendable(String),
     /// The connection ended.
     Ended(ClientError),
     /// The server broke the protocol.
@@ -233,6 +237,31 @@ impl HttpTransport {
         headers
     }
 
+    /// Why a call cannot be sent as it is, when it cannot: an argument the
+    /// tool sends as a header is longer than [`headers::PARAM_VALUE_CAP`].
+    /// Only that call fails, and the connection stands.
+    fn unsendable(&self, message: &Json) -> Option<String> {
+        if message.get("method").and_then(Json::as_str) != Some("tools/call") {
+            return None;
+        }
+        let name = message.pointer("/params/name").and_then(Json::as_str)?;
+        let arguments = message.pointer("/params/arguments").unwrap_or(&Json::Null);
+        let params = lock(&self.params);
+        params.get(name)?.iter().find_map(|param| {
+            let value = headers::value_at(arguments, &param.path)?;
+            (value.len() > headers::PARAM_VALUE_CAP).then(|| {
+                format!(
+                    "its argument `{}` is {} bytes as the header `Mcp-Param-{}`, over the {} \
+                     bytes a header may carry, so the call was not sent",
+                    param.path.join("."),
+                    value.len(),
+                    param.name,
+                    headers::PARAM_VALUE_CAP
+                )
+            })
+        })
+    }
+
     /// `Mcp-Name` and the tool's `Mcp-Param-*` headers.
     fn call_headers(&self, message: &Json, headers: &mut Vec<(String, String)>) {
         let Some(name) = message.pointer("/params/name").and_then(Json::as_str) else {
@@ -275,6 +304,10 @@ impl HttpTransport {
     /// session the server ended is begun again once, and the message sent
     /// again on it.
     pub(crate) async fn exchange(&self, id: u64, message: &Json) -> Result<Answer, Failure> {
+        if let Some(words) = self.unsendable(message) {
+            // The names in it are the server's.
+            return Err(Failure::Unsendable(self.shown(&words)));
+        }
         let mut initialized = self.initialized.subscribe();
         let _ = initialized.wait_for(|done| *done).await;
         let body = message.to_string().into_bytes();
@@ -340,6 +373,7 @@ impl HttpTransport {
     fn lost(&self, error: HttpError) -> Failure {
         match error {
             HttpError::Refused(words) => Failure::Refused(self.shown(&words)),
+            HttpError::Unsendable(words) => Failure::Unsendable(self.shown(&words)),
             HttpError::Connect(words) => Failure::Unreachable(self.shown(&words)),
             HttpError::Broken(words) => Failure::Broken(self.shown(&words)),
             HttpError::TooLarge(words) => self.too_large(&words),
@@ -390,31 +424,19 @@ impl HttpTransport {
     /// Reads the answer to request `id` from a successful response.
     async fn answer(&self, id: u64, body: Body) -> Result<Answer, Failure> {
         match body {
-            Body::Json(bytes) => {
-                for message in self.decode(&bytes)? {
-                    if let Some(answer) = self.take(id, message, bytes.len())? {
-                        return Ok(answer);
-                    }
-                }
-                Err(Failure::Protocol(
-                    "its response held no answer to the request".to_owned(),
-                ))
-            }
+            Body::Json(bytes) => self.take(id, &bytes)?.ok_or_else(|| {
+                Failure::Protocol("its response held no answer to the request".to_owned())
+            }),
             Body::Events(mut events) => loop {
                 match events.next().await {
-                    Some(Ok(data)) => {
-                        if data.trim().is_empty() {
-                            // An empty event (a priming one) is counted.
-                            self.spend(data.len())?;
-                            continue;
-                        }
-                        let bytes = data.len();
-                        for message in self.decode(data.as_bytes())? {
-                            if let Some(answer) = self.take(id, message, bytes)? {
-                                return Ok(answer);
-                            }
+                    // An empty event (a priming one) is what is not a
+                    // message: counted.
+                    Some(Ok(Event::Data(data))) => {
+                        if let Some(answer) = self.take(id, data.as_bytes())? {
+                            return Ok(answer);
                         }
                     }
+                    Some(Ok(Event::Skipped(bytes))) => self.charge(Charge::skipped(bytes))?,
                     Some(Err(HttpError::TooLarge(words))) => return Err(self.too_large(&words)),
                     Some(Err(error)) => {
                         return Err(Failure::Broken(format!(
@@ -437,55 +459,59 @@ impl HttpTransport {
         }
     }
 
-    /// The messages a body or an event holds. What is not one is counted,
-    /// and left.
-    fn decode(&self, bytes: &[u8]) -> Result<Vec<Message>, Failure> {
-        match jsonrpc::decode(bytes) {
-            Decoded::One(message) => Ok(vec![message]),
-            Decoded::Batch(messages) if lock(&self.state).batches => {
-                Ok(messages.into_iter().flatten().collect())
+    /// Reads one body or event, `data`, as [`transport::sort`] counts it:
+    /// the answer to request `id` if it holds it (the first, when a batch
+    /// holds two), and every other message counted and handed to the
+    /// session.
+    fn take(&self, id: u64, data: &[u8]) -> Result<Option<Answer>, Failure> {
+        let mut found = None;
+        let batches = lock(&self.state).batches;
+        let sorted = transport::sort(data, batches, |message| match message {
+            Message::Response {
+                id: answered,
+                answer,
+            } if found.is_none() && answered.ours() == Some(id) => {
+                found = Some(answer);
+                None
             }
-            Decoded::Batch(_) | Decoded::Malformed => {
-                self.spend(bytes.len())?;
-                Ok(Vec::new())
-            }
-        }
-    }
-
-    /// The answer to request `id`, when `message` is it; otherwise the
-    /// message counted and handed to the session.
-    fn take(&self, id: u64, message: Message, bytes: usize) -> Result<Option<Answer>, Failure> {
-        if let Message::Response {
-            id: answered,
-            answer,
-        } = &message
-            && answered.ours() == Some(id)
-        {
-            // An error's words are the server's, and may echo a credential.
-            return Ok(Some(answer.clone().map_err(|error| RpcError {
+            other => Some(other),
+        });
+        self.route(sorted)?;
+        // An error's words are the server's, and may echo a credential.
+        Ok(found.map(|answer| {
+            answer.map_err(|error| RpcError {
                 message: self.shown(&error.message),
                 ..error
-            })));
-        }
-        self.route(message, bytes)?;
-        Ok(None)
+            })
+        }))
     }
 
-    /// Counts a message that is not an answer, and hands it to the session.
-    fn route(&self, message: Message, bytes: usize) -> Result<(), Failure> {
-        self.spend(bytes)?;
-        if let Some(reply) = self.inbound.handle(message) {
-            self.send(reply);
+    /// Charges what a body or an event cost, and hands the messages in it
+    /// that answered nothing to the session.
+    fn route(&self, sorted: Sorted) -> Result<(), Failure> {
+        self.charge(sorted.charge)?;
+        for message in sorted.others {
+            if let Some(reply) = self.inbound.handle(message) {
+                self.send(reply);
+            }
         }
         Ok(())
     }
 
-    /// Counts one message of `bytes` against the server's budget: one too
-    /// many ends the connection as misbehaving.
+    /// Counts one message of `bytes` against the server's budget.
     fn spend(&self, bytes: usize) -> Result<(), Failure> {
+        self.charge(Charge { messages: 1, bytes })
+    }
+
+    /// Counts `charge` against the server's budget: too much ends the
+    /// connection as misbehaving.
+    fn charge(&self, charge: Charge) -> Result<(), Failure> {
+        if charge == Charge::default() {
+            return Ok(());
+        }
         let mut budget = lock(&self.budget);
         let opening = !budget.is_open();
-        if let Err(words) = budget.spend(bytes) {
+        if let Err(words) = budget.charge(charge) {
             drop(budget);
             let why = ClientError::Protocol(words);
             self.end(why.clone());
@@ -609,7 +635,7 @@ impl HttpTransport {
             };
             let response = match self.link.send(request).await {
                 Ok(response) => response,
-                Err(HttpError::Refused(words)) => {
+                Err(HttpError::Refused(words) | HttpError::Unsendable(words)) => {
                     self.end(ClientError::Stopped(self.shown(&words)));
                     return;
                 }
@@ -644,27 +670,22 @@ impl HttpTransport {
                 self.inbound.handle(missed);
             }
             loop {
-                let data = match events.next().await {
-                    Some(Ok(data)) => data,
+                let counted = match events.next().await {
+                    // Nothing on this stream answers a request of ours:
+                    // every message is counted.
+                    Some(Ok(Event::Data(data))) => {
+                        let batches = lock(&self.state).batches;
+                        self.route(transport::sort(data.as_bytes(), batches, Some))
+                    }
+                    Some(Ok(Event::Skipped(bytes))) => self.charge(Charge::skipped(bytes)),
                     Some(Err(HttpError::TooLarge(words))) => {
                         self.too_large(&words);
                         return;
                     }
                     Some(Err(_)) | None => break,
                 };
-                if data.trim().is_empty() {
-                    if self.spend(data.len()).is_err() {
-                        return;
-                    }
-                    continue;
-                }
-                let Ok(messages) = self.decode(data.as_bytes()) else {
+                if counted.is_err() {
                     return;
-                };
-                for message in messages {
-                    if self.route(message, data.len()).is_err() {
-                        return;
-                    }
                 }
             }
             again = true;
@@ -699,6 +720,9 @@ impl HttpTransport {
                 self.end(why.clone());
                 Err(why)
             }
+            // Nothing was sent, and nothing of the connection is wrong:
+            // the request fails alone, and every other goes on.
+            Failure::Unsendable(words) => Err(ClientError::NotSent(words)),
             Failure::Ended(why) => Err(why),
             Failure::Protocol(words) => Err(ClientError::Protocol(words)),
         }

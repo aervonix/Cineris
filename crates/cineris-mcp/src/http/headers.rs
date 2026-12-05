@@ -23,6 +23,13 @@ pub(crate) struct ParamHeader {
     pub(crate) path: Vec<String>,
 }
 
+/// The longest value an `Mcp-Param-*` header carries: 8 KiB, as encoded
+/// (base64 grows a value that is not printable ASCII by a third). A longer
+/// argument fails its call before it is sent, naming the argument, rather
+/// than make a request the harness's HTTP refuses (64 KiB of headers in
+/// all) or a server refuses (many take 8 or 16 KiB of headers).
+pub(crate) const PARAM_VALUE_CAP: usize = 8 * 1024;
+
 /// The keywords whose values are data, not schemas: an annotation's name
 /// in them is not one.
 const DATA_KEYWORDS: &[&str] = &["const", "enum", "default", "examples"];

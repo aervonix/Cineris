@@ -23,10 +23,10 @@ use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 
 use crate::client::{ClientError, Era};
-use crate::jsonrpc::{self, Answer, Decoded, Message};
-use crate::process::{LineError, ServerPipes, ServerProcess};
+use crate::jsonrpc::{self, Answer, Message};
+use crate::process::{LineError, SKIPPED, ServerPipes, ServerProcess};
 use crate::transport::{
-    BUDGET_WINDOW, Budget, Ending, Pending, SharedInbound, Transport, Waiting, lock,
+    self, BUDGET_WINDOW, Budget, Charge, Ending, Pending, SharedInbound, Transport, Waiting, lock,
 };
 
 /// The one revision whose servers may send a batch.
@@ -109,57 +109,36 @@ impl StdioTransport {
         budget: &mut Budget,
         inbound: &SharedInbound,
     ) -> Result<(), ClientError> {
-        let misbehaving = |words: String| ClientError::Protocol(words);
-        match jsonrpc::decode(line) {
-            Decoded::One(message) => self.route(message, line.len(), budget, inbound).map(drop),
-            Decoded::Batch(messages) if self.batches.load(Ordering::Acquire) => {
-                // An empty batch answers nothing: one message, counted with
-                // its bytes.
-                if messages.is_empty() {
-                    return budget.spend(line.len()).map_err(misbehaving);
-                }
-                // Each message that answers nothing is counted, the line's
-                // bytes with the first of them; answers to pending requests
-                // cost nothing, batched or not.
-                let mut bytes = line.len();
-                for message in messages {
-                    let counted = match message {
-                        Some(message) => self.route(message, bytes, budget, inbound)?,
-                        None => budget.spend(bytes).map(|()| true).map_err(misbehaving)?,
-                    };
-                    if counted {
-                        bytes = 0;
-                    }
-                }
-                Ok(())
-            }
-            // A batch from a server that may not send one is not read, and
-            // neither is what is not a message: counted, and left.
-            Decoded::Batch(_) | Decoded::Malformed => budget.spend(line.len()).map_err(misbehaving),
+        // Empty lines the reader skipped, as their bytes: counted, and
+        // nothing else.
+        if line.first() == Some(&SKIPPED) {
+            return budget
+                .charge(Charge::skipped(line.len()))
+                .map_err(ClientError::Protocol);
         }
+        let sorted = transport::sort(line, self.batches.load(Ordering::Acquire), |message| {
+            self.answer(message)
+        });
+        budget
+            .charge(sorted.charge)
+            .map_err(ClientError::Protocol)?;
+        for message in sorted.others {
+            if let Some(reply) = inbound.handle(message) {
+                self.send(reply);
+            }
+        }
+        Ok(())
     }
 
-    /// Gives an answer to its request, or counts the message and hands it
-    /// to the session. Whether it was counted.
-    fn route(
-        &self,
-        message: Message,
-        bytes: usize,
-        budget: &mut Budget,
-        inbound: &SharedInbound,
-    ) -> Result<bool, ClientError> {
-        let message = match message {
+    /// Gives an answer to its request; gives back any other message.
+    fn answer(&self, message: Message) -> Option<Message> {
+        match message {
             Message::Response { id, answer } => match id.ours() {
-                Some(ours) if self.pending.answer(ours, answer.clone()) => return Ok(false),
-                _ => Message::Response { id, answer },
+                Some(ours) if self.pending.answer(ours, answer.clone()) => None,
+                _ => Some(Message::Response { id, answer }),
             },
-            other => other,
-        };
-        budget.spend(bytes).map_err(ClientError::Protocol)?;
-        if let Some(reply) = inbound.handle(message) {
-            self.send(reply);
+            other => Some(other),
         }
-        Ok(true)
     }
 }
 

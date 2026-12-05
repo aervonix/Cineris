@@ -10,7 +10,7 @@ use std::net::IpAddr;
 use std::str::FromStr as _;
 use std::sync::{Arc, Mutex};
 
-use cineris_llm::mcp_http::{McpBody, McpHttp, McpHttpError, McpMethod, McpReach};
+use cineris_llm::mcp_http::{McpBody, McpEvent, McpHttp, McpHttpError, McpMethod, McpReach};
 use cineris_llm::{BoxFuture, Resolve};
 use cineris_testkit::{ServerReply, SseServer};
 use tokio::sync::{Semaphore, watch};
@@ -258,9 +258,16 @@ fn a_response_is_read_by_its_type_with_its_caps_and_a_redirect_is_refused() {
         let McpBody::Events(mut events) = send("{}").await.unwrap().body else {
             panic!("events")
         };
-        assert_eq!(events.next().await.unwrap().unwrap(), "one");
-        assert_eq!(events.next().await.unwrap().unwrap(), "two\nlines");
-        assert!(events.next().await.is_none());
+        let (mut data, mut skipped) = (Vec::new(), 0);
+        while let Some(event) = events.next().await {
+            match event.unwrap() {
+                McpEvent::Data(text) => data.push(text),
+                McpEvent::Skipped(bytes) => skipped += bytes,
+            }
+        }
+        assert_eq!(data, ["one", "two\nlines"]);
+        // The comment and the blank line after it, which ends no event.
+        assert_eq!(skipped, ": keep-alive\n\n".len());
         let response = send("{}").await.unwrap();
         assert_eq!(response.status, 500);
         let McpBody::Other(text) = response.body else {

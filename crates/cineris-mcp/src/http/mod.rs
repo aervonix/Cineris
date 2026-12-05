@@ -91,10 +91,21 @@ impl std::fmt::Debug for Body {
 /// The events of a response's stream. Dropping it closes the connection,
 /// which is how a modern client cancels.
 pub trait Events: Send {
-    /// The data of the next event (an empty one included); `None` when the
-    /// server ended the stream; an error when it broke, or an event was
-    /// over [`BODY_CAP`].
-    fn next(&mut self) -> BoxFuture<'_, Option<Result<String, HttpError>>>;
+    /// The next event (an empty one included), or the bytes of lines that
+    /// carried none; `None` when the server ended the stream; an error when
+    /// it broke, or an event was over [`BODY_CAP`].
+    fn next(&mut self) -> BoxFuture<'_, Option<Result<Event, HttpError>>>;
+}
+
+/// What a stream of events gave.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// An event's data.
+    Data(String),
+    /// The bytes of lines read that belong to no event's data: comments,
+    /// blank lines that end no event, and fields other than `data`. They
+    /// are counted against the server's allowance as their bytes.
+    Skipped(usize),
 }
 
 /// A response: its status, its headers and its body.
@@ -126,6 +137,12 @@ pub enum HttpError {
     /// it pointed). The server is not reached at all.
     #[error("{0}")]
     Refused(String),
+    /// The request could not be put on the wire as it is: a header HTTP
+    /// will not carry, or more headers or header bytes than the rules allow
+    /// (a long argument a tool sends as a header). Nothing was sent, and
+    /// the connection stands: only this request fails.
+    #[error("{0}")]
+    Unsendable(String),
     /// No connection was made: the request was not sent.
     #[error("{0}")]
     Connect(String),

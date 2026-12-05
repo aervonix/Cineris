@@ -341,17 +341,17 @@ caught-by:
 rule: Every message on an HTTP stream that answers nothing is counted against the server's budget.
 file: crates/cineris-mcp/src/http/transport.rs
 in: HttpTransport::route
-find: self.spend(bytes)?;
-replace: let _ = bytes;
+find: self.charge(sorted.charge)?;
+replace: let _ = sorted.charge;
 caught-by:
     cineris-mcp::it http::a_server_that_floods_or_sends_an_event_over_its_cap_is_ended
 
 [break] what-is-not-a-message-costs-nothing-over-http
 rule: Data on an HTTP stream that is not a message is counted against the server's budget.
 file: crates/cineris-mcp/src/http/transport.rs
-in: HttpTransport::decode
-find: self.spend(bytes.len())?;
-replace: let _ = bytes;
+in: HttpTransport::listen
+find: self.route(transport::sort(data.as_bytes(), batches, Some))
+replace: self.route(Sorted { charge: Charge::default(), ..transport::sort(data.as_bytes(), batches, Some) })
 caught-by:
     cineris-mcp::it http::a_server_that_floods_or_sends_an_event_over_its_cap_is_ended
 

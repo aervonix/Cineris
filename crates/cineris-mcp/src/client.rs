@@ -140,6 +140,11 @@ pub enum ClientError {
     /// run, and is not sent again (`docs/architecture/13-mcp.md`).
     #[error("the connection broke during the call, which may have run: {0}")]
     MayHaveRun(String),
+    /// The request could not be sent as it is (an argument too long for
+    /// the header it goes in), and was not: it failed alone, and the
+    /// connection stands.
+    #[error("the request was not sent: {0}")]
+    NotSent(String),
 }
 
 /// One connected server.
