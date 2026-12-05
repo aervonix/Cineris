@@ -33,7 +33,14 @@ struct Served {
 }
 
 fn serve(machine: &Machine) -> Served {
-    let mut command = machine.command(&["serve", "--stdio"]);
+    serve_with(machine, &[])
+}
+
+/// [`serve`], with `flags` after `--stdio`.
+fn serve_with(machine: &Machine, flags: &[&str]) -> Served {
+    let mut words = vec!["serve", "--stdio"];
+    words.extend_from_slice(flags);
+    let mut command = machine.command(&words);
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -685,12 +692,12 @@ pub(crate) fn a_server_whose_mark_failed_refuses_a_raise_past_supervised() {
     use cineris_protocol::session::SessionSettings;
     use cineris_testkit::conformance::Carrier as _;
 
-    let mut machine = Machine::with_config(
-        "serve-mark-failed",
-        "[permissions]\nmode = \"unrestricted\"\n",
-    );
+    let mut machine = Machine::with_config("serve-mark-failed", "");
     machine.fail_the_mark();
-    let mut served = serve(&machine);
+    // The level on the command line: the user's own file's waits for the
+    // person's approval, which `serve --stdio` cannot ask for (the signed
+    // approvals' third pull request).
+    let mut served = serve_with(&machine, &["--permission-mode", "unrestricted"]);
     served
         .lines
         .initialize(conformance::initialize())

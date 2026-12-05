@@ -33,6 +33,10 @@ Commands:
   show [--origin] [--layer NAME]  Print the configuration in effect here
   check                           Check every layer; exit 2 on any problem
   defaults                        Print the built-in defaults
+  approve                         Approve, with your approvals' password,
+                                  what your own configuration file widens:
+                                  it lists what waits, and asks at a
+                                  terminal
 
 Options:
   --origin        With show: where each value comes from

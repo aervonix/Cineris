@@ -367,11 +367,17 @@ fn sys_exit_1_when_the_harness_itself_fails() {
     let blocker = machine.home.join("blocker");
     std::fs::write(&blocker, "a file").unwrap();
     let data = blocker.join("data");
-    machine.user_config(&format!(
-        "session.data_dir = {}\n",
-        toml_string(data.to_str().unwrap())
-    ));
-    let run = machine.run(&["-p", "x", "--output", "json"]);
+    // On the command line: the user's own file's data folder waits for the
+    // person's approval, and a run with no terminal has nobody to give it
+    // (the signed approvals' third pull request).
+    let run = machine.run(&[
+        "-p",
+        "x",
+        "--output",
+        "json",
+        "-c",
+        &format!("session.data_dir={}", toml_string(data.to_str().unwrap())),
+    ]);
     let record = run.expect_code(1).json();
     assert_eq!(record["outcome"], "failed");
     assert_eq!(record["error"]["kind"], "internal");

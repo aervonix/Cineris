@@ -1,0 +1,93 @@
+# Signed approvals, the third pull request: the front ends of the pin of the
+# user's own configuration file. The application asks yes or not now, never
+# never; it reads its key bindings again once the approvals open; `cineris
+# config approve` is an approving command, refused under a session's
+# command, and signs the file only as what waits was shown; `attach` does
+# not sign the file and says where to; `ext disable` says its change waits;
+# a headless run with no terminal says what of the file it leaves out.
+
+[break] the-users-file-is-offered-never
+rule: The question about the user's own file offers only a yes and not now: never and keep are no answers to it.
+file: crates/cineris-tui/src/app/dialog.rs
+packages: cineris-tui
+find: Asks::Trust { request } if dialog::of_user_config(request) =>
+replace: Asks::Trust { request } if false && dialog::of_user_config(request) =>
+caught-by:
+    cineris-tui app::tests::dialogs::the_users_own_file_is_answered_yes_or_not_now_and_never_never
+
+[break] the-users-file-is-titled-as-a-project
+rule: The question about the user's own file is titled for the file, with its own words, never as a project's trust.
+file: crates/cineris-tui/src/view/dialog.rs
+packages: cineris-tui
+in: trust
+find: let users = of_user_config(request);
+replace: let users = false && of_user_config(request);
+caught-by:
+    cineris-tui view::dialog::tests::the_users_own_file_is_asked_about_as_the_design_reads
+
+[break] the-bindings-are-not-read-at-the-open
+rule: The application reads its own settings again once a session opens, so that approved key bindings apply.
+file: crates/cineris-tui/src/app/state.rs
+packages: cineris-tui
+find: self.restyle_at_open();
+replace: let _ = &self;
+caught-by:
+    cineris-tui app::tests::restyle::the_key_bindings_are_read_again_when_a_session_opens
+
+[break] the-fallback-lets-config-approve-through
+rule: The engine's fallback refuses `cineris config approve` in a session's command, as the CLI's grammar does.
+file: crates/cineris-policy/src/approving.rs
+packages: cineris-policy
+find: ("config", Some(&["approve"]))
+replace: ("config", Some(&["approve-not"]))
+caught-by:
+    cineris-policy approving::tests::the_fallback_refuses_exactly_the_tables_refused_lines
+
+[break] the-grammar-lets-config-approve-through
+rule: The CLI's grammar marks `config approve` as approving, so that the engine refuses it at every level.
+file: crates/cineris-cli/src/nested.rs
+packages: cineris-cli
+in: standing
+find: ConfigCommand::Approve => approves("config approve")
+replace: ConfigCommand::Approve => Standing::Safe
+caught-by:
+    cineris-cli::bin/cineris nested::tests::each_command_is_refused_by_the_engine_exactly_when_its_standing_says
+
+[break] the-file-is-signed-though-it-changed
+rule: The user's file is signed only when what waits is what was shown before the password.
+file: crates/cineris-core/src/user_config.rs
+packages: cineris-core,cineris-cli
+in: approve_user_config
+find: if others(&question.entries) != before {
+replace: if false && others(&question.entries) != before {
+caught-by:
+    cineris-cli::bin/cineris ext::tests::the_users_file_is_signed_only_as_what_waits_was_shown
+
+[break] attach-signs-the-users-file
+rule: `cineris attach` refuses the question about the user's own file before anything is read or asked, and says where to approve it.
+file: crates/cineris-cli/src/attach/approvals.rs
+packages: cineris-cli
+in: list
+find: if matches!(request.proposal, Some(ApprovalProposal::UserConfig { .. })) {
+replace: if false && matches!(request.proposal, Some(ApprovalProposal::UserConfig { .. })) {
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::the_users_own_file_is_refused_with_where_to_approve_it
+
+[break] disable-says-nothing-waits
+rule: `cineris ext disable` says that its change waits for the person's approval of the file, the extension staying on until then.
+file: crates/cineris-core/src/ext/manage.rs
+packages: cineris-core,cineris-cli
+find: KeyPath::new(["extensions", name, "enabled"])
+replace: KeyPath::new(["extensions", name, "on"])
+caught-by:
+    cineris-cli::bin/cineris ext::tests::an_extension_is_added_listed_turned_off_and_removed
+
+[break] headless-says-the-file-is-used
+rule: A headless run with no terminal, judging the user's file against the defaults, says what of the file it leaves out.
+file: crates/cineris-cli/src/approvals.rs
+packages: cineris-cli
+in: no_terminal_said
+find: cineris_core::UserFileWithoutPin::Defaults => NO_TERMINAL
+replace: cineris_core::UserFileWithoutPin::Defaults => NO_TERMINAL_AS_IS
+caught-by:
+    cineris-cli::bin/cineris approvals::tests::a_headless_runs_password_opens_the_approvals_or_goes_on_without_them

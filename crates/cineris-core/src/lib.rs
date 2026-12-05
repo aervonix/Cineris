@@ -69,7 +69,7 @@ mod usage;
 mod user_config;
 mod verify;
 
-pub use crate::assemble::SANDBOX_OFF_TOO;
+pub use crate::assemble::{NOT_SET_UP, SANDBOX_OFF_TOO};
 pub use crate::checkpoints::{
     AFTER_THE_TURN_IS_STOPPED, BEFORE_THE_COMMAND_STARTS, BEFORE_THE_LOOK_AFTER,
 };
@@ -100,6 +100,7 @@ pub use crate::repo_map::Probe;
 pub use crate::rules::parse_rule;
 pub use crate::usage::AGGREGATES_READ;
 pub use crate::usage::StatsSummary;
+pub use crate::user_config::{UserConfigApproved, UserConfigWaiting};
 pub use cineris_ext::source::Source as ExtensionSource;
 /// The runtime's timer, which the core's options take: the provider layer's
 /// and the process runner's waits are on it.
