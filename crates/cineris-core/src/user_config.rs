@@ -433,9 +433,7 @@ pub(crate) fn unchecked_pin(inner: &Inner, state: Option<&StateDir>) -> UserPinS
         return UserPinState::NoPin;
     };
     let set_up = matches!(
-        cineris_policy::signed::KeyFile::read(
-            &state.root().join(cineris_policy::signed::KEY_FILE)
-        ),
+        cineris_policy::signed::KeyFile::read(&state.root().join(cineris_policy::signed::KEY_FILE)),
         Ok(Some(_))
     );
     let none = if set_up {
