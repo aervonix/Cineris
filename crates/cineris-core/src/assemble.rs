@@ -757,15 +757,23 @@ pub(crate) fn user_config_load(
     Ok((place.load, loaded))
 }
 
-/// What a session's open says when no approvals are set up and the user's
-/// own file has settings that wait (the design note's "no approvals set
-/// up"; the signed approvals' third pull request).
-pub const NOT_SET_UP: &str = "Your configuration file's allow rules, a level above the \
-     default, its sandbox, its shell, its checks, its hooks, its data folder, its profile and its \
-     other settings that are not preferences wait until you set up your approvals' password: run \
-     `cineris approvals setup` at a terminal. Its deny and ask rules, a lower level and its \
-     protected paths apply now, and a hook of yours that decides tools or prompts makes them ask. \
-     Your providers are used as the file says.";
+/// What a session's open says, after the list of what is held, when no
+/// approvals are set up and the user's own file has settings that wait:
+/// how they are approved, and what of the file applies meanwhile (the
+/// owner's call B4 i; the signed approvals' third pull request).
+pub const NOT_SET_UP: &str = "To approve them, run `cineris config approve` in your own \
+     terminal: it lists each one, sets up your approvals' password, and applies them at your \
+     yes. Meanwhile the file's deny and ask rules, a lower level and its protected paths apply, \
+     a hook of yours that decides tools or prompts makes them ask, and your providers are used \
+     as the file says.";
+
+/// What a session's open says, after the list of what is held, when
+/// approvals are set up and not open in its core (no terminal, `Esc` at the
+/// password, `serve --stdio`): no approval of the file can be checked, so
+/// none of its widenings is used, approved or not (the owner's call B4 ii).
+pub const NOT_OPEN: &str = "They apply in a run where your approvals are open, at a terminal \
+     with their password. A run with no terminal can be given what it needs on its own command \
+     line (`--allow`, `-c`).";
 
 /// Commits the person's signed yes to `question` ([`user_config_question`]),
 /// with the key their approvals are open with. Blocks.
@@ -3050,9 +3058,12 @@ pub(crate) fn assemble(
         ));
     }
     if !users.is_empty() {
-        // With no approvals set up nothing of the file can be approved yet:
-        // what waits, and the one command that sets them up, are said
-        // (the design note's text, "no approvals set up").
+        // What is held is named, each with where the file sets it, and how
+        // it is approved, by who could approve it (the owner's call B4 i):
+        // the approvals open, the person in the application or at
+        // `config approve`; set up and not open in this core, nobody, so no
+        // approval of the file is used in it (B4 ii); not set up, the one
+        // command that sets them up and approves.
         let set_up = state.as_ref().is_some_and(|state| {
             matches!(
                 cineris_policy::signed::KeyFile::read(
@@ -3061,17 +3072,38 @@ pub(crate) fn assemble(
                 Ok(Some(_))
             )
         });
-        told.push(if set_up {
+        let held = users
+            .iter()
+            .map(|withheld| {
+                format!(
+                    "`{}` ({})",
+                    cineris_base::in_code(&withheld.key.to_string()),
+                    withheld.origin.render(env)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let (count, verb) = (users.len(), is_are(users.len()));
+        told.push(if inner.person.verifier().is_some() {
             format!(
-                "{} of your own configuration file's settings {} not approved, so what you \
-                 approved before, or the default, applies in their place: {}. Approve them in \
-                 the application, or with `cineris config approve` in your own terminal.",
-                users.len(),
-                is_are(users.len()),
-                named(&users)
+                "{count} of your own configuration file's settings {verb} not approved, so \
+                 what you approved before, or the default, applies in their place: {held}. \
+                 Approve them in the application, or with `cineris config approve` in your own \
+                 terminal."
+            )
+        } else if set_up {
+            format!(
+                "Your approvals are not open in this run, so {count} of your own configuration \
+                 file's settings that widen what runs without asking you {verb} not used in \
+                 it, approved or not, and the default applies in their place: {held}. \
+                 {NOT_OPEN}"
             )
         } else {
-            format!("{NOT_SET_UP} Waiting now: {}.", named(&users))
+            format!(
+                "You have no approvals set up, so {count} of your own configuration file's \
+                 settings that widen what runs without asking you {verb} held, and the \
+                 default applies in their place: {held}. {NOT_SET_UP}"
+            )
         });
         if let Some(said) = crate::user_config::store_unreadable(inner, state.as_ref()) {
             told.push(said);

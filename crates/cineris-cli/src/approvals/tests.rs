@@ -676,7 +676,8 @@ fn config_approve_says_an_approval_may_be_lost_only_where_a_key_is_set_up() {
     assert!(!waiting.unverified, "no key set up");
     let text = crate::user_config::question_text(&waiting);
     assert!(
-        text.starts_with(cineris_tui::view::dialog::USER_CONFIG_FIRST),
+        text.starts_with(cineris_tui::view::dialog::USER_CONFIG_FIRST)
+            && text.contains(cineris_tui::view::dialog::USER_CONFIG_FIRST_AFTER),
         "{text}"
     );
 

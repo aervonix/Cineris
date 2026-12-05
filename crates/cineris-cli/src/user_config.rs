@@ -16,7 +16,7 @@
 
 use cineris_core::{Core, UserConfigApproved, UserConfigWaiting};
 use cineris_tui::view::dialog::{
-    USER_CONFIG_AFTER, USER_CONFIG_ASKS, USER_CONFIG_FIRST, USER_CONFIG_UNVERIFIED,
+    USER_CONFIG_ASKS, USER_CONFIG_FIRST, USER_CONFIG_UNVERIFIED, user_config_after,
 };
 
 use crate::exit;
@@ -35,22 +35,21 @@ fn out(text: &str) {
 /// The list of what waits, as the question shows it: the heading (where a
 /// key is set up and no approval verifies, that one may have been lost;
 /// the first question's, after the upgrade; or the question's own), each
-/// change on a line of its own, and what narrows.
+/// change on a line of its own, and what narrows, with where the first
+/// question's can be approved later.
 pub(crate) fn question_text(waiting: &UserConfigWaiting) -> String {
-    let mut text = format!(
-        "{}\n",
-        if waiting.unverified {
-            USER_CONFIG_UNVERIFIED
-        } else if waiting.first {
-            USER_CONFIG_FIRST
-        } else {
-            USER_CONFIG_ASKS
-        }
-    );
+    let heading = if waiting.unverified {
+        USER_CONFIG_UNVERIFIED
+    } else if waiting.first {
+        USER_CONFIG_FIRST
+    } else {
+        USER_CONFIG_ASKS
+    };
+    let mut text = format!("{heading}\n");
     for resource in &waiting.resources {
         text.push_str(&format!("  - {}\n", resource.detail.replace('\n', " ")));
     }
-    text.push_str(&format!("{USER_CONFIG_AFTER}\n"));
+    text.push_str(&format!("{}\n", user_config_after(heading)));
     text
 }
 

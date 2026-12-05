@@ -604,6 +604,14 @@ fn the_users_own_file_is_asked_about_as_the_design_reads() {
         .take(40)
         .collect();
     assert!(first.contains(&opening), "{first}");
+    // Nothing was approved before the first question: going on is going on
+    // without them, and where they can be approved later is said (the
+    // owner's call B4 i). A later question goes on as approved.
+    assert!(
+        first.contains("go on without them") && !first.contains("go on as approved"),
+        "{first}"
+    );
+    assert!(rows.contains("go on as approved"), "{rows}");
     // No approval verifies though a key is set up: a lost one cannot be
     // told from a first, and the heading says both, at any revision.
     for revision in [1, 3] {

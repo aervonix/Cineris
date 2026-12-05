@@ -486,13 +486,15 @@ pub const USER_CONFIG_ASKS: &str = "Your configuration file has changes that wid
      force:";
 
 /// What the first question about the user's own file says above its list
-/// (the owner's call B4 i: one question, for every widening at once).
-pub const USER_CONFIG_FIRST: &str = "This version asks you to approve, once, what your own \
-     configuration file allows: its allow rules, a level above the default, the sandbox turned \
-     off, opened to the network or to System V IPC, or given more folders to write, its shell \
-     and its arguments, its checks, its hooks (including those that block tools), an extension \
-     turned off, and the rest that was not a preference. Until you do, they wait, and a hook \
-     that blocks tools makes them ask instead.";
+/// (the owner's call B4 i: one question, for every widening at once, saying
+/// plainly what is held and how it is approved).
+pub const USER_CONFIG_FIRST: &str = "This version holds back the settings of your own \
+     configuration file that widen what runs without asking you, until you approve them, once, \
+     with your approvals' password: its allow rules, a level above the default, the sandbox \
+     turned off, opened to the network or to System V IPC, or given more folders to write, its \
+     shell and its arguments, its checks, its hooks (including those that block tools), an \
+     extension turned off, and the rest that is not a preference. Until then the default \
+     applies in their place, and a hook that blocks tools makes them ask instead. Held now:";
 
 /// What the question about the user's own file says above its list where
 /// no approval of it verifies though a key is set up (the request's
@@ -506,6 +508,25 @@ pub const USER_CONFIG_UNVERIFIED: &str = "No approval of your configuration file
 /// What the question about the user's own file says below its list.
 pub const USER_CONFIG_AFTER: &str = "Changes that narrow already apply. Approve these with your \
      approvals' password, or go on as approved.";
+
+/// What the first question about the user's own file says below its list:
+/// nothing was approved before, so going on is going on without them, and
+/// where they can be approved later is said (the owner's call B4 i).
+pub const USER_CONFIG_FIRST_AFTER: &str = "Changes that narrow already apply. Approve these \
+     with your approvals' password to apply them, or go on without them and approve them later, \
+     in the application or with `cineris config approve` in your own terminal.";
+
+/// What the question about the user's own file says below its list: after
+/// the first question's heading, [`USER_CONFIG_FIRST_AFTER`]; otherwise
+/// [`USER_CONFIG_AFTER`].
+#[must_use]
+pub fn user_config_after(heading: &str) -> &'static str {
+    if heading == USER_CONFIG_FIRST {
+        USER_CONFIG_FIRST_AFTER
+    } else {
+        USER_CONFIG_AFTER
+    }
+}
 
 /// The third answer to a trust question: never, for a project not
 /// trusted; for one trusted already, keep trusting it without what is new
@@ -640,22 +661,18 @@ pub fn trust(request: &TrustRequest, view: &TrustView, width: usize, look: &Look
         2,
         width,
     ));
-    lines.extend(indented(
-        if users && request.unverified {
-            USER_CONFIG_UNVERIFIED
-        } else if users && first_user_config(request) {
-            USER_CONFIG_FIRST
-        } else if users {
-            USER_CONFIG_ASKS
-        } else if request.trusted {
-            "You trust this project. Trusting what is new in it turns on:"
-        } else {
-            "Trusting it turns on what its files ask for:"
-        },
-        muted,
-        2,
-        prose,
-    ));
+    let heading = if users && request.unverified {
+        USER_CONFIG_UNVERIFIED
+    } else if users && first_user_config(request) {
+        USER_CONFIG_FIRST
+    } else if users {
+        USER_CONFIG_ASKS
+    } else if request.trusted {
+        "You trust this project. Trusting what is new in it turns on:"
+    } else {
+        "Trusting it turns on what its files ask for:"
+    };
+    lines.extend(indented(heading, muted, 2, prose));
     const LABEL: usize = 9;
     let mut detail: Vec<Line> = Vec::new();
     let mut changed = false;
@@ -736,7 +753,7 @@ pub fn trust(request: &TrustRequest, view: &TrustView, width: usize, look: &Look
         ));
     }
     if users {
-        lines.extend(indented(USER_CONFIG_AFTER, muted, 2, prose));
+        lines.extend(indented(user_config_after(heading), muted, 2, prose));
         for said in &request.summary {
             lines.extend(indented(&sanitize(said), muted, 2, prose));
         }
