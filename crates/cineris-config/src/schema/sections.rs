@@ -277,7 +277,8 @@ settings! {
         [KeptApart, NextSession]
         pub deny_tools: Vec<String>,
         /// How long its start may take, in milliseconds, in place of
-        /// `mcp.start_timeout_ms`.
+        /// `mcp.start_timeout_ms`. A project's server is held to
+        /// `mcp.start_timeout_ms`: its own may lower the wait, not raise it.
         [KeptApart, NextSession, 100..=600_000]
         pub start_timeout_ms: Option<u64>,
         /// How long one call may take, in milliseconds: a minute by

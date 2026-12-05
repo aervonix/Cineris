@@ -236,10 +236,11 @@ caught-by:
 
 [break] git-may-fetch-a-missing-object
 rule: A command the harness starts is given `GIT_NO_LAZY_FETCH=1`, so a git it runs in a partial clone never fetches a missing object on its own, whatever the caller's environment says.
-file: crates/cineris-tools/src/shell/env.rs
+file: crates/cineris-base/src/git.rs
+in: CHILD_GIT_ENV
 find: ("GIT_NO_LAZY_FETCH", "1")
 replace: ("GIT_NO_LAZY_FETCH_UNUSED", "1")
-packages: cineris-tools,cineris-core
+packages: cineris-base,cineris-tools,cineris-core
 caught-by:
     cineris-tools shell::env::tests::the_fixed_settings_replace_what_was_inherited
     cineris-tools::it shell::bash::sys_the_environment_the_directory_and_the_input

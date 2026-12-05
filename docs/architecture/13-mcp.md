@@ -71,7 +71,7 @@ The search is a simple ranked match over names and descriptions, done in the har
 
 ```toml
 [mcp]
-start_timeout_ms = 10000             # how long a start may take
+start_timeout_ms = 10000             # how long a start may take; a project's server's own is held to it
 direct_share = 5                     # percent of the context window for directly exposed tools
 
 [mcp.servers.docs]

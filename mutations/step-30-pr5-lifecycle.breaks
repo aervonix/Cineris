@@ -167,7 +167,7 @@ rule: A user's server that had the workspace only while the project was trusted 
 file: crates/cineris-core/src/mcp/lifecycle.rs
 in: Server::leave
 find: if again {
-occurrence: 2
+occurrence: 3
 replace: if again && false {
 caught-by:
     cineris-core::it mcp_lifecycle::a_server_that_no_longer_stands_is_stopped_before_the_next_request
