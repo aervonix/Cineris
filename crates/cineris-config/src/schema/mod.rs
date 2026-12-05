@@ -608,6 +608,12 @@ pub struct KeyInfo {
     pub default: Option<Value>,
     /// The documentation.
     pub doc: String,
+    /// What the user's own file may do with it without the person's yes
+    /// (`crate::user_pin`).
+    pub user: crate::user_pin::UserClass,
+    /// Whether, pinned, it is the file's as it is where there is no
+    /// verified pin: where a provider's key is read and sent.
+    pub kept_without_pin: bool,
 }
 
 /// Every declared setting and reserved section, in the order of the schema.
@@ -617,6 +623,12 @@ pub fn keys() -> Vec<KeyInfo> {
     let mut keys = Vec::new();
     collect(root(), "", false, &mut keys);
     keys
+}
+
+/// The user class of a key written with `*` for a chosen name.
+fn user_class_of(path: &str, trust: Option<Trust>) -> crate::user_pin::UserClass {
+    let parts: Vec<&str> = path.split('.').collect();
+    crate::user_pin::UserClass::of(&parts, trust)
 }
 
 fn collect(node: &Node, prefix: &str, enforced: bool, keys: &mut Vec<KeyInfo>) {
@@ -640,6 +652,8 @@ fn collect(node: &Node, prefix: &str, enforced: bool, keys: &mut Vec<KeyInfo>) {
                     Node::Leaf(kind) => Some(kind.clone()),
                     _ => None,
                 },
+                user: user_class_of(&path, Some(trust)),
+                kept_without_pin: crate::user_pin::kept_without_pin(&KeyPath::new(path.split('.'))),
                 path,
                 trust,
                 effect: Some(effect),
@@ -649,17 +663,24 @@ fn collect(node: &Node, prefix: &str, enforced: bool, keys: &mut Vec<KeyInfo>) {
                 default: child.default.clone(),
                 doc: child.doc_text(),
             }),
-            Meta::Reserved { trust } => keys.push(KeyInfo {
-                path: format!("{path}.*"),
-                kind: None,
-                trust,
-                effect: None,
-                enforced,
-                joined: false,
-                range: None,
-                default: None,
-                doc: child.doc_text(),
-            }),
+            Meta::Reserved { trust } => {
+                let path = format!("{path}.*");
+                keys.push(KeyInfo {
+                    user: user_class_of(&path, None),
+                    kept_without_pin: crate::user_pin::kept_without_pin(&KeyPath::new(
+                        path.split('.'),
+                    )),
+                    path,
+                    kind: None,
+                    trust,
+                    effect: None,
+                    enforced,
+                    joined: false,
+                    range: None,
+                    default: None,
+                    doc: child.doc_text(),
+                });
+            }
             Meta::Nested { enforced: here } => {
                 let mut node = &child.node;
                 let mut path = path;

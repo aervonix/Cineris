@@ -273,9 +273,37 @@ A repository must not be able to take over the harness by containing a configura
 - **What is held back is listed.** A load returns every project setting that is waiting for trust, with its class, its value and the line it is on, so a front end can show exactly what trusting the project would turn on.
 - **Trust is an input.** `cineris-config` is told whether the project is trusted. The trust store, and the hashes that pin what was trusted, are `cineris-policy`'s (built in step 12: [06-permissions-and-sandbox.md](06-permissions-and-sandbox.md), "Project trust"). A project counts as trusted for its allow rules only while those rules are the ones the user approved: the core asks the trust store with the rules the project's files hold now, and passes the answer here and to the engine.
 - **The engine checks again.** Every rule reaches the permission engine with the layer it came from, and the engine sets a project's allow rules aside itself when it is told the project is not trusted. Holding them back here keeps them out of `cineris config show`; holding them back there is what enforces it.
-- **The rules apply to both project files and to a profile a project defines.** The user's own layers, the environment and the command line are not subject to them.
+- **The rules apply to both project files and to a profile a project defines.** The user's own layers, the environment and the command line are not subject to them. The user's own file is judged by the person's approval instead (the next section).
 
 The class of every key is part of the schema. A test snapshots the whole table, so a new key cannot arrive without a reviewer reading its class, and another checks the classes this page names.
+
+## What your own file may do
+
+The user's own file grants with no approval: its `allow` rules, its permission level, its sandbox, its hooks, the shell that runs every command, its checks. The model's code runs with the user's rights and can write that file, and the next session would use it. So the file is pinned whole (the signed approvals step): what it may widen waits for the person's yes, given with their approvals' password, and what it narrows applies at once. The design, its reasons and what is left are in [the step's design note](../steps/signed-approvals/parts/user-config-pin.md).
+
+**Each key has a second class,** what the user's own file may do with it without a yes. It is derived in one function, `cineris_config::user_pin::UserClass::derive`, from the key and its project class, and the [reference](../configuration/reference.md) has it in its "From your own file" column:
+
+| Class | Keys | In force |
+|---|---|---|
+| Free | a key whose project class is a preference, raises cost or is tighten only, but for the protective ones below; and `terminal.*`, `usage.week_start`, `usage.ranges`, a provider's two waits, `context.background`, `stats.*`, `index.map_wait`, `session.durability`, `rpc.approval_timeout`, `rpc.stalled_client`, `adapt.variants.*` and `managed.locked`. The user's MCP servers too: they have signed pins of their own ([13-mcp.md](13-mcp.md)) | The file's, at once |
+| Protective | `permissions.rules`, `permissions.mode`, `verify.mode`, `sandbox.enabled`, `sandbox.network`, `sandbox.sysv_ipc`, `sandbox.protect`, `shell.env_remove`, `hooks.*`, `extensions.*.enabled` | The narrower of the file and the pin |
+| Pinned | every other key, a reserved section's and one the schema does not know included | The pinned value; with no pin, the default |
+
+A key the rules cannot place (one whose project class depends on its value, or is kept apart, and that is not named) fails a test, and the whole table is a snapshot (`user-class.txt`), as the project classes are.
+
+**The pin** is `UserPin::of(file)`: every key of the file that is not free, at the top level and in each `[profiles.<name>]` table, a protective list as a set, a hook's table with its defaults filled in. The store signs its canonical text (`UserPin::canonical`: compact JSON, every key sorted, every joined list sorted and each entry once); the loader judges against it; the question compares the file's pin now (`Loaded::user_pin`) with the verified one. One function for all three, so that they cannot differ.
+
+**The loader is told the pin,** as it is told a project's trust: `LoadOptions::user_pin` is `NoPin`, `Verified(pin)` or `FileAsIs`, the file unjudged (the default until the core chooses). It judges each layer whose authority is the user's file (the file and the profiles it defines), before the rule that lets every layer that is not a project's through:
+
+- **A free key applies.**
+- **A protective key takes the narrower of the file and the pin.** A rule is its `effect`, `match` and `action` together: an `allow` rule applies only as pinned, a `deny` or `ask` rule always. A level or a checks' mode above the pinned one is the pinned one, compared with the pin and not with what the layers below set. The sandbox stays on, off the network and off System V IPC where the pin has them so. A pinned `deny` or `ask` rule, protected path or removed variable the file dropped is put back, its origin saying "approved; your file no longer has it"; a dropped `allow` rule stays out. An extension's switch stays as pinned either way: turned off, its gates would go, and turned on, its code would run.
+- **A hook is judged whole,** after its defaults. One the pin lacks does not run; one changed runs as pinned; one dropped still runs, as pinned, since a hook can hold a gate. **A gate the pin lacks** (a hook on `tool.before` or `prompt.submit` that is not `observe`, whose answer is read) is listed in `Loaded::user_gates_waiting`, so that what it gates waits for the person: its tools ask, its prompts wait. Its code does not run.
+- **A pinned key takes the pin's value,** and with no verified pin its default. Where a provider's key is read and sent (`providers.*` but its waits, `credentials.store`, `[http]`) is the exception: with no pin it is the file's, so that a run with nobody to approve can still reach its model (the maintainers, 2026-12-05).
+- **A profile is judged by its name,** against the pin's profile of that name; a protective key the profile's pin does not set falls back to the file's pin, then the default. The `profile` key is pinned, so choosing a wider profile waits. A profile, or the whole file, that is gone keeps what the pin holds of it.
+- **What waits is listed** in `Loaded::withheld`, told from a project's by `Awaits::Yes`, with its value, the approved one, its file and its line, and whether the file dropped it.
+- **A lock wins.** A key the managed file locks is neither judged nor restored.
+
+The command line, the environment layer and the MCP servers are not judged against the pin. The pin is over content, not path: a file named by `CINERIS_CONFIG` is judged against the same pin.
 
 ## Sections
 
