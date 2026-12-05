@@ -49,10 +49,11 @@ On hosted Linux runners, `mutate step-12-fixes step-13a`: 187 breaks of `cineris
 |---|---:|---:|---|
 | Unshared, run 47393426959 | 81 min, stopped by the run step's limit of 80 | 183 of 187 | none (stopped) |
 | `shards=5`, cut by count, run 47393433093 | 29 min (shares 7, 6, 19, 28 and 24 min; the gathering 1 min) | 187 of 187 | 1 |
+| `shards=5`, dealt in turn, run 47491716743 | 25 min (shares 24, 24, 22, 16 and 16 min; the gathering 1 min) | 187 of 187 | 1 |
 
-- **The verdicts are the same:** each of the 183 breaks both runs judged has the same verdict, word for word, in each.
+- **The verdicts are the same:** each of the 183 breaks the unshared run judged has the same verdict, word for word, in both shared runs, and the two shared runs agree on all 187.
 - **The exit of 1 is the code's, not the tool's:** two breaks of `step-13a` are flagged (`built-in-key-variable-forgotten` NOT CAUGHT BY ITS OWN TESTS, `only-anthropics-variable-removed` NOT CAUGHT), the first with the same verdict in the unshared run, the second among the four it never reached. They are `step-13a`'s, for its own step to look at.
-- **The shares were uneven:** a break of `cineris-core` took about 66 s and one of `cineris-policy` about 11 s, and a cut by count put most of `cineris-core`'s breaks in shares 4 and 5. The breaks are now dealt in turn, each share taking its part of every set; that run is below.
+- **The shares were uneven:** a break of `cineris-core` took about 66 s and one of `cineris-policy` about 11 s, and a cut by count put most of `cineris-core`'s breaks in shares 4 and 5. Dealt in turn, each share taking its part of every set, the shares ran 16 to 24 minutes and the run 25, against 29: what is left between them is how a break's time varies inside a set, and the four or five sets each dealt share runs with nothing broken in place of one or two. Five shares end a list the unshared run cannot finish in its 80 minutes in 25, a third of the time or less.
 
 ## Breaks
 
