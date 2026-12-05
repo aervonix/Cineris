@@ -19,6 +19,7 @@ pub(crate) mod home_paths;
 mod kept_inline;
 mod layout;
 mod links;
+mod makers;
 mod pty_keys;
 mod public_words;
 mod rust_source;
@@ -72,6 +73,7 @@ pub(crate) fn check_repository(root: &Path) -> Result<Vec<Violation>> {
         }
     }
     violations.extend(rust_source::check(&sources));
+    violations.extend(makers::check(&sources));
     violations.extend(pty_keys::check(&sources));
     violations.extend(test_skips::check(&sources));
     let page = fs::read_to_string(root.join(rust_source::STARTS_PAGE)).ok();

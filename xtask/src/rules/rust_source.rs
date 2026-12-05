@@ -357,7 +357,7 @@ fn body_after(source: &str, all: &[Token], start: usize) -> Option<Range<usize>>
 }
 
 /// The index of the bracket that closes the one at `open`.
-fn matching(source: &str, all: &[Token], open: usize) -> Option<usize> {
+pub(super) fn matching(source: &str, all: &[Token], open: usize) -> Option<usize> {
     let mut depth = 0usize;
     for (index, token) in all.iter().enumerate().skip(open) {
         match token.text(source) {
@@ -538,7 +538,7 @@ fn is_test_cfg(source: &str, all: &[Token], index: usize) -> bool {
 
 /// The token ranges of the modules and functions under a test `cfg`, and
 /// of every `#[test]` function.
-fn test_modules(source: &str, all: &[Token]) -> Vec<Range<usize>> {
+pub(super) fn test_modules(source: &str, all: &[Token]) -> Vec<Range<usize>> {
     let text = |index: usize| all[index].text(source);
     let mut ranges = Vec::new();
     for index in 0..all.len() {
