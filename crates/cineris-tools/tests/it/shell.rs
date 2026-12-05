@@ -315,9 +315,9 @@ fn the_environment_the_directory_and_the_input(test: &str, shell: Shell) {
         "GIT_TERMINAL_PROMPT",
         "GIT_NO_LAZY_FETCH",
     ]
-        .iter()
-        .map(|name| print_variable(&shell, name))
-        .collect();
+    .iter()
+    .map(|name| print_variable(&shell, name))
+    .collect();
     // The input is closed: a command that reads it gets its end at once,
     // and does not wait for a key nobody can press.
     let reads = match shell.kind() {
