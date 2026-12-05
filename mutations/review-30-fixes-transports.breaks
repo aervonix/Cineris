@@ -1,0 +1,118 @@
+# The review 30 fixes step's breaks: the transports.
+# (docs/steps/review-30-fixes/parts/pr2-transports.md). Each rule broken
+# one at a time.
+
+# ------------------------------------------- a call whose headers cannot go
+
+[break] a-long-header-argument-is-sent
+rule: An argument longer than a header may carry fails its call before it is sent, naming the argument and the limit.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::unsendable
+find: (value.len() > headers::PARAM_VALUE_CAP).then(
+replace: (false).then(
+caught-by:
+    cineris-core mcp::remote::tests::a_call_whose_headers_cannot_be_sent_fails_alone_and_the_connection_stands
+
+[break] an-unsendable-request-ends-the-connection
+rule: A request that cannot be sent as it is fails alone: the connection, and every other tool of the server, goes on.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::failed
+find: Failure::Unsendable(words) => Err(ClientError::NotSent(words)),
+replace: Failure::Unsendable(words) => { let why = ClientError::Stopped(words); self.end(why.clone()); Err(why) }
+caught-by:
+    cineris-core mcp::remote::tests::a_call_whose_headers_cannot_be_sent_fails_alone_and_the_connection_stands
+
+[break] headers-http-will-not-carry-are-a-refusal-by-the-rules
+rule: Headers the harness's HTTP will not carry are a request that cannot be sent, not a refusal of the server.
+file: crates/cineris-llm/src/mcp_http.rs
+in: McpLink::send
+find: header_map(headers).map_err(|error| McpHttpError::Unsendable(error.to_string()))?
+replace: header_map(headers).map_err(|error| McpHttpError::Refused(error.to_string()))?
+caught-by:
+    cineris-core mcp::remote::tests::a_call_whose_headers_cannot_be_sent_fails_alone_and_the_connection_stands
+
+# ---------------------------------------------- lines that carry nothing
+
+[break] skipped-bytes-on-the-get-stream-cost-nothing
+rule: The bytes of an event stream's lines that are no event's data are counted against the server's allowance, on the GET stream.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::listen
+find: Some(Ok(Event::Skipped(bytes))) => self.charge(Charge::skipped(bytes)),
+replace: Some(Ok(Event::Skipped(_))) => Ok(()),
+caught-by:
+    cineris-mcp::it counting::both_transports_charge_each_line_alike
+    cineris-mcp::it counting::an_endless_stream_of_lines_that_carry_nothing_ends_the_server
+
+[break] skipped-bytes-on-an-answers-stream-cost-nothing
+rule: The bytes of an event stream's lines that are no event's data are counted against the server's allowance, on a request's own stream.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::answer
+find: Some(Ok(Event::Skipped(bytes))) => self.charge(Charge::skipped(bytes))?,
+replace: Some(Ok(Event::Skipped(_))) => {}
+caught-by:
+    cineris-core mcp::remote::tests::a_stream_of_comments_is_charged_and_ends_the_server_past_the_allowance
+
+[break] mcp-events-reports-nothing-skipped
+rule: The harness's HTTP reports the bytes of the lines it read that are no event's data.
+file: crates/cineris-llm/src/mcp_http.rs
+in: McpEvents::next
+find: if skipped > 0 {
+replace: if false {
+caught-by:
+    cineris-core mcp::remote::tests::a_stream_of_comments_is_charged_and_ends_the_server_past_the_allowance
+    cineris-llm::it mcp_http::a_response_is_read_by_its_type_with_its_caps_and_a_redirect_is_refused
+
+[break] a-comment-is-taken-for-data
+rule: Only a `data` field's line is an event's; a comment or any other field is counted as skipped.
+file: crates/cineris-llm/src/mcp_http.rs
+in: SkippedLines::push
+find: if head == b"data:" || head == b"data" {
+replace: if !head.is_empty() {
+caught-by:
+    cineris-llm mcp_http::tests::the_lines_that_are_no_events_data_are_counted_however_the_stream_is_cut
+
+[break] the-blank-line-ending-an-event-is-counted
+rule: The blank line that ends an event with data is the event's, and is not counted as skipped.
+file: crates/cineris-llm/src/mcp_http.rs
+in: SkippedLines::push
+find: } else if self.line == 0 && self.has_data {
+replace: } else if false {
+caught-by:
+    cineris-llm mcp_http::tests::the_lines_that_are_no_events_data_are_counted_however_the_stream_is_cut
+
+[break] a-split-line-end-is-counted-twice
+rule: A `\r\n` cut across two reads is one line end.
+file: crates/cineris-llm/src/mcp_http.rs
+in: SkippedLines::push
+find: && let Some(rest) = bytes.strip_prefix(b"\n")
+replace: && let Some(rest) = bytes.strip_prefix(b"\x00")
+caught-by:
+    cineris-llm mcp_http::tests::the_lines_that_are_no_events_data_are_counted_however_the_stream_is_cut
+
+[break] skipped-lines-cost-nothing-over-standard-io
+rule: The bytes of the empty lines a local server writes are counted against its allowance.
+file: crates/cineris-mcp/src/stdio.rs
+in: StdioTransport::take
+find: .charge(Charge::skipped(line.len()))
+replace: .charge(Charge::skipped(0))
+caught-by:
+    cineris-mcp::it counting::both_transports_charge_each_line_alike
+    cineris-mcp::it counting::an_endless_stream_of_lines_that_carry_nothing_ends_the_server
+
+[break] the-reader-passes-on-no-skipped-bytes
+rule: The reader of a local server's output passes on the bytes of the empty lines it skipped.
+file: crates/cineris-core/src/mcp/process.rs
+in: take_lines
+find: skipped == 0 || send(Ok(cineris_mcp::skipped_line(skipped)))
+replace: true
+caught-by:
+    cineris-core mcp::process::tests::the_empty_lines_skipped_are_passed_on_as_their_bytes
+
+[break] skipped-bytes-open-no-window
+rule: Bytes skipped alone open the allowance's window, so that a server sending only them is still judged by the minute.
+file: crates/cineris-mcp/src/transport.rs
+in: Budget::is_open
+find: self.messages > 0 || self.bytes > 0
+replace: self.messages > 0
+caught-by:
+    cineris-mcp transport::tests::the_budget_ends_at_one_message_too_many_or_one_byte_too_many
