@@ -345,6 +345,9 @@ pub struct ApprovalsHeld {
     /// Whether the stored approvals of the project asked about carry a
     /// signature.
     pub project_stored_carries: bool,
+    /// Whether the approval of the user's own configuration file carries
+    /// a signature (the signed approvals' third pull request).
+    pub user_config_carries: bool,
 }
 
 /// What each project's file of stored approvals in `folder` holds, read
@@ -401,7 +404,8 @@ pub enum HeldKey {
 
 impl ApprovalsHeld {
     /// Whether a session opened in the project asked about has approvals to
-    /// use: the user's pins or the project's entry carry a signature, and a
+    /// use: the user's pins, the project's entry, or the approval of the
+    /// user's own configuration file carry a signature, and a
     /// key is set up, or its file cannot be read (the full review of the
     /// signed approvals: the person is then asked, and the unlock's refusal
     /// names the key file and the reset, rather than the session opening
@@ -415,7 +419,8 @@ impl ApprovalsHeld {
             && (self.pins_carry_signature
                 || self.project_carries
                 || self.project_stored_carries
-                || self.learned_carries)
+                || self.learned_carries
+                || self.user_config_carries)
     }
 }
 
@@ -496,7 +501,16 @@ impl Core {
             project.map(|project| &project.key),
             &self.inner.options.clock,
         );
+        let user_config_carries = cineris_policy::UserConfigStore::new(
+            state.user_config_file(),
+            Arc::clone(&self.inner.options.clock),
+        )
+        .unchecked()
+        .ok()
+        .flatten()
+        .is_some_and(|unchecked| unchecked.signed);
         Ok(ApprovalsHeld {
+            user_config_carries,
             stored_carrying,
             stored_not_carrying,
             project_stored_carries,

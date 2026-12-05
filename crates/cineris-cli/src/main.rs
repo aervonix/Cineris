@@ -55,6 +55,7 @@ mod signals;
 #[cfg(test)]
 mod test_home;
 mod usage_view;
+mod user_config;
 mod workspace;
 
 use std::env;

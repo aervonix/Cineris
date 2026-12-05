@@ -16,7 +16,7 @@ use cineris_tui::app::approvals::Refused;
 
 use super::{
     AttachApprovals, CLOSED, KEY_CHANGED, LISTED_OTHERWISE, NO_KEY, NOT_SIGNED_AFTER, OTHER_UNIT,
-    REGISTRATION, SHOWN, SHOWN_OTHERWISE, same_statement,
+    REGISTRATION, SHOWN, SHOWN_OTHERWISE, USER_CONFIG_ELSEWHERE, same_statement,
 };
 use crate::test_home::{Home, PASSWORD};
 
@@ -309,6 +309,35 @@ fn a_closed_server_or_no_key_here_signs_nothing() {
         Err(Refused::Failed(NO_KEY.to_owned()))
     );
     assert!(!home.key_file().exists(), "a key was set up");
+}
+
+/// The question about the user's own configuration file (the signed
+/// approvals' third pull request) is not signed through `attach`: it is
+/// refused before anything is read or asked, saying where it can be
+/// approved, the application or `cineris config approve`; and its yes is
+/// refused as another unit's, should it come to one.
+#[test]
+fn the_users_own_file_is_refused_with_where_to_approve_it() {
+    let home = Home::new("attach_user_config");
+    let request = trust_request(ApprovalProposal::UserConfig {
+        revision: 1,
+        content: "[permissions]\nmode = \"unrestricted\"\n".to_owned(),
+    });
+    let approvals = attached(&home, true);
+    let refused = approvals.list(&request);
+    assert_eq!(
+        refused,
+        Err(Refused::Failed(USER_CONFIG_ELSEWHERE.to_owned()))
+    );
+    assert!(
+        USER_CONFIG_ELSEWHERE.contains("cineris config approve")
+            && USER_CONFIG_ELSEWHERE.contains("in the application"),
+        "{USER_CONFIG_ELSEWHERE}"
+    );
+    assert_eq!(
+        approvals.review(Yes::Trust(&request)),
+        Err(Refused::Failed(OTHER_UNIT.to_owned()))
+    );
 }
 
 /// A held tool's allow: the definition's hash is computed here from the

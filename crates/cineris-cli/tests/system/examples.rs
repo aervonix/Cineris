@@ -82,7 +82,10 @@ impl Release {
         );
         let mut machine = Machine::with_config("sys_examples", &config);
         machine.quick_dialogs();
-        machine.person();
+        // The rules the READMEs offer, approved as `cineris config approve`
+        // approves them (the signed approvals' third pull request): the
+        // runs below open the approvals at their terminal.
+        machine.approve_user_config();
         // The first at a terminal, as the README says; the others as its
         // yes adds them, in the test's own process (`Machine::added`): one
         // `ext add` at a terminal tells the story, and a start of the binary

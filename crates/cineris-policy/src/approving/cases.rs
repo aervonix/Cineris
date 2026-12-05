@@ -57,6 +57,12 @@ pub const CASES: &[(&str, &[ShellSyntax], bool)] = &[
     ("cineris auth login anthropic", &[Posix], true),
     ("cineris auth logout anthropic", &[Posix], true),
     ("cineris approvals setup", &[Posix], true),
+    // The user's own file signed (the signed approvals' third pull
+    // request); the rest of `config` only reads.
+    ("cineris config approve", &[Posix, PowerShell, Cmd], true),
+    ("cin config approve", &[Posix], true),
+    ("cin.exe config approve", &[PowerShell, Cmd], true),
+    ("cineris config show", &[Posix], false),
     ("cineris approvals reset", &[Posix, PowerShell, Cmd], true),
     ("cin approvals reset", &[Posix, PowerShell], true),
     ("cin.exe approvals setup", &[PowerShell, Cmd], true),

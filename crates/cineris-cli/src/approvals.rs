@@ -388,9 +388,29 @@ pub(crate) fn taken_for_the_password(env: &Env) -> Option<PasswordTerminal> {
 }
 
 /// What a headless run says when it has approvals to use and no terminal to
-/// ask for the password at.
+/// ask for the password at, where the user's own file is judged against
+/// the defaults there (the owner's call B4 ii, the signed approvals' third
+/// pull request).
 pub(crate) const NO_TERMINAL: &str = "no terminal to ask your approvals' password at: your \
+     extensions, this project's trust and what your own configuration widens (its allow rules, a \
+     raised level, the sandbox, the shell, its checks, its hooks, its data folder and its \
+     profile) are not used in this run, and a tool or prompt a hook of yours would decide is \
+     refused; its deny and ask rules, a lower level, its protected paths and its providers are \
+     used";
+
+/// [`NO_TERMINAL`], where the user's own file is taken as it is with no
+/// terminal (the other answer to B4 ii).
+pub(crate) const NO_TERMINAL_AS_IS: &str = "no terminal to ask your approvals' password at: your \
      extensions and this project's trust are not used in this run";
+
+/// What a headless run with no terminal says, as it judges the user's own
+/// file there (`without`, the one switch of B4 ii in `crate::headless`).
+pub(crate) fn no_terminal_said(without: cineris_core::UserFileWithoutPin) -> &'static str {
+    match without {
+        cineris_core::UserFileWithoutPin::Defaults => NO_TERMINAL,
+        cineris_core::UserFileWithoutPin::AsIs => NO_TERMINAL_AS_IS,
+    }
+}
 
 /// What a headless run says when the person went on without their
 /// approvals.
@@ -519,6 +539,7 @@ pub(crate) fn open_at_start(
     core: &Core,
     project: Option<&cineris_core::Project>,
     terminal: Option<PasswordTerminal>,
+    without: cineris_core::UserFileWithoutPin,
 ) -> AtStart {
     let to_use = core.approvals_held(project).is_ok_and(|held| held.to_use());
     let mut terminal = match terminal {
@@ -530,7 +551,7 @@ pub(crate) fn open_at_start(
             return AtStart::GoesOn(None);
         }
         _ if !to_use => return AtStart::GoesOn(None),
-        None => return AtStart::GoesOn(Some(NO_TERMINAL.to_owned())),
+        None => return AtStart::GoesOn(Some(no_terminal_said(without).to_owned())),
         Some(terminal) => terminal,
     };
     let at_start = unlock_at_start(core, project, may_ask, &mut terminal);

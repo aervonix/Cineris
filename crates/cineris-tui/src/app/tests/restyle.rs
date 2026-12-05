@@ -57,10 +57,44 @@ fn restyle(config: &serde_json::Map<String, serde_json::Value>) -> Result<Restyl
 
 fn restyled_app(now: Instant) -> (App, Scripted) {
     let (mut app, link) = app(now);
-    app.set_restyle(Box::new(restyle));
     opened(&mut app, &link, now);
+    // Given after the open, which asks for the sections once itself
+    // (`the_key_bindings_are_read_again_when_a_session_opens`).
+    app.set_restyle(Box::new(restyle));
     let _ = link.take_sent();
     (app, link)
+}
+
+/// The program's own load judged the user's file with no pin, so its key
+/// bindings, which are pinned, were the defaults': when a session opens,
+/// both sections are asked for once, and the bindings the session's
+/// configuration has (judged against the pin the person signed) are put in
+/// force, with no reload applying them.
+#[test]
+fn the_key_bindings_are_read_again_when_a_session_opens() {
+    let now = Instant::now();
+    let (mut app, link) = app(now);
+    app.set_restyle(Box::new(restyle));
+    opened(&mut app, &link, now);
+    answer_sections(
+        &mut app,
+        &link,
+        &[("keys.editor", serde_json::json!({ "submit": ["ctrl+j"] }))],
+        now,
+    );
+    let submit = app.input().keymap().keys_of(Action::Submit);
+    assert!(
+        submit.contains(&parse("ctrl+j").unwrap()),
+        "the session's binding is in force: {submit:?}"
+    );
+    // Asked once: a look that applied nothing asks for nothing more.
+    assert!(
+        !link
+            .take_sent()
+            .iter()
+            .any(|(_, op)| matches!(op, Op::ConfigGet(_))),
+        "the sections were asked for again"
+    );
 }
 
 /// The looks at the files sent since the last call.

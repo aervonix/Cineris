@@ -89,6 +89,58 @@ impl World {
     }
 }
 
+/// The user's own file is signed only as what waits was shown (the signed
+/// approvals' third pull request; `cineris config approve` and `ext
+/// disable` sign through it): a change made between the list and the
+/// password signs nothing, and the file then listed again is signed, after
+/// which nothing waits.
+#[test]
+fn the_users_file_is_signed_only_as_what_waits_was_shown() {
+    let world = World::new("user_config_shown");
+    let file = world.dirs.user_config.clone().unwrap();
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "[usage]\nrefresh = [\"anthropic\"]\n").unwrap();
+    let root = &world.project.root;
+    let shown = world
+        .core
+        .user_config_waiting(root)
+        .unwrap()
+        .expect("it waits");
+    assert!(
+        shown
+            .resources
+            .iter()
+            .any(|resource| resource.name == "usage.refresh"),
+        "{:?}",
+        shown.resources
+    );
+    std::fs::write(
+        &file,
+        "[usage]\nrefresh = [\"anthropic\"]\n\n[log]\nlevel = \"debug\"\n",
+    )
+    .unwrap();
+    let changed = world
+        .core
+        .approve_user_config(root, Some(&shown), &[], &world.key)
+        .unwrap();
+    assert_eq!(changed, cineris_core::UserConfigApproved::Changed);
+    let again = world
+        .core
+        .user_config_waiting(root)
+        .unwrap()
+        .expect("it still waits");
+    assert_eq!(again.resources.len(), 2, "{:?}", again.resources);
+    let approved = world
+        .core
+        .approve_user_config(root, Some(&again), &[], &world.key)
+        .unwrap();
+    assert!(
+        matches!(approved, cineris_core::UserConfigApproved::Approved { .. }),
+        "{approved:?}"
+    );
+    assert!(world.core.user_config_waiting(root).unwrap().is_none());
+}
+
 /// One story, as a person meets it: an extension added from a folder of
 /// their own is shown in words and file by file, written to their folder
 /// of extensions and pinned as shown, its registration kept; listed as
@@ -192,6 +244,26 @@ fn an_extension_is_added_listed_turned_off_and_removed() {
         "{said}"
     );
     assert!(said.contains("does not apply it"), "{said}");
+    // Turning it off is a change of the user's own file, which waits for
+    // the person's yes (the signed approvals' third pull request): until
+    // the file is signed with it, the extension stays on, its gates held.
+    assert!(said.contains("It waits for your approval"), "{said}");
+    assert_eq!(world.standing("tracker"), ExtensionStanding::Approved);
+    // Signed as `ext disable` signs it at its yes: what else waits was
+    // nothing, and the extension's own entry is what it wrote.
+    let approved = world
+        .core
+        .approve_user_config(
+            &world.project.root,
+            None,
+            &["extensions.tracker.enabled".to_owned()],
+            &world.key,
+        )
+        .unwrap();
+    assert!(
+        matches!(approved, cineris_core::UserConfigApproved::Approved { .. }),
+        "{approved:?}"
+    );
     assert_eq!(world.standing("tracker"), ExtensionStanding::TurnedOff);
     // Changed in place, and added again there: the question names it.
     let kept = world.users().join("tracker");
