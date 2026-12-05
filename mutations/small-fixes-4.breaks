@@ -118,3 +118,131 @@ replace:
                 return Ok(ReadOutcome::Stopped);
 caught-by:
     cineris-sandbox tree::unix::tests::a_stopped_read_gives_what_the_pipe_held_first
+
+# From mutations/small-fixes-4-stamps.breaks (part `stamps`).
+# Small fixes IV: a stamp of a file modified within two seconds of when it
+# was taken proves nothing (`cineris_base::is_unsettled`). On Windows a
+# stamp is the modification time and the size, so a rewrite of the same
+# size inside one step of the file system's clock leaves it as it was; each
+# reader below reads the file again while its stamp is unsettled. Only how
+# often a file is read changes. The index's cached outlines already follow
+# the rule (`step-18.breaks`, `an-unsettled-record-is-trusted`), and the configuration's
+# reload and the extensions' watch have their own.
+
+# ------------------------------------------------------------- the helper
+
+[break] a-file-written-a-moment-before-is-settled
+rule: A file modified within two seconds of its stamp, either way, is unsettled.
+file: crates/cineris-base/src/watch.rs
+in: is_unsettled
+find: apart.is_some_and(|apart| apart < UNSETTLED_WINDOW)
+replace: apart.is_some_and(|apart| apart < Duration::ZERO)
+caught-by:
+    watch::tests::a_file_written_within_two_seconds_of_its_stamp_is_unsettled
+
+# ------------------------------------------------ the project's knowledge
+
+[break] knowledge-snapshot-current-while-unsettled
+rule: A snapshot of the project's knowledge is not current while either file was modified within two seconds of its reading: it is read again at the next look.
+file: crates/cineris-knowledge/src/project.rs
+in: Project::is_current
+find: self.looks_as_read(snapshot) && !snapshot.unsettled()
+replace: self.looks_as_read(snapshot)
+caught-by:
+    cineris-knowledge::it project::a_file_written_just_before_its_reading_is_read_again_until_it_settles
+
+[break] knowledge-reading-just-made-not-the-files
+rule: A reading of the project's files just made is theirs while they look as it read them, settled or not, so that the learned rules are made from it.
+file: crates/cineris-knowledge/src/project.rs
+in: Project::looks_as_read
+find: self.store.stamp() == snapshot.private_stamp
+replace: !snapshot.unsettled() && self.store.stamp() == snapshot.private_stamp
+packages: cineris-knowledge, cineris-core
+caught-by:
+    cineris-knowledge::it project::a_file_written_just_before_its_reading_is_read_again_until_it_settles
+    cineris-core::it knowledge::sys_an_accepted_command_runs_unasked_while_its_store_was_just_written
+
+# ------------------------------------------------- the shells' versions
+
+[break] shell-answer-kept-while-unsettled
+rule: A shell modified within two seconds of when it was looked at has its answer not kept: it is asked again the next time.
+file: crates/cineris-core/src/shell_cache.rs
+in: Stamp::of
+find: !cineris_base::is_unsettled(Some(time), taken)
+replace: true
+caught-by:
+    cineris-core shell_cache::tests::the_answer_of_a_shell_written_a_moment_before_is_not_kept
+
+# ------------------------------------------------- the editing tools
+
+[break] unsettled-file-written-over-on-its-stamp
+rule: A file modified within two seconds of when a change opened it is read again before the write, and a change of its content stops the call.
+file: crates/cineris-tools/src/change.rs
+in: Target::still_as_found
+find: && (existing.settled || self.holds(&existing.bytes))
+replace:
+caught-by:
+    change::tests::an_unsettled_file_rewritten_at_its_size_is_not_replaced
+
+# ------------------------------------------------- the usage report
+
+[break] aggregates-kept-while-unsettled
+rule: Aggregates read from a file modified within two seconds of when the report began are not kept for the next report.
+file: crates/cineris-core/src/usage.rs
+in: settled
+find: state.filter(|state| !is_unsettled(state.modified, now))
+replace: state
+caught-by:
+    cineris-core usage::tests::aggregates_read_from_a_file_written_a_moment_before_are_not_kept
+    cineris-core::it usage::the_aggregates_of_a_file_written_a_moment_before_are_read_again
+
+[break] aggregates-kept-under-any-state
+rule: A usage report keeps its aggregates only under a state of the file that can tell a later file from the one read.
+file: crates/cineris-core/src/usage.rs
+in: report
+find: let before = settled(before, now);
+replace: let before = before;
+caught-by:
+    cineris-core::it usage::the_aggregates_of_a_file_written_a_moment_before_are_read_again
+
+# From mutations/small-fixes-4-stores.breaks (part `stores`).
+# Small fixes IV: the trust store's and the stored approvals' lock is held
+# from the read to the write. A second writer is brought in between the
+# first one's read and its write, at a point of each store's, as the pins'
+# store's test does (`step-28.breaks`, `pins-lock-let-go-before-the-write`).
+# The break that takes the lock away whole is step 12's (`no-store-lock`).
+
+[break] trust-lock-let-go-before-the-write
+rule: A change to the trust store holds its lock until the write is done: a second writer that reads before the first one's write and writes after it loses the first one's change.
+file: crates/cineris-policy/src/trust.rs
+in: TrustStore::update
+find: cineris_base::hook::point(BEFORE_THE_TRUST_IS_WRITTEN);
+replace: drop(_lock); cineris_base::hook::point(BEFORE_THE_TRUST_IS_WRITTEN);
+caught-by:
+    trust::tests::a_writer_between_anothers_read_and_write_waits_and_both_changes_are_kept
+
+[break] approvals-lock-let-go-before-the-write
+rule: A change to the stored approvals holds its lock until the write is done: a second writer that reads before the first one's write and writes after it loses the first one's change.
+file: crates/cineris-policy/src/approvals.rs
+in: ApprovalStore::update
+find: cineris_base::hook::point(BEFORE_THE_APPROVALS_ARE_WRITTEN);
+replace: drop(_lock); cineris_base::hook::point(BEFORE_THE_APPROVALS_ARE_WRITTEN);
+caught-by:
+    approvals::tests::a_writer_between_anothers_read_and_write_waits_and_both_changes_are_kept
+
+# ------------------------------------------------- git never fetches alone
+# Every shell command, `cineris.exec` program and hook command is given
+# `GIT_NO_LAZY_FETCH=1`, over any value the caller had.
+
+[break] git-may-fetch-a-missing-object
+rule: A command the harness starts is given `GIT_NO_LAZY_FETCH=1`, so a git it runs in a partial clone never fetches a missing object on its own, whatever the caller's environment says.
+file: crates/cineris-tools/src/shell/env.rs
+find: ("GIT_NO_LAZY_FETCH", "1")
+replace: ("GIT_NO_LAZY_FETCH_UNUSED", "1")
+packages: cineris-tools,cineris-core
+caught-by:
+    cineris-tools shell::env::tests::the_fixed_settings_replace_what_was_inherited
+    cineris-tools::it shell::bash::sys_the_environment_the_directory_and_the_input
+    cineris-tools::it shell::sh::sys_the_environment_the_directory_and_the_input
+    cineris-core::it shell::sys_a_command_is_given_the_environment_the_command_analysis_relies_on
+    cineris-core::it ext_exec::sys_a_provider_key_and_a_removed_variable_do_not_reach_the_program
