@@ -558,9 +558,7 @@ impl Shared {
                          is not loaded, and its gates hold, failing, until it is approved again \
                          (or added with `cineris ext add`)."
                     )),
-                    Ok(_) => Err("A turn is running: it is loaded at the next turn's start, \
-                                  and stays held until then."
-                        .to_owned()),
+                    Ok(_) => Err(super::AT_A_LATER_START.to_owned()),
                 };
                 return Ok(Approved {
                     destination: written.destination,

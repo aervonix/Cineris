@@ -115,4 +115,14 @@ impl Core {
             .ok()
             .map(|live| Gates(Arc::clone(&live.command_hooks.scripts)))
     }
+
+    /// Whether a turn could start in the session now: nothing holds the
+    /// lock a turn's start takes (a hand edit's yes holds it while it
+    /// settles the session). `None` for a session not open.
+    #[must_use]
+    pub fn turn_start_free_for_tests(&self, session: &SessionId) -> Option<bool> {
+        self.live(session)
+            .ok()
+            .map(|live| live.turn_start.try_lock().is_ok())
+    }
 }
