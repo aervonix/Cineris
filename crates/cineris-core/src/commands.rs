@@ -14,6 +14,12 @@
 //!   script runs as `Target::Command` and gives the text to send.
 //! - **Which is used:** the user's command of a name over a project's,
 //!   since a command's text is sent as the user's prompt.
+//! - **`/extend`, the harness's own** (step 29): expanded here as a
+//!   command is, in a session that declares `propose_extension`
+//!   ([`extend`]). It is not a file's and not an extension's, so
+//!   `commands/list` does not list it: a front end lists it with its own
+//!   built-in commands. A file named `extend.md` does not replace it, and
+//!   is listed as not used, saying so.
 //! - **A command's settings profile** is judged by
 //!   [`profile_refusal`] and never applied in this build: one that would
 //!   widen anything is refused with what it widens, and one that would not
@@ -55,6 +61,81 @@ pub(crate) const COMMAND_TIME: std::time::Duration = std::time::Duration::from_s
 #[cfg(feature = "scripts")]
 pub const A_SCRIPT_COMMAND_RUNS: &str = "core: an extension's command is about to run";
 
+/// The name of the harness's own command that asks the model for an
+/// extension (step 29).
+pub const EXTEND: &str = "extend";
+
+/// The harness's line before what `/extend` sends: what the person asks
+/// for is an extension, written, tested and proposed with
+/// `propose_extension`.
+pub const EXTEND_LINE: &str = "The person asks for an extension of Cineris, described below in \
+their own words. Write it, give it tests, and propose it with `propose_extension`, which puts it \
+to them for review: nothing is written or loaded unless they approve it with their password.";
+
+/// `/extend <request>`: the harness's line, then the request as it was
+/// typed, where a review of what the model proposes could be put now
+/// ([`cannot_propose`]); refused elsewhere, saying why, and with nothing
+/// asked for.
+fn extend(
+    refused: Option<String>,
+    call: CommandCall,
+) -> Result<(Vec<Part>, PromptCommand), OpError> {
+    if let Some(why) = refused {
+        return Err(error(ErrorKind::Usage, code::COMMAND_REFUSED, why));
+    }
+    if call.args.trim().is_empty() {
+        return Err(error(
+            ErrorKind::Usage,
+            code::COMMAND_ARGUMENTS,
+            "`/extend` takes what the extension should do: `/extend <what you want>`.",
+        ));
+    }
+    Ok((
+        vec![Part::text(format!("{EXTEND_LINE}\n\n{}", call.args))],
+        PromptCommand {
+            name: EXTEND.to_owned(),
+            // The person's own: typed by them, and sent only by a user
+            // client (`turn/start`'s `command`).
+            source: CommandSource::User,
+            extension: None,
+            args: call.args,
+        },
+    ))
+}
+
+/// Why `/extend` is not available in `live` now: its sessions do not
+/// declare `propose_extension`, or the tool's own checks before any other
+/// would refuse a review now (the level, no front end that can sign one,
+/// the approvals locked in a core whose front ends cannot open them), in
+/// the tool's words. `None` where a review could be put.
+#[cfg(feature = "scripts")]
+fn cannot_propose(core: &Core, live: &Live) -> Option<String> {
+    if live.reviews.is_none() {
+        return Some(NOT_DECLARED.to_owned());
+    }
+    let why = crate::ext::propose::cannot_be_reviewed(&live.policy).or_else(|| {
+        (core.inner.person.verifier().is_none() && !core.inner.options.unlocks)
+            .then(|| crate::ext::propose::LOCKED_HERE.to_owned())
+    })?;
+    Some(format!(
+        "`/extend` is not available now: it asks the model for an extension proposed with \
+         `propose_extension`, which would be refused. {why}"
+    ))
+}
+
+/// Without the script engine no session declares `propose_extension`.
+#[cfg(not(feature = "scripts"))]
+fn cannot_propose(_core: &Core, _live: &Live) -> Option<String> {
+    Some(NOT_DECLARED.to_owned())
+}
+
+/// Why `/extend` is not available in a session that does not declare
+/// `propose_extension`.
+const NOT_DECLARED: &str = "`/extend` is not available in this session: it asks the model for an \
+                            extension proposed with `propose_extension`, which only a session \
+                            where a person can review it declares (not a headless run's, nor \
+                            one of a build without the script engine).";
+
 /// What a session's commands are, found now.
 struct Found {
     files: files::Found,
@@ -85,11 +166,17 @@ pub(crate) async fn list(
     };
     for command in &found.files.commands {
         let source = source(command.owner);
-        match command
-            .profile
-            .as_deref()
-            .map(|profile| profile_refusal(&found, profile))
-        {
+        // The harness's own `/extend` takes its name ([`expand`]).
+        let taken = command.name.eq_ignore_ascii_case(EXTEND).then(|| {
+            "The name is the harness's own command, `/extend`, which this file does not replace."
+                .to_owned()
+        });
+        match taken.or_else(|| {
+            command
+                .profile
+                .as_deref()
+                .map(|profile| profile_refusal(&found, profile))
+        }) {
             Some(why) => result.not_used.push(CommandNotUsed {
                 name: command.name.clone(),
                 source,
@@ -169,6 +256,10 @@ pub(crate) async fn expand(
     )]
     run: &Run<'_>,
 ) -> Result<(Vec<Part>, PromptCommand), OpError> {
+    // As the application matches it: in any case.
+    if call.name.eq_ignore_ascii_case(EXTEND) {
+        return extend(cannot_propose(core, live), call);
+    }
     let found = find(core, live).await?;
     let shown = cineris_base::in_code(&format!("/{}", call.name)).into_owned();
     if let Some(command) = found.files.get(&call.name) {

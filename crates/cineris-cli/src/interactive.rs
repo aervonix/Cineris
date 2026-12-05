@@ -143,7 +143,7 @@ pub(crate) fn run(run: Run, name: &'static str, _started: Instant) -> u8 {
 
     // A rule the command line gives that cannot be read stops the program,
     // as it does a headless run: a deny that was mistyped must not be lost.
-    let mut options = match core_options(&run, &env, &loaded, log.as_ref()) {
+    let mut options = match app_core_options(&run, &env, &loaded, log.as_ref()) {
         Ok(options) => options,
         Err(message) => {
             eprintln!("{name}: {}", crate::visible(&message));
@@ -213,6 +213,16 @@ pub(crate) fn run(run: Run, name: &'static str, _started: Instant) -> u8 {
         workspace: workspace.clone(),
         may_ask: crate::approvals::may_ask,
     });
+    // The review of a self-written extension, worded and signed by the
+    // program (step 29); none in a build without the script engine, whose
+    // sessions propose nothing.
+    #[cfg(feature = "scripts")]
+    let reviews: Option<Arc<dyn app::Reviews>> = Some(Arc::new(crate::review::CoreReviews::new(
+        core.core.clone(),
+        crate::approvals::may_ask,
+    )));
+    #[cfg(not(feature = "scripts"))]
+    let reviews: Option<Arc<dyn app::Reviews>> = None;
 
     // A panic of the interface's own unwinds to here: the terminal has been
     // put back by then (the terminal layer's hook, and its drop), and the
@@ -240,6 +250,7 @@ pub(crate) fn run(run: Run, name: &'static str, _started: Instant) -> u8 {
                 export: Some(crate::export::writer(started_in)),
                 setup,
                 approvals: Some(approvals),
+                reviews,
             };
             (Box::new(link) as Box<dyn Link>, start)
         })
@@ -269,6 +280,17 @@ pub(crate) fn run(run: Run, name: &'static str, _started: Instant) -> u8 {
     // A signal's watchdog on Windows waits for this.
     cineris_tui::app::signal_ended();
     code
+}
+
+/// The client the application connects as: the person's own, which can
+/// review and sign a self-written extension (it declares `reviews`) where
+/// the build has the script engine, since it gives the application
+/// `Start.reviews` there. Without it the core would refuse every proposal
+/// before any check, as it does where no client can sign.
+pub(crate) fn app_client() -> ClientInfo {
+    let mut info = ClientInfo::user();
+    info.capabilities.reviews = cfg!(feature = "scripts");
+    info
 }
 
 /// The person's approvals as the application uses them (the signed
@@ -407,7 +429,7 @@ impl CoreApprovals {
 
 /// A refusal of the core's, as the application takes it: one that says the
 /// password was not the person's asks again.
-fn refused(refusal: cineris_core::KeyRefusal) -> Refused {
+pub(crate) fn refused(refusal: cineris_core::KeyRefusal) -> Refused {
     match refusal {
         cineris_core::KeyRefusal::NotThePassword { .. }
         | cineris_core::KeyRefusal::NotTheOpenKey => Refused::NotThePassword(refusal.to_string()),
@@ -582,6 +604,26 @@ pub(crate) fn core_options(
             log.add_secret(secret);
         }));
     }
+    // A person here can review what the model proposes and sign it
+    // (step 29): its sessions declare `propose_extension`. A server takes
+    // these options too, and keeps this (`crate::serve::server_options`).
+    options.reviews = true;
+    Ok(options)
+}
+
+/// The application's own core options: [`core_options`], and, since its
+/// dialog is in this process and opens the person's approvals at the yes,
+/// a proposal made while they are locked is put to it (`Start.reviews`)
+/// rather than refused. Only the application sets `unlocks`: a server's
+/// clients could never sign such a review.
+pub(crate) fn app_core_options(
+    run: &Run,
+    env: &Env,
+    loaded: &Loaded,
+    log: Option<&Arc<LogHandle>>,
+) -> Result<CoreOptions, String> {
+    let mut options = core_options(run, env, loaded, log)?;
+    options.unlocks = true;
     Ok(options)
 }
 
@@ -946,7 +988,7 @@ impl CoreThread {
                             return;
                         }
                     };
-                    let client = core.connect(ClientInfo::user());
+                    let client = core.connect(app_client());
                     let _ = started.send(Ok((core.clone(), client.id, Arc::clone(&client.queue))));
                     // The lane: what changes a session runs on a task of
                     // its own, one at a time in the order sent, and reads
@@ -1532,6 +1574,31 @@ mod tests {
         answer.insert("tui.prose_width".to_owned(), "wide".into());
         let error = restyle(&answer).unwrap_err();
         assert!(error.contains("stay as they were"), "{error}");
+    }
+
+    /// The application connects as the person's client that can review
+    /// and sign a self-written extension, as it is given `Start.reviews`,
+    /// and its core puts such a review to it while the approvals are locked
+    /// (step 29).
+    #[cfg(feature = "scripts")]
+    #[test]
+    fn the_application_declares_reviews_and_unlocks() {
+        let info = super::app_client();
+        assert_eq!(info.role, cineris_protocol::methods::ClientRole::User);
+        assert!(info.capabilities.reviews);
+        let run = crate::args::Run::default();
+        let env = cineris_config::Env::empty(cineris_config::Platform::CURRENT);
+        let loaded = cineris_config::load(&cineris_config::LoadOptions::new(env.clone())).unwrap();
+        let options = super::app_core_options(&run, &env, &loaded, None).unwrap();
+        assert!(options.reviews && options.unlocks);
+        // A server takes the shared options, and never unlocks: its
+        // clients, over RPC, could never sign a review put while the
+        // approvals are locked.
+        let serve = crate::args::Serve::default();
+        let served = crate::serve::server_options(&serve, &env, &loaded, None).unwrap();
+        assert!(served.reviews && !served.unlocks);
+        let shared = super::core_options(&run, &env, &loaded, None).unwrap();
+        assert!(!shared.unlocks);
     }
 
     /// The application's approvals (`CoreApprovals`), on a core in this

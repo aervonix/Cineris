@@ -823,6 +823,7 @@ fn app_dialog(
         // offers "Always allow here" (the signed approvals' second pull
         // request). Nothing is signed in a reference screen.
         approvals: Some(std::sync::Arc::new(OpenApprovals)),
+        reviews: None,
     };
     let mut caps = super::capabilities(spec);
     caps.background = Some(background);

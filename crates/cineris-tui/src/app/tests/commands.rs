@@ -267,3 +267,88 @@ fn config_says_where_each_value_came_from() {
     );
     assert!(all.contains("tui.theme = \"auto\"  (default)"), "{all}");
 }
+
+/// `/extend <request>` goes as the command the core expands (step 29):
+/// `turn/start` with the command `extend`, the request as its arguments,
+/// and no input of its own. With nothing after it, it says how to use it
+/// and sends nothing.
+#[test]
+fn extend_sends_the_command_and_alone_says_how() {
+    let now = Instant::now();
+    let (mut app, link) = with_models(now);
+    let _ = link.take_sent();
+    run_command(&mut app, "/extend", now);
+    assert!(
+        !link
+            .take_sent()
+            .iter()
+            .any(|(_, op)| matches!(op, Op::TurnStart(_))),
+        "nothing is sent"
+    );
+    let all = notices(&mut app, now);
+    assert!(all.contains("/extend <what it should do>"), "{all}");
+    assert!(!all.contains("not in this build"), "{all}");
+    type_text(&mut app, "/extend a tool that counts words", now);
+    key(&mut app, "esc", now);
+    key(&mut app, "enter", now);
+    let (_, op) = sent(&link, |op| matches!(op, Op::TurnStart(_)));
+    let Op::TurnStart(params) = op else {
+        unreachable!()
+    };
+    assert!(params.input.is_empty(), "{params:?}");
+    assert_eq!(
+        params.command,
+        Some(cineris_protocol::methods::CommandCall {
+            name: "extend".to_owned(),
+            args: "a tool that counts words".to_owned(),
+        })
+    );
+}
+
+/// `/extensions` lists the session's extensions from `extensions/status`,
+/// each with how it stands, and what could not be read (step 29).
+#[test]
+fn extensions_lists_each_with_its_standing() {
+    use cineris_protocol::methods::{
+        ComponentStatus, ExtensionSource, ExtensionStanding, ExtensionsStatusResult,
+    };
+    let now = Instant::now();
+    let (mut app, link) = with_models(now);
+    let _ = link.take_sent();
+    run_command(&mut app, "/extensions", now);
+    let (ticket, op) = sent(&link, |op| matches!(op, Op::ExtensionsStatus(_)));
+    let Op::ExtensionsStatus(params) = op else {
+        unreachable!()
+    };
+    assert_eq!(params.session_id, Some(SessionId::from(SESSION)));
+    let extension = |name: &str, standing: ExtensionStanding, project: bool| {
+        let mut status: ComponentStatus = serde_json::from_value(serde_json::json!({
+            "name": name, "state": "ready", "tools": 1
+        }))
+        .expect("a status");
+        status.standing = Some(standing);
+        status.source = project.then_some(ExtensionSource::Project);
+        status
+    };
+    link.give(Inbound::Done(
+        ticket,
+        Ok(OpResult::ExtensionsStatus(ExtensionsStatusResult {
+            extensions: vec![
+                extension("words", ExtensionStanding::Approved, false),
+                extension("lint", ExtensionStanding::Changed, true),
+            ],
+            problems: vec!["The user's pins could not be read.".to_owned()],
+        })),
+    ));
+    drain(&mut app, now);
+    let all = notices(&mut app, now);
+    for shown in [
+        "Extensions:",
+        "words  approved",
+        "lint (project's)  changed",
+        "The user's pins could not be read.",
+    ] {
+        assert!(all.contains(shown), "{shown}: {all}");
+    }
+    assert!(!all.contains("not in this build"), "{all}");
+}

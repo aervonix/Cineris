@@ -1,10 +1,12 @@
 //! A dialog in the input box's place: the request it answers, its keys, and
 //! the guard that keeps typing meant for the editor from answering it
 //! (`docs/steps/23/answered.md`, "The design, before building", points 2
-//! and 3). It asks one of four things: may a tool call run (an approval),
-//! may the project be trusted (trust), a question of the core's, or, the
+//! and 3). It asks one of five things: may a tool call run (an approval),
+//! may the project be trusted (trust), a question of the core's, the
 //! application's own, whether to put the files back in a rewind (since step
-//! 25: `docs/steps/25/answered.md`, point 4).
+//! 25: `docs/steps/25/answered.md`, point 4), or may an extension the model
+//! wrote be approved (a review, since step 29: approving only once it was
+//! seen whole at the window's width, and signed with the password).
 //!
 //! **Only keys meant for it answer it.** A dialog can appear while the
 //! person is typing: an approval while a steering message is being
@@ -82,8 +84,9 @@ use std::time::Instant;
 
 use cineris_protocol::jsonrpc::RequestId;
 use cineris_protocol::methods::{
-    ApprovalChoice, ApprovalDetail, ApprovalRequest, ApprovalResponse, QuestionRequest,
-    QuestionResponse, ServerResponse, TrustRequest, TrustResponse,
+    ApprovalChoice, ApprovalDetail, ApprovalRequest, ApprovalResponse, ExtensionReviewRequest,
+    ExtensionReviewResponse, QuestionRequest, QuestionResponse, ServerResponse, TrustRequest,
+    TrustResponse,
 };
 
 pub(crate) use crate::view::dialog::RewindAsk;
@@ -95,9 +98,12 @@ use super::ready::Readiness;
 /// The dialog's times, which the panels share (step 24): kept here by name
 /// for what reads them as the dialog's.
 pub(crate) use super::ready::{QUIET, REPEAT};
+use super::reviews::ShownReview;
 use super::tools;
 use crate::keys::{Action, Context, KeyMap, name, typed};
-use crate::view::dialog::{self, Answer, ApprovalView, QuestionView, RewindView, TrustView};
+use crate::view::dialog::{
+    self, Answer, ApprovalView, QuestionView, ReviewView, RewindView, TrustView,
+};
 use crate::view::{DiffLine, Look};
 
 /// The fewest rows a dialog's detail is given.
@@ -132,6 +138,20 @@ pub(crate) enum Asks {
     /// Whether to put the files back in a rewind (since step 25): the
     /// application's own question, which the core's plan fills.
     Rewind { ask: Box<RewindAsk> },
+    /// May this extension the model wrote be approved (step 29)? Drawn from
+    /// what the program worded of it, never from the request's own words.
+    Review {
+        request: std::sync::Arc<ExtensionReviewRequest>,
+        /// Shared with the thread that makes its rows for a width.
+        shown: std::sync::Arc<ShownReview>,
+        /// Why a yes cannot be signed here, when it cannot (the program
+        /// gave no approvals): approving is not offered.
+        cannot_sign: Option<String>,
+        /// The yes is being signed: its answers wait.
+        signing: bool,
+        /// It has been opened in the viewer once, as it opens.
+        opened: bool,
+    },
 }
 
 /// One answer a dialog offers: an action of its keys, or a question's
@@ -194,6 +214,16 @@ pub(crate) struct Dialog {
     /// It took keys once: what is typed after that, at a pace, is typing
     /// that goes on where it was going.
     was_ready: bool,
+    /// A review's sections' rows, made once for the width they were made
+    /// at, on a thread of their own (step 29): the dialog and the viewer
+    /// draw from them, and no frame makes a proposal's thousands of rows.
+    review_rows: Option<(usize, std::sync::Arc<Vec<Line>>)>,
+    /// A review's rows whole, for the viewer: for the width and whether it
+    /// was being signed.
+    review_whole: Option<(usize, bool, std::sync::Arc<Vec<Line>>)>,
+    /// A call is making a review's rows: no other is asked for until it
+    /// answers, however often the width changes meanwhile.
+    rows_asked: bool,
 }
 
 /// What a key did to a dialog.
@@ -212,6 +242,9 @@ pub(crate) enum Keyed {
     /// The rewind's question is answered (since step 25): with files put
     /// back or not, or cancelled (`None`), which sends nothing.
     Rewound(Option<bool>),
+    /// A review is approved (step 29): the password is asked for, and the
+    /// dialog stays until the yes is signed.
+    Sign,
     /// Nothing.
     Nothing,
 }
@@ -229,6 +262,9 @@ impl Dialog {
             cache: None,
             seen_whole: false,
             was_ready: false,
+            review_rows: None,
+            review_whole: None,
+            rows_asked: false,
         }
     }
 
@@ -269,6 +305,155 @@ impl Dialog {
         )
     }
 
+    /// The review of a self-written extension (step 29), as the program
+    /// worded it, with its sections' rows for a width when the call that
+    /// worded it made them; `cannot_sign` says why a yes cannot be signed
+    /// here, when it cannot.
+    pub(crate) fn review(
+        id: RequestId,
+        request: std::sync::Arc<ExtensionReviewRequest>,
+        shown: std::sync::Arc<ShownReview>,
+        rows: Option<(usize, std::sync::Arc<Vec<Line>>)>,
+        cannot_sign: Option<String>,
+    ) -> Self {
+        let mut dialog = Self::new(
+            DialogId::Request(id),
+            Asks::Review {
+                request,
+                shown,
+                cannot_sign,
+                signing: false,
+                opened: false,
+            },
+            false,
+        );
+        dialog.review_rows = rows;
+        dialog
+    }
+
+    /// The window's width changed: a review's rows changed with it, so
+    /// what it offers only once seen whole waits for it to be seen whole
+    /// again (step 29).
+    pub(crate) fn width_changed(&mut self) {
+        if matches!(self.asks, Asks::Review { .. }) {
+            self.seen_whole = false;
+            self.cache = None;
+            // What it offered was offered for the rows of the old width.
+            self.hide();
+        }
+    }
+
+    /// A review's rows whole at `width`, for the viewer, kept: once its
+    /// sections are made for the width.
+    pub(crate) fn prepare_whole(&mut self, width: usize, look: &Look) {
+        let Asks::Review { signing, .. } = &self.asks else {
+            return;
+        };
+        let signing = *signing;
+        if self.rows_made_for(width)
+            && !self
+                .review_whole
+                .as_ref()
+                .is_some_and(|(made, was, _)| *made == width && *was == signing)
+        {
+            let rows = self.rows_at(width, look);
+            let mut lines = rows.head;
+            lines.extend_from_slice(&rows.sections);
+            self.review_whole = Some((width, signing, std::sync::Arc::new(lines)));
+        }
+    }
+
+    /// Whether what the viewer shows of it at `width` is all of it: for a
+    /// review, once its sections are made for the width.
+    pub(crate) fn rows_made_for(&self, width: usize) -> bool {
+        !matches!(self.asks, Asks::Review { .. })
+            || self
+                .review_rows
+                .as_ref()
+                .is_some_and(|(made, _)| *made == width)
+    }
+
+    /// A review whose sections are not made for `width`, and that no call
+    /// is making rows for: what to make them from, and from now on a call
+    /// is (step 29). They are made on a thread, never at a frame: at a
+    /// proposal's cap they take tens of milliseconds.
+    pub(crate) fn rows_wanted(&mut self, width: usize) -> Option<std::sync::Arc<ShownReview>> {
+        let Asks::Review { shown, .. } = &self.asks else {
+            return None;
+        };
+        if self.rows_asked || self.rows_made_for(width) {
+            return None;
+        }
+        self.rows_asked = true;
+        Some(std::sync::Arc::clone(shown))
+    }
+
+    /// Whether a call is making a review's rows.
+    #[cfg(test)]
+    pub(crate) fn laying_out(&self) -> bool {
+        self.rows_asked
+    }
+
+    /// The call that made a review's rows answered: with its sections for
+    /// `width`, or with none when what they were made for has changed (the
+    /// look). The next frame asks again for its own width.
+    pub(crate) fn rows_came(&mut self, width: usize, rows: Option<std::sync::Arc<Vec<Line>>>) {
+        self.rows_asked = false;
+        if let Some(rows) = rows {
+            self.review_rows = Some((width, rows));
+            self.review_whole = None;
+            self.cache = None;
+        }
+    }
+
+    /// A review's rows at `width`: its head made now, its sections those
+    /// made for the width, or a line that says they are being made.
+    fn rows_at(&self, width: usize, look: &Look) -> dialog::ReviewRows {
+        let Asks::Review {
+            shown,
+            cannot_sign,
+            signing,
+            ..
+        } = &self.asks
+        else {
+            return dialog::ReviewRows::default();
+        };
+        let (sections, made) = match &self.review_rows {
+            Some((made, rows)) if *made == width => (std::sync::Arc::clone(rows), true),
+            _ => (
+                std::sync::Arc::new(dialog::review_laying_out(width, look)),
+                false,
+            ),
+        };
+        dialog::ReviewRows {
+            head: dialog::review_head(shown, cannot_sign.as_deref(), *signing, width, look),
+            sections,
+            made,
+        }
+    }
+
+    /// A review's yes is being signed, or no longer is (`Esc` at the
+    /// password): its answers are drawn again from the start, its grace
+    /// begun again.
+    pub(crate) fn signing(&mut self, now: bool) {
+        if let Asks::Review { signing, .. } = &mut self.asks {
+            *signing = now;
+            self.cache = None;
+            if !now {
+                self.hide();
+            }
+        }
+    }
+
+    /// Whether it is a review not yet opened in the viewer, and from now on
+    /// it has been: a review opens there, with its search (step 29).
+    pub(crate) fn opens_in_viewer(&mut self) -> bool {
+        match &mut self.asks {
+            Asks::Review { opened, .. } => !std::mem::replace(opened, true),
+            _ => false,
+        }
+    }
+
     /// Whether it answers the core's request `id`.
     pub(crate) fn is_for(&self, id: &RequestId) -> bool {
         matches!(&self.id, DialogId::Request(own) if own == id)
@@ -278,7 +463,10 @@ impl Dialog {
     pub(crate) fn call(&self) -> Option<&cineris_protocol::CallId> {
         match &self.asks {
             Asks::Approval { request, .. } => Some(&request.call_id),
-            Asks::Trust { .. } | Asks::Question { .. } | Asks::Rewind { .. } => None,
+            Asks::Trust { .. }
+            | Asks::Question { .. }
+            | Asks::Rewind { .. }
+            | Asks::Review { .. } => None,
         }
     }
 
@@ -305,6 +493,8 @@ impl Dialog {
     /// The look changed: the rows are drawn again.
     pub(crate) fn restyled(&mut self) {
         self.cache = None;
+        self.review_rows = None;
+        self.review_whole = None;
     }
 
     /// Input no dialog took was read at `at`, while the dialog was up or
@@ -377,6 +567,9 @@ impl Dialog {
                 signature: None,
             }),
             Asks::Trust { .. } => ServerResponse::Trust(TrustResponse::default()),
+            Asks::Review { .. } => {
+                ServerResponse::ExtensionReview(ExtensionReviewResponse::default())
+            }
             // The rewind's `Esc` is `Keyed::Rewound(None)`, before this.
             Asks::Question { .. } | Asks::Rewind { .. } => {
                 ServerResponse::Question(QuestionResponse { answer: None })
@@ -389,6 +582,13 @@ impl Dialog {
         let note = (!note.trim().is_empty()).then_some(note);
         match &self.asks {
             Asks::Question { .. } => ServerResponse::Question(QuestionResponse { answer: note }),
+            // The note goes to the model as the person's words.
+            Asks::Review { .. } => ServerResponse::ExtensionReview(ExtensionReviewResponse {
+                approved: false,
+                signature: None,
+                note,
+                failed: None,
+            }),
             Asks::Approval { .. } | Asks::Trust { .. } | Asks::Rewind { .. } => {
                 ServerResponse::Approval(ApprovalResponse {
                     choice: ApprovalChoice::Deny,
@@ -460,12 +660,16 @@ impl Dialog {
         if !self.takes_keys(at) {
             // Showing the request whole answers nothing: it is the
             // dialog's once its first frame is up.
+            // A review is the viewer's from the start: it opened there.
             if action == Some(Action::ShowWhole)
                 && typed(key).is_none()
-                && self.ready.shown().is_some()
+                && (self.ready.shown().is_some() || matches!(self.asks, Asks::Review { .. }))
                 && matches!(
                     self.asks,
-                    Asks::Approval { .. } | Asks::Trust { .. } | Asks::Rewind { .. }
+                    Asks::Approval { .. }
+                        | Asks::Trust { .. }
+                        | Asks::Rewind { .. }
+                        | Asks::Review { .. }
                 )
             {
                 return Keyed::ShowWhole;
@@ -521,6 +725,16 @@ impl Dialog {
             // answer is what each of them is, and the hint row shows it.
             (_, Action::Deny) => Keyed::Answer(self.refusal()),
             (Asks::Approval { .. } | Asks::Trust { .. }, Action::ShowWhole) => Keyed::ShowWhole,
+            (Asks::Review { .. }, Action::ShowWhole) => Keyed::ShowWhole,
+            (Asks::Review { .. }, action) if drawn(Pick::Act(action)) => match action {
+                Action::AllowOnce => Keyed::Sign,
+                Action::DenyWithNote => {
+                    self.note = Some(String::new());
+                    self.cache = None;
+                    Keyed::Changed
+                }
+                _ => unused(key),
+            },
             (Asks::Approval { .. }, action) if drawn(Pick::Act(action)) => match action {
                 Action::AllowOnce => Keyed::Answer(approve(ApprovalChoice::AllowOnce)),
                 Action::AllowSession => Keyed::Answer(approve(ApprovalChoice::AllowSession)),
@@ -584,6 +798,7 @@ impl Dialog {
         if self.note.is_some() {
             let enter = match &self.asks {
                 Asks::Question { .. } => "enter sends the answer",
+                Asks::Review { .. } => "enter rejects with the note",
                 Asks::Approval { .. } | Asks::Trust { .. } | Asks::Rewind { .. } => {
                     "enter denies with the note"
                 }
@@ -602,11 +817,12 @@ impl Dialog {
             Asks::Trust { .. } => "is not now",
             Asks::Question { .. } => "leaves it unanswered",
             Asks::Rewind { .. } => "cancels",
+            Asks::Review { .. } => "rejects",
         };
         let mut keys = vec![format!("{deny} {what}")];
         if matches!(
             self.asks,
-            Asks::Approval { .. } | Asks::Trust { .. } | Asks::Rewind { .. }
+            Asks::Approval { .. } | Asks::Trust { .. } | Asks::Rewind { .. } | Asks::Review { .. }
         ) && let Some(whole) = keymap.keys_of(Action::ShowWhole).into_iter().next()
         {
             keys.push(format!("{} shows it whole", name(whole)));
@@ -616,7 +832,19 @@ impl Dialog {
 
     /// The request drawn whole, `width` columns wide, for the viewer: its
     /// question and all its detail, without its answers.
-    pub(crate) fn whole(&self, width: usize, look: &Look) -> Vec<Line> {
+    pub(crate) fn whole(&self, width: usize, look: &Look) -> std::sync::Arc<Vec<Line>> {
+        if let Asks::Review { signing, .. } = &self.asks {
+            if let Some((made, was, lines)) = &self.review_whole
+                && *made == width
+                && was == signing
+            {
+                return std::sync::Arc::clone(lines);
+            }
+            let rows = self.rows_at(width, look);
+            let mut lines = rows.head;
+            lines.extend_from_slice(&rows.sections);
+            return std::sync::Arc::new(lines);
+        }
         let mut lines = self
             .render(
                 &Shape {
@@ -633,7 +861,7 @@ impl Dialog {
         while lines.last().is_some_and(|line| line.width() == 0) {
             lines.pop();
         }
-        lines
+        std::sync::Arc::new(lines)
     }
 
     /// The dialog's rows at `now`, at most `rows` of them and `width`
@@ -719,6 +947,17 @@ impl Dialog {
                 width,
                 look,
             ),
+            Asks::Review { .. } => dialog::review(
+                &self.rows_at(width, look),
+                &ReviewView {
+                    answers: shape.answers.clone(),
+                    answers_hidden: shape.hidden,
+                    detail_rows: shape.detail_rows,
+                    note: self.note.as_deref(),
+                },
+                width,
+                look,
+            ),
         }
     }
 
@@ -740,7 +979,7 @@ impl Dialog {
         ready: bool,
     ) -> (Vec<Line>, bool, Vec<Pick>) {
         // Rows are kept for every answer there could be; fewer take no more.
-        let every = self.answers(keymap, false);
+        let every = self.answers(keymap, false, width);
         let mut shape = Shape {
             answers: every.iter().map(|(_, answer)| answer.clone()).collect(),
             hidden: !ready,
@@ -780,7 +1019,7 @@ impl Dialog {
         let mut drawn = fitted;
         let mut offered = Vec::new();
         if ready {
-            let answers = self.answers(keymap, clipped);
+            let answers = self.answers(keymap, clipped, width);
             shape.answers = answers.iter().map(|(_, answer)| answer.clone()).collect();
             shape.hidden = false;
             drawn = self.render(&shape, width, look);
@@ -820,12 +1059,15 @@ impl Dialog {
             Asks::Question { .. } => false,
             // Putting files back: offered only for a plan seen whole.
             Asks::Rewind { .. } => pick == Pick::Choice(0),
+            // Approving an extension lasts: offered only for a review seen
+            // whole.
+            Asks::Review { .. } => pick == Pick::Act(Action::AllowOnce),
         }
     }
 
     /// The answers on offer, each with what picks it and its key as the key
     /// map names it.
-    fn answers(&self, keymap: &KeyMap, clipped: bool) -> Vec<(Pick, Answer)> {
+    fn answers(&self, keymap: &KeyMap, clipped: bool, width: usize) -> Vec<(Pick, Answer)> {
         let key = |action: Action| {
             keymap
                 .keys_of(action)
@@ -911,6 +1153,32 @@ impl Dialog {
                     1,
                     "Rewind the conversation only; the files stay as they are",
                 ));
+                answers
+            }
+            // Approving only once every row of the review has been on
+            // screen, here or in the viewer at this width, and only where
+            // it can be signed; never while it is being signed, nor while
+            // its rows for the width are being made.
+            Asks::Review {
+                cannot_sign,
+                signing,
+                ..
+            } => {
+                let mut answers = Vec::new();
+                if !*signing
+                    && cannot_sign.is_none()
+                    && self.rows_made_for(width)
+                    && (!clipped || self.seen_whole)
+                {
+                    answers.push(act(Action::AllowOnce, "Approve and sign"));
+                }
+                answers.push(act(Action::Deny, "Reject"));
+                // A note begun while the yes is signed would be overtaken
+                // by the signature: only the plain rejection, which wins
+                // over it, is offered then.
+                if !*signing {
+                    answers.push(act(Action::DenyWithNote, "Reject with a note"));
+                }
                 answers
             }
             Asks::Question { request } if request.choices.is_empty() => vec![

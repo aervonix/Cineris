@@ -98,7 +98,7 @@ use super::watched::Watched;
 #[cfg(not(feature = "scripts"))]
 pub(crate) use super::without_engine::SessionView;
 #[cfg(feature = "scripts")]
-pub(crate) use pipeline::{Finding, SessionView, start};
+pub(crate) use pipeline::{Finding, SessionView, start, user_extensions_folder};
 
 impl crate::Core {
     /// Ends the session `session`'s finding of its extensions where it
@@ -130,6 +130,14 @@ pub const BEFORE_AN_EXTENSION_IS_REGISTERED: &str =
 /// does not wait for the cache.
 pub const BEFORE_THE_CACHE_IS_KEPT: &str =
     "ext: the session's extensions are settled, and the registration cache is not yet written";
+
+/// Where a settle has withdrawn what no longer stands approved and held the
+/// gates of what is not found as approved, and is about to put in what now
+/// stands approved: a point a test holds to look for a gate there, of an
+/// extension reloaded or released (step 29's design, section 5, "No gate
+/// lapses").
+pub const BEFORE_THE_LOADED_ARE_PUT: &str =
+    "ext: a settle has withdrawn what left and held what is held, and not yet put in what loads";
 
 /// Where the trust question has read the project's trust, and not yet
 /// shaped the question from it: a point a test holds to change the store
@@ -292,6 +300,30 @@ impl Extensions {
         #[cfg(feature = "scripts")]
         self.held.recheck().await;
         Ok(())
+    }
+
+    /// Does what the person's signed yes to a self-written extension does
+    /// (`ext::approving`): its approved copy and registration written, its
+    /// pin committed with `verifier`, the core's key, its folder written,
+    /// and the session settled at once, under the lock a turn's start takes.
+    ///
+    /// # Errors
+    ///
+    /// Why nothing was approved: no folder is written then.
+    #[cfg(feature = "scripts")]
+    pub(crate) async fn approve(
+        &self,
+        approval: super::approving::Approval,
+        verifier: cineris_policy::signed::Verifier,
+    ) -> Result<super::approving::Approved, super::approving::NotApproved> {
+        if let Err(why) = self.wait().await {
+            return Err(super::approving::NotApproved::Failed(format!(
+                "The extension `{}` was not approved: the session's extensions were not found \
+                 ({why}). Nothing was pinned or written.",
+                in_code(&approval.name)
+            )));
+        }
+        self.held.approve(approval, verifier).await
     }
 
     /// What the session's finding holds of its extensions, once it has

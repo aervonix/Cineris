@@ -36,6 +36,8 @@
 // `cineris.http.fetch`, `cineris.state`, `cineris.ask`) is not reached
 // without the script engine, which runs scripts; a hook command's start goes
 // through the same path, and is built either way.
+#[cfg(feature = "scripts")]
+pub(crate) mod approving;
 pub mod checks;
 #[cfg_attr(
     not(feature = "scripts"),
@@ -59,7 +61,10 @@ pub(crate) mod hooks;
 mod host;
 pub mod manage;
 mod prompt;
+#[cfg(feature = "scripts")]
+pub(crate) mod propose;
 mod protected;
+pub mod review;
 #[cfg(feature = "scripts")]
 mod script_hooks;
 #[cfg_attr(
@@ -89,10 +94,18 @@ use cineris_ext::manifest::Manifest;
 use cineris_ext::registration::Registration;
 
 pub use found::{
-    ANY_HOST, BEFORE_AN_EXTENSION_IS_REGISTERED, BEFORE_THE_CACHE_IS_KEPT, CONFINED_WHERE_ON,
-    NOT_CONFINED, PROMPT_SHOWN, THE_QUESTIONS_TRUST_IS_READ, WAIT_SAID_AFTER, WAITING,
-    WAITING_FOR_HOOKS,
+    ANY_HOST, BEFORE_AN_EXTENSION_IS_REGISTERED, BEFORE_THE_CACHE_IS_KEPT,
+    BEFORE_THE_LOADED_ARE_PUT, CONFINED_WHERE_ON, NOT_CONFINED, PROMPT_SHOWN,
+    THE_QUESTIONS_TRUST_IS_READ, WAIT_SAID_AFTER, WAITING, WAITING_FOR_HOOKS,
 };
+
+/// What a test of the session's approval reaches it with, built only with
+/// the test hooks (step 29).
+#[cfg(all(feature = "scripts", feature = "test-hooks"))]
+#[doc(hidden)]
+pub use approving::seam as approving_for_tests;
+#[cfg(feature = "scripts")]
+pub use approving::{BEFORE_THE_FOLDER_IS_WRITTEN, BEFORE_THE_PIN_IS_COMMITTED};
 
 /// What an approval says of a program's environment, of a hook command's
 /// and of an extension's that runs one alike: one sentence, the hook
@@ -110,8 +123,14 @@ pub(crate) use hook_command::{HookCommands, ProjectHeld, SessionHooks};
 pub(crate) use hook_points::PointHooks;
 pub(crate) use host::HostParts;
 pub(crate) use prompt::PromptParts;
+/// A recording approval of self-written extensions, for the harness's own
+/// tests.
+#[cfg(all(feature = "scripts", feature = "test-hooks"))]
+pub use propose::recording as approvals_recording;
 #[cfg(feature = "scripts")]
-pub use script_hooks::{A_SCRIPT_HOOK_ENDS, A_SCRIPT_HOOK_STARTS};
+pub use script_hooks::{
+    A_SCRIPT_HOOK_ENDS, A_SCRIPT_HOOK_STARTS, HOOKS_ARE_SWITCHED, THE_HELD_LOCK_IS_TAKEN,
+};
 #[cfg(feature = "scripts")]
 pub(crate) use script_hooks::{Gate, ScriptHooks, SeenHooks, SessionStart, Stand, way_out};
 pub(crate) use state::{ExtState, ProjectStore};

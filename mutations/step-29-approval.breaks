@@ -1,0 +1,277 @@
+# Step 29, what the person's signed yes to a self-written extension does
+# (`cineris_core::ext::approving`): the approved copy and the registration
+# written, the pin committed, the folder written, the session settled at
+# once; the approved copies kept and pruned against every pin; and the
+# reload and the release of an extension's hooks with no gate lapsing.
+# Broken one at a time, with the tests that must fail (step 29's design,
+# sections 3 and 5).
+
+[break] the-folder-is-written-before-the-commit
+rule: The folder is written only after the pin is committed: a refused commit leaves the version on disk as it was.
+file: crates/cineris-core/src/ext/approving/session.rs
+find: cineris_base::hook::point(BEFORE_THE_PIN_IS_COMMITTED);
+replace: let _ = private::create_dir_all(&root).map(|()| write_folder(&target, &snapshot)); cineris_base::hook::point(BEFORE_THE_PIN_IS_COMMITTED);
+caught-by:
+    cineris-core::it extensions_approving::an_approved_proposal_is_written_pinned_and_callable_at_once
+    cineris-core::it extensions_approving::a_refused_commit_writes_no_folder_and_leaves_the_approved_version_as_it_was
+
+[break] a-refused-commit-is-gone-on-with
+rule: A commit the store refuses ends the approval: nothing after it is done.
+file: crates/cineris-core/src/ext/approving/session.rs
+find:
+    _ => not(said),
+        }
+    })?;
+replace:
+    _ => not(said),
+        }
+    })
+    .ok();
+caught-by:
+    cineris-core::it extensions_approving::a_refused_commit_writes_no_folder_and_leaves_the_approved_version_as_it_was
+
+[break] no-approved-copy-is-written
+rule: An approval writes the approved copy of what it pins, before the pin.
+file: crates/cineris-core/src/ext/approving/session.rs
+find: copies::write(state, &snapshot, &**places.clock)
+occurrence: 1
+replace: Ok::<(), String>(())
+caught-by:
+    cineris-core::it extensions_approving::a_copy_and_registration_pruned_before_the_commit_are_written_again
+
+[break] ext-add-keeps-no-copy
+rule: `cineris ext add` keeps the approved copy of what it pinned.
+file: crates/cineris-core/src/ext/manage.rs
+find:
+    if let Ok(state) = self.state()
+        && let Err(why) = super::approving::copies::write(
+replace:
+    if let Some(state) = None::<cineris_config::StateDir>
+        && let Err(why) = super::approving::copies::write(
+caught-by:
+    cineris-core::it extensions_approving::ext_add_keeps_the_approved_copy_of_what_it_pinned
+
+[break] the-copy-is-not-owner-only
+rule: An approved copy is written owner-only.
+file: crates/cineris-core/src/ext/approving/copies.rs
+find: owner_only: true
+replace: owner_only: false
+caught-by:
+    cineris-core ext::approving::copies::tests::an_approved_copy_is_written_owner_only_under_its_hash_and_read_back_as_a_copy
+os: linux
+
+[break] a-link-at-the-copys-name-is-kept
+rule: A link at an approved copy's name is taken away, never written through.
+file: crates/cineris-core/src/ext/approving/copies.rs
+find: if is_link(&at) {
+replace: if false {
+caught-by:
+    cineris-core ext::approving::copies::tests::an_approved_copy_is_never_written_through_a_link
+os: linux
+
+[break] a-folder-of-copies-that-is-a-link-is-written-into
+rule: No approved copy is written into a folder of copies that is a link.
+file: crates/cineris-core/src/ext/approving/copies.rs
+find: if is_link(&folder) {
+replace: if false {
+caught-by:
+    cineris-core ext::approving::copies::tests::an_approved_copy_is_never_written_through_a_link
+os: linux
+
+[break] the-copy-is-written-in-place
+rule: An approved copy takes its name whole: what was there stays until the new copy replaces it.
+file: crates/cineris-core/src/ext/approving/copies.rs
+find: let at = path_of(state, &snapshot.hash());
+replace: let at = path_of(state, &snapshot.hash()); std::fs::write(&at, b"").map_err(|error| error.to_string())?;
+caught-by:
+    cineris-core ext::approving::copies::tests::an_approved_copy_takes_its_name_whole
+
+[break] the-copies-are-not-pruned
+rule: The approved copies are pruned with the registration cache, of the hashes no pin names.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+find: copies::prune(&self.state, |hash| pinned.contains(hash))
+replace: copies::prune(&self.state, |_| true)
+caught-by:
+    cineris-core ext::found::pipeline::tests::the_approved_copies_are_pruned_of_what_no_pin_names_and_never_blind
+
+[break] a-held-pins-copy-is-pruned
+rule: Every pin keeps its copy, the pins held unsigned beside the person's among them.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+in: pinned
+find: .held()
+replace: .named()
+caught-by:
+    cineris-core ext::found::pipeline::tests::the_approved_copies_are_pruned_of_what_no_pin_names_and_never_blind
+
+[break] no-settle-at-once
+rule: An approval settles the session at once, inside the call, as a turn's start would.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+find: let settled = held.settle(None).await;
+replace: let settled: Result<Option<Kept>, String> = Ok(None);
+caught-by:
+    cineris-core::it extensions_approving::an_approved_proposal_is_written_pinned_and_callable_at_once
+
+[break] a-reload-withdraws-then-adds
+rule: A loaded extension approved at a new version is not withdrawn before its new hooks replace the old.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+find: !wanted.contains(key) && !reloaded.iter().any(|(s, n)| *s == key.0 && *n == key.1)
+replace: !wanted.contains(key)
+caught-by:
+    cineris-core::it extensions_approving::a_reload_replaces_tools_and_hooks_with_no_moment_without_a_gate
+
+[break] a-held-gate-goes-before-its-hooks-come
+rule: A held extension about to be loaded keeps its held gates until its hooks come in.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+find: self.hold_gates_keeping(&found_gates, &coming);
+replace: self.hold_gates_keeping(&found_gates, &[]);
+caught-by:
+    cineris-core::it extensions_approving::a_held_extension_approved_again_keeps_its_gate_across_the_switch
+    cineris-core::it extensions_approving::approvals_opened_mid_session_load_a_pinned_extension_at_the_next_turn_with_no_gap
+
+[break] release-takes-on-first
+rule: `ScriptHooks::release` takes the held gates' lock, then the lock of the hooks on.
+file: crates/cineris-core/src/ext/script_hooks.rs
+in: ScriptHooks::release
+find: let (mut held, mut on) = self.both();
+replace: let mut on = lock(&self.on); let mut held = lock(&self.held);
+caught-by:
+    cineris-core::it extensions_approving::a_held_extension_approved_again_keeps_its_gate_across_the_switch
+
+[break] release-in-two-steps
+rule: `ScriptHooks::release` moves an extension from the held gates to the hooks on in one step, both locks held.
+file: crates/cineris-core/src/ext/script_hooks.rs
+in: ScriptHooks::release
+find: held.retain(|hook| hook.extension != extension.name());
+replace: held.retain(|hook| hook.extension != extension.name()); drop(held);
+caught-by:
+    cineris-core::it extensions_approving::a_held_extension_approved_again_keeps_its_gate_across_the_switch
+
+[break] a-held-extension-is-added-not-released
+rule: A held extension that becomes loaded is moved through `release`, never `add` alone.
+file: crates/cineris-core/src/ext/script_hooks.rs
+in: ScriptHooks::put
+find: if holds {
+replace: if false && holds {
+caught-by:
+    cineris-core::it extensions_approving::a_held_extension_approved_again_keeps_its_gate_across_the_switch
+
+[break] a-reader-takes-on-first
+rule: Every reader of both of the hooks' lists takes the held gates' lock first.
+file: crates/cineris-core/src/ext/script_hooks.rs
+in: ScriptHooks::wants
+find: let (held, on) = self.both();
+replace: let on = lock(&self.on); let held = lock(&self.held);
+caught-by:
+    cineris-core::it extensions_approving::a_reload_replaces_tools_and_hooks_with_no_moment_without_a_gate
+
+[break] add-out-of-the-lock
+rule: A reload replaces an extension's hooks in place in one step, under the lock of the hooks on.
+file: crates/cineris-core/src/ext/script_hooks.rs
+in: ScriptHooks::add
+find:
+    let mut on = lock(&self.on);
+    replace(&mut on, extension, added);
+replace:
+    let mut on = std::mem::take(&mut *lock(&self.on));
+    replace(&mut on, extension, added);
+    *lock(&self.on) = on;
+caught-by:
+    cineris-core::it extensions_approving::a_reload_replaces_tools_and_hooks_with_no_moment_without_a_gate
+
+# The person's key read live (the maintainers, step 29): the finding reads
+# the core's open key at each look, so that approvals opened while a session
+# runs count from its next look; only the open key counts; the prompt waits
+# for the next epoch.
+
+[break] the-key-is-read-once
+rule: A look counts the stores' signatures with the key open now, not the one open as the session opened.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+in: Held::settle
+find: let key = self.inputs.person.verifier();
+replace: let key = self.inputs.verifier;
+caught-by:
+    cineris-core::it extensions_approving::a_proposal_approved_after_the_approvals_are_opened_in_a_locked_session_loads_at_once
+    cineris-core::it extensions_approving::approvals_opened_mid_session_load_a_pinned_extension_at_the_next_turn_with_no_gap
+
+[break] a-key-opened-since-is-no-change
+rule: A turn's start looks again when the approvals were opened since the last look, though no file changed.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+in: Shared::recheck
+find: changed.is_none() && held.inputs.person.verifier() == held.inputs.verifier
+replace: changed.is_none()
+caught-by:
+    cineris-core::it extensions_approving::approvals_opened_mid_session_load_a_pinned_extension_at_the_next_turn_with_no_gap
+
+[break] another-key-is-opened-in-place-of-the-open-one
+rule: Only the open key counts: a core opens one key, and another is refused, never put in its place.
+file: crates/cineris-core/src/person.rs
+in: Core::open_approvals
+find: Some(open) if open != key.verifier() => Err(KeyRefusal::NotTheOpenKey),
+replace: Some(open) if open != key.verifier() => { self.inner.person.open(key.verifier()); Ok(()) }
+caught-by:
+    cineris-core::it extensions_approving::only_the_open_key_counts_and_no_other_is_opened_beside_it
+
+[break] the-prompt-changes-mid-epoch
+rule: An extension that starts counting while a session runs has its text wait for the next epoch: the prompt of every request in the epoch is the first's.
+file: crates/cineris-agent/src/turn/epochs.rs
+find: if self.context.epoch.is_none() || self.context.unchecked {
+replace: if true {
+packages: cineris-core
+caught-by:
+    cineris-core::it extensions_approving::approvals_opened_mid_session_load_a_pinned_extension_at_the_next_turn_with_no_gap
+
+[break] a-rewritten-registration-is-taken
+rule: A registration cache entry other than the one the person signed in the pin is not taken: the extension is registered again from its approved code.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+find: && registration == Some(entry.hash())
+replace: && registration.is_some()
+caught-by:
+    cineris-core::it extensions_approving::a_rewritten_registration_is_not_taken_over_the_one_signed
+
+[break] a-new-command-is-named-bare
+rule: The model is told each new command as it is typed after `/`, `name:command`.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+find: .map(|command| format!("{name}:{}", command.name))
+replace: .map(|command| command.name.clone())
+caught-by:
+    cineris-core::it proposing::a_new_command_is_named_to_the_model_as_it_is_typed
+
+[break] a-live-registration-other-than-the-signed-one-is-loaded
+rule: An approved extension the cache misses is registered again from its code, and loaded only if that registers what the person signed in the pin.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+find: Some(signed) if entry.hash() != signed =>
+replace: Some(signed) if false && entry.hash() != signed =>
+caught-by:
+    cineris-core::it extensions_approving::a_live_registration_other_than_the_signed_one_is_not_loaded
+
+[break] a-pruned-copy-is-not-written-again
+rule: Once the pin names the hash, an approval writes again an approved copy another session's prune took before the commit.
+file: crates/cineris-core/src/ext/approving/session.rs
+find: if copies::read(state, &hash).is_err() {
+replace: if false {
+caught-by:
+    cineris-core::it extensions_approving::a_copy_and_registration_pruned_before_the_commit_are_written_again
+
+[break] a-projects-trust-is-read-with-the-key-opened-later
+rule: A project's trust is read with the key as the session opened, so that it stays as the session opened with it when the approvals open later.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+find: match store.project(key, inputs.trust_verifier.as_ref()) {
+replace: match store.project(key, inputs.verifier.as_ref()) {
+caught-by:
+    cineris-core::it extensions_approving::a_projects_trust_stays_as_the_session_opened_when_the_approvals_open_later
+
+[break] the-result-says-written-when-not
+rule: The model is told the folder was written only when it was.
+file: crates/cineris-core/src/ext/propose.rs
+find: let mut lines = vec![if approved.written {
+replace: let mut lines = vec![if true {
+caught-by:
+    cineris-core ext::propose::tests::the_result_says_the_folder_was_written_only_when_it_was
+
+[break] no-registration-is-kept-before-the-pin
+rule: An approval keeps the registration it pins in the cache before the pin.
+file: crates/cineris-core/src/ext/approving/session.rs
+find: .put(&hash, entry)
+replace: .load().cache.get(&hash).map_or(Ok(()), |_| Ok::<(), cineris_ext::cache::CacheError>(())).map(|()| drop(entry))
+caught-by:
+    cineris-core::it extensions_approving::a_copy_and_registration_pruned_before_the_commit_are_written_again

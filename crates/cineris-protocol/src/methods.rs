@@ -88,6 +88,11 @@ pub struct ClientCapabilities {
     /// It answers `trust/request`.
     #[serde(default)]
     pub trust: bool,
+    /// It answers `extension/review` (since step 29): it can show a
+    /// self-written extension's proposal whole and sign the person's yes
+    /// with the key their password makes. Absent: `false`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reviews: bool,
     /// It wants `item.delta` events.
     #[serde(default)]
     pub deltas: bool,
@@ -1850,6 +1855,262 @@ pub struct TrustResponse {
     pub signature: Option<String>,
 }
 
+/// `extension/review` (since step 29): may this extension the model wrote,
+/// which passed its checks, be approved? Put only to the session's `user`
+/// clients that declared `reviews`. A front end works out the hash of the
+/// files, the manifest in words, the broad capabilities and the prompt's
+/// text itself, from the files it shows, and signs only what it showed
+/// (`docs/steps/29/answered.md`, section 3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ExtensionReviewRequest {
+    /// The session.
+    pub session_id: SessionId,
+    /// The turn whose call proposed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<TurnId>,
+    /// The extension's name.
+    pub name: String,
+    /// The proposal's files, whole, by path.
+    pub files: Vec<ReviewFile>,
+    /// The hash of the files, lowercase hexadecimal: what the pin names.
+    pub hash: String,
+    /// The folder a yes writes the files to, as the person is shown paths:
+    /// under `~` with `/` between names where it is in the home directory,
+    /// and elsewhere as the system writes it (`\` on Windows).
+    pub destination: String,
+    /// What is at `destination` now, which a yes replaces, read afresh each
+    /// time the review is put.
+    pub there: ReviewThere,
+    /// For a change of an extension the person approved: the version their
+    /// pins approve now, counted with the session's key. Absent when the
+    /// user's pins approve nothing of this name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved: Option<ReviewApproved>,
+    /// What a yes writes, which the person signs: the user's pins with this
+    /// extension pinned at `hash`, with what it registered.
+    ///
+    /// Absent, with `summary` empty, when the review was put while the
+    /// person's approvals were locked, in a core whose front end in its own
+    /// process can open them at the yes: the pins cannot be proposed
+    /// without the person's open key, so that front end opens them with
+    /// the password the yes is, has the core propose them then, checks that
+    /// what it proposes pins exactly these files and this registration, and
+    /// signs that. A yes to a review with no proposal is refused, as an
+    /// unsigned yes is. A core reached over RPC never puts one: there
+    /// nothing opens the approvals, and the tool is refused at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<ApprovalProposal>,
+    /// What a yes changes, one line each, for the person to read before
+    /// they sign.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub summary: Vec<String>,
+    /// What its script registered when the checks evaluated it.
+    pub registered: ReviewRegistered,
+    /// Each test the model gave, with what it did. The tests ran with the
+    /// host's functions simulated: they show what the script asked for in
+    /// those cases, not what it will do.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tests: Vec<ReviewTest>,
+}
+
+/// A folder at an [`ExtensionReviewRequest`]'s destination.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ReviewThereFolder {
+    /// Its hash as an extension's folder, lowercase hexadecimal, read
+    /// without following links: the hash a pin of it would name.
+    pub hash: String,
+}
+
+/// Something at an [`ExtensionReviewRequest`]'s destination that could not
+/// be read as an extension's folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ReviewThereUnreadable {
+    /// Why, in words.
+    pub why: String,
+}
+
+open_union! {
+    /// What is at an extension review's destination now: what a yes
+    /// replaces there.
+    pub enum ReviewThere [kind] {
+        /// Nothing: a yes makes the folder.
+        Nothing(Empty) => "nothing",
+        /// A link, which a yes unlinks and does not follow.
+        Link(Empty) => "link",
+        /// A file, not a folder.
+        File(Empty) => "file",
+        /// A folder, read as an extension's.
+        Folder(ReviewThereFolder) => "folder",
+        /// Something that could not be read as an extension's folder.
+        Unreadable(ReviewThereUnreadable) => "unreadable",
+    }
+}
+
+/// The version of an extension the user's pins approve now, for a review
+/// of a change to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ReviewApproved {
+    /// The approved version's hash, lowercase hexadecimal: the pin's.
+    pub hash: String,
+    /// The approved version's files, whole, by path, read from the copy
+    /// kept when it was approved. Absent when no copy is kept or it does not
+    /// hash to its name: a front end then says that the approved version's
+    /// files are not kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<ReviewFile>>,
+}
+
+/// One file of an [`ExtensionReviewRequest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ReviewFile {
+    /// Its path in the extension's folder, `/` between names.
+    pub path: String,
+    /// Its text, whole.
+    pub text: String,
+}
+
+/// What an extension's script registered, as a review shows it. The
+/// descriptions are its author's words.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ReviewRegistered {
+    /// Its tools.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<ReviewTool>,
+    /// Its commands.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<ReviewCommand>,
+    /// Its hooks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hooks: Vec<ReviewHook>,
+}
+
+/// A tool an extension registered: everything of it the registration's
+/// hash covers, so that a front end can rebuild the hash the proposal pins
+/// from what it shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ReviewTool {
+    /// Its name within the extension.
+    pub name: String,
+    /// Its author's description.
+    pub description: String,
+    /// The JSON Schema of its arguments, as the script gave it: data, shown
+    /// as code.
+    pub input_schema: serde_json::Value,
+    /// What its author says: it changes nothing. It decides nothing.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub read_only: bool,
+}
+
+/// A command an extension registered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ReviewCommand {
+    /// The name typed after `/` and its extension's name.
+    pub name: String,
+    /// Its author's description.
+    pub description: String,
+    /// Its named arguments.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arguments: Vec<String>,
+}
+
+/// A hook an extension registered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ReviewHook {
+    /// The event, as written (`tool.before`).
+    pub event: String,
+    /// What a hook on the event lets the extension see, in words.
+    pub sees: String,
+    /// For a tool event, the tools it runs on. Empty: every tool.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<String>,
+    /// It only observes: never waited for, its answer not read.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub observe: bool,
+    /// Its time, in milliseconds, when not the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+}
+
+/// One test of a review, as the checks ran it. Every test of a proposal
+/// that is put to the person passed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ReviewTest {
+    /// Its name, as the model gave it.
+    pub name: String,
+    /// Whether it passed.
+    pub passed: bool,
+    /// What came back, as compact JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub returned: Option<String>,
+    /// What was expected, if anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected: Option<String>,
+    /// The host calls it made, in order, with their answers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<ReviewCall>,
+    /// How many of its calls were left out, to keep the checks' report
+    /// within its size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls_left_out: Option<u64>,
+}
+
+/// One host call a test's script made.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ReviewCall {
+    /// The function: `exec`, `fs.read`, `http.fetch`, ….
+    pub function: String,
+    /// Its arguments, as JSON.
+    pub arguments: String,
+    /// Why the manifest refused it, when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
+    /// What the script was given: a result, as JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    /// Or the error it was given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// The answer to `extension/review`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ExtensionReviewResponse {
+    /// Whether the person approved it.
+    #[serde(default)]
+    pub approved: bool,
+    /// With `approved`: the person's signature over the request's
+    /// `proposal`, 128 lowercase hexadecimal digits, as `trust/request`'s.
+    /// A yes without one, or with one that is not the person's key's over
+    /// exactly that proposal, approves nothing, and the question stays
+    /// open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+    /// Without `approved`: the person's note, which reaches the model as
+    /// their words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// Without `approved`: why the front end answered without the person's
+    /// answer, in its own words. It could not show the review, or could not
+    /// sign the person's yes (their password could not be asked, or what
+    /// it would sign was not what it showed). Such an answer is not the
+    /// person's no: the core neither records it as one nor tells the model
+    /// that they rejected it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
+}
+
 // ------------------------------------------------------- the method tables
 
 /// Why a method call could not be read.
@@ -2169,6 +2430,9 @@ methods! {
     /// Asks whether to trust a project's executable resources. Unanswered:
     /// not trusted.
     Trust(TrustRequest) -> TrustResponse => "trust/request",
+    /// Asks the person to review, and sign, an extension the model wrote
+    /// (since step 29). Unanswered: not approved.
+    ExtensionReview(ExtensionReviewRequest) -> ExtensionReviewResponse => "extension/review",
 }
 
 /// A notification from the server.

@@ -335,7 +335,7 @@ impl App {
                 .filter(|dialog| &dialog.id == id)
                 .map(|dialog| dialog.whole(width, &self.look))
                 .unwrap_or_default();
-            return (0, std::sync::Arc::new(rows));
+            return (0, rows);
         }
         if state.text.is_some() {
             let rows = state
@@ -381,10 +381,15 @@ impl App {
     pub fn viewer_frame(&mut self, rows: usize, width: usize, now: Instant) -> Vec<Line> {
         let since = now.saturating_duration_since(self.began).as_millis();
         self.tick = usize::try_from(since / super::super::SPIN.as_millis()).unwrap_or(0);
+        if self.viewer.is_none() {
+            return Vec::new();
+        }
+        let width = width.max(1);
+        // A review's rows for the width, asked of a thread (step 29).
+        self.ask_review_rows(width);
         let Some(mut state) = self.viewer.take() else {
             return Vec::new();
         };
-        let width = width.max(1);
         state.width = width;
         // A text's rows, made once for the width (`output_lines` has made
         // it safe to show): a scroll draws them, it does not make them.
@@ -412,6 +417,11 @@ impl App {
         }
         let body = rows.saturating_sub(FRAME_ROWS).max(1);
         state.scroll.height = body;
+        // A review's rows whole, kept for the width once its sections are
+        // made for it (step 29).
+        if let Some(dialog) = self.dialogs.front_mut() {
+            dialog.prepare_whole(width, &self.look);
+        }
         if std::mem::take(&mut state.find) {
             self.viewer_search(&mut state, width);
         }
@@ -429,9 +439,11 @@ impl App {
         });
         // A request shown whole whose every row a frame has shown was seen
         // whole: what its dialog offers only then is offered (since step
-        // 25, the rewind's `1`).
+        // 25, the rewind's `1`). A review's rows count only once they are
+        // made for the width, not the line that says they are being made.
         if let Some(id) = state.whole.clone()
             && let Some(dialog) = self.dialogs.front_mut().filter(|dialog| dialog.id == id)
+            && dialog.rows_made_for(width)
         {
             let rows = dialog.whole(width, &self.look).len();
             if state.saw(&window.places, rows, width) {

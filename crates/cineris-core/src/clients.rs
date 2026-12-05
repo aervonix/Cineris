@@ -75,6 +75,7 @@ impl ClientInfo {
                 approvals: true,
                 questions: true,
                 trust: true,
+                reviews: false,
                 deltas: true,
                 experimental: Vec::new(),
             },
@@ -177,6 +178,9 @@ pub(crate) enum Kind {
     Question,
     /// `trust/request`: `trust`.
     Trust,
+    /// `extension/review`: `reviews` (since step 29). Put to `user`
+    /// clients alone.
+    Review,
 }
 
 impl Kind {
@@ -185,6 +189,7 @@ impl Kind {
             ServerRequest::Approval(_) => Self::Approval,
             ServerRequest::Question(_) => Self::Question,
             ServerRequest::Trust(_) => Self::Trust,
+            ServerRequest::ExtensionReview(_) => Self::Review,
         }
     }
 
@@ -194,6 +199,7 @@ impl Kind {
             (Self::Approval, ServerResponse::Approval(_))
                 | (Self::Question, ServerResponse::Question(_))
                 | (Self::Trust, ServerResponse::Trust(_))
+                | (Self::Review, ServerResponse::ExtensionReview(_))
         )
     }
 
@@ -202,6 +208,7 @@ impl Kind {
             Self::Approval => capabilities.approvals,
             Self::Question => capabilities.questions,
             Self::Trust => capabilities.trust,
+            Self::Review => capabilities.reviews,
         }
     }
 }
@@ -305,6 +312,46 @@ fn trust_answer_problem(
         ),
         _ => None,
     }
+}
+
+/// What is wrong with an answer to the review `request`, if anything: a yes
+/// is the person's signature over exactly the proposal the review carried,
+/// which is of the user's pins and never of another unit, checked with
+/// `verifier` as a trust yes is ([`unsigned_yes`]). One that is not is
+/// refused, approves nothing, and the question stays open (step 29's
+/// design, section 3, "Nothing goes over RPC unsigned"). A no is always
+/// taken.
+fn review_answer_problem(
+    request: &ServerRequest,
+    answer: &cineris_protocol::methods::ExtensionReviewResponse,
+    verifier: Option<&cineris_policy::signed::Verifier>,
+) -> Option<&'static str> {
+    if !answer.approved {
+        return None;
+    }
+    let ServerRequest::ExtensionReview(asked) = request else {
+        return Some("This answer is not to a review. The question stays open.");
+    };
+    // Put while the person's approvals were locked, it has nothing to sign
+    // until the core proposes the pins for it (`Core::propose_review`): a
+    // yes before is refused, as an unsigned yes is.
+    let Some(proposal) = &asked.proposal else {
+        return Some(
+            "This review carries no proposal yet: the person's approvals were locked when it \
+             was put, and a yes signs the pins the core proposes once they are open. The \
+             question stays open.",
+        );
+    };
+    if !matches!(
+        proposal,
+        cineris_protocol::methods::ApprovalProposal::UserPins { .. }
+    ) {
+        return Some(
+            "What this review proposes is not a change of the user's pins, so no yes to it is \
+             taken. The question stays open.",
+        );
+    }
+    unsigned_yes(proposal, answer.signature.as_deref(), verifier)
 }
 
 /// What is wrong with a yes's `signature` over `proposal`, checked with
@@ -576,6 +623,7 @@ impl Clients {
             (Kind::Approval, may(Kind::Approval)),
             (Kind::Question, may(Kind::Question)),
             (Kind::Trust, may(Kind::Trust)),
+            (Kind::Review, may(Kind::Review)),
         ];
         let person = self
             .info(client)
@@ -608,6 +656,39 @@ impl Clients {
         lock(&self.open).retain(|_, open| {
             !open.ends_with_askers || session.is_some_and(|session| *session != open.session)
         });
+    }
+
+    /// Gives the open review of `session` whose files hash to `hash`, put
+    /// with no proposal while the person's approvals were locked, the
+    /// proposal the core made for it once they opened (step 29's third
+    /// pull request): a yes to it is then checked against that proposal.
+    /// False when no such review is open, or it has a proposal already.
+    #[cfg(feature = "scripts")]
+    pub(crate) fn give_review_proposal(
+        &self,
+        session: &SessionId,
+        hash: &str,
+        proposal: cineris_protocol::methods::ApprovalProposal,
+    ) -> bool {
+        let mut open = lock(&self.open);
+        let found = open.values_mut().find_map(|open| match &mut open.request {
+            ServerRequest::ExtensionReview(request)
+                if open.session == *session
+                    && request.session_id == *session
+                    && request.hash == hash
+                    && request.proposal.is_none() =>
+            {
+                Some(request)
+            }
+            _ => None,
+        });
+        match found {
+            Some(request) => {
+                request.proposal = Some(proposal);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Closes a request that will not be answered through here any more:
@@ -674,6 +755,13 @@ impl Clients {
         if let ServerResponse::Trust(answer) = &response
             && let Some(problem) =
                 trust_answer_problem(&request.request, answer, verifier, request.project.as_ref())
+        {
+            return Err(refused("invalid_answer", problem));
+        }
+        // A review's yes is the person's signature over the user's pins it
+        // proposed, checked as a trust yes is (step 29's design, section 3).
+        if let ServerResponse::ExtensionReview(answer) = &response
+            && let Some(problem) = review_answer_problem(&request.request, answer, verifier)
         {
             return Err(refused("invalid_answer", problem));
         }
