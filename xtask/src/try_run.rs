@@ -52,7 +52,8 @@ COMMAND is one of:
                                    part with --part ab|tests|size)
   stress -p CRATE... [ARGS]...     the tests many times over (--count repeats)
   startup                          start-up of `cineris` built in the profile
-                                   (release or dist), --count runs
+                                   (release or dist), --count runs; with
+                                   --against, an A/B of the two trees
   perf [ARGS]...                   the performance budgets (step 20)
   perf -p CRATE... [NAME]...       the crates' ignored `perf_` tests, in a release
                                    build (dist with --profile dist), one at a
@@ -137,6 +138,13 @@ perf-ab` builds the crates' ignored `perf_` tests of both trees once, runs them
 in turn, --count rounds (3 when not given), on one runner, and compares the
 measurements they print (`perf: NAME VALUE UNIT`). A NAME narrows the tests;
 other options are refused.
+
+--against REF with `startup` makes it a start-up A/B run: `cargo xtask startup
+--base` builds both trees' `cineris` in the profile (release or dist), measures
+every row on each in turn, five rounds (`startup --rounds N` for another number,
+2 to 20), --count runs a row in a round (30 when not given), on one runner, and
+gives each row's median per side and the change. --check, --budget and
+--workspace are refused with it.
 
 --dependents beside -p, in `test`, `stress` or `perf -p`, is resolved here, as
 `cargo xtask test --dependents -p CRATE` resolves it: the crates it added are
@@ -597,6 +605,9 @@ impl Inputs {
             if verb == "perf" {
                 return self.perf_ab(rest, against);
             }
+            if verb == "startup" {
+                return self.startup_ab(rest, against);
+            }
             return self.ab(verb, rest, against);
         }
         let squeezed = self.load.is_some() || self.cores.is_some();
@@ -658,6 +669,14 @@ impl Inputs {
                     return Err(
                         "start-up is measured on a release build: choose the release or \
                                 the dist profile"
+                            .to_owned(),
+                    );
+                }
+                refuse_ab_inputs(rest)?;
+                if rest.iter().any(|word| word == "--rounds") {
+                    return Err(
+                        "`--rounds` is the rounds of a start-up A/B: it goes with the \
+                         `against` input"
                             .to_owned(),
                     );
                 }
@@ -847,6 +866,21 @@ fn validate(command: &[String]) -> Result<()> {
     }
 }
 
+/// Refuses `--base` and `--label` in a `startup` command's words: the base
+/// of a start-up A/B is the `against` input's checkout, and its name the
+/// `label` input, which `try` passes itself.
+fn refuse_ab_inputs(words: &[String]) -> Result<()> {
+    for (flag, input) in [("--base", "against"), ("--label", "label")] {
+        if words.iter().any(|word| word == flag) {
+            return Err(format!(
+                "`{flag}` is the `{input}` input: a start-up A/B's base is the `against` ref, \
+                 checked out by the workflow"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Whether `cargo xtask startup` takes `arguments`: the profile's build
 /// (the runner has no binary to name), the runs, the budget column and the
 /// check. The profile is set by the `profile` input.
@@ -871,6 +905,23 @@ fn check_startup(arguments: &[String]) -> Result<()> {
             "--check" => {}
             "--workspace" => {
                 value("a directory")?;
+            }
+            "--rounds" => {
+                let text = value("a number")?;
+                if !text
+                    .parse::<usize>()
+                    .is_ok_and(|rounds| (2..=20).contains(&rounds))
+                {
+                    return Err(format!("`--rounds {text}` is not a number from 2 to 20"));
+                }
+            }
+            // What `try` gives a start-up A/B itself, from its inputs: a
+            // command's own `--base` or `--label` is refused before this.
+            "--base" => {
+                value("a checkout of the workspace")?;
+            }
+            "--label" => {
+                value("what to call the base")?;
             }
             "--profile" if !seen_profile => {
                 value("a cargo profile")?;
@@ -1360,6 +1411,59 @@ impl Inputs {
     /// `perf -p CRATE… --against REF`: the crates' ignored `perf_` tests of
     /// both trees, built once each and run in turn on this runner, and the
     /// measurements they print compared (`cargo xtask perf-ab`).
+    /// `startup` with `against`: `startup --base`, both trees' `cineris`
+    /// built in the profile and measured in turn, round by round, on one
+    /// runner. The `count` input is each row's runs in a round, as it is
+    /// for `startup` alone; `--rounds N` in the command, the rounds.
+    fn startup_ab(&self, rest: &[String], against: &str) -> Result<Vec<String>> {
+        if self.profile == "ci" {
+            return Err(
+                "start-up is measured on a release build: choose the release or the dist profile"
+                    .to_owned(),
+            );
+        }
+        if self.load.is_some() || self.cores.is_some() {
+            return Err(
+                "`--load` and `--cores` go with a stress run, not a start-up A/B".to_owned(),
+            );
+        }
+        refuse_ab_inputs(rest)?;
+        for (flag, why) in [
+            (
+                "--check",
+                "it holds one tree to the budgets, and an A/B compares two",
+            ),
+            (
+                "--budget",
+                "it chooses the budgets, which an A/B holds neither tree to",
+            ),
+            (
+                "--workspace",
+                "an A/B measures both trees' rows in an empty directory",
+            ),
+        ] {
+            if rest.iter().any(|word| word == flag) {
+                return Err(format!("`{flag}` does not go with a start-up A/B: {why}"));
+            }
+        }
+        let mut command: Vec<String> = [
+            "startup",
+            "--profile",
+            &self.profile,
+            "--base",
+            AB_BASE,
+            "--label",
+            &self.label_of(against),
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        if let Some(count) = self.count {
+            command.extend(["--runs".to_owned(), count.to_string()]);
+        }
+        command.extend(rest.iter().cloned());
+        Ok(command)
+    }
+
     fn perf_ab(&self, rest: &[String], against: &str) -> Result<Vec<String>> {
         let (packages, names) = packages_and_others(rest)?;
         if packages.is_empty() {
@@ -2784,6 +2888,84 @@ mod tests {
             Ok("startup --profile dist --runs 40".to_owned())
         );
         let error = try_command(&["--command", "startup"]).unwrap_err();
+        assert!(error.contains("release build"), "{error}");
+        let error =
+            try_command(&["--command", "startup --rounds 3", "--profile", "dist"]).unwrap_err();
+        assert!(error.contains("goes with the `against` input"), "{error}");
+        let error = try_command(&[
+            "--command",
+            "startup --base ../elsewhere",
+            "--profile",
+            "dist",
+        ])
+        .unwrap_err();
+        assert!(error.contains("`--base` is the `against` input"), "{error}");
+    }
+
+    #[test]
+    fn against_makes_startup_an_ab_of_the_two_trees_on_one_runner() {
+        assert_eq!(
+            try_command(&[
+                "--command",
+                "startup",
+                "--profile",
+                "dist",
+                "--against",
+                "main"
+            ]),
+            Ok("startup --profile dist --base ../ab-base --label main".to_owned())
+        );
+        // The count is each row's runs in a round, as for `startup` alone;
+        // the rounds are the command's.
+        assert_eq!(
+            try_command(&[
+                "--command",
+                "startup --rounds 7",
+                "--profile",
+                "release",
+                "--against",
+                "origin/main",
+                "--count",
+                "20"
+            ]),
+            Ok(
+                "startup --profile release --base ../ab-base --label origin/main --runs 20 \
+                 --rounds 7"
+                    .to_owned()
+            )
+        );
+        for (command, expected) in [
+            (
+                "startup --check",
+                "`--check` does not go with a start-up A/B",
+            ),
+            (
+                "startup --budget linux",
+                "`--budget` does not go with a start-up A/B",
+            ),
+            (
+                "startup --workspace .",
+                "`--workspace` does not go with a start-up A/B",
+            ),
+            ("startup --rounds 1", "not a number from 2 to 20"),
+            (
+                "startup --base ../elsewhere",
+                "`--base` is the `against` input",
+            ),
+            ("startup --label x", "`--label` is the `label` input"),
+        ] {
+            let error = try_command(&[
+                "--command",
+                command,
+                "--profile",
+                "dist",
+                "--against",
+                "main",
+            ])
+            .unwrap_err();
+            assert!(error.contains(expected), "{command}: {error}");
+        }
+        let error = try_command(&["--command", "startup", "--against", "main"]).unwrap_err();
         assert!(error.contains("release build"), "{error}");
     }
 

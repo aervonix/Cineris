@@ -265,3 +265,61 @@ find: json!({ "break": id, "status": "does-not-compile", "detail": detail, "seco
 replace: json!({ "break": id, "status": "does-not-compile", "detail": detail })
 caught-by:
     mutate::drive::tests::a_breaks_time_is_kept_whatever_its_outcome_and_the_gathering_says_it
+
+# Part B: a start-up A/B on one runner.
+
+[break] startup-ab-same-side-first
+rule: Each side goes first in every other round, so that what drifts during the job falls on both alike.
+file: xtask/src/startup/ab.rs
+in: order
+find: if round % 2 == 1
+replace: if round > 0
+caught-by:
+    startup::ab::tests::each_side_goes_first_in_every_other_round
+    startup::ab::tests::each_round_measures_both_sides_in_turn_and_each_rows_figures_go_to_its_side
+
+[break] startup-ab-figures-to-the-other-side
+rule: Each side's figures go to that side.
+file: xtask/src/startup/ab.rs
+in: drive
+find: numbers[usize::from(side == Side::Head)]
+replace: numbers[usize::from(side == Side::Base)]
+caught-by:
+    startup::ab::tests::each_round_measures_both_sides_in_turn_and_each_rows_figures_go_to_its_side
+
+[break] startup-ab-takes-check
+rule: An A/B holds neither tree to a budget: --check is refused with --base.
+file: xtask/src/startup.rs
+in: run
+find: (check, "--check: an A/B compares two trees, and holds neither to a budget")
+replace: (false, "--check: an A/B compares two trees, and holds neither to a budget")
+caught-by:
+    startup::tests::an_ab_of_two_trees_takes_its_own_options_and_refuses_the_budgets
+
+[break] perf-ab-record-forgets-its-subject
+rule: The record says what was measured, so that try-result's report of a start-up A/B says it.
+file: xtask/src/perf_ab.rs
+in: to_json
+find: "subject": results.subject
+replace: "subject": None::<String>
+caught-by:
+    perf_ab::tests::the_record_reads_back_what_was_written
+
+[break] try-startup-against-not-an-ab
+rule: startup with against is the A/B of the two trees.
+file: xtask/src/try_run.rs
+in: Inputs::build
+find: if verb == "startup" {
+replace: if verb == "startup-ab-off" {
+caught-by:
+    try_run::tests::against_makes_startup_an_ab_of_the_two_trees_on_one_runner
+
+[break] try-startup-takes-a-base-of-its-own
+rule: A start-up A/B's base is the against input's checkout: a command's own --base is refused.
+file: xtask/src/try_run.rs
+in: refuse_ab_inputs
+find: if words.iter().any(|word| word == flag)
+replace: if false
+caught-by:
+    try_run::tests::against_makes_startup_an_ab_of_the_two_trees_on_one_runner
+    try_run::tests::startup_is_measured_on_a_release_build

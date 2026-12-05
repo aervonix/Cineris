@@ -29,6 +29,11 @@
 //! percentile are printed against the budget of the column `--budget`
 //! names, and added to the job's summary in CI. With `--check` a median
 //! over its budget fails the command.
+//!
+//! `--base DIR` with `--profile` measures two trees on one machine in place
+//! of one against the budgets: [`ab`].
+
+mod ab;
 
 use std::fs;
 use std::io::Read;
@@ -61,6 +66,10 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
     let mut check = false;
     let mut profile = None;
     let mut tree: Option<PathBuf> = None;
+    let mut base: Option<PathBuf> = None;
+    let mut label: Option<String> = None;
+    let mut rounds: Option<usize> = None;
+    let mut budget_given = false;
     let mut rest = arguments.iter();
     while let Some(argument) = rest.next() {
         match argument.as_str() {
@@ -71,7 +80,35 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
                     .filter(|runs| *runs > 0)
                     .ok_or("`--runs` takes a number above zero")?;
             }
-            "--budget" => column = rest.next().ok_or("`--budget` takes a column")?.clone(),
+            "--budget" => {
+                column = rest.next().ok_or("`--budget` takes a column")?.clone();
+                budget_given = true;
+            }
+            "--base" => {
+                base = Some(PathBuf::from(
+                    rest.next()
+                        .ok_or("`--base` takes a checkout of the workspace")?,
+                ));
+            }
+            "--label" => {
+                label = Some(
+                    rest.next()
+                        .ok_or("`--label` takes what to call the base")?
+                        .clone(),
+                );
+            }
+            "--rounds" => {
+                rounds = Some(
+                    rest.next()
+                        .and_then(|value| value.parse().ok())
+                        .filter(|rounds| (ab::FEWEST_ROUNDS..=ab::MOST_ROUNDS).contains(rounds))
+                        .ok_or(format!(
+                            "`--rounds` takes a number from {} to {}",
+                            ab::FEWEST_ROUNDS,
+                            ab::MOST_ROUNDS
+                        ))?,
+                );
+            }
             "--check" => check = true,
             "--workspace" => {
                 tree = Some(PathBuf::from(
@@ -90,7 +127,47 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
         }
     }
     const USAGE: &str = "usage: cargo xtask startup BINARY|--profile PROFILE [--runs N] \
-                         [--budget desktop|linux|windows] [--check] [--workspace DIR]";
+                         [--budget desktop|linux|windows] [--check] [--workspace DIR]\n       \
+                         cargo xtask startup --profile PROFILE --base DIR [--label NAME] \
+                         [--rounds N] [--runs N]";
+    if let Some(base) = base {
+        let refused = [
+            (
+                binary.is_some(),
+                "a binary: an A/B builds both trees, so give --profile",
+            ),
+            (
+                check,
+                "--check: an A/B compares two trees, and holds neither to a budget",
+            ),
+            (
+                budget_given,
+                "--budget: an A/B compares two trees, and holds neither to a budget",
+            ),
+            (
+                tree.is_some(),
+                "--workspace: an A/B measures both trees' rows in an empty directory",
+            ),
+        ];
+        if let Some((_, what)) = refused.iter().find(|(given, _)| *given) {
+            return Err(format!("`--base` does not go with {what}\n{USAGE}"));
+        }
+        let profile = profile.ok_or(format!("`--base` needs --profile\n{USAGE}"))?;
+        return ab::run(&ab::Request {
+            profile: &profile,
+            base: &base,
+            label: label.as_deref(),
+            rounds: rounds.unwrap_or(ab::ROUNDS),
+            runs,
+        });
+    }
+    for (given, flag) in [(label.is_some(), "--label"), (rounds.is_some(), "--rounds")] {
+        if given {
+            return Err(format!(
+                "`{flag}` goes with `--base`, an A/B of two trees\n{USAGE}"
+            ));
+        }
+    }
     let binary = match (binary, profile) {
         (Some(binary), None) => binary,
         (None, Some(profile)) => build(&profile)?,
@@ -101,13 +178,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
         }
         (None, None) => return Err(USAGE.to_owned()),
     };
-    let binary =
-        fs::canonicalize(&binary).map_err(|error| format!("{}: {error}", binary.display()))?;
     let (version_budget, headless_budget) = budget(&column)?;
-
-    let scratch = std::env::temp_dir().join(format!("cineris-startup-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&scratch);
-    fs::create_dir_all(&scratch).map_err(|error| format!("{}: {error}", scratch.display()))?;
     // Absolute, not canonical: on Windows a canonical path is the
     // extended-length form, which is no working directory (AGENTS.md).
     let tree = tree
@@ -115,9 +186,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
             std::path::absolute(&tree).map_err(|error| format!("{}: {error}", tree.display()))
         })
         .transpose()?;
-    let outcome = measure(&binary, &scratch, runs, tree.as_deref());
-    let _ = fs::remove_dir_all(&scratch);
-    let rows = outcome?;
+    let rows = measure_once(&binary, runs, tree.as_deref())?;
 
     let mut table = format!(
         "### Start-up, against the `{column}` budgets\n\n| What | Median | 95th percentile | Budget |\n|---|---:|---:|---:|\n"
@@ -149,8 +218,27 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Builds `cineris` in `profile` and returns where it is.
-fn build(profile: &str) -> Result<PathBuf> {
+/// Measures every row once on `binary`, `runs` runs each, in a scratch
+/// folder of its own that is removed after (`tree`: the headless rows'
+/// working directory in place of an empty one).
+fn measure_once(
+    binary: &Path,
+    runs: usize,
+    tree: Option<&Path>,
+) -> Result<Vec<(String, Vec<f64>)>> {
+    let binary =
+        fs::canonicalize(binary).map_err(|error| format!("{}: {error}", binary.display()))?;
+    let scratch = std::env::temp_dir().join(format!("cineris-startup-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    fs::create_dir_all(&scratch).map_err(|error| format!("{}: {error}", scratch.display()))?;
+    let outcome = measure(&binary, &scratch, runs, tree);
+    let _ = fs::remove_dir_all(&scratch);
+    outcome
+}
+
+/// Refuses what is not the name of a cargo profile, so that nothing else
+/// reaches cargo.
+fn check_profile_name(profile: &str) -> Result<()> {
     if profile.is_empty()
         || !profile
             .bytes()
@@ -158,6 +246,12 @@ fn build(profile: &str) -> Result<PathBuf> {
     {
         return Err(format!("`{profile}` is not the name of a cargo profile"));
     }
+    Ok(())
+}
+
+/// Builds `cineris` in `profile` and returns where it is.
+fn build(profile: &str) -> Result<PathBuf> {
+    check_profile_name(profile)?;
     if profile == crate::shipped::PROFILE {
         // The shipped binary, built as it is shipped.
         crate::shipped::build(None)?;
@@ -420,6 +514,54 @@ mod tests {
         // Nothing reaches cargo that is not a profile's name.
         let error = run(&strings(&["--profile", "dist --config x"])).unwrap_err();
         assert!(error.contains("not the name of a cargo profile"), "{error}");
+    }
+
+    #[test]
+    fn an_ab_of_two_trees_takes_its_own_options_and_refuses_the_budgets() {
+        let refused = |words: &[&str], expected: &str| {
+            let error = run(&strings(words)).unwrap_err();
+            assert!(error.contains(expected), "{words:?}: {error}");
+        };
+        refused(&["--base", "../b"], "`--base` needs --profile");
+        refused(&["target/cineris", "--base", "../b"], "a binary");
+        refused(
+            &["--profile", "dist", "--base", "../b", "--check"],
+            "--check",
+        );
+        refused(
+            &["--profile", "dist", "--base", "../b", "--budget", "linux"],
+            "--budget",
+        );
+        refused(
+            &["--profile", "dist", "--base", "../b", "--workspace", "."],
+            "--workspace",
+        );
+        refused(
+            &["--profile", "dist", "--label", "main"],
+            "goes with `--base`",
+        );
+        refused(
+            &["--profile", "dist", "--rounds", "3"],
+            "goes with `--base`",
+        );
+        refused(
+            &["--profile", "dist", "--base", "../b", "--rounds", "1"],
+            "from 2 to 20",
+        );
+        refused(
+            &["--profile", "dist", "--base", "../b", "--rounds", "21"],
+            "from 2 to 20",
+        );
+        // Nothing reaches cargo that is not a profile's name, and a base
+        // that is no checkout is refused before anything is built.
+        refused(
+            &["--profile", "dist --config x", "--base", "../b"],
+            "not the name of a cargo profile",
+        );
+        refused(
+            &["--profile", "dist", "--base", "no-such-tree-here"],
+            "is not a checkout of the workspace",
+        );
     }
 
     #[test]

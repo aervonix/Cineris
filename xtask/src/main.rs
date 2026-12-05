@@ -302,6 +302,10 @@ Not blocking (the `main` and `nightly` workflows run these)
                     Time `--version` under both names, and a headless run to
                     its request, against the start-up budgets. With
                     --profile, build `cineris` in that profile first.
+  startup --profile PROFILE --base DIR [--label NAME] [--rounds N] [--runs N]
+                    The same rows of two trees on one machine: both built in
+                    the profile, measured in turn for N rounds (5; 2 to 20),
+                    each row's median per side and the change.
   perf [--runs N] [--seconds N] [--json PATH]
                     Measure the terminal layer's demo, optimised, in a
                     pseudo-terminal: start to first frame, key to frame idle
