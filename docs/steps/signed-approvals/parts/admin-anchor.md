@@ -2,7 +2,7 @@
 
 Designed in the signed approvals step's third pull request, and **built in a fourth**, after the third is merged: the third would otherwise pass the size the maintainers set for it (2026-12-05). Answer 1: "the password, now; an administrator's anchor later", offered at set-up where it holds. Answer E: the anchor comes in the third pull request.
 
-This note is written before anything is built. The maintainers settled C1 to C3 and C5 on 2026-12-05. **C4 waits for the owner.** It is built as recommended, in a commit of its own, and the decision record states its exception to the review's finding 10 as pending the owner.
+This note is written before anything is built. The maintainers settled C1 to C3 and C5 on 2026-12-05. **C4 was the owner's: yes, on 2026-12-05** ([third-pr-calls.md](third-pr-calls.md)). It is built as recommended, in a commit of its own, and the decision record states its exception to the review's finding 10.
 
 **Revised after an independent early read.** The first draft had three gaps:
 - It missed an administrator with UAC turned off.

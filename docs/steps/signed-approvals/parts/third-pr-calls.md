@@ -40,7 +40,8 @@ Each part's design note was read by an independent reviewer before anything was 
 | C1 | Where | One file per user under the managed folder. Its check is the managed file's, moved to `cineris_base::admin_file`; `Anchor::read` is the only constructor. |
 | C2 | Set-up | The harness prints the command for the person to run and checks the result. On Windows the command takes ownership of a folder made before it. |
 | C3 | Where it does not hold (revised) | Refused in a user namespace, under WSL with interop on or unknown, for a Linux user in `docker`, `lxd`, `incus-admin`, `libvirt` or `disk`, and on Windows for any account but a standard, non-elevated one with none of the privileges that write past a list. NOPASSWD gets a warning. |
-| C4, **the owner's** | Its effect | The anchor alone decides, and makes a second `Verifier`, an exception to the review's finding 10. Built in a commit of its own. |
+| C4, **the owner's** | Its effect | **Yes** (the owner, 2026-12-05): the anchor alone decides, and makes a second `Verifier`, an exception to the review's finding 10. Built in a commit of its own. |
+| —, **the owner's** | A Linux user who can use `sudo` | **Not refused** (the owner, 2026-12-05). A `sudo` password typed in a shell the model's code can change stays the residual stated in `security.md`, §3, and decision 0045, and set-up's offer says it on Linux before it asks. |
 | C5 | A reset | Falls back to the password, which needs the person, and says why. **A reset does not revoke** what the old key signed while the anchor names it. The reset prints the commands to remove the anchor and to install the new key. |
 | — | Step 29 | Step 29 asks for the person through a client that declares `reviews`, never through approvals being open, so an anchor does not stand in for the person there. The fourth pull request re-tests step 29's call 10 and its review dialog with a core opened by an anchor. |
 
