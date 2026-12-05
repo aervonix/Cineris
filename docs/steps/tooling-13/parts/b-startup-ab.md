@@ -25,3 +25,10 @@ An independent reviewer read the whole diff before the first push. What it found
 - **A refusal test could pass for the wrong reason:** the tests of `--check`, `--budget` and `--workspace` with `--base` named a base that was no checkout, so the base's own refusal would have stood in for a missing one. They name this tree now, which is refused only after the options.
 - **The docs:** the `against` input's row, the workflow's description of it, and a note that the A/B builds both trees as the shipped build is built, with this tree's toolchain, where a plain `startup --profile release` builds with `cargo build`.
 - **Left as they are, said here:** a build target set in the environment or a tree's cargo configuration (`CARGO_BUILD_TARGET`, `build.target`) puts the binary where neither `startup` nor its A/B looks, so an older binary left in the profile's folder would be measured (both read the profile's folder, as `startup` always has; the runners set no target); and the base is built with this tree's toolchain, as `perf-ab` and `ab` build theirs.
+
+## The second review, of the fixes
+
+- **A connection left waiting by an earlier run was taken as the next run's** (a run that connected and died before its connection was marked taken, or a client that tried again on a new connection): the next run would be timed at nothing, or fail. Every connection waiting is now taken and dropped before a run starts, outside the clock; tested with a connection left waiting, its request sent, before two runs of a helper process that sends its own.
+- **Waits with no limit were left:** a run that never connected and never ended, and the wait for a run's end after a failed read. A run not ended 60 s after it started is now stopped, and the A/B fails saying so; the test above holds its runs to 5 s, so a run that took the wrong connection fails in seconds.
+- **The waiter had no break:** one now removes its connection, and the test of a run that ends early catches it (by its time limit, which is what the waiter prevents).
+- Nothing measured is added: the thread is started before the clock, and inside the measured time there is one send on a channel.
