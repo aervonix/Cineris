@@ -60,6 +60,8 @@ match = "git log --no-merges --max-count=200 --oneline --no-decorate --no-show-s
 action = "allow"
 ```
 
+An `allow` rule you add to your own configuration file applies once you approve the file with your approvals' password: the next session asks, or run `cineris config approve` at a terminal.
+
 The `*` stands for the words after the options: the revision. It comes after `--end-of-options`, after which git reads no word as an option and refuses one that looks like one. So this rule allows no other option, such as `--output`, which writes the log to a file, or `-p`, which runs the diff programs a repository's configuration can name. A rule of `git log *` would allow both, to the model as well as to the extension.
 
 What a repository's own configuration can make git start, this line closes where an option does: `--no-show-signature` keeps git from checking each signed commit's signature, which the configuration can turn on (`log.showSignature`) and run through a program it names (`gpg.program`). What no option closes on every git:
