@@ -1,0 +1,1 @@
+{"additionalProperties":false,"properties":{"depth":{"description":"For a directory: how many levels down to go. 1, its own files, unless given.","maximum":8,"minimum":1,"type":"integer"},"path":{"description":"A file or a directory in the workspace.","minLength":1,"type":"string"}},"required":["path"],"type":"object"}

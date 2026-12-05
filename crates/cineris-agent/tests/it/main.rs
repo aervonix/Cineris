@@ -54,6 +54,7 @@ mod retries;
 mod roles;
 mod rounds;
 mod run_stops;
+mod schemas;
 pub mod sessions;
 mod settings;
 mod speed;

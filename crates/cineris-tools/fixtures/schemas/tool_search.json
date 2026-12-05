@@ -1,0 +1,1 @@
+{"additionalProperties":false,"properties":{"limit":{"description":"The most tools to return. 8 unless given.","maximum":25,"minimum":1,"type":"integer"},"query":{"description":"Words to look for, or `source/` for all of one source's tools.","type":"string"}},"required":["query"],"type":"object"}
