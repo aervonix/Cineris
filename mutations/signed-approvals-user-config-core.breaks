@@ -250,3 +250,23 @@ find: unverified: matches!(options.user_pin, UserPinState::AwaitingYes)
 replace: unverified: false
 caught-by:
     cineris-cli::bin/cineris approvals::tests::config_approve_says_an_approval_may_be_lost_only_where_a_key_is_set_up
+
+[break] the-open-says-approve-where-nobody-can
+rule: Where a key is set up and the approvals are not open in the run, the open says that none of the user's file's widenings is used in it, approved or not, and how a run with no terminal is given what it needs; never "approve them" as if someone could (the owner's calls B4 i and ii).
+file: crates/cineris-core/src/assemble.rs
+packages: cineris-core
+in: assemble
+find: told.push(if inner.person.verifier().is_some() {
+replace: told.push(if true || inner.person.verifier().is_some() {
+caught-by:
+    cineris-core::it user_config::the_open_names_what_is_held_and_how_it_is_approved
+
+[break] the-open-with-no-approvals-says-a-key-is-set-up
+rule: With no approvals set up, the open names what of the user's file is held and the one command that sets them up and approves it (the owner's call B4 i).
+file: crates/cineris-core/src/assemble.rs
+packages: cineris-core
+in: assemble
+find: } else if set_up {
+replace: } else if true || set_up {
+caught-by:
+    cineris-core::it user_config::the_open_names_what_is_held_and_how_it_is_approved

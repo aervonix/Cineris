@@ -409,6 +409,48 @@ fn with_the_approvals_closed_the_file_is_judged_against_the_defaults() {
     });
 }
 
+/// The open names what of the user's own file is held, each with where the
+/// file sets it, and how it is approved, by who could approve it (the
+/// owner's calls B4 i and ii): with no approvals set up, `cineris config
+/// approve`, which sets them up and approves; set up and not open in this
+/// core (no terminal), that none of the file's widenings is used here,
+/// approved or not, and the command line that can give a run what it needs.
+#[test]
+fn the_open_names_what_is_held_and_how_it_is_approved() {
+    let world = World::new("user_config_held_named", []);
+    world.user_config(ALLOW_CURL);
+    let core = world.closed_core();
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        let said = front.told("You have no approvals set up").await;
+        assert!(
+            said.contains("`permissions.rules` (user: ")
+                && said.contains("config.toml")
+                && said.contains(cineris_core::NOT_SET_UP),
+            "{said}"
+        );
+        assert!(!rules(&front).await.contains("curl"));
+        front.close().await;
+    });
+
+    // The same file, approved, with a key set up and the approvals not
+    // opened: nothing can check the approval, so it is not used.
+    let core = world.closed_core();
+    world.set_up_key(&core);
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        let said = front.told("Your approvals are not open in this run").await;
+        assert!(
+            said.contains("approved or not")
+                && said.contains("`permissions.rules` (user: ")
+                && said.contains(cineris_core::NOT_OPEN),
+            "{said}"
+        );
+        assert!(!rules(&front).await.contains("curl"));
+        front.close().await;
+    });
+}
+
 /// The user's `tool.before` gate the pin lacks: its code never runs, and
 /// each tool it names asks, as if it had said so; a tool it does not name
 /// runs as before. Headless, the ask is a refusal that names the hook.

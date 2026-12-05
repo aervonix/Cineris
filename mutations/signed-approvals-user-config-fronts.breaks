@@ -130,3 +130,14 @@ find: self.restyled_at_unlock(*look);
 replace: let _ = look;
 caught-by:
     cineris-tui app::state::approvals::tests::the_key_map_read_at_the_password_is_in_force_before_the_session_opens
+
+[break] the-first-question-goes-on-as-approved
+rule: The first question about the user's own file says below its list that going on is going on without them, and where to approve them later; nothing was approved before it (the owner's call B4 i).
+file: crates/cineris-tui/src/view/dialog.rs
+packages: cineris-tui,cineris-cli
+in: user_config_after
+find: if heading == USER_CONFIG_FIRST {
+replace: if false && heading == USER_CONFIG_FIRST {
+caught-by:
+    cineris-tui view::dialog::tests::the_users_own_file_is_asked_about_as_the_design_reads
+    cineris-cli::bin/cineris approvals::tests::config_approve_says_an_approval_may_be_lost_only_where_a_key_is_set_up

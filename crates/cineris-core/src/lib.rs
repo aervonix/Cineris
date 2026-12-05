@@ -69,7 +69,7 @@ mod usage;
 mod user_config;
 mod verify;
 
-pub use crate::assemble::{NOT_SET_UP, SANDBOX_OFF_TOO};
+pub use crate::assemble::{NOT_OPEN, NOT_SET_UP, SANDBOX_OFF_TOO};
 pub use crate::checkpoints::{
     AFTER_THE_TURN_IS_STOPPED, BEFORE_THE_COMMAND_STARTS, BEFORE_THE_LOOK_AFTER,
 };
