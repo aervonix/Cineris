@@ -841,3 +841,76 @@ replace: } else if in_jobs && job.is_some() && indent == 4 {
 caught-by:
     rules::workflows::tests::a_permission_is_read_however_it_is_quoted_and_never_from_a_flow_mapping
 
+# Part D: what `try` checks before it sends a run.
+
+[break] try-changed-takes-a-bare-branch
+rule: mutate --changed on a runner takes only a ref its checkout has: a bare branch name is refused, with origin/ named.
+file: xtask/src/try_run.rs
+in: check_runner_ref
+find: || base.starts_with("refs/")
+replace: || !base.is_empty()
+caught-by:
+    try_run::tests::mutate_changed_takes_only_a_ref_a_runners_checkout_has
+
+[break] try-changed-unchecked
+rule: The job and the dry run check a --changed ref alike.
+file: xtask/src/try_run.rs
+in: Inputs::mutate
+find: check_runner_ref(reference)?;
+replace: let _ = reference;
+caught-by:
+    try_run::tests::mutate_changed_takes_only_a_ref_a_runners_checkout_has
+
+[break] try-says-no-os
+rule: A run with no --os is said to go to both systems.
+file: xtask/src/try_run.rs
+in: plan
+find: if inputs.os.is_none() && !inputs.is_final() {
+replace: if inputs.os.is_none() && inputs.is_final() {
+caught-by:
+    try_run::tests::a_dry_run_with_no_os_says_both_runners_will_run_it
+
+[break] try-takes-any-crate
+rule: A crate named with -p that the workspace has not is refused before a dispatch.
+file: xtask/src/try_run.rs
+in: check_with_tree
+find: let Some(package) = packages.iter().find(|package| &package.name == name) else {
+replace: let Some(package) = packages.iter().find(|package| &package.name == name).or(packages.first()) else {
+caught-by:
+    try_run::tests::the_tree_refuses_a_crate_it_has_not_and_a_perf_name_no_test_holds
+
+[break] try-takes-any-perf-name
+rule: A perf name no perf test of the crates named holds is refused before a dispatch.
+file: xtask/src/try_run.rs
+in: check_with_tree
+find: if tests.iter().any(|test| test.may_be_named(name)) {
+replace: if true {
+caught-by:
+    try_run::tests::the_tree_refuses_a_crate_it_has_not_and_a_perf_name_no_test_holds
+
+[break] try-perf-name-ignores-its-modules
+rule: Every module part of a perf name must be in the test's path.
+file: xtask/src/try_run.rs
+in: PerfTest::may_be_named
+find: && modules.iter().all(|module| in_path(module))
+replace: && modules.iter().all(|module| !module.is_empty())
+caught-by:
+    try_run::tests::the_tree_refuses_a_crate_it_has_not_and_a_perf_name_no_test_holds
+
+[break] try-perf-name-not-in-the-path
+rule: A perf name may be a word of the test's path, as nextest's filter matches the whole path.
+file: xtask/src/try_run.rs
+in: PerfTest::may_be_named
+find: (self.name.contains(last) || in_path(last))
+replace: self.name.contains(last)
+caught-by:
+    try_run::tests::the_tree_refuses_a_crate_it_has_not_and_a_perf_name_no_test_holds
+
+[break] try-perf-tests-read-from-every-file
+rule: Perf tests are read from the crate's Rust files only.
+file: xtask/src/try_run.rs
+in: perf_tests_of
+find: if file.extension().is_none_or(|extension| extension != "rs")
+replace: if file.extension().is_none()
+caught-by:
+    try_run::tests::perf_tests_are_read_from_the_crates_sources_with_their_files_and_modules

@@ -8,6 +8,7 @@
 //! OSes, under unit tests; and a typed input is only ever split into words
 //! and checked, never handed to a shell.
 
+use std::path::Path;
 use std::process::ExitCode;
 
 use crate::Result;
@@ -308,6 +309,28 @@ const TESTKITS: [&str; 3] = ["none", "profile", "starts"];
 /// Whether `text` is a full commit hash: 40 hexadecimal digits, in lower
 /// case. A short one, or a name, is not: the workflow checks the commit out
 /// by what it says, and a name is the ref's.
+/// Refuses a ref for `mutate --changed` that a runner's checkout cannot
+/// resolve: it checks out the branch alone, and keeps every other branch
+/// as `origin/<branch>`, so a bare branch name (`main`) is no ref there,
+/// and `mutate` would stop on it after the job had set itself up. A
+/// commit, `HEAD`, `origin/…` or `refs/…`, each with a `~N` or `^` after
+/// it, is taken.
+fn check_runner_ref(reference: &str) -> Result<()> {
+    let base = reference.split(['~', '^']).next().unwrap_or(reference);
+    let short_hash = (7..=40).contains(&base.len())
+        && base
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+    if short_hash || base == "HEAD" || base.starts_with("origin/") || base.starts_with("refs/") {
+        return Ok(());
+    }
+    Err(format!(
+        "`--changed {reference}`: a runner's checkout has no branch `{base}` of its own (it \
+         checks out the branch it runs, and keeps the others as `origin/<branch>`): name \
+         `origin/{base}`, a tag as `refs/tags/{base}`, or a commit"
+    ))
+}
+
 fn commit_hash(text: &str) -> bool {
     text.len() == 40
         && text
@@ -1212,6 +1235,7 @@ impl Inputs {
                     if !plain(reference) || reference.starts_with('-') {
                         return Err(format!("`--changed {reference}` is not a ref"));
                     }
+                    check_runner_ref(reference)?;
                     command.extend([word.clone(), reference.clone()]);
                     named = true;
                 }
@@ -1837,6 +1861,181 @@ fn packages_and_others(words: &[String]) -> Result<(Vec<String>, Vec<String>)> {
     Ok((packages, others))
 }
 
+/// Refuses, from the tree, what a runner would find only after its build:
+/// a crate named with `-p` that is not one of the workspace's `packages`
+/// (cargo stops on it), and a name given to `perf -p CRATE` that no perf
+/// test of the crates named holds (nextest finds no test and fails).
+/// `perf_tests` lists a package's perf tests, each as the file that holds
+/// it, its modules and its name ([`perf_tests_of`]). Only `test`, `stress`
+/// and `perf` name crates this way.
+fn check_with_tree(
+    words: &[String],
+    packages: &[Package],
+    perf_tests: &dyn Fn(&Package) -> Result<Vec<PerfTest>>,
+) -> Result<()> {
+    let Some((verb, rest)) = words.split_first() else {
+        return Ok(());
+    };
+    if !matches!(verb.as_str(), "test" | "stress" | "perf") {
+        return Ok(());
+    }
+    let before: Vec<String> = rest
+        .iter()
+        .take_while(|word| *word != "--")
+        .cloned()
+        .collect();
+    let (named, others) = packages_and_others(&before)?;
+    let mut chosen = Vec::new();
+    for name in &named {
+        let Some(package) = packages.iter().find(|package| &package.name == name) else {
+            let mut names: Vec<&str> = packages
+                .iter()
+                .map(|package| package.name.as_str())
+                .collect();
+            names.sort_unstable();
+            return Err(format!(
+                "`-p {name}` is no crate of this workspace, and cargo would stop on it after the \
+                 runner's set-up: its crates are {}. Nothing was dispatched.",
+                names.join(", ")
+            ));
+        };
+        chosen.push(package);
+    }
+    if verb != "perf" || chosen.is_empty() {
+        return Ok(());
+    }
+    let mut tests = Vec::new();
+    for package in &chosen {
+        tests.extend(perf_tests(package)?);
+    }
+    // The words of a `perf -p` that are not options choose tests by name,
+    // as nextest's own filter does: a part of the test's path.
+    for name in others.iter().filter(|word| !word.starts_with('-')) {
+        if tests.iter().any(|test| test.may_be_named(name)) {
+            continue;
+        }
+        let crates: Vec<&str> = chosen.iter().map(|package| package.name.as_str()).collect();
+        let mut known: Vec<&str> = tests.iter().map(|test| test.name.as_str()).collect();
+        known.sort_unstable();
+        known.dedup();
+        let listed = if known.is_empty() {
+            "it has none".to_owned()
+        } else {
+            let shown = known.len().min(12);
+            format!(
+                "its perf tests are {}{}",
+                known[..shown].join(", "),
+                if known.len() > shown { ", …" } else { "" }
+            )
+        };
+        return Err(format!(
+            "`{name}` names no perf test of {}, and nextest would find none to run after a \
+             release build: {listed}. Nothing was dispatched.",
+            crates.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+/// A `perf_` test as its source holds it: the words of its file's path
+/// under the crate (`tests`, `it`, `search`), the modules it is in within
+/// the file, and its name. nextest names it by its modules from the test
+/// binary's root and its name, which these words cover.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PerfTest {
+    pub(crate) path: Vec<String>,
+    pub(crate) name: String,
+}
+
+impl PerfTest {
+    /// Whether nextest's filter `name` (a part of a test's path, such as
+    /// `search::perf_`, `perf_index` or `tui`) may choose this test. It
+    /// takes what may: the last `::` part of `name` in the test's name,
+    /// or in a word of its path, and every other part in a word of its path.
+    fn may_be_named(&self, name: &str) -> bool {
+        let parts: Vec<&str> = name.split("::").filter(|part| !part.is_empty()).collect();
+        let Some((last, modules)) = parts.split_last() else {
+            return true;
+        };
+        let in_path = |part: &str| self.path.iter().any(|word| word.contains(part));
+        (self.name.contains(last) || in_path(last)) && modules.iter().all(|module| in_path(module))
+    }
+}
+
+/// The `perf_` tests of `package`, read from the `.rs` files under its
+/// folder in the tree at `root`: each `fn perf_…`, with the words of its
+/// file's path and the `mod` names of the file (a test's own module may be
+/// any of them; [`PerfTest::may_be_named`] asks only whether a word is
+/// there).
+fn perf_tests_of(root: &Path, package: &Package) -> Result<Vec<PerfTest>> {
+    let folder = Path::new(&package.manifest)
+        .parent()
+        .map_or_else(|| root.to_path_buf(), |parent| root.join(parent));
+    let mut tests = Vec::new();
+    for file in crate::runs::files_under(&folder)? {
+        if file.extension().is_none_or(|extension| extension != "rs")
+            || file.components().any(|part| part.as_os_str() == "target")
+        {
+            continue;
+        }
+        let text = std::fs::read_to_string(&file)
+            .map_err(|error| format!("reading {}: {error}", file.display()))?;
+        let found = perf_tests_in(&text);
+        if found.is_empty() {
+            continue;
+        }
+        let relative = file.strip_prefix(&folder).unwrap_or(&file);
+        let mut path: Vec<String> = relative
+            .with_extension("")
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        path.extend(modules_in(&text));
+        for name in found {
+            tests.push(PerfTest {
+                path: path.clone(),
+                name,
+            });
+        }
+    }
+    Ok(tests)
+}
+
+/// The names of the `fn perf_…` in a file's text.
+fn perf_tests_in(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("fn perf_") {
+        let after = &rest[at + 3..];
+        let name: String = after
+            .chars()
+            .take_while(|character| character.is_alphanumeric() || *character == '_')
+            .collect();
+        found.push(name.clone());
+        rest = &after[name.len()..];
+    }
+    found
+}
+
+/// The names of the inline `mod NAME {` of a file's text.
+fn modules_in(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| {
+            let line = line.trim_start();
+            let line = line
+                .strip_prefix("pub(crate) ")
+                .or_else(|| line.strip_prefix("pub "))
+                .unwrap_or(line);
+            let name = line.strip_prefix("mod ")?;
+            let name: String = name
+                .chars()
+                .take_while(|character| character.is_alphanumeric() || *character == '_')
+                .collect();
+            (!name.is_empty()).then_some(name)
+        })
+        .collect()
+}
+
 /// What the inputs come to: the inputs, the command the job runs, and what
 /// is worth saying of how they were read.
 #[derive(Debug)]
@@ -1883,6 +2082,13 @@ fn plan(arguments: &[String], packages: impl FnOnce() -> Result<Vec<Package>>) -
         ));
     }
     if inputs.dry_run {
+        if inputs.os.is_none() && !inputs.is_final() {
+            notes.push(
+                "os: not given, so both, a job on Linux and one on Windows (the workflow's \
+                 default); `--os linux`, `windows` or `linux-22.04` runs one"
+                    .to_owned(),
+            );
+        }
         if inputs.dispatch.is_none()
             && let Some(against) = inputs.against.as_deref()
             && !commit_hash(against)
@@ -2178,9 +2384,15 @@ pub(crate) fn main(arguments: &[String]) -> ExitCode {
 }
 
 fn run(arguments: &[String]) -> Result<ExitCode> {
-    let plan = plan(arguments, || {
-        Ok(crate::workspace::metadata(&crate::workspace::root())?.packages)
-    })?;
+    let read = || Ok(crate::workspace::metadata(&crate::workspace::root())?.packages);
+    let plan = plan(arguments, read)?;
+    if plan.inputs.dry_run {
+        // A dry run, or a dispatch, which is checked as one is: what only
+        // the tree can say, before a runner spends a build on it.
+        check_with_tree(&plan.inputs.words, &read()?, &|package| {
+            perf_tests_of(&crate::workspace::root(), package)
+        })?;
+    }
     for note in &plan.notes {
         println!("{note}");
     }
@@ -2297,8 +2509,9 @@ fn reads_the_corpus(command: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        FINAL_PARTS, Inputs, NIGHTLY_JOBS, check_checkout, check_runner, dispatch_arguments,
-        for_dispatch, job_words, label_of, new_runs, plan, resolve_against, url_path,
+        FINAL_PARTS, Inputs, NIGHTLY_JOBS, PerfTest, check_checkout, check_runner,
+        check_runner_ref, check_with_tree, dispatch_arguments, for_dispatch, job_words, label_of,
+        modules_in, new_runs, perf_tests_in, perf_tests_of, plan, resolve_against, url_path,
         waiting_too_long,
     };
     use crate::workspace::{DepKind, Dependency, Package};
@@ -3224,6 +3437,175 @@ mod tests {
     }
 
     /// base <- tools <- agent <- core; stats dev-uses base; other alone.
+    #[test]
+    fn mutate_changed_takes_only_a_ref_a_runners_checkout_has() {
+        for taken in [
+            "origin/main",
+            "origin/main~3",
+            "refs/tags/v1",
+            "HEAD",
+            "HEAD~2",
+            "HEAD^",
+            "4a1d05e1",
+            "4a1d05e1f00d4a1d05e1f00d4a1d05e1f00d4a1d",
+            "4a1d05e~1",
+        ] {
+            assert_eq!(check_runner_ref(taken), Ok(()), "{taken}");
+        }
+        for refused in ["main", "main~1", "feature/x", "v1", "4a1d05", "HEADS"] {
+            let error = check_runner_ref(refused).unwrap_err();
+            let base = refused.split('~').next().unwrap();
+            assert!(
+                error.contains(&format!("name `origin/{base}`")),
+                "{refused}: {error}"
+            );
+        }
+        // As the dry run and the job read it.
+        let error = planned(&["--command", "mutate tooling-13 --changed main"]).unwrap_err();
+        assert!(error.contains("`origin/main`"), "{error}");
+        let (command, _) =
+            planned(&["--command", "mutate tooling-13 --changed origin/main"]).unwrap();
+        assert!(command.ends_with("--changed origin/main"), "{command}");
+    }
+
+    #[test]
+    fn a_dry_run_with_no_os_says_both_runners_will_run_it() {
+        let (_, notes) = planned(&["--dry-run", "--command", "test -p base"]).unwrap();
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.starts_with("os: not given, so both")),
+            "{notes:?}"
+        );
+        let (_, notes) =
+            planned(&["--dry-run", "--command", "test -p base", "--os", "linux"]).unwrap();
+        assert!(
+            !notes.iter().any(|note| note.starts_with("os:")),
+            "{notes:?}"
+        );
+        // A final run's jobs are fixed: no os is asked of it.
+        let (_, notes) = planned(&["--dry-run", "--final"]).unwrap();
+        assert!(
+            !notes.iter().any(|note| note.starts_with("os:")),
+            "{notes:?}"
+        );
+    }
+
+    fn perf_test(path: &[&str], name: &str) -> PerfTest {
+        PerfTest {
+            path: path.iter().map(|word| (*word).to_owned()).collect(),
+            name: name.to_owned(),
+        }
+    }
+
+    #[test]
+    fn the_tree_refuses_a_crate_it_has_not_and_a_perf_name_no_test_holds() {
+        let packages = workspace();
+        let words =
+            |text: &str| -> Vec<String> { text.split_whitespace().map(str::to_owned).collect() };
+        let perf = |package: &Package| -> Result<Vec<PerfTest>, String> {
+            Ok(match package.name.as_str() {
+                "base" => vec![
+                    perf_test(
+                        &["tests", "it", "main", "search"],
+                        "perf_search_a_large_tree",
+                    ),
+                    perf_test(&["src", "index", "tests"], "perf_index_build"),
+                ],
+                _ => Vec::new(),
+            })
+        };
+        let check = |text: &str| check_with_tree(&words(text), &packages, &perf);
+        for taken in [
+            "test -p base",
+            "test -p base -p stats shell::",
+            "stress -p stats --count 3",
+            "test --package=other",
+            "test -pbase",
+            "perf -p base",
+            "perf -p base perf_search",
+            "perf -p base search::perf_",
+            "perf -p base search",
+            "perf -p base index::tests::perf_index",
+            "perf -p base it::search",
+            "perf -p base it",
+            "perf -p base index::tests",
+            "perf -p base -- --exact",
+            "size --check",
+            "ci -p nothing-checked-here",
+            "mutate tooling-13",
+        ] {
+            assert_eq!(check(taken), Ok(()), "{taken}");
+        }
+        for (refused, expected) in [
+            (
+                "test -p no-such",
+                "`-p no-such` is no crate of this workspace",
+            ),
+            ("stress -p base -p nope --count 3", "`-p nope`"),
+            ("test --package=nope", "`-p nope`"),
+            ("perf -p nope", "`-p nope`"),
+            (
+                "perf -p base perf_no_such",
+                "`perf_no_such` names no perf test of base",
+            ),
+            ("perf -p base other::perf_search", "`other::perf_search`"),
+            (
+                "perf -p stats perf_x",
+                "of stats, and nextest would find none to run after a release build: it has none",
+            ),
+        ] {
+            let error = check(refused).unwrap_err();
+            assert!(error.contains(expected), "{refused}: {error}");
+        }
+        // The crates are listed, and a perf test's names.
+        let error = check("test -p nope").unwrap_err();
+        assert!(
+            error.contains("its crates are agent, base, core, "),
+            "{error}"
+        );
+        let error = check("perf -p base perf_no_such").unwrap_err();
+        assert!(
+            error.contains("its perf tests are perf_index_build, perf_search_a_large_tree."),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn perf_tests_are_read_from_the_crates_sources_with_their_files_and_modules() {
+        let text = "fn perf_one() {}\n#[test]\n#[ignore]\nfn perf_two_words() {}\nfn not_perf_three() {}\nfn helper_perf_() {}\n\
+                    mod inner {\n    fn perf_four() {}\n}\npub(crate) mod shown;\n";
+        assert_eq!(
+            perf_tests_in(text),
+            ["perf_one", "perf_two_words", "perf_four"]
+        );
+        assert_eq!(modules_in(text), ["inner", "shown"]);
+
+        let root = std::env::temp_dir().join(format!("xtask-try-perf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let folder = root.join("crates/base");
+        std::fs::create_dir_all(folder.join("tests/it")).unwrap();
+        std::fs::create_dir_all(folder.join("src")).unwrap();
+        std::fs::write(folder.join("Cargo.toml"), "").unwrap();
+        std::fs::write(
+            folder.join("tests/it/search.rs"),
+            "#[test]\n#[ignore]\nfn perf_search() {}\n",
+        )
+        .unwrap();
+        std::fs::write(folder.join("src/lib.rs"), "fn plain() {}\n").unwrap();
+        std::fs::write(folder.join("tests/it/notes.txt"), "fn perf_not_rust() {}\n").unwrap();
+        let base = workspace()
+            .into_iter()
+            .find(|package| package.name == "base")
+            .unwrap();
+        let tests = perf_tests_of(&root, &base).unwrap();
+        assert_eq!(
+            tests,
+            [perf_test(&["tests", "it", "search"], "perf_search")]
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     fn workspace() -> Vec<Package> {
         let package = |name: &str, edges: &[(&str, DepKind)]| Package {
             name: name.to_owned(),
