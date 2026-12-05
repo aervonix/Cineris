@@ -46,3 +46,5 @@ An independent reviewer read the whole diff, in two rounds. Every finding is fix
 4. A checkout without `persist-credentials: false` keeps the token where the code it runs reads it. Now each `actions/checkout` must say it.
 5. A whole-line comment was read as code, so a comment naming secrets or the token in `try.yml` was refused. Now a comment outside a script is left out; a script's lines are still read whole, since GitHub puts an expression's value in a script's comment too.
 6. One check had no break; now every check has its own break, caught by a case that only it refuses.
+
+**Found by CI on Windows:** the local check of the command's words refused a scratch file's own path, whose backslashes a Windows path always has, though the path is read and never passed on. Now the path is exempt where it is read (a dry run or a dispatch) and still refused in the job. The test uses a folder with a space and a non-ASCII letter, so Linux catches the break too.

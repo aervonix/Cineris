@@ -647,7 +647,21 @@ impl Inputs {
                 inputs.profile
             ));
         }
-        if let Some(word) = inputs.words.iter().find(|word| !plain(word)) {
+        // A scratch file's path, read here (a dry run, or a dispatch), is not
+        // passed on: it is read, and the word becomes `NAME.rs`. A path on
+        // Windows, or with a space or another letter, is a path.
+        let local_scratch = inputs.dry_run
+            && inputs
+                .words
+                .first()
+                .is_some_and(|verb| verb == "scratch-test");
+        if let Some(word) = inputs
+            .words
+            .iter()
+            .enumerate()
+            .find(|(at, word)| !(local_scratch && *at == 2) && !plain(word))
+            .map(|(_, word)| word)
+        {
             return Err(format!(
                 "`{word}` has a character a try run does not pass on: letters, digits and \
                  _-:./=,()|&!~*+@# only, with words separated by spaces"
@@ -5641,6 +5655,33 @@ mod tests {
 
     fn owned(words: &[&str]) -> Vec<String> {
         words.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_scratch_files_path_is_read_whatever_its_characters_and_not_sent() {
+        // A folder with a space and a letter no word sent may hold; on
+        // Windows, the system's own path has backslashes too.
+        let folder = std::env::temp_dir().join(format!(
+            "xtask-try-scratch-path-{} a+\u{e9}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("finding.rs");
+        std::fs::write(&file, "#[test]\nfn t() {}\n").unwrap();
+        let path = file.to_str().unwrap();
+        let planned = plan(
+            &owned(&["--scratch", "base", path, "--dry-run", "--os", "linux"]),
+            || Ok(workspace()),
+        );
+        let _ = std::fs::remove_dir_all(&folder);
+        let planned = planned.unwrap();
+        assert_eq!(
+            planned.command.join(" "),
+            "scratch-test base $RUNNER_TEMP/scratch/finding.rs"
+        );
+        // The job, which reads no file, still refuses such a word.
+        assert!(try_command(&["--command", &format!("scratch-test base {path}")]).is_err());
     }
 
     #[test]
