@@ -51,11 +51,14 @@
 //! something has run in part, and a skip it records after that would set a
 //! break aside that the assertion catches. So in a test, a call of `skip`
 //! or of a recording helper after an `assert…!`, `debug_assert…!` or
-//! `panic!` made as a statement of the test is refused, a check in a
-//! closure the test called before it included. The checks that say what to
-//! do when something is missing are not counted: one inside a block that
-//! returns (an earlier skip's `assert!(!in_ci())`), in a match arm, or
-//! inside an expression (`.unwrap_or_else(|| panic!(…))`). A `.unwrap()` or
+//! `panic!` made as a statement of the test (an attribute before it
+//! included) is refused: anywhere before the call, in any block; in a
+//! loop's body, after the call too, since the next round records after it;
+//! and in a closure that ran before the call, `let`-bound and called, or
+//! handed to a call that ends before it. The checks that say what to do
+//! when something is missing are not counted: one inside an `if` or `else`
+//! block that returns (an earlier skip's `assert!(!in_ci())`), in a match
+//! arm, or inside an expression (`.unwrap_or_else(|| panic!(…))`). A `.unwrap()` or
 //! `.expect(…)` is not counted at all: a test's set-up is full of them,
 //! and counting them refused nearly every skip on the tree, most of them
 //! right.
@@ -572,14 +575,22 @@ fn ends_the_block(body: &[(String, usize)], from: usize) -> bool {
 /// like) that the test whose body is `body` makes before its call at `at`,
 /// if it makes one: where it is.
 ///
-/// Only a check made as a statement of its own counts, in the test's own
-/// block or one it carries on from (a loop's, an `if`'s). One that is not a
-/// statement (`Err(e) => panic!(…)`, `.unwrap_or_else(|| panic!(…))`), one
-/// in a match arm's or a closure's block, and one in a block that returns
-/// (`if !made { assert!(!in_ci()); return; }`, an earlier skip's own
-/// condition) say what to do when something is missing, and check nothing
-/// the test is for. A `.unwrap()` or `.expect(…)` is not read as a check: a
-/// test's set-up is full of them, and they check the set-up.
+/// A check made as a statement of its own counts (an attribute before it,
+/// `#[cfg(unix)] assert!(…);`, included), anywhere before the call: in the
+/// test's own block, a loop's, a plain or `#[cfg]` block's, an `if`'s that
+/// carries on. When the call is in a loop's body, a check anywhere in that
+/// body counts too, after the call included: the loop's next round records
+/// its skip after this round's check. A check in a closure counts where the
+/// closure runs: a `let`-bound one called before the call, or one handed
+/// to a call that ends before it (`std::thread::scope(|s| { … });`).
+///
+/// One that is not a statement (`Err(e) => panic!(…)`,
+/// `.unwrap_or_else(|| panic!(…))`), one in a match arm's block, and one in
+/// an `if` or `else` block that returns (`if !made { assert!(!in_ci());
+/// return; }`, an earlier skip's own condition, or the call's) say what to
+/// do when something is missing, and check nothing the test is for. A
+/// `.unwrap()` or `.expect(…)` is not read as a check: a test's set-up is
+/// full of them, and they check the set-up.
 fn checked_before(body: &[(String, usize)], at: usize) -> Option<usize> {
     let text = |at: usize| body.get(at).map_or("", |(text, _)| text.as_str());
     // The `{` of the innermost block around `index`, 0 for the test's own.
@@ -595,27 +606,63 @@ fn checked_before(body: &[(String, usize)], at: usize) -> Option<usize> {
         }
         0
     };
-    // Whether the block opened at `open` has a `return` of its own.
-    let returns = |open: usize| {
+    // The `}` that closes the block opened at `open`.
+    let closing = |open: usize| {
         let mut depth = 0usize;
         for index in open + 1..body.len() {
             match text(index) {
                 "{" => depth += 1,
-                "}" if depth == 0 => return false,
+                "}" if depth == 0 => return index,
                 "}" => depth -= 1,
-                "return" if depth == 0 => return true,
                 _ => {}
             }
         }
-        false
+        body.len()
     };
-    let block = opening(at);
-    let until = if block == 0 { at } else { block };
+    // Whether the block opened at `open` has a `return` of its own.
+    let returns = |open: usize| {
+        (open + 1..closing(open)).any(|index| text(index) == "return" && opening(index) == open)
+    };
+    // The first word of the statement whose block opens at `open` (`if`,
+    // `for`, `while`, `loop`, a label), or `else` for an `else {`.
+    let head = |open: usize| {
+        let mut depth = 0usize;
+        let mut first = open;
+        for before in (0..open).rev() {
+            match text(before) {
+                ")" | "]" | "}" => depth += 1,
+                "(" | "[" | "{" if depth == 0 => break,
+                "(" | "[" | "{" => depth -= 1,
+                ";" if depth == 0 => break,
+                "else" if depth == 0 && before + 1 == open => return "else",
+                _ => {}
+            }
+            first = before;
+        }
+        // A label: `'outer: for`.
+        if text(first) == "'" && text(first + 2) == ":" {
+            return text(first + 3);
+        }
+        if text(first).starts_with('\'') && text(first + 1) == ":" {
+            return text(first + 2);
+        }
+        text(first)
+    };
+    // How far the checks are read: past the call to the end of the
+    // outermost loop body it is in.
+    let mut until = at;
+    let mut block = opening(at);
+    while block != 0 {
+        if matches!(head(block), "for" | "while" | "loop") {
+            until = closing(block);
+        }
+        block = opening(block);
+    }
     (0..until).find(|&index| {
         let word = text(index);
         if !(word.starts_with("assert") || word.starts_with("debug_assert") || word == "panic")
             || text(index + 1) != "!"
-            || !matches!(text(index.wrapping_sub(1)), "{" | ";" | "}")
+            || !statement_starts(body, index)
         {
             return false;
         }
@@ -625,29 +672,75 @@ fn checked_before(body: &[(String, usize)], at: usize) -> Option<usize> {
         }
         match text(open - 1) {
             ">" => false,
-            // A closure checks where it is called: before the call at `at`.
-            "|" => called_before(body, open, at),
-            _ => !returns(open),
+            // A closure checks where it runs: before the call at `at`.
+            "|" => called_before(body, open, closing(open), at),
+            _ => !(matches!(head(open), "if" | "else") && returns(open)),
         }
     })
 }
 
-/// Whether the closure whose block opens at `open`, bound by a `let`
-/// (`let round = |n| { … };`), is called after it and before `at`.
-fn called_before(body: &[(String, usize)], open: usize, at: usize) -> bool {
+/// Whether the token at `index` of `body` starts a statement: after `{`,
+/// `;` or `}`, or after an attribute (`#[cfg(unix)]`) that comes after one.
+fn statement_starts(body: &[(String, usize)], index: usize) -> bool {
     let text = |at: usize| body.get(at).map_or("", |(text, _)| text.as_str());
-    let Some(name) = (0..open)
+    let mut at = index;
+    loop {
+        match text(at.wrapping_sub(1)) {
+            "{" | ";" | "}" => return true,
+            "]" => {
+                // Back over the attribute to its `#`.
+                let mut depth = 0usize;
+                let mut open = None;
+                for before in (0..at - 1).rev() {
+                    match text(before) {
+                        "]" => depth += 1,
+                        "[" if depth == 0 => {
+                            open = Some(before);
+                            break;
+                        }
+                        "[" => depth -= 1,
+                        _ => {}
+                    }
+                }
+                match open {
+                    Some(open) if open > 0 && text(open - 1) == "#" => at = open - 1,
+                    _ => return false,
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// Whether the closure whose block runs from `open` to `close` runs before
+/// `at`: bound by a `let` (`let round = |n| { … };`) and called after it
+/// and before `at`, or handed to a call (`std::thread::scope(|s| { … })`)
+/// whose `)` comes before `at`.
+fn called_before(body: &[(String, usize)], open: usize, close: usize, at: usize) -> bool {
+    let text = |at: usize| body.get(at).map_or("", |(text, _)| text.as_str());
+    let name = (0..open)
         .rev()
         .take_while(|&index| !matches!(text(index), ";" | "{" | "}"))
         .find(|&index| text(index) == "=" && index > 0)
         .map(|index| text(index - 1))
-        .filter(|name| is_identifier(name))
-    else {
-        return false;
-    };
-    (open..at).any(|index| {
-        text(index) == name && text(index + 1) == "(" && text(index.wrapping_sub(1)) != "."
-    })
+        .filter(|name| is_identifier(name));
+    if let Some(name) = name {
+        return (open..at).any(|index| {
+            text(index) == name && text(index + 1) == "(" && text(index.wrapping_sub(1)) != "."
+        });
+    }
+    // The `)` of the call the closure is an argument of.
+    let mut depth = 0usize;
+    for index in close + 1..at {
+        match text(index) {
+            "(" | "[" | "{" => depth += 1,
+            ")" if depth == 0 => return true,
+            ")" | "]" | "}" if depth > 0 => depth -= 1,
+            ";" | "}" | "]" => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The calls of `function` that record a skip and are not returned from
@@ -991,6 +1084,19 @@ mod tests {
             // A closure that checks, called before the skip.
             "#[test]\nfn a() { let round = |n: usize| { assert_eq!(n, 1); }; round(1); let \
              Some(b) = has_git().then_some(1) else { return }; round(b); }\n",
+            // A check earlier in the loop's, or a `#[cfg]` block's, body.
+            "#[test]\nfn a() { for c in cs { assert!(c); if !has_git() { return; } } }\n",
+            "#[test]\nfn a() { #[cfg(unix)] { assert!(c); if !has_git() { return; } } }\n",
+            // A check after the skip in a loop: the next round follows it.
+            "#[test]\nfn a() { for c in cs { if !made(c) { return cineris_testkit::skip(\"no\"); \
+             } assert!(c); } }\n",
+            "#[test]\nfn a() { 'all: loop { if !has_git() { return; } assert!(c); break 'all; } \
+             }\n",
+            // An attribute before the check.
+            "#[test]\nfn a() { #[cfg(unix)] assert!(x); return cineris_testkit::skip(\"no\"); }\n",
+            // A closure handed to a call that ran before the skip.
+            "#[test]\nfn a() { std::thread::scope(|s| { assert!(x); }); return \
+             cineris_testkit::skip(\"no\"); }\n",
         ] {
             let found = found(&[(FILE, &format!("{helper}{checked}"))]);
             assert_eq!(found.len(), 1, "{checked}: {found:?}");
@@ -1011,6 +1117,12 @@ mod tests {
              panic!(\"{e}\") } Err(e) => { return cineris_testkit::skip(\"no\"); } } }\n",
             "#[test]\nfn a() { let x = find().unwrap_or_else(|| panic!(\"no\")); let later = \
              || { assert!(x); }; if !has_git() { return; } later(); }\n",
+            // A closure handed to a call after the skip; a check after the
+            // skip outside any loop.
+            "#[test]\nfn a() { if !has_git() { return; } std::thread::scope(|s| { assert!(x); \
+             }); }\n",
+            "#[test]\nfn a() { for c in cs { work(c); } if !has_git() { return; } for c in cs { \
+             assert!(c); } }\n",
         ] {
             let found = found(&[(FILE, &format!("{helper}{fine}"))]);
             assert!(found.is_empty(), "{fine}: {found:?}");
