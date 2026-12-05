@@ -615,13 +615,12 @@ fn a_pinned_key_changed_waits() {
 /// defines keeps what the pin holds of it.
 #[test]
 fn a_profiles_widening_waits() {
-    let approved = format!(
-        "profile = \"work\"\n[profiles.work]\npermissions.mode = \"supervised\"\n\
-         [[profiles.work.permissions.rules]]\neffect = \"exec\"\nmatch = \"rm *\"\naction = \"deny\"\n"
-    );
+    let approved = "profile = \"work\"\n[profiles.work]\npermissions.mode = \"supervised\"\n\
+                    [[profiles.work.permissions.rules]]\neffect = \"exec\"\nmatch = \"rm *\"\n\
+                    action = \"deny\"\n";
     let file = "profile = \"work\"\n[profiles.work]\npermissions.mode = \"unrestricted\"\n\
                 shell.program = \"sh\"\nmodel.main = \"cheap\"\n";
-    let (_, loaded) = judged("user_pin_profile_wider", &approved, file);
+    let (_, loaded) = judged("user_pin_profile_wider", approved, file);
     assert_eq!(loaded.profile.as_deref(), Some("work"));
     assert_eq!(value(&loaded, "permissions.mode"), "\"supervised\"");
     assert_eq!(loaded.settings.shell.program, None);
@@ -645,7 +644,7 @@ fn a_profiles_widening_waits() {
     // Narrower: applies.
     let (_, loaded) = judged(
         "user_pin_profile_narrower",
-        &approved,
+        approved,
         &format!(
             "{}permissions.mode = \"read-only\"\n",
             approved.split("permissions.mode").next().unwrap()
@@ -667,7 +666,7 @@ fn a_profiles_widening_waits() {
     assert_eq!(keys_waiting(&loaded), ["profile"]);
 
     // A profile the pin has and the file no longer defines keeps its pin.
-    let (_, loaded) = judged("user_pin_profile_gone", &approved, "profile = \"work\"\n");
+    let (_, loaded) = judged("user_pin_profile_gone", approved, "profile = \"work\"\n");
     assert_eq!(rules(&loaded), ["deny exec rm *"]);
 }
 
