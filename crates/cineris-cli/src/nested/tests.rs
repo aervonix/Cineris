@@ -38,6 +38,7 @@ fn each_command_is_refused_by_the_engine_exactly_when_its_standing_says() {
         (&["config", "show"], false),
         (&["config", "check"], false),
         (&["config", "defaults"], false),
+        (&["config", "approve"], true),
         (&["permissions", "list"], false),
         (&["permissions", "revoke", "a_1"], true),
         (&["permissions", "trust"], true),
@@ -97,7 +98,10 @@ fn each_command_is_refused_by_the_engine_exactly_when_its_standing_says() {
             | Command::Run(_)
             | Command::Sessions(SessionsCommand::List { .. })
             | Command::Config(
-                ConfigCommand::Show { .. } | ConfigCommand::Check { .. } | ConfigCommand::Defaults,
+                ConfigCommand::Show { .. }
+                | ConfigCommand::Check { .. }
+                | ConfigCommand::Defaults
+                | ConfigCommand::Approve,
             )
             | Command::Permissions(
                 PermissionsCommand::List

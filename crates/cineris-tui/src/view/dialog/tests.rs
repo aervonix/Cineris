@@ -552,6 +552,58 @@ fn every_field_of_the_trust_question_escapes_what_acts_unseen() {
     );
 }
 
+/// The question about the user's own configuration file (the signed
+/// approvals' third pull request; the design note's "What a person
+/// reads"): titled for the file, each change a row of its key, its value
+/// and what was approved, then what narrows and applies already, and the
+/// request's summary; the first question after the upgrade says what is
+/// new.
+#[test]
+fn the_users_own_file_is_asked_about_as_the_design_reads() {
+    use cineris_protocol::methods::ApprovalProposal;
+    let request = |revision: u64| TrustRequest {
+        session_id: SessionId::from("s_1"),
+        trusted: false,
+        proposal: Some(ApprovalProposal::UserConfig {
+            revision,
+            content: "[permissions]\nmode = \"unrestricted\"\n".to_owned(),
+        }),
+        summary: vec!["Signs your configuration file as it is now.".to_owned()],
+        workspace: "app".to_owned(),
+        resources: vec![TrustResource {
+            kind: TrustResourceKind::UserSetting,
+            name: "permissions.mode".to_owned(),
+            detail: "`permissions.mode = \"unrestricted\"`: approved `\"supervised\"`".to_owned(),
+            changed: true,
+            hash: None,
+        }],
+    };
+    let view = TrustView {
+        answers: answers(),
+        answers_hidden: false,
+        detail_rows: 10,
+        unsaid: false,
+    };
+    let rows = text(&trust(&request(3), &view, 120, &look())).join("\n");
+    for words in [
+        "Approve what your configuration file widens?",
+        "Your configuration file has changes that widen",
+        "setting",
+        "permissions.mode = \"unrestricted\"",
+        "approved `\"supervised\"`",
+        "Signs your configuration file as it is now.",
+    ] {
+        assert!(rows.contains(words), "{words:?} is not drawn: {rows}");
+    }
+    assert!(!rows.contains("Trust this project"), "{rows}");
+    let first = text(&trust(&request(1), &view, 120, &look())).join("\n");
+    let opening: String = crate::view::dialog::USER_CONFIG_FIRST
+        .chars()
+        .take(40)
+        .collect();
+    assert!(first.contains(&opening), "{first}");
+}
+
 /// Each line of a resource's detail is a row of its own: an extension's
 /// author's words, which the core puts on a line apart, begin a row, so
 /// that no quote in them can seem to close what the harness says before

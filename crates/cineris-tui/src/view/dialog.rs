@@ -23,8 +23,9 @@
 
 use cineris_protocol::lease::Effect;
 use cineris_protocol::methods::{
-    ApprovalDetail, ApprovalRequest, QuestionRequest, RewindFile, RewindFileStatus, RewindTarget,
-    RewindWhyNot, SessionRewindPlanResult, TrustRequest, TrustResourceKind,
+    ApprovalDetail, ApprovalProposal, ApprovalRequest, QuestionRequest, RewindFile,
+    RewindFileStatus, RewindTarget, RewindWhyNot, SessionRewindPlanResult, TrustRequest,
+    TrustResourceKind,
 };
 use cineris_term::{Line, Span, Style, sanitize};
 
@@ -459,6 +460,44 @@ fn tool_definition(
     lines
 }
 
+/// Whether a trust question is about the user's own configuration file
+/// rather than a project (the signed approvals' third pull request): its
+/// proposal is of the unit `user_config`. It is answered yes, signed, or not
+/// now; never and keep are no answers to it.
+#[must_use]
+pub fn of_user_config(request: &TrustRequest) -> bool {
+    matches!(request.proposal, Some(ApprovalProposal::UserConfig { .. }))
+}
+
+/// Whether the question about the user's own file is the first one: no
+/// approval of it was kept before, so its yes writes the first revision.
+/// After an upgrade to the version that pins the file, the first open asks
+/// it with [`USER_CONFIG_FIRST`].
+fn first_user_config(request: &TrustRequest) -> bool {
+    matches!(
+        request.proposal,
+        Some(ApprovalProposal::UserConfig { revision: 1, .. })
+    )
+}
+
+/// What the question about the user's own file says above its list.
+pub const USER_CONFIG_ASKS: &str = "Your configuration file has changes that widen what runs \
+     without asking you. They wait for your yes; until then, what you approved before stays in \
+     force:";
+
+/// What the first question about the user's own file says above its list
+/// (the owner's call B4 i: one question, for every widening at once).
+pub const USER_CONFIG_FIRST: &str = "This version asks you to approve, once, what your own \
+     configuration file allows: its allow rules, a level above the default, the sandbox turned \
+     off, opened to the network or to System V IPC, or given more folders to write, its shell \
+     and its arguments, its checks, its hooks (including those that block tools), an extension \
+     turned off, and the rest that was not a preference. Until you do, they wait, and a hook \
+     that blocks tools makes them ask instead.";
+
+/// What the question about the user's own file says below its list.
+pub const USER_CONFIG_AFTER: &str = "Changes that narrow already apply. Approve these with your \
+     approvals' password, or go on as approved.";
+
 /// The third answer to a trust question: never, for a project not
 /// trusted; for one trusted already, keep trusting it without what is new
 /// in it, which never would have taken away (the follow-ups of step 23).
@@ -489,6 +528,22 @@ pub fn third_trust_answer(request: &TrustRequest) -> &'static str {
 /// "Trust it" only when it is offered (a list that does not fit offers it
 /// not).
 fn trust_answers_said(request: &TrustRequest, offered: bool) -> String {
+    if of_user_config(request) {
+        let approve = if offered {
+            "Approve them asks for your approvals' password and signs your file as it is now; "
+        } else {
+            ""
+        };
+        let said = format!(
+            "{approve}not now goes on as approved, and asks again at your next session or when \
+             the file changes."
+        );
+        let mut first = said.chars();
+        return first
+            .next()
+            .map(|letter| letter.to_uppercase().chain(first).collect())
+            .unwrap_or_default();
+    }
     let trust = if offered {
         "Trust it turns these on; "
     } else {
@@ -557,8 +612,11 @@ pub fn trust(request: &TrustRequest, view: &TrustView, width: usize, look: &Look
     let theme = &look.theme;
     let muted = theme.style(Token::Muted);
     let prose = look.prose_width.min(width);
+    let users = of_user_config(request);
     let mut lines = title(
-        if request.trusted {
+        if users {
+            "Approve what your configuration file widens?"
+        } else if request.trusted {
             "Trust what is new in this project?"
         } else {
             "Trust this project?"
@@ -574,7 +632,11 @@ pub fn trust(request: &TrustRequest, view: &TrustView, width: usize, look: &Look
         width,
     ));
     lines.extend(indented(
-        if request.trusted {
+        if users && first_user_config(request) {
+            USER_CONFIG_FIRST
+        } else if users {
+            USER_CONFIG_ASKS
+        } else if request.trusted {
             "You trust this project. Trusting what is new in it turns on:"
         } else {
             "Trusting it turns on what its files ask for:"
@@ -611,6 +673,7 @@ pub fn trust(request: &TrustRequest, view: &TrustView, width: usize, look: &Look
             TrustResourceKind::Extension => ("extension", detail_text),
             TrustResourceKind::McpServer => ("mcp", detail_text),
             TrustResourceKind::Commands => ("commands", detail_text),
+            TrustResourceKind::UserSetting => ("setting", detail_text),
             _ => ("other", detail_text),
         };
         let rows = wrap(
@@ -636,16 +699,20 @@ pub fn trust(request: &TrustRequest, view: &TrustView, width: usize, look: &Look
         clipped = true;
         let hidden = detail.len() - (room - 1);
         detail.truncate(room - 1);
-        detail.extend(indented(
-            &format!(
+        let said = if users {
+            format!(
+                "{} {hidden} more lines are not shown, so they cannot be approved from here: \
+                 `cineris config approve` lists them all",
+                look.glyphs.ellipsis
+            )
+        } else {
+            format!(
                 "{} {hidden} more lines are not shown, so it cannot be trusted from here: \
                  `cineris permissions trust` lists them all",
                 look.glyphs.ellipsis
-            ),
-            muted,
-            4,
-            prose,
-        ));
+            )
+        };
+        detail.extend(indented(&said, muted, 4, prose));
     }
     let detail_rows = detail.len();
     lines.extend(detail);
@@ -656,6 +723,12 @@ pub fn trust(request: &TrustRequest, view: &TrustView, width: usize, look: &Look
             2,
             prose,
         ));
+    }
+    if users {
+        lines.extend(indented(USER_CONFIG_AFTER, muted, 2, prose));
+        for said in &request.summary {
+            lines.extend(indented(&sanitize(said), muted, 2, prose));
+        }
     }
     lines.push(Line::new());
     let (answer_lines, whole) = answer_rows(&view.answers, view.answers_hidden, width, look);

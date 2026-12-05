@@ -180,10 +180,7 @@ impl Drop for Server {
 /// the same client run by the test, under no harness, is served.
 #[test]
 fn sys_another_harnesss_command_is_refused_at_the_socket() {
-    let machine = Machine::with_config(
-        "sys_another_harnesss_command_is_refused_at_the_socket",
-        "[permissions]\nmode = \"unrestricted\"\n",
-    );
+    let machine = Machine::with_config("sys_another_harnesss_command_is_refused_at_the_socket", "");
     // Something for the trust question to be asked about.
     machine.project_config(
         "[[permissions.rules]]\neffect = \"exec\"\nmatch = \"make test\"\naction = \"allow\"\n",
@@ -239,7 +236,14 @@ fn sys_another_harnesss_command_is_refused_at_the_socket() {
         &serde_json::json!({"command": command, "timeout_ms": 60_000}),
     );
     machine.reply_text("Done.");
-    let run = machine.run(&["-p", "go", "--output", "json"]);
+    let run = machine.run(&[
+        "-p",
+        "go",
+        "--output",
+        "json",
+        "--permission-mode",
+        "unrestricted",
+    ]);
     let after = machine.run(&["permissions", "list"]);
     drop(server);
     let said = std::fs::read_to_string(&log).unwrap_or_default();
@@ -293,10 +297,7 @@ fn sys_a_harness_that_is_process_1_is_seen() {
         eprintln!("not run: this machine refuses unprivileged user namespaces");
         return;
     }
-    let machine = Machine::with_config(
-        "sys_a_harness_that_is_process_1_is_seen",
-        "[permissions]\nmode = \"unrestricted\"\n",
-    );
+    let machine = Machine::with_config("sys_a_harness_that_is_process_1_is_seen", "");
     let folder = machine.home.join("src").join("tracker");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(
@@ -335,6 +336,8 @@ fn sys_a_harness_that_is_process_1_is_seen() {
                     "go",
                     "--output",
                     "json",
+                    "--permission-mode",
+                    "unrestricted",
                 ],
             )
             .output()
@@ -379,7 +382,7 @@ fn sys_a_harness_that_is_process_1_is_seen() {
 fn sys_a_nested_run_whose_line_cannot_be_read_is_refused_with_its_stores_moved() {
     let machine = Machine::with_config(
         "sys_a_nested_run_whose_line_cannot_be_read_is_refused_with_its_stores_moved",
-        "[permissions]\nmode = \"unrestricted\"\n",
+        "",
     );
     let binary = Path::new(crate::CINERIS).display().to_string();
     let moved = machine.workspace.join("moved");
@@ -398,7 +401,14 @@ fn sys_a_nested_run_whose_line_cannot_be_read_is_refused_with_its_stores_moved()
     );
     // The outer run's: the nested run is refused before it asks.
     machine.reply_text("Done.");
-    let run = machine.run(&["-p", "go", "--output", "json"]);
+    let run = machine.run(&[
+        "-p",
+        "go",
+        "--output",
+        "json",
+        "--permission-mode",
+        "unrestricted",
+    ]);
     let said = std::fs::read_to_string(machine.workspace.join("unread.err")).unwrap_or_default();
     assert!(
         said.contains("was refused")
@@ -423,7 +433,7 @@ fn sys_a_nested_run_whose_line_cannot_be_read_is_refused_with_its_stores_moved()
 fn sys_a_shell_named_cineris_on_the_line_does_not_pass_moved_stores() {
     let machine = Machine::with_config(
         "sys_a_shell_named_cineris_on_the_line_does_not_pass_moved_stores",
-        "[permissions]\nmode = \"unrestricted\"\n",
+        "",
     );
     let binary = Path::new(crate::CINERIS).display().to_string();
     let moved = machine.workspace.join("moved");
@@ -441,7 +451,14 @@ fn sys_a_shell_named_cineris_on_the_line_does_not_pass_moved_stores() {
     );
     // The outer run's: the nested run is refused before it asks.
     machine.reply_text("Done.");
-    let run = machine.run(&["-p", "go", "--output", "json"]);
+    let run = machine.run(&[
+        "-p",
+        "go",
+        "--output",
+        "json",
+        "--permission-mode",
+        "unrestricted",
+    ]);
     let said = std::fs::read_to_string(machine.workspace.join("fake.err")).unwrap_or_default();
     assert!(
         said.contains("gave it no word") && said.contains("was refused"),

@@ -10449,8 +10449,9 @@ caught-by:
 [break] disable-of-a-gate-not-asked
 rule: `ext disable` of an extension that holds gates asks first, naming them, and with no terminal needs its pinned version's hash.
 file: crates/cineris-cli/src/ext.rs
-find: if !gates.held.is_empty() || gates.unknown {
-replace: if false {
+in: ext
+find: let gated = !gates.held.is_empty() || gates.unknown;
+replace: let gated = false;
 caught-by:
     cineris-cli::system commands::sys_ext_add_disable_and_remove_act_only_on_what_is_shown
 

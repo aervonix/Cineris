@@ -123,6 +123,17 @@ impl App {
             .insert(ticket, Pending::Restyle { keys, theme });
     }
 
+    /// When a session has opened: both sections are asked for once. The
+    /// program's own load, made before the person's approvals could be
+    /// opened, judged the user's own file with no pin (the signed
+    /// approvals' third pull request), so the key bindings, which are
+    /// pinned, were the defaults'; the session's configuration is judged
+    /// against the pin the person signed, and its bindings are put in
+    /// force now. Later changes come with the looks, as any other's.
+    pub(super) fn restyle_at_open(&mut self) {
+        self.restyle_if(&["keys.".to_owned()]);
+    }
+
     /// The sections came: the look is built again, in force from the next
     /// frame, and the key map when a binding changed (a key already read
     /// was taken with the old one). A theme chosen with `/theme` for this

@@ -2401,6 +2401,9 @@ impl App {
         // What the panels show of a session it already holds (its plan),
         // and of its project (the entries that wait).
         self.panels_ask(stored);
+        // The key bindings as the session's configuration has them, with
+        // the pin of the user's own file (the program's start had none).
+        self.restyle_at_open();
         // The workspace's files for `@` are listed on the first `@` typed
         // (`ask_files`), not here. Its custom commands are asked for now
         // (since step 28): a held prompt that may be one waits for them.

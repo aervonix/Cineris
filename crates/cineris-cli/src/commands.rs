@@ -400,8 +400,13 @@ fn now() -> cineris_base::UtcTime {
 
 /// `cineris config …`
 pub(crate) fn config(command: ConfigCommand, name: &'static str) -> Done {
+    if matches!(command, ConfigCommand::Approve) {
+        return crate::user_config::approve(name);
+    }
     let context = Context::new(name);
     result((|| match command {
+        // Answered above, before anything is read.
+        ConfigCommand::Approve => Ok(exit::COMPLETED),
         ConfigCommand::Defaults => {
             // The defaults alone: no file of the user's or the machine's.
             let mut options = LoadOptions::new(

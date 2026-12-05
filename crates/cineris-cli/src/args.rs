@@ -584,6 +584,9 @@ pub(crate) enum ConfigCommand {
     Check { common: Common },
     /// `defaults`
     Defaults,
+    /// `approve`: what of the user's own file waits, signed at a terminal
+    /// (the signed approvals' third pull request).
+    Approve,
 }
 
 /// `cineris permissions …`
@@ -1083,10 +1086,10 @@ fn subcommand(topic: Topic, parser: &mut Parser) -> Result<Command, UsageError> 
                 match argument {
                     Arg::Long("origin") if action == "show" => origin = true,
                     Arg::Long("layer") if action == "show" => layer = Some(text(parser)?),
-                    Arg::Long("profile") if action != "defaults" => {
+                    Arg::Long("profile") if !matches!(action.as_str(), "defaults" | "approve") => {
                         common.profile = Some(text(parser)?);
                     }
-                    Arg::Short('c') if action != "defaults" => {
+                    Arg::Short('c') if !matches!(action.as_str(), "defaults" | "approve") => {
                         let given = text(parser)?;
                         let Some((key, value)) = given.split_once('=') else {
                             return Err(UsageError("-c takes KEY=VALUE".to_owned()));
@@ -1107,6 +1110,7 @@ fn subcommand(topic: Topic, parser: &mut Parser) -> Result<Command, UsageError> 
                 })),
                 "check" => Ok(Command::Config(ConfigCommand::Check { common })),
                 "defaults" => Ok(Command::Config(ConfigCommand::Defaults)),
+                "approve" => Ok(Command::Config(ConfigCommand::Approve)),
                 other => Err(wrong(other)),
             }
         }
