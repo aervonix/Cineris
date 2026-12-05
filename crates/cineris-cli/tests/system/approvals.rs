@@ -971,7 +971,7 @@ fn sys_a_headless_run_with_no_terminal_asks_nothing_and_says_why() {
 /// review of the signed approvals: it went on without them, as `Esc`
 /// does). These were the end of
 /// `sys_a_headless_run_with_no_terminal_asks_nothing_and_says_why` until
-/// small fixes IV: its three runs at a terminal took 40 to 60 s of its 60
+/// small fixes IV: with its three runs at a terminal it took 39 to 60 s of its 60
 /// on a Windows runner squeezed onto two cores beside six busy loops, each
 /// through ConPTY 6 to 22 s.
 #[test]
