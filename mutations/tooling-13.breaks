@@ -786,3 +786,58 @@ replace: if !key.is_empty() {
 caught-by:
     cache::tests::an_entry_is_grouped_with_those_a_run_chooses_the_newest_of
     cache::tests::the_newest_of_each_group_is_kept_and_every_other_cache_too
+
+[break] cache-prune-reads-a-listed-entry-twice
+rule: An entry two pages of the listing both gave is kept or deleted once.
+file: xtask/src/cache.rs
+in: distinct
+find: entries.retain(|entry| seen.insert(entry.id));
+replace: entries.retain(|entry| seen.insert(entry.id) || true);
+caught-by:
+    cache::tests::an_entry_two_pages_both_gave_is_kept_or_deleted_once
+
+[break] workflow-permission-quoted-unread
+rule: A permission is read with its name and level quoted.
+file: xtask/src/rules/workflows.rs
+in: permission_entry
+find: let (name, level) = (unquoted(name), unquoted(level));
+replace: let (name, level) = (name.trim(), level.trim());
+caught-by:
+    rules::workflows::tests::a_permission_is_read_however_it_is_quoted_and_never_from_a_flow_mapping
+
+[break] workflow-flow-permissions-unread
+rule: A permissions value other than empty, {}, read-all or write-all is refused.
+file: xtask/src/rules/workflows.rs
+in: check
+find: value => violations.push(Violation::new(
+replace: value => drop(Violation::new(
+caught-by:
+    rules::workflows::tests::a_permission_is_read_however_it_is_quoted_and_never_from_a_flow_mapping
+
+[break] workflow-permission-entry-unread-passes
+rule: A line below permissions: that is not name: read, write or none is refused.
+file: xtask/src/rules/workflows.rs
+in: check
+find: None => violations.push(Violation::new(
+replace: None => drop(Violation::new(
+caught-by:
+    rules::workflows::tests::a_permission_is_read_however_it_is_quoted_and_never_from_a_flow_mapping
+
+[break] workflow-job-on-one-line-read
+rule: A job written on its name's line is refused.
+file: xtask/src/rules/workflows.rs
+in: check
+find: if job.is_none() || indent < jobs_indent.unwrap_or(indent) {
+replace: if indent < jobs_indent.unwrap_or(indent) {
+caught-by:
+    rules::workflows::tests::a_permission_is_read_however_it_is_quoted_and_never_from_a_flow_mapping
+
+[break] workflow-job-keys-at-one-indent
+rule: A job's permissions are read at whatever indent its keys are.
+file: xtask/src/rules/workflows.rs
+in: check
+find: } else if in_jobs && job.is_some() {
+replace: } else if in_jobs && job.is_some() && indent == 4 {
+caught-by:
+    rules::workflows::tests::a_permission_is_read_however_it_is_quoted_and_never_from_a_flow_mapping
+

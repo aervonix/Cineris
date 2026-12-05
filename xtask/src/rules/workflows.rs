@@ -22,7 +22,12 @@ pub(crate) fn check(file: &str, text: &str) -> Vec<Violation> {
     let on_pull_requests = runs_on_pull_requests(text);
     let mut states_permissions = false;
     let mut in_jobs = false;
+    // The indent of the jobs' names, and of the current job's keys.
+    let mut jobs_indent: Option<usize> = None;
+    let mut job_indent: Option<usize> = None;
     let mut job: Option<&str> = None;
+    // The indent of the `permissions:` key whose entries the lines are.
+    let mut permissions_block: Option<usize> = None;
     // The indent of the `run:` key whose script the lines are in.
     let mut script: Option<usize> = None;
 
@@ -68,12 +73,74 @@ pub(crate) fn check(file: &str, text: &str) -> Vec<Violation> {
         let indent = line.len() - line.trim_start().len();
         if indent == 0 {
             in_jobs = line.trim_end() == "jobs:";
+            jobs_indent = None;
             job = None;
-        } else if in_jobs && indent == 2 {
+            job_indent = None;
+        } else if in_jobs && indent <= *jobs_indent.get_or_insert(indent) {
+            // A job's name, with its keys below it: a job written on its
+            // name's line (`size: { … }`) is one these rules cannot read.
             job = line.trim().strip_suffix(':');
+            job_indent = None;
+            if job.is_none() || indent < jobs_indent.unwrap_or(indent) {
+                violations.push(Violation::new(
+                    file,
+                    line_number,
+                    format!(
+                        "`{}`: write each job in block style, its name on a line of its own \
+                         and its keys below it, each job's name at the same indent, so that \
+                         these rules read them.",
+                        line.trim()
+                    ),
+                ));
+            }
+        } else if in_jobs && job.is_some() {
+            job_indent.get_or_insert(indent);
         }
         if line.starts_with("permissions:") {
             states_permissions = true;
+        }
+
+        // The permission the line gives write access to, if it gives any:
+        // read only as a `permissions:` key of the workflow or of a job, and
+        // the entries below it, each `name: read`, `write` or `none`. Any
+        // other form is refused, so that none goes unread.
+        if permissions_block.is_some_and(|key| indent <= key) {
+            permissions_block = None;
+        }
+        let mut written = None;
+        if permissions_block.is_some() {
+            match permission_entry(line) {
+                Some((name, "write")) => written = Some(name),
+                Some(_) => {}
+                None => violations.push(Violation::new(
+                    file,
+                    line_number,
+                    format!(
+                        "`{}`: write each permission `name: read`, `write` or `none`, on a \
+                         line of its own below `permissions:`, so that these rules read each \
+                         of them.",
+                        line.trim()
+                    ),
+                )),
+            }
+        } else if let Some(value) =
+            permissions_value(line).filter(|_| indent == 0 || Some(indent) == job_indent)
+        {
+            match value {
+                "" => permissions_block = Some(indent),
+                "read-all" => {}
+                "write-all" => written = Some("all"),
+                value if value.replace(' ', "") == "{}" => {}
+                value => violations.push(Violation::new(
+                    file,
+                    line_number,
+                    format!(
+                        "`permissions: {value}`: write a workflow's or a job's permissions one \
+                         to a line (`permissions:`, then `  contents: read` below it), or `{{}}`, \
+                         `read-all` or `write-all`, so that these rules read each of them."
+                    ),
+                )),
+            }
         }
 
         if let Some(action) = used_action(line)
@@ -94,8 +161,8 @@ pub(crate) fn check(file: &str, text: &str) -> Vec<Violation> {
             violations.push(secret_on_pull_requests(file, line_number));
         }
 
-        if let Some(permission) = written_permission(line) {
-            let in_report_job = indent >= 4 && job == Some(REPORT_JOB);
+        if let Some(permission) = written {
+            let in_report_job = job == Some(REPORT_JOB);
             if on_pull_requests {
                 violations.push(Violation::new(
                     file,
@@ -527,15 +594,29 @@ fn runs_on_pull_requests(text: &str) -> bool {
         })
 }
 
-/// The permission a line gives write access to, if it gives any.
-/// `permissions: write-all` gives all of them.
-fn written_permission(line: &str) -> Option<&str> {
-    let line = line.trim();
-    if line.replace(' ', "") == "permissions:write-all" {
-        return Some("all");
-    }
-    let (permission, level) = line.split_once(':')?;
-    (level.trim() == "write").then_some(permission.trim())
+/// A YAML scalar's text, its quotes taken off.
+fn unquoted(text: &str) -> &str {
+    text.trim().trim_matches(['"', '\'']).trim()
+}
+
+/// The value of a line that is a `permissions:` key, quoted or not, its
+/// quotes taken off: empty when the entries are below it.
+fn permissions_value(line: &str) -> Option<&str> {
+    let (key, value) = line.trim().split_once(':')?;
+    (unquoted(key) == "permissions").then(|| unquoted(value))
+}
+
+/// A permission written as these rules read one, `name: read`, `write` or
+/// `none`, quoted or not: its name and its level.
+fn permission_entry(line: &str) -> Option<(&str, &str)> {
+    let (name, level) = line.trim().split_once(':')?;
+    let (name, level) = (unquoted(name), unquoted(level));
+    (!name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte == b'-')
+        && ["read", "write", "none"].contains(&level))
+    .then_some((name, level))
 }
 
 /// The indent of a `run:` key and what follows it on its line, if the line
@@ -1112,6 +1193,111 @@ mod tests {
         assert_eq!(
             messages(".github/workflows/try.yml", &fine),
             Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn a_permission_is_read_however_it_is_quoted_and_never_from_a_flow_mapping() {
+        let head = "name: main\non:\n  push:\n    branches: [main]\npermissions:\n  contents: read\njobs:\n";
+        let workflow = |permissions: &str| {
+            format!("{head}  size:\n{permissions}    steps:\n      - run: cargo build\n")
+        };
+        let found =
+            |permissions: &str| messages(".github/workflows/main.yml", &workflow(permissions));
+        for fine in [
+            "",
+            "    permissions: {}\n",
+            "    permissions: read-all\n",
+            "    permissions:\n      contents: 'read'\n      id-token: none\n",
+            // A quoted `write` that is not a permission's.
+            "    env:\n      MODE: 'write'\n",
+        ] {
+            assert_eq!(found(fine), Vec::<String>::new(), "{fine}");
+        }
+        for quoted in [
+            "    permissions:\n      actions: 'write'\n",
+            "    permissions:\n      \"actions\": \"write\"\n",
+            "    permissions:\n      actions : write\n",
+            "    \"permissions\": 'write-all'\n",
+        ] {
+            let found = found(quoted);
+            assert_eq!(found.len(), 1, "{quoted}: {found:?}");
+            assert!(
+                found[0].contains(": write` is not allowed here"),
+                "{quoted}: {}",
+                found[0]
+            );
+        }
+        for flow in [
+            "    permissions: { actions: write }\n",
+            "    permissions: {actions: write, contents: write}\n",
+            "    \"permissions\": [x]\n",
+            "    permissions: *all\n",
+            "    permissions: >-\n      write-all\n",
+        ] {
+            let found = found(flow);
+            assert!(!found.is_empty(), "{flow}: {found:?}");
+            assert!(
+                found[0].contains("main.yml:9: `permissions: "),
+                "{flow}: {}",
+                found[0]
+            );
+            assert!(found[0].contains("one to a line"), "{flow}: {}", found[0]);
+        }
+        for unread in [
+            "    permissions:\n      { contents: write }\n",
+            "    permissions:\n      contents:\n        write\n",
+            "    permissions:\n      write-all\n",
+            "    permissions:\n      actions: &w write\n",
+            "    permissions:\n      actions: !!str write\n",
+            "    permissions:\n      actions: >-\n        write\n",
+        ] {
+            let found = found(unread);
+            assert!(!found.is_empty(), "{unread}: {found:?}");
+            assert!(
+                found[0].contains("main.yml:10: `"),
+                "{unread}: {}",
+                found[0]
+            );
+            assert!(
+                found[0].contains("write each permission `name: read`"),
+                "{unread}: {}",
+                found[0]
+            );
+        }
+        // A job's keys at another indent, and jobs at another indent, are
+        // read as well.
+        let deeper = format!(
+            "{head}  size:\n      permissions:\n        contents: write\n      steps:\n        - run: x\n"
+        );
+        let found = messages(".github/workflows/main.yml", &deeper);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].contains("`contents: write` is not allowed here"),
+            "{}",
+            found[0]
+        );
+        let jobs_deeper = format!(
+            "{head}    size:\n        permissions:\n          contents: write\n        steps:\n          - run: x\n"
+        );
+        let found = messages(".github/workflows/main.yml", &jobs_deeper);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].contains("`contents: write` is not allowed here"),
+            "{}",
+            found[0]
+        );
+        // A job written on its name's line.
+        let one_line = format!(
+            "{head}  size: {{ runs-on: ubuntu-latest, permissions: {{ contents: write }}, steps: [ {{ run: x }} ] }}\n"
+        );
+        let found = messages(".github/workflows/main.yml", &one_line);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("main.yml:8: `size: { "), "{}", found[0]);
+        assert!(
+            found[0].contains("write each job in block style"),
+            "{}",
+            found[0]
         );
     }
 
