@@ -49,6 +49,7 @@ One record per significant choice. Each says what the options were, what was cho
 | [0041](0041-an-extension-s-state-is-kept-in-the-session-s-records-and-a-project-file-read-strictly-within-fixed-bounds.md) | An extension's state is kept in the session's records and a project file read strictly, within fixed bounds | Accepted by the maintainers during step 28's build. |
 | [0042](0042-a-sandbox-write-entry-that-holds-the-harness-s-own-files-is-left-out-and-the-sandbox-stays-on.md) | A sandbox.write entry that holds the harness's own files is left out, and the sandbox stays on | Accepted by the owner on 2026-11-21, in the third security fix |
 | [0043](0043-an-approval-counts-only-when-signed-with-a-key-the-person-s-password-makes.md) | An approval counts only when signed with a key the person's password makes | Accepted by the owner on 2026-11-27, in the signed approvals step |
+| [0044](0044-the-user-s-own-configuration-applies-only-as-the-person-signed-it-key-by-key.md) | The user's own configuration applies only as the person signed it, key by key | Accepted by the maintainers on 2026-12-05, in the signed approvals step; two calls wait for the owner |
 
 The owner's answers are dated 2026-11-12 unless a row says otherwise, and are recorded in the [build plan](../build-plan.md) and, from step 4 on, in each step's [records](../steps/README.md).
 
