@@ -6,7 +6,7 @@ Item 1 of the step. One sentence a line.
 
 - `cargo xtask mutate … --shard K/N` runs the K-th of N shares of the breaks a run chooses, with its own run of the tests with nothing broken, and writes a record of what it chose and how it ended (`target/mutate/shard.json`), in `xtask/src/mutate/shard.rs`.
 - `cargo xtask mutate --gather DIR --shards N` reads the N records and prints what one run of all the breaks prints (a line for each break in the lists' order, the report, the note of the breaks left to the other system) and ends with that run's exit status.
-- A share's part: the breaks this system runs, grouped by the set of crates whose tests they run, cut into N runs whose lengths differ by one at most, so that a share runs the tests with nothing broken of one or two sets and not of every set.
+- A share's part: the breaks this system runs, grouped by the set of crates whose tests they run, dealt to the N shares in turn, so that each share has its even part of every set's breaks and its time is near the others' (below, "Measured", for why it is dealt and not cut).
 - `try -f shards=N` (2 to 10) makes a `mutate` command N jobs a system, `shard-<os>-<k>`, and a job `try-<os>` that gathers their records on Linux, so `try-result RUN` reads a run shared out as it reads one that is not.
 - A `mutate` command's checkout now has the whole history, so `--changed REF` runs on a runner; `try --dispatch` sends REF as the commit it names at the dispatch, so that every share reads one diff.
 - A run with nothing broken that fails for good (after its known flakes ran again, and not when it stalled) keeps its JUnit report in the run's logs; `try-result` prints those tests and their messages, from a run's own artifact or, for a run shared out, from the gathering's.
@@ -35,15 +35,24 @@ An independent reviewer read the whole diff against the item before the first pu
 
 ## The second review, of the fixes
 
-Found when the step paused; the two break lists that named a test that could not fail were corrected at once, and the rest are the first work when it resumes:
-
-- **To fix:** a known flake's second run is a run with nothing broken too, and forgets the first run's held report, so when that second run ends with no verdict the run fails with no report kept. The second run should leave the held report alone.
-- **To test:** the time kept for a break that does not compile or could not be judged (the equivalence test compares lines without their times); the workflow's paths for the shares' reports and `overwrite: true`; the real runner's holding and keeping of a report, which only the pretend runner's count covers.
-- **To weigh:** after "Re-run all jobs", a share that fails before it chooses uploads nothing, and the gathering reads the first attempt's record. Uploading an empty record first, or the attempt's number in the record, would tell them apart.
+- **Two breaks named a test that could not fail** (`baseline-report-never-kept`, `share-told-another-choice`): their lists now name the tests that do.
+- **A known flake's second run forgot the first run's held report,** so a set that failed for good after that second run ended with no verdict kept no report. Only the whole run with nothing broken now holds one (`holds_report`); tested with the real runner's holding and keeping of a report, which the pretend runner's count alone did not cover.
+- **The time kept for a break that did not compile or could not be judged** had no test, since the equivalence test compares lines without their times: it has one.
+- **The workflow's paths for the shares' reports and `overwrite: true`** had no test: the workflow test holds them.
+- **A share run again that failed before it chose** uploaded nothing, and the gathering read the first attempt's record. Each share's record is now marked begun right after the checkout, before anything can fail, so such a share uploads a record that did not end, which the gathering names; tested with the record as the workflow writes it.
 
 ## Measured
 
-Dispatched as the step paused, on Linux: `mutate step-12-fixes step-13a` unshared (run 47393426959) and with `shards=5` (run 47393433093). The verdicts break by break, the exit statuses, what `try-result` reads of each, and the wall times are compared here when the step resumes.
+On hosted Linux runners, `mutate step-12-fixes step-13a`: 187 breaks of `cineris-policy`, `cineris-core` and four smaller sets.
+
+| Run | Wall time | Breaks judged | Exit |
+|---|---:|---:|---|
+| Unshared, run 47393426959 | 81 min, stopped by the run step's limit of 80 | 183 of 187 | none (stopped) |
+| `shards=5`, cut by count, run 47393433093 | 29 min (shares 7, 6, 19, 28 and 24 min; the gathering 1 min) | 187 of 187 | 1 |
+
+- **The verdicts are the same:** each of the 183 breaks both runs judged has the same verdict, word for word, in each.
+- **The exit of 1 is the code's, not the tool's:** two breaks of `step-13a` are flagged (`built-in-key-variable-forgotten` NOT CAUGHT BY ITS OWN TESTS, `only-anthropics-variable-removed` NOT CAUGHT), the first with the same verdict in the unshared run, the second among the four it never reached. They are `step-13a`'s, for its own step to look at.
+- **The shares were uneven:** a break of `cineris-core` took about 66 s and one of `cineris-policy` about 11 s, and a cut by count put most of `cineris-core`'s breaks in shares 4 and 5. The breaks are now dealt in turn, each share taking its part of every set; that run is below.
 
 ## Breaks
 

@@ -136,9 +136,9 @@ Without one, every break.
                  directory's mutate/shard.json for --gather. Every share
                  chooses as the whole run would (names, --file, --changed),
                  then takes its part: the breaks in the order of the sets of
-                 crates whose tests they run, cut into N runs of nearly equal
-                 length, so that a set's breaks stay together. Each share
-                 runs its own tests with nothing broken. Not with --break,
+                 crates whose tests they run, dealt to the N shares in turn,
+                 so that each has its even part of every set's breaks. Each
+                 share runs its own tests with nothing broken. Not with --break,
                  --flagged or --budget. `try -f shards=N` runs the shares on N
                  runners and gathers them.
   --gather DIR   With --shards N: read the records of the N shares under DIR
