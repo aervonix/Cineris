@@ -10,6 +10,7 @@ Windows' tier 2 is the tier nearest its budget (40 s), so each of the step's pul
 | #156, the tool and the approval | both trees on one runner, 6.0 ms ([parts/tool-and-approval.md](parts/tool-and-approval.md)) | 45.7 s | 45.8 s | −0.1 s | its 38 new integration tests, nothing measurable |
 | #164, the dialog, with #156 beneath it | both trees on one runner, 6.0 ms ([parts/dialog.md](parts/dialog.md)) | 49.4 s | 47.2 s | +2.2 s | `cineris-core` +1.94 s, mostly #156's tests of proposing |
 | The fourth, with #156 and #164 beneath it | `try --final` 47519649104, 8 ms | 64.2 s | 60.0 s | +4.2 s | `cineris-core` +4.28 s: the tests of proposing, approving, hand edits and the `source` read, about 0.1 s each |
+| The fourth, its refusal tests folded ([parts/close.md](parts/close.md), "Windows' tier 2 brought down") | `try --final` 47527699913, 6 ms | 50.0 s | 45.5 s | +4.5 s | `cineris-core` +3.84 s; `cineris-core` alone on one runner, +3.89 s against +4.84 s before the fold (`try` 47527632199 and 47525712939) |
 
 A pull request measured with others beneath it counts theirs too. The runs' runners and `main`s differ, so compare the change, not the seconds. Tier 2 is a conflict with its budget, recorded with a recommendation in [parts/close.md](parts/close.md), "A conflict with a budget".
 
