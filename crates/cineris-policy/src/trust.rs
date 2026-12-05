@@ -246,6 +246,21 @@ impl From<Definition> for Approved {
 /// The largest file read.
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
+/// The largest revision a change writes: the largest integer TOML holds,
+/// so that what is written is read back, as the stored approvals' is.
+const MAX_REVISION: u64 = i64::MAX.unsigned_abs();
+
+/// Why a change over an entry, or a set of pins, at the last revision is
+/// refused.
+const LAST_REVISION: &str = "its revision is the last a store may hold, which no change of \
+                             Cineris's makes, so nothing more can be signed over it";
+
+/// The revision a signed change over one at `revision` takes: one more,
+/// while that is a revision a store holds.
+fn next_revision(revision: u64) -> Option<u64> {
+    revision.checked_add(1).filter(|next| *next <= MAX_REVISION)
+}
+
 /// One thing in a project that can run code or grant permissions, or one of
 /// the user's own that runs code (an extension in the user's configuration
 /// directory, since step 28), as it is now: what kind of thing, its name,
@@ -1095,7 +1110,12 @@ impl TrustStore {
         let signed = base
             .as_ref()
             .filter(|project| project.checked(verifier) == Checked::Signed);
-        let revision = base.as_ref().map_or(0, |project| project.revision) + 1;
+        // An entry another program wrote at the last revision a store holds
+        // takes no change on top of it: refused, and the file left as it is,
+        // never a revision that wraps (the sweep of the signed stores: one
+        // at `u64::MAX` overflowed here).
+        let revision = next_revision(base.as_ref().map_or(0, |project| project.revision))
+            .ok_or_else(|| self.not_understood(LAST_REVISION.to_owned()))?;
         let mut summary = Vec::new();
         let dropped;
         let (next, lift_refusal, approves_rules) = match change {
@@ -1720,6 +1740,48 @@ mod tests {
             cineris_base::FakeClock::starting_at("2026-11-27T10:00:00Z").unwrap(),
         );
         TrustStore::new(scratch.0.join("trust.toml"), clock)
+    }
+
+    /// The sweep of the signed stores: an entry another program wrote at
+    /// the last revision takes no change on top of it, the trust question's
+    /// yes included, and the file is left as it is. One at `u64::MAX`
+    /// overflowed the next revision, a panic where overflow is checked.
+    #[test]
+    fn a_change_over_an_entry_at_the_last_revision_is_refused_and_writes_nothing() {
+        let scratch = crate::store_lock::tests::Scratch::new();
+        let store = store_in(&scratch);
+        let key = ProjectKey::new("k");
+        let person = Person::new();
+        person.trust(&store, &key, "~/app", &[hook("fmt", &["cargo fmt"])], false);
+        let signed = std::fs::read_to_string(store.path()).unwrap();
+        let unsigned: String = signed
+            .lines()
+            .filter(|line| !line.starts_with("signature"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        for last in [u64::MAX, i64::MAX.unsigned_abs()] {
+            let planted = unsigned.replacen("revision = 1", &format!("revision = {last}"), 1);
+            std::fs::write(store.path(), &planted).unwrap();
+            for verifier in [Some(person.verifier()), None] {
+                let changed = store.propose(
+                    &key,
+                    TrustChange::Trust {
+                        root: "~/app".to_owned(),
+                        approved: Vec::new(),
+                        git_shown: false,
+                        lift_refusal: true,
+                        dropping: Vec::new(),
+                    },
+                    verifier.as_ref(),
+                );
+                assert!(
+                    matches!(&changed, Err(TrustError::NotUnderstood { problem, .. })
+                        if problem.contains("last a store may hold")),
+                    "{last}: {changed:?}"
+                );
+            }
+            assert_eq!(std::fs::read_to_string(store.path()).unwrap(), planted);
+        }
     }
 
     #[test]
