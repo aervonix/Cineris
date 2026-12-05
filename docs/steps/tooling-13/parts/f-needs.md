@@ -12,11 +12,11 @@ Item 6 of the step, its first half (A): a break says what the machine must have 
   - `landlock>=N` asks the kernel with `landlock_create_ruleset` and its version flag, through `python3 -I` and `ctypes` in a child process, since `xtask` has no unsafe code and no `libc`: without `python3` the need is not met, and any failure to ask is not met, never met;
   - `btrfs` asks `stat -f -c %T` of the temporary directory and the tree;
   - `windows-admin` asks `net session`;
-  - `sudo-on-runner` needs `CI` or `GITHUB_ACTIONS` to be `true` and `sudo -n true` to succeed.
+  - `sudo-on-runner` needs `GITHUB_ACTIONS` to be `true` or `CINERIS_TEST_ROOT_NAMESPACE` to be `1`, as the sandbox's tests read them to take root, and `sudo -n true` to succeed.
 - `CINERIS_NEEDS_OVERRIDE="landlock=4,user-namespaces=no"` gives probes' answers in their place; the tests give the same text to `Probes::with_override` and run no probe.
 - A break whose needs are not met here is not built or run: it is said in a block of its own before the run, with what it lacks and the `try` command for the first hosted runner that has every need, or the machine it needs where none has.
 - The report's line counts such breaks on their own (`…, 2 flagged, 1 not judged here.`); they are neither good nor flagged, and the exit status is as if they were not there.
-- A run that ends with breaks not judged says so on its last line, whatever its status; a run whose every chosen break is not judged runs nothing, and ends with 0 and that line.
+- A run that ends with breaks not judged says so on its last line, whatever its status; a run whose every chosen break is not judged runs nothing and fails, as a run whose every break is of the other system does: a run that judged nothing is no pass.
 - A share of a run probes its own machine and keeps the breaks it could not judge, and why, in its record; the gathering says and counts them as the run whole does, and names shares whose machines differed in what the breaks need.
 - `needs` is not part of what a break does: a result is kept without it, so adding `needs:` to a break keeps its result, and `--changed` does not count it as changed.
 - The seeds:

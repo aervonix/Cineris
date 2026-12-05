@@ -33,8 +33,10 @@
 //!   btrfs (`stat -f -c %T`). Linux only.
 //! - `windows-admin`: the process is elevated (`net session` exits 0).
 //!   Windows only.
-//! - `sudo-on-runner`: a CI runner (`CI` or `GITHUB_ACTIONS` is `true`)
-//!   where `sudo -n true` succeeds: root is to be had without a password.
+//! - `sudo-on-runner`: where the tests take root to make a namespace
+//!   (`GITHUB_ACTIONS` is `true`, or `CINERIS_TEST_ROOT_NAMESPACE` is `1`,
+//!   as the sandbox's tests read them) and `sudo -n true` succeeds: root is
+//!   to be had without a password.
 //!
 //! A `needs:` value is the needs separated by commas, all of which must be
 //! met. One of them may be alternatives separated by `|`, any of which
@@ -546,9 +548,13 @@ fn windows_admin() -> Answer {
 
 /// Whether this is a CI runner where `sudo` asks for no password.
 fn sudo_on_runner() -> Answer {
-    let set = |name: &str| std::env::var(name).is_ok_and(|value| value == "true");
-    if !set("CI") && !set("GITHUB_ACTIONS") {
-        return Answer::NotMet("not a CI runner (`CI` is not `true`)".to_owned());
+    let is = |name: &str, wanted: &str| std::env::var(name).is_ok_and(|value| value == wanted);
+    if !is("GITHUB_ACTIONS", "true") && !is("CINERIS_TEST_ROOT_NAMESPACE", "1") {
+        return Answer::NotMet(
+            "the tests take no root here (`GITHUB_ACTIONS` is not `true`, and \
+             `CINERIS_TEST_ROOT_NAMESPACE` not `1`)"
+                .to_owned(),
+        );
     }
     match run("sudo", &["-n", "true"]) {
         Ok((true, _, _)) => Answer::Met,
