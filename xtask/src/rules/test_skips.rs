@@ -19,10 +19,32 @@
 //! a test that is done) says so on its line or the line before:
 //! `// not a skip: WHY`.
 //!
+//! **A record means the whole test did not run** ([`whole_skips`]). A
+//! break whose tests all recorded a skip is not judged on that machine, so
+//! a test that recorded one and then checked something would set aside a
+//! break it catches. So in every test (`#[test]`, `sys_…`, `perf_…`) of the
+//! crates read, a call of `skip` is returned at once (`return
+//! cineris_testkit::skip(…)`), and so is every call, in a test or a helper,
+//! of a helper that records: `let … = helper(…) else { return };`, `if
+//! !helper(…) { return; }` (assertions may come first), the call as the
+//! test's last statement, or, in a helper, as its answer (`skipped(…);
+//! None`), which puts the helper's own callers under the rule. A helper
+//! some of whose callers carry on (one that makes a link, and leaves the
+//! rest of the test to run without it) prints and records nothing; the
+//! callers that return record there. The helpers that record, on the tree
+//! of the thirteenth tooling step, each with every caller returning on its
+//! answer: the sandbox's tests' `enforcing()` and `own_mount_namespace()`,
+//! the core's `enforcing_here()` and through it `Reach::run`, the core's
+//! trust tests' `project()`, the system tests' `enforcing()` and `node()`,
+//! the RPC tests' `probing()`, the session's `has_git()`, and the tools'
+//! `skipped()` and through it `bench::shell` and each shell's `run`.
+//!
 //! It reads the functions by token ([`crate::mutate::lex`]), in every file
-//! of the crates but [`UNREAD`]'s. It cannot see a skip written another way
-//! (an `if` that returns with no print), nor tell a closure's `return`
-//! inside a test from the test's own.
+//! of the crates but [`UNREAD`]'s, and knows a helper by its name: a bare
+//! name is the helper's in its own file and where a `use` brings it in,
+//! and not where the caller binds or defines the name itself. It cannot
+//! see a skip written another way (an `if` that returns with no print),
+//! nor tell a closure's `return` inside a test from the test's own.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -48,7 +70,7 @@ fn crate_of(file: &str) -> Option<&str> {
     Some(&file[.."crates/".len() + end + 1])
 }
 
-/// Checks every crate's `sys_` functions.
+/// Checks every crate's tests and their helpers.
 pub(super) fn check(sources: &BTreeMap<String, String>) -> Vec<Violation> {
     let mut by_crate: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
     for (file, source) in sources {
@@ -64,37 +86,174 @@ pub(super) fn check(sources: &BTreeMap<String, String>) -> Vec<Violation> {
     }
     let mut violations = Vec::new();
     for files in by_crate.values() {
-        if !files.iter().any(|(_, source)| source.contains("fn sys_")) {
+        let has_sys = files.iter().any(|(_, source)| source.contains("fn sys_"));
+        let has_skip = files.iter().any(|(_, source)| source.contains("skip("));
+        if !has_sys && !has_skip {
             continue;
         }
         let lexed: Vec<(&str, &str, Vec<Function>)> = files
             .iter()
-            .map(|(file, source)| (*file, *source, functions(source)))
+            .map(|(file, source)| (*file, *source, functions(file, source)))
             .collect();
         let recorders = recorders(lexed.iter().flat_map(|(_, _, functions)| functions));
         for (file, source, functions) in &lexed {
-            for function in functions.iter().filter(|f| f.name.starts_with("sys_")) {
-                violations.extend(check_function(file, source, function, &recorders));
+            for function in functions {
+                if function.name.starts_with("sys_") {
+                    violations.extend(check_function(file, source, function, &recorders));
+                }
+                violations.extend(whole_skips(file, source, function, &recorders));
             }
         }
     }
     violations
 }
 
-/// A function of a file: its name and its body's tokens, as
-/// `(text, offset)`, braces included.
+/// A function of a file: its name, the paths it is called by besides its
+/// bare name (its module's, its `impl`'s type), whether it is a test, and
+/// the tokens of its body that are its own (a function written inside it
+/// is not), as `(text, offset)`, braces included; and its file, the names
+/// its file's `use` items bring in, and the names it binds itself.
 struct Function {
     name: String,
+    owners: Vec<String>,
+    file: String,
+    imports: BTreeSet<String>,
+    locals: BTreeSet<String>,
+    test: bool,
     body: Vec<(String, usize)>,
 }
 
-/// The functions of `source`, nested ones each on its own too.
-fn functions(source: &str) -> Vec<Function> {
-    let all = lex::tokens(source);
+/// A helper that records a skip: its name, the paths it is called by, and
+/// its file (none for the test kit's `skip`, whose bare name is its own
+/// everywhere).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Recorder {
+    name: String,
+    owners: Vec<String>,
+    file: String,
+}
+
+/// The test kit's own `skip`.
+fn the_test_kits_skip() -> Recorder {
+    Recorder {
+        name: "skip".to_owned(),
+        owners: vec!["cineris_testkit".to_owned(), "skip".to_owned()],
+        file: String::new(),
+    }
+}
+
+/// The name a function of `file` is called by from another module: the
+/// file's stem, or its folder's for a `mod.rs`; the crate's root's
+/// functions are called through `crate`.
+fn module_of(file: &str) -> String {
+    let path = std::path::Path::new(file);
+    let stem = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    match stem.as_str() {
+        "main" | "lib" => "crate".to_owned(),
+        "mod" => path
+            .parent()
+            .and_then(|parent| parent.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        _ => stem,
+    }
+}
+
+/// Whether `text` is an identifier (a function's name; a type `fn(…)` has
+/// none).
+fn is_identifier(text: &str) -> bool {
+    text.chars()
+        .next()
+        .is_some_and(|first| first.is_alphabetic() || first == '_')
+        && text.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
+/// The `impl` blocks of a file, each by its type's name and the range of
+/// its braces.
+fn impls(all: &[lex::Token], source: &str) -> Vec<(String, usize, usize)> {
     let text = |index: usize| all[index].text(source);
     let mut found = Vec::new();
+    for index in 0..all.len() {
+        if text(index) != "impl" {
+            continue;
+        }
+        let Some(open) = (index + 1..all.len()).find(|&at| matches!(text(at), "{" | ";")) else {
+            continue;
+        };
+        if text(open) == ";" {
+            continue;
+        }
+        let header: Vec<&str> = (index + 1..open).map(text).collect();
+        let after_for = header
+            .iter()
+            .position(|word| *word == "for")
+            .map(|at| at + 1);
+        let mut depth = 0usize;
+        let mut name = None;
+        for word in &header[after_for.unwrap_or(0)..] {
+            match *word {
+                "<" => depth += 1,
+                ">" => depth = depth.saturating_sub(1),
+                word if depth == 0 && is_identifier(word) => {
+                    name = Some(word.to_owned());
+                }
+                _ => {}
+            }
+            if name.is_some() && depth == 0 {
+                break;
+            }
+        }
+        if let (Some(name), Some(close)) = (name, closing(all, source, open)) {
+            found.push((name, open, close));
+        }
+    }
+    found
+}
+
+/// Where the bracket that opens at `open` closes.
+fn closing(all: &[lex::Token], source: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (at, token) in all.iter().enumerate().skip(open) {
+        match token.text(source) {
+            "{" | "(" | "[" => depth += 1,
+            "}" | ")" | "]" => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The functions of `source`, the text of `file`, nested ones each on its
+/// own.
+fn functions(file: &str, source: &str) -> Vec<Function> {
+    let all = lex::tokens(source);
+    let text = |index: usize| all[index].text(source);
+    let module = module_of(file);
+    let impls = impls(&all, source);
+    // The names the file's `use` items bring in.
+    let mut imports = BTreeSet::new();
+    let mut in_use = false;
+    for index in 0..all.len() {
+        match text(index) {
+            "use" => in_use = true,
+            ";" => in_use = false,
+            word if in_use && is_identifier(word) => {
+                imports.insert(word.to_owned());
+            }
+            _ => {}
+        }
+    }
+    let mut found: Vec<(String, Vec<String>, bool, usize, usize, usize)> = Vec::new();
     for index in 0..all.len().saturating_sub(2) {
-        if text(index) != "fn" {
+        if text(index) != "fn" || !is_identifier(text(index + 1)) {
             continue;
         }
         let Some(open) = (index + 2..all.len()).find(|&at| matches!(text(at), "{" | ";")) else {
@@ -103,53 +262,146 @@ fn functions(source: &str) -> Vec<Function> {
         if text(open) == ";" {
             continue;
         }
-        let mut depth = 0usize;
-        let mut close = None;
-        for at in open..all.len() {
-            match text(at) {
-                "{" | "(" | "[" => depth += 1,
-                "}" | ")" | "]" => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        close = Some(at);
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-        let Some(close) = close else { continue };
-        found.push(Function {
-            name: text(index + 1).to_owned(),
-            body: (open..=close)
-                .map(|at| (text(at).to_owned(), all[at].start))
-                .collect(),
-        });
+        let Some(close) = closing(&all, source, open) else {
+            continue;
+        };
+        let name = text(index + 1).to_owned();
+        let test = name.starts_with("sys_")
+            || name.starts_with("perf_")
+            || is_test_attribute(&all, source, index);
+        let mut owners = vec![module.clone()];
+        owners.extend(
+            impls
+                .iter()
+                .filter(|(_, open, close)| (*open..*close).contains(&index))
+                .map(|(name, _, _)| name.clone()),
+        );
+        found.push((name, owners, test, index, open, close));
+    }
+    // A name the file defines itself is its own, whatever a `use` brings in.
+    for (name, ..) in &found {
+        imports.remove(name);
     }
     found
+        .iter()
+        .map(|(name, owners, test, start, open, close)| {
+            let inner: Vec<(usize, usize)> = found
+                .iter()
+                .filter(|(_, _, _, _, o, c)| o > open && c < close)
+                .map(|(_, _, _, _, o, c)| (*o, *c))
+                .collect();
+            let body: Vec<(String, usize)> = (*open..=*close)
+                .filter(|at| !inner.iter().any(|(o, c)| (o..=c).contains(&at)))
+                .map(|at| (text(at).to_owned(), all[at].start))
+                .collect();
+            // The names it binds: in its signature, and after a `let`.
+            let mut locals: BTreeSet<String> = (start + 2..*open)
+                .map(text)
+                .filter(|word| is_identifier(word))
+                .map(str::to_owned)
+                .collect();
+            for pair in body.windows(3) {
+                let name = if pair[1].0 == "mut" {
+                    &pair[2].0
+                } else {
+                    &pair[1].0
+                };
+                if pair[0].0 == "let" && is_identifier(name) {
+                    locals.insert(name.clone());
+                }
+            }
+            Function {
+                name: name.clone(),
+                owners: owners.clone(),
+                file: file.to_owned(),
+                imports: imports.clone(),
+                locals,
+                test: *test,
+                body,
+            }
+        })
+        .collect()
 }
 
-/// Whether `body` calls `name`: the name, then `(`, and not a method of
-/// that name (`.skip(1)` of an iterator is not the test kit's).
-fn calls(body: &[(String, usize)], name: &str) -> bool {
-    body.windows(2).enumerate().any(|(at, pair)| {
-        pair[0].0 == name && pair[1].0 == "(" && (at == 0 || body[at - 1].0 != ".")
-    })
+/// Whether the `fn` at `index` has a `#[test]` or `#[tokio::test]` among
+/// the attributes before it.
+fn is_test_attribute(all: &[lex::Token], source: &str, index: usize) -> bool {
+    let mut at = index;
+    while at > 0 {
+        at -= 1;
+        match all[at].text(source) {
+            "}" | ";" | "{" => return false,
+            "test" if at > 0 && matches!(all[at - 1].text(source), "[" | ":") => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
-/// The names of the functions that record a skip: those whose body calls
-/// `skip(`, and those that call one of them, over and over.
-fn recorders<'a>(functions: impl Iterator<Item = &'a Function> + Clone) -> BTreeSet<String> {
-    let mut found: BTreeSet<String> = BTreeSet::new();
+/// Where `body` calls `recorder`: the index of each of its names followed
+/// by `(`, called bare or through a path whose last part is one of its
+/// owners (`bench::shell(`, `Reach::run(`, `crate::skipped(`,
+/// `cineris_testkit::skip(`), and not as a method (`.skip(1)` of an
+/// iterator is not the test kit's).
+///
+/// A bare name is the recorder's only in the recorder's own file, or in a
+/// file that imports the name (`use crate::skipped;`), and never where the
+/// caller binds the name itself (a parameter `node: impl FnOnce()`, a
+/// `let`): the rule goes by names, and a name like `run` or `node` is
+/// common.
+fn calls_at(body: &[(String, usize)], caller: &Function, recorder: &Recorder) -> Vec<usize> {
+    let text = |at: usize| body.get(at).map_or("", |(text, _)| text.as_str());
+    (0..body.len())
+        .filter(|&at| {
+            if text(at) != recorder.name || text(at + 1) != "(" || at > 0 && text(at - 1) == "." {
+                return false;
+            }
+            if at >= 3 && text(at - 1) == ":" && text(at - 2) == ":" {
+                let path = text(at - 3);
+                return matches!(path, "crate" | "self" | "super" | "Self")
+                    || recorder.owners.iter().any(|owner| owner == path);
+            }
+            !caller.locals.contains(&recorder.name)
+                && (recorder.file.is_empty()
+                    || recorder.file == caller.file
+                    || caller.imports.contains(&recorder.name))
+        })
+        .collect()
+}
+
+/// Whether `body`, of `caller`, calls `recorder`.
+fn calls(body: &[(String, usize)], caller: &Function, recorder: &Recorder) -> bool {
+    !calls_at(body, caller, recorder).is_empty()
+}
+
+/// The helpers that record a skip: the functions that are not tests whose
+/// body calls the test kit's `skip`, and those that call one of them, over
+/// and over.
+fn recorders<'a>(functions: impl Iterator<Item = &'a Function> + Clone) -> BTreeSet<Recorder> {
+    let skip = the_test_kits_skip();
+    let mut found: BTreeSet<Recorder> = BTreeSet::new();
     loop {
-        let more: Vec<String> = functions
+        let more: Vec<Recorder> = functions
             .clone()
-            .filter(|function| !found.contains(&function.name))
-            .filter(|function| {
-                calls(&function.body, "skip")
-                    || found.iter().any(|name| calls(&function.body, name))
+            .filter(|function| !function.test)
+            .map(|function| {
+                (
+                    function,
+                    Recorder {
+                        name: function.name.clone(),
+                        owners: function.owners.clone(),
+                        file: function.file.clone(),
+                    },
+                )
             })
-            .map(|function| function.name.clone())
+            .filter(|(_, recorder)| !found.contains(recorder))
+            .filter(|(function, _)| {
+                calls(&function.body, function, &skip)
+                    || found
+                        .iter()
+                        .any(|recorder| calls(&function.body, function, recorder))
+            })
+            .map(|(_, recorder)| recorder)
             .collect();
         if more.is_empty() {
             return found;
@@ -158,12 +410,139 @@ fn recorders<'a>(functions: impl Iterator<Item = &'a Function> + Clone) -> BTree
     }
 }
 
+/// Whether the call whose name is at `at` in `body` is returned from at
+/// once: `return` before it (`return skip(…)`), or after its closing
+/// bracket and what is read of its answer (`.is_none()`, `?`), the next
+/// `;`, `{` or `else {` followed by `return`. With `tail`, for a helper,
+/// the end of its block serves too, the call last or followed by one
+/// expression (`skipped(…); None`): a helper hands its answer on, and its
+/// own callers are held to this. A `{` may open with assertions before its
+/// `return` (`if !has_git() { assert!(!in_ci()); return; }`): they fail the
+/// test, never carry it on.
+fn returned_at_once(body: &[(String, usize)], at: usize, tail: bool) -> bool {
+    let text = |at: usize| body.get(at).map_or("", |(text, _)| text.as_str());
+    // `return cineris_testkit::skip(…)`: back over the path.
+    let mut start = at;
+    while start >= 2 && text(start - 1) == ":" && text(start - 2) == ":" {
+        start = start.saturating_sub(3);
+    }
+    if start > 0 && text(start - 1) == "return" {
+        return true;
+    }
+    let mut next = at + 1;
+    let mut depth = 0usize;
+    loop {
+        match text(next) {
+            "" => return false,
+            "(" | "[" => depth += 1,
+            ")" | "]" => depth = depth.saturating_sub(1),
+            "{" if depth == 0 => return text(after_assertions(body, next + 1)) == "return",
+            ";" if depth == 0 => {
+                return text(next + 1) == "return"
+                    || next + 2 == body.len()
+                    || tail && ends_the_block(body, next + 1);
+            }
+            "else" if depth == 0 => return text(next + 1) == "{" && text(next + 2) == "return",
+            "}" if depth == 0 => return tail && next + 1 == body.len(),
+            "," | "=>" | "=" if depth == 0 => return false,
+            _ => {}
+        }
+        next += 1;
+    }
+}
+
+/// The index in `body` after the `assert!(…);` statements that start at
+/// `from`.
+fn after_assertions(body: &[(String, usize)], from: usize) -> usize {
+    let text = |at: usize| body.get(at).map_or("", |(text, _)| text.as_str());
+    let mut at = from;
+    while text(at).starts_with("assert") && text(at + 1) == "!" && text(at + 2) == "(" {
+        let mut depth = 0usize;
+        let mut end = at + 2;
+        while end < body.len() {
+            match text(end) {
+                "(" | "[" | "{" => depth += 1,
+                ")" | "]" | "}" => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            end += 1;
+        }
+        if text(end + 1) != ";" {
+            return at;
+        }
+        at = end + 2;
+    }
+    at
+}
+
+/// Whether the tokens of `body` from `from` are one expression that ends
+/// its block (`skipped(…); None }`): a helper's answer after it records.
+fn ends_the_block(body: &[(String, usize)], from: usize) -> bool {
+    let mut depth = 0usize;
+    for (text, _) in body.iter().skip(from) {
+        match text.as_str() {
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" => depth = depth.saturating_sub(1),
+            "}" if depth == 0 => return true,
+            "}" => depth -= 1,
+            ";" if depth == 0 => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The calls of `function` that record a skip and are not returned from
+/// at once: a test that records a skip and then carries on would be
+/// counted as not run, though it checked something.
+fn whole_skips(
+    file: &str,
+    source: &str,
+    function: &Function,
+    recorders: &BTreeSet<Recorder>,
+) -> Vec<Violation> {
+    let body = &function.body;
+    let mut names: Vec<Recorder> = recorders.iter().cloned().collect();
+    // A helper's own `skip(…)` is its answer; a test's must end it.
+    if function.test {
+        names.push(the_test_kits_skip());
+    }
+    let mut violations = Vec::new();
+    for recorder in &names {
+        let name = &recorder.name;
+        for at in calls_at(body, function, recorder) {
+            if returned_at_once(body, at, !function.test) {
+                continue;
+            }
+            violations.push(Violation::new(
+                file,
+                Some(lex::line_of(source, body[at].1)),
+                format!(
+                    "`{}` calls `{name}`, which records a skip, and carries on: a record says \
+                     the whole test did not run, and a test that checks something after it \
+                     must not leave one. Return at once (`return cineris_testkit::skip(…)`, \
+                     `let … = {name}(…) else {{ return }};`, `if !{name}(…) {{ return; }}`), \
+                     or have the helper print and not record, and record at the callers that \
+                     return.",
+                    function.name
+                ),
+            ));
+        }
+    }
+    violations
+}
+
 /// The skips of one `sys_` function written without the test kit.
 fn check_function(
     file: &str,
     source: &str,
     function: &Function,
-    recorders: &BTreeSet<String>,
+    recorders: &BTreeSet<Recorder>,
 ) -> Vec<Violation> {
     let body = &function.body;
     let text = |at: usize| body.get(at).map_or("", |(text, _)| text.as_str());
@@ -228,7 +607,9 @@ fn check_function(
             let start = let_before(body, at);
             let records = start.is_some_and(|start| {
                 let statement = &body[start..at];
-                recorders.iter().any(|name| calls(statement, name))
+                recorders
+                    .iter()
+                    .any(|recorder| calls(statement, function, recorder))
             });
             if !records {
                 refuse(at + 2, "returns from a `let … else` that records no skip");
@@ -324,7 +705,8 @@ mod tests {
                        None; } Some(1) } }\n\
                        fn enforcing_here() -> bool { let on = probe(); if !on { skip(\"no\"); } \
                        on }\n";
-        let tests = "fn sys_a() { let Some(landlock) = enforcing() else { return }; }\n\
+        let tests = "use crate::helpers::enforcing;\n\
+                     fn sys_a() { let Some(landlock) = enforcing() else { return }; }\n\
                      fn sys_b() { let Some((reached, _)) = Reach::run(\"x\") else { return; }; }\n";
         assert!(
             found(&[
@@ -337,6 +719,80 @@ mod tests {
         let iterator = "fn lines() -> Option<u8> { v.iter().skip(1).next() }\n\
                         fn sys_c() { let Some(x) = lines() else { return }; }\n";
         assert_eq!(found(&[(FILE, iterator)]).len(), 1);
+    }
+
+    #[test]
+    fn a_helper_that_records_is_returned_from_at_once_by_every_caller() {
+        let helper = "fn make_link() -> bool { if made() { true } else { \
+                      cineris_testkit::skip(\"no link\"); false } }\n";
+        // Each caller that returns on its answer passes.
+        for caller in [
+            "#[test]\nfn a() { if !make_link() { return; } assert!(x); }\n",
+            "#[test]\nfn a() { let Some(x) = make_link().then_some(1) else { return }; }\n",
+            "fn wrapper() -> bool { make_link() }\n#[test]\nfn a() { if !wrapper() { return; } }\n",
+        ] {
+            let found = found(&[(FILE, &format!("{helper}{caller}"))]);
+            assert!(found.is_empty(), "{caller}: {found:?}");
+        }
+        // A caller that carries on is refused: the record would say the test
+        // did not run, though it checks something after.
+        for caller in [
+            "#[test]\nfn a() { let linked = make_link(); assert!(x); }\n",
+            "#[test]\nfn a() { if make_link() { assert!(x); } assert!(y); }\n",
+            "fn wrapper() -> bool { let made = make_link(); assert!(made); true }\n#[test]\nfn a() { \
+             if !wrapper() { return; } }\n",
+        ] {
+            let found = found(&[(FILE, &format!("{helper}{caller}"))]);
+            assert_eq!(found.len(), 1, "{caller}: {found:?}");
+            assert!(found[0].contains("carries on"), "{found:?}");
+        }
+    }
+
+    #[test]
+    fn a_name_is_the_recorders_only_where_it_can_be() {
+        let helper = "pub(crate) fn run() -> bool { if made() { true } else { skip(\"no\"); \
+                      false } }\n";
+        // Another file's own `run`, a `run` it does not import, a parameter
+        // called `run`: none of them is the recorder.
+        let others = "use super::run;\nfn run() -> bool { true }\n#[test]\nfn a() { let x = \
+                      run(); assert!(x); }\n";
+        let unimported = "#[test]\nfn a() { let x = run(); assert!(x); }\n";
+        let parameter = "fn twice(run: impl Fn() -> bool) -> bool { let x = run(); x && run() \
+                         }\n";
+        for other in [others, unimported, parameter] {
+            let found = found(&[
+                ("crates/cineris-tools/tests/it/shell.rs", helper),
+                ("crates/cineris-tools/src/process/brief.rs", other),
+            ]);
+            assert!(found.is_empty(), "{other}: {found:?}");
+        }
+        // Imported, it is, and a test that ends with it carries nothing on.
+        let imported = "use crate::shell::run;\n#[test]\nfn a() { let x = run(); assert!(x); \
+                        }\n#[test]\nfn b() { assert!(true); run(); }\n";
+        let found = found(&[
+            ("crates/cineris-tools/tests/it/shell.rs", helper),
+            ("crates/cineris-tools/tests/it/main.rs", imported),
+        ]);
+        assert_eq!(found.len(), 1, "{found:?}");
+    }
+
+    #[test]
+    fn a_test_that_records_a_skip_returns_with_it() {
+        let carries_on = "#[test]\nfn a() { if !made() { cineris_testkit::skip(\"no link\"); } \
+                          assert!(x); }\n";
+        let found = found(&[(FILE, carries_on)]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        // A closure in a test that records is the test's own call.
+        let closure = "#[test]\nfn a() { let linked = |p| { skip(\"no\"); false }; \
+                       assert!(linked(1)); }\n";
+        assert_eq!(found_one(closure), 1);
+        let returns = "#[tokio::test]\nasync fn a() { if !made() { return \
+                       cineris_testkit::skip(\"no link\"); } }\n";
+        assert!(super::check(&BTreeMap::from([(FILE.to_owned(), returns.to_owned())])).is_empty());
+    }
+
+    fn found_one(source: &str) -> usize {
+        found(&[(FILE, source)]).len()
     }
 
     #[test]

@@ -155,10 +155,7 @@ fn link_folder(target: &Path, link: &Path) -> bool {
     let made = std::os::windows::fs::symlink_dir(target, link);
     match made {
         Ok(()) => true,
-        Err(error) if std::env::var_os("GITHUB_ACTIONS").is_none() => {
-            cineris_testkit::skip(format_args!("skipped: cannot make a link here ({error})"));
-            false
-        }
+        Err(_) if std::env::var_os("GITHUB_ACTIONS").is_none() => false,
         Err(error) => panic!("the CI runner cannot make a link: {error}"),
     }
 }
@@ -581,7 +578,7 @@ fn a_skill_folder_that_is_the_home_directory_has_no_rule() {
     put(&world.home.join("notes.txt"), "Private notes.\n");
     std::fs::create_dir_all(world.home.join(".cineris")).unwrap();
     if !link_folder(&world.dir, &world.home.join(".cineris/skills")) {
-        return;
+        return cineris_testkit::skip("skipped: cannot make a link here");
     }
     world
         .provider

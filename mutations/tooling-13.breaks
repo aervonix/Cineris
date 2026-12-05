@@ -1862,3 +1862,21 @@ find: if !records {
 replace: if false {
 caught-by:
     rules::test_skips::tests::a_sys_test_that_returns_from_a_let_else_that_records_nothing_is_refused
+
+[break] rule-skip-carried-on-passes
+rule: A call of a helper that records a skip, not returned from at once, is refused.
+file: xtask/src/rules/test_skips.rs
+in: whole_skips
+find: if returned_at_once(body, at, !function.test) {
+replace: if true {
+caught-by:
+    rules::test_skips::tests::a_helper_that_records_is_returned_from_at_once_by_every_caller
+
+[break] rule-skip-in-a-test-carried-on-passes
+rule: A test's own `skip` that the test carries on after is refused.
+file: xtask/src/rules/test_skips.rs
+in: whole_skips
+find: if function.test {
+replace: if false {
+caught-by:
+    rules::test_skips::tests::a_test_that_records_a_skip_returns_with_it

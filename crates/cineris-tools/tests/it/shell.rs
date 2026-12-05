@@ -627,9 +627,10 @@ macro_rules! for_shell {
             use super::*;
 
             fn run(test: &str, body: fn(&str, Shell)) {
-                if let Some(shell) = bench::shell($program) {
-                    body(&format!("{}_{test}", stringify!($module)), shell);
-                }
+                let Some(shell) = bench::shell($program) else {
+                    return;
+                };
+                body(&format!("{}_{test}", stringify!($module)), shell);
             }
 
             #[test]

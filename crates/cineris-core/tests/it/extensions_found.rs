@@ -378,6 +378,10 @@ pub(crate) fn about_probe(front: &Front) -> Vec<String> {
 /// Makes `link`, a link to the folder `target`. `false` when this machine
 /// cannot (Windows without the right to), where the test then passes
 /// having checked nothing; a CI runner can, and must.
+#[expect(
+    clippy::print_stdout,
+    reason = "a test that checks nothing on this machine says so, as the test runner shows it"
+)]
 pub(crate) fn make_link(target: &Path, link: &Path) -> bool {
     #[cfg(unix)]
     let made = std::os::unix::fs::symlink(target, link);
@@ -386,7 +390,7 @@ pub(crate) fn make_link(target: &Path, link: &Path) -> bool {
     match made {
         Ok(()) => true,
         Err(error) if std::env::var_os("GITHUB_ACTIONS").is_none() => {
-            cineris_testkit::skip(format_args!("skipped: cannot make a link here ({error})"));
+            println!("skipped: cannot make a link here ({error})");
             false
         }
         Err(error) => panic!("the CI runner cannot make a link: {error}"),

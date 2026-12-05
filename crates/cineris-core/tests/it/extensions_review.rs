@@ -46,7 +46,7 @@ fn a_folders_name_cannot_pose_as_what_the_harness_says() {
     write_extension(&real.join("probe"), "exec = [\"sh\"]", "x");
     std::fs::create_dir_all(world.workspace.join(".cineris")).unwrap();
     if !make_link(&real, &world.workspace.join(".cineris/extensions")) {
-        return;
+        return cineris_testkit::skip("skipped: cannot make a link here");
     }
     let core = world.core();
     world.run(async {
@@ -153,7 +153,7 @@ fn a_folder_on_the_way_swapped_for_a_link_is_not_followed_to_start_a_runtime() {
     write_extension(&folder, "", "the projects");
     std::fs::create_dir_all(world.workspace.join(".cineris")).unwrap();
     if !make_link(&exts, &world.workspace.join(".cineris/extensions")) {
-        return;
+        return cineris_testkit::skip("skipped: cannot make a link here");
     }
     // Pinned and cached where it really is, behind the link.
     let real = std::fs::canonicalize(&folder).unwrap();
@@ -302,7 +302,7 @@ fn a_folder_on_the_way_to_a_linked_folder_of_extensions_swapped_for_a_link_out_i
     write_extension(&folder, "", "the projects");
     std::fs::create_dir_all(world.workspace.join(".cineris")).unwrap();
     if !make_link(&exts, &world.workspace.join(".cineris/extensions")) {
-        return;
+        return cineris_testkit::skip("skipped: cannot make a link here");
     }
     trust(&world, &[definition(&folder)]);
     cache(&world, &folder);

@@ -717,7 +717,6 @@ mod tests {
                         std::env::var_os("CI").is_none(),
                         "a link could not be made on CI: {error}"
                     );
-                    cineris_testkit::skip(format_args!("cannot make a link here ({error})"));
                     false
                 }
             }
@@ -740,7 +739,7 @@ mod tests {
             (&elsewhere, &root_dir.join("linked")),
             (&target, &root_dir.join("real").join("file-link")),
         ) {
-            return;
+            return cineris_testkit::skip("skipped: cannot make a link here");
         }
         let root = AbsPath::parse(root_dir.to_str().unwrap(), PathStyle::NATIVE).unwrap();
         // Plain paths, there or not.

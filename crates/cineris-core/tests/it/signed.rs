@@ -307,6 +307,10 @@ fn a_state_directory_without_its_write_does_not_block_a_reset() {
 /// Makes `link`, a link to the file `target`. `false` when this machine
 /// cannot (Windows without the right to), where the test then checks
 /// nothing of it; a CI runner can, and must.
+#[expect(
+    clippy::print_stdout,
+    reason = "a test that checks nothing on this machine says so, as the test runner shows it"
+)]
 fn make_file_link(target: &std::path::Path, link: &std::path::Path) -> bool {
     #[cfg(unix)]
     let made = std::os::unix::fs::symlink(target, link);
@@ -315,7 +319,7 @@ fn make_file_link(target: &std::path::Path, link: &std::path::Path) -> bool {
     match made {
         Ok(()) => true,
         Err(error) if std::env::var_os("GITHUB_ACTIONS").is_none() => {
-            cineris_testkit::skip(format_args!("skipped: cannot make a link here ({error})"));
+            println!("skipped: cannot make a link here ({error})");
             false
         }
         Err(error) => panic!("the CI runner cannot make a link: {error}"),

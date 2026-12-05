@@ -43,7 +43,7 @@ fn make_link(target: &Path, link: &Path, directory: bool) -> bool {
     match made {
         Ok(()) => true,
         Err(error) if std::env::var_os("GITHUB_ACTIONS").is_none() => {
-            cineris_testkit::skip(format_args!("skipped: cannot make a link here ({error})"));
+            println!("skipped: cannot make a link here ({error})");
             false
         }
         Err(error) => panic!("the CI runner cannot make a link: {error}"),
@@ -643,7 +643,7 @@ fn a_link_or_a_folder_at_the_files_name_is_set_aside_and_never_followed() {
     let target = scratch.file("elsewhere.json", "kept");
     scratch.dir("state/extensions");
     if !make_link(&target, &file(&scratch), false) {
-        return;
+        return cineris_testkit::skip("skipped: cannot make a link here");
     }
     let reason = cache.load().set_aside.unwrap();
     assert!(

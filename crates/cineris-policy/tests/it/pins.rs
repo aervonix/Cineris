@@ -685,7 +685,7 @@ fn file_link(target: &std::path::Path, link: &std::path::Path) -> bool {
     match made {
         Ok(()) => true,
         Err(error) if std::env::var_os("GITHUB_ACTIONS").is_none() => {
-            cineris_testkit::skip(format_args!("skipped: cannot make a link here ({error})"));
+            println!("skipped: cannot make a link here ({error})");
             false
         }
         Err(error) => panic!("the CI runner cannot make a link: {error}"),
@@ -709,7 +709,7 @@ fn a_link_at_the_stores_name_is_neither_read_nor_written_through() {
     let store = store(&scratch);
     let person = Person::new();
     if !file_link(&elsewhere, store.path()) {
-        return;
+        return cineris_testkit::skip("skipped: cannot make a link here");
     }
     let error = store.pins(Some(&person.verifier())).unwrap_err();
     assert!(matches!(error, PinError::Read { .. }), "{error}");

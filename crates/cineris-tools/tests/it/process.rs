@@ -410,10 +410,10 @@ pub(crate) fn a_background_process_is_stopped(test: &str, shell: Shell) {
 #[test]
 fn sys_a_background_process_with_its_own_output_is_stopped_too() {
     let shell = if cfg!(windows) {
-        match bench::shell("cmd") {
-            Some(shell) => shell,
-            None => return,
-        }
+        let Some(shell) = bench::shell("cmd") else {
+            return;
+        };
+        shell
     } else {
         default_shell()
     };

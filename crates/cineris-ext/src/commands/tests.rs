@@ -662,14 +662,14 @@ fn no_link_is_followed_in_a_folder_of_commands() {
         match made {
             Ok(()) => true,
             Err(error) if std::env::var_os("GITHUB_ACTIONS").is_none() => {
-                cineris_testkit::skip(format_args!("skipped: cannot make a link here ({error})"));
+                println!("skipped: cannot make a link here ({error})");
                 false
             }
             Err(error) => panic!("the CI runner cannot make a link: {error}"),
         }
     };
     if !linked("home/elsewhere/secret.md", &format!("{PROJECT}/secret.md")) {
-        return;
+        return cineris_testkit::skip("skipped: cannot make a link here");
     }
     let found = found(&scratch);
     assert!(found.get("secret").is_none());

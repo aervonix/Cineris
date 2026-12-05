@@ -120,7 +120,7 @@ fn a_link_inside_the_workspace_that_leads_out_is_judged_outside() {
         &setup.scratch.join("ws/src/escape.rs"),
         false,
     ) {
-        return;
+        return cineris_testkit::skip("skipped: cannot make a link here");
     }
     assert!(refused_by(setup.read("src/escape.rs"), "read"));
     if !make_link(
@@ -141,7 +141,7 @@ fn a_link_outside_that_leads_in_is_judged_where_it_leads() {
         &setup.scratch.join("outside/in.rs"),
         false,
     ) {
-        return;
+        return cineris_testkit::skip("skipped: cannot make a link here");
     }
     setup.read(&setup.absolute("outside/in.rs")).unwrap();
     if !make_link(
@@ -149,7 +149,7 @@ fn a_link_outside_that_leads_in_is_judged_where_it_leads() {
         &setup.scratch.join("outside/notes.md"),
         false,
     ) {
-        return;
+        return cineris_testkit::skip("skipped: cannot make a link here");
     }
     assert!(refused_by(
         setup.read(&setup.absolute("outside/notes.md")),
