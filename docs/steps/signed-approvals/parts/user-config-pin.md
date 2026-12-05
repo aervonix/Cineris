@@ -96,7 +96,10 @@ Pinning these the same way breaks every run with no pin: a user with no approval
 
 - **The application, at a session's open.** It already asks for the password when approvals are set up. When the file widens past the verified pin, the open then shows the question below. A yes signs the new content (revision + 1).
 - **A running session** sees a widening edit at its next look (focus, a key, a turn's start, `/reload`). It asks the same question in the application. Until a yes, the widening waits and the narrowing applies.
-- **`cineris config approve`**, at a terminal, shows the same list and asks for the password. It is one of the approving subcommands, so guards A, B and C cover it. `cineris config set` of a key that is not free writes the file and says that the value waits for `cineris config approve`.
+- **`cineris config approve`**, at a terminal, shows the same list and asks for the password. It is one of the approving subcommands, so guards A, B and C cover it.
+- **The harness's own writers of the file** sign what they write, at a terminal, when approvals are set up, and otherwise say what waits and for which command:
+  - `cineris ext disable` (an extension turned off is protective: its gates stay until the yes). It signs at the yes it already asks for, which names the gates.
+  - `cineris setup`'s mode and the skill folders' answer (a wider mode and `read_skill_folders` are pinned). Setup sets up no approvals, so it says the value waits for `cineris approvals setup` and `cineris config approve`.
 - **`serve --socket`** asks at its own terminal, as it does for the other stores. `serve --stdio` asks nothing.
 - **`attach`** does not sign it in this pull request. It needs its own build-and-compare, as the stored approvals did. A follow-up item says so.
 
