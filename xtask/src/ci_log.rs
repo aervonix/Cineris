@@ -23,8 +23,9 @@ usage: cargo xtask ci-log RUN|JOB [--job NAME] [--all] [--grep RE] [--context N]
 Prints a CI job's log, read through gh, with its escape codes taken out.
 
 A RUN id lists the run's jobs and prints the log of each one that failed
-(failed, timed out): the log of the jobs whose names contain NAME with
---job, which may be given again, or of every job with --all. A JOB id prints
+(failed, timed out), or of each one that ran when none failed, and says so:
+the log of the jobs whose names contain NAME with --job, which may be given
+again, or of every job with --all. A JOB id prints
 that job's log. Which an id is, is told by asking GitHub: a run's jobs first,
 and a job's log when GitHub knows no such run.
 
@@ -135,6 +136,14 @@ impl Job {
     fn failed(&self) -> bool {
         matches!(self.conclusion.as_deref(), Some("failure" | "timed_out"))
     }
+
+    /// The job ran and ended, so it has a log: not skipped, and not still
+    /// going.
+    fn ran(&self) -> bool {
+        self.conclusion
+            .as_deref()
+            .is_some_and(|conclusion| conclusion != "skipped")
+    }
 }
 
 /// The jobs of `GET /repos/{owner}/{repo}/actions/runs/{id}/jobs`.
@@ -159,11 +168,17 @@ pub(crate) fn parse_jobs(json: &str) -> Result<Vec<Job>> {
         .collect())
 }
 
-/// The jobs `choice` names, in the order GitHub listed them. A choice that
-/// finds nothing says what there was.
+/// The jobs `choice` names, in the order GitHub listed them: with no job
+/// named, those that failed, or every one that ran when none failed (a
+/// successful run's log is read as often as a failed one's: a time, a
+/// warning, a line a test printed). A choice that finds nothing says what
+/// there was.
 pub(crate) fn choose<'a>(jobs: &'a [Job], choice: &Choice) -> Result<Vec<&'a Job>> {
     let chosen: Vec<&Job> = match choice {
         Choice::All => jobs.iter().collect(),
+        Choice::Failed if !jobs.iter().any(Job::failed) => {
+            jobs.iter().filter(|job| job.ran()).collect()
+        }
         Choice::Failed => jobs.iter().filter(|job| job.failed()).collect(),
         Choice::Named(names) => jobs
             .iter()
@@ -178,7 +193,7 @@ pub(crate) fn choose<'a>(jobs: &'a [Job], choice: &Choice) -> Result<Vec<&'a Job
     if chosen.is_empty() {
         return Err(match choice {
             Choice::Failed => format!(
-                "no job of the run failed; its jobs are\n{}\nname one with --job, or take every \
+                "no job of the run failed, and none has ended; its jobs are\n{}\nname one with --job, or take every \
                  job with --all",
                 listing(jobs)
             ),
@@ -352,10 +367,22 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
         }
         Err(error) => return Err(error),
     };
-    for job in choose(&jobs, &request.choice)? {
+    let chosen = choose(&jobs, &request.choice)?;
+    if let Some(note) = none_failed_note(&jobs, &request.choice, chosen.len()) {
+        println!("{note}");
+    }
+    for job in chosen {
         print_job(job, &request)?;
     }
     Ok(())
+}
+
+/// What is said first when no job was named and none failed, so that a log
+/// read is never taken for a failure's.
+fn none_failed_note(jobs: &[Job], choice: &Choice, chosen: usize) -> Option<String> {
+    (matches!(choice, Choice::Failed) && !jobs.iter().any(Job::failed)).then(|| {
+        format!("No job of the run failed: the log of each of the {chosen} job(s) that ran.")
+    })
 }
 
 /// Fetches one job's log and prints it under a heading.
@@ -382,7 +409,8 @@ fn print_job(job: &Job, request: &Request) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Choice, Job, Request, choose, grep, log_lines, not_found, parse_jobs, render, strip_ansi,
+        Choice, Job, Request, choose, grep, log_lines, none_failed_note, not_found, parse_jobs,
+        render, strip_ansi,
     };
     use crate::pattern::Pattern;
 
@@ -525,16 +553,61 @@ mod tests {
             error.contains("`macos`") && error.contains("102  failure"),
             "{error}"
         );
-        let passed = [Job {
+        // A run none of whose jobs has ended yet has nothing to read.
+        let running = [Job {
             id: 1,
             name: "lint".to_owned(),
-            conclusion: Some("success".to_owned()),
+            conclusion: None,
         }];
-        let error = choose(&passed, &Choice::Failed).unwrap_err();
+        let error = choose(&running, &Choice::Failed).unwrap_err();
         assert!(
             error.contains("no job of the run failed") && error.contains("lint"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn with_no_job_named_and_none_failed_every_job_that_ran_is_read_and_said_so() {
+        let job = |id: u64, name: &str, conclusion: Option<&str>| Job {
+            id,
+            name: name.to_owned(),
+            conclusion: conclusion.map(str::to_owned),
+        };
+        let passed = [
+            job(1, "lint", Some("success")),
+            job(2, "try-${{ matrix.runner.name }}", Some("skipped")),
+            job(3, "test-windows", Some("success")),
+            job(4, "pr-size", Some("cancelled")),
+            job(5, "late", None),
+        ];
+        let ids: Vec<u64> = choose(&passed, &Choice::Failed)
+            .unwrap()
+            .iter()
+            .map(|job| job.id)
+            .collect();
+        assert_eq!(
+            ids,
+            [1, 3, 4],
+            "the jobs that ran, skipped and running ones aside"
+        );
+        assert_eq!(
+            none_failed_note(&passed, &Choice::Failed, ids.len()).as_deref(),
+            Some("No job of the run failed: the log of each of the 3 job(s) that ran.")
+        );
+        // A run with a failed job reads only that, with no note; a job
+        // named, or --all, has no note either.
+        let failed = [
+            job(1, "lint", Some("success")),
+            job(2, "test", Some("failure")),
+        ];
+        let ids: Vec<u64> = choose(&failed, &Choice::Failed)
+            .unwrap()
+            .iter()
+            .map(|job| job.id)
+            .collect();
+        assert_eq!(ids, [2]);
+        assert_eq!(none_failed_note(&failed, &Choice::Failed, 1), None);
+        assert_eq!(none_failed_note(&passed, &Choice::All, 5), None);
     }
 
     const LOG: &str = "start\nline 2\nline 3\nFAIL one\nline 5\nline 6\nline 7\nline 8\nline 9\nFAIL two\nFAIL three\nend\n";
