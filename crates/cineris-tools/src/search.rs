@@ -826,6 +826,20 @@ fn render(
 mod tests {
     use super::*;
 
+    /// The schema's limits hold a call to them: at each limit a call is
+    /// valid, and one past it is refused. The limits are written in the
+    /// schema's text alone, which the argument check reads.
+    #[test]
+    fn a_call_past_the_schemas_limits_is_refused() {
+        let schema = crate::contract::schema_from_text(SCHEMA);
+        let call = |context: u64, max_results: u64| {
+            serde_json::json!({"pattern": "a", "context": context, "max_results": max_results})
+        };
+        assert!(crate::schema::validate(&schema, &call(5, 2000)).is_ok());
+        assert!(crate::schema::validate(&schema, &call(6, 1)).is_err());
+        assert!(crate::schema::validate(&schema, &call(0, 2001)).is_err());
+    }
+
     /// The schema read from its text is the one the model was sent when
     /// `json!` built it, value and bytes (`fixtures/schemas/search.json`,
     /// captured from that code).

@@ -157,11 +157,21 @@ impl ToolSpec {
 /// The built-in tools write their schemas as text and not with `json!`,
 /// which builds the value with code of its own for each schema (from about
 /// 2 to 10 KiB of the shipped binary each), where text is read by the
-/// reader the binary has already. Each tool's text is a literal, which a test of the
-/// tool reads in full against the schema the model was sent before the
-/// change (`fixtures/schemas/`): never the default.
+/// reader the binary has already. Each tool's text is a literal, which a
+/// test of the tool reads in full against the schema the model was sent
+/// before the change (`fixtures/schemas/`).
+///
+/// # Panics
+///
+/// When `text` is not JSON: a tool whose schema could not be read would
+/// otherwise have none, which its argument check reads as nothing to
+/// enforce. Every test that makes the tool then fails, not only its own.
+#[expect(
+    clippy::expect_used,
+    reason = "the text is a literal of the tool's, read against its capture by a test"
+)]
 pub(crate) fn schema_from_text(text: &str) -> Json {
-    serde_json::from_str(text).unwrap_or_default()
+    serde_json::from_str(text).expect("a built-in tool's schema is JSON")
 }
 
 /// That `schema`, a built-in tool's, is the value captured in `captured`,
