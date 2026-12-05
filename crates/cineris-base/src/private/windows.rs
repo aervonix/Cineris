@@ -53,13 +53,13 @@ use windows_sys::Win32::Security::{
     CreateRestrictedToken, CreateWellKnownSid, DACL_SECURITY_INFORMATION, DuplicateToken, EqualSid,
     GENERIC_MAPPING, GROUP_SECURITY_INFORMATION, GetAce, GetAclInformation, GetLengthSid,
     GetSecurityDescriptorControl, GetTokenInformation, INHERITED_ACE, IsValidSid,
-    LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, OWNER_SECURITY_INFORMATION, PRIVILEGE_SET,
+    LUID_AND_ATTRIBUTES, LookupPrivilegeNameW, OWNER_SECURITY_INFORMATION, PRIVILEGE_SET,
     PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, SECURITY_MAX_SID_SIZE,
     SID_AND_ATTRIBUTES, SecurityIdentification, TOKEN_DUPLICATE, TOKEN_ELEVATION,
     TOKEN_ELEVATION_TYPE, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_PRIVILEGES, TOKEN_QUERY,
     TOKEN_USER, TokenElevation, TokenElevationType, TokenElevationTypeDefault,
     TokenElevationTypeFull, TokenElevationTypeLimited, TokenGroups, TokenPrivileges, TokenUser,
-    WinBuiltinAdministratorsSid,
+    WELL_KNOWN_SID_TYPE, WinBuiltinAdministratorsSid, WinBuiltinHyperVAdminsSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ALL_ACCESS,
@@ -72,7 +72,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-use crate::admin_file::{ElevationType, WRITE_PAST_A_LIST, WindowsToken};
+use crate::admin_file::{ElevationType, WindowsToken};
 
 /// The rights of the one entry this module writes: everything that can be
 /// done to a file or a directory.
@@ -980,8 +980,9 @@ fn token_without_administrators() -> io::Result<OwnedHandle> {
 /// The process's token as the administrator's anchor asks about it (since
 /// the signed approvals step's fourth pull request; `crate::admin_file`):
 /// its elevation type, whether it is elevated, whether it holds the
-/// Administrators group enabled or for deny only, and which of the
-/// privileges that write past an access list it holds, enabled or not.
+/// Administrators group enabled or for deny only, whether it holds the
+/// Hyper-V Administrators group either way, and the name of every
+/// privilege it holds, enabled or not.
 pub(crate) fn token_facts() -> io::Result<WindowsToken> {
     /// A group's attributes: enabled, and for deny only
     /// (`SE_GROUP_ENABLED`, `SE_GROUP_USE_FOR_DENY_ONLY`, the system's own
@@ -1021,23 +1022,10 @@ pub(crate) fn token_facts() -> io::Result<WindowsToken> {
         size_of::<TOKEN_ELEVATION>(),
     )?;
 
-    let mut administrators = [0_u8; SECURITY_MAX_SID_SIZE as usize];
-    let mut size = SECURITY_MAX_SID_SIZE;
-    // SAFETY: `administrators` is writable for `size` bytes, its whole
-    // length, which is enough for any identifier. The domain is optional
-    // and null: the group is the machine's own.
-    if unsafe {
-        CreateWellKnownSid(
-            WinBuiltinAdministratorsSid,
-            ptr::null_mut(),
-            administrators.as_mut_ptr().cast(),
-            &raw mut size,
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
+    let mut administrators = well_known_sid(WinBuiltinAdministratorsSid)?;
+    let mut hyper_v = well_known_sid(WinBuiltinHyperVAdminsSid)?;
     let (mut administrators_enabled, mut administrators_deny_only) = (false, false);
+    let mut hyper_v_administrators = false;
     let groups = query_token_variable(&token, TokenGroups)?;
     // SAFETY: the buffer holds what a successful `TokenGroups` query wrote:
     // a `TOKEN_GROUPS` at its start, aligned (the buffer is of `u64`s),
@@ -1051,11 +1039,15 @@ pub(crate) fn token_facts() -> io::Result<WindowsToken> {
     }?;
     for group in entries {
         // SAFETY: each identifier a successful query wrote points into the
-        // same buffer, which is alive; `administrators` is a valid
-        // identifier made above.
+        // same buffer, which is alive; `administrators` and `hyper_v` are
+        // valid identifiers made above.
         if unsafe { EqualSid(group.Sid, administrators.as_mut_ptr().cast()) } != 0 {
             administrators_enabled |= group.Attributes & GROUP_ENABLED != 0;
             administrators_deny_only |= group.Attributes & GROUP_DENY_ONLY != 0;
+        }
+        // SAFETY: as above.
+        if unsafe { EqualSid(group.Sid, hyper_v.as_mut_ptr().cast()) } != 0 {
+            hyper_v_administrators |= group.Attributes & (GROUP_ENABLED | GROUP_DENY_ONLY) != 0;
         }
     }
 
@@ -1068,33 +1060,60 @@ pub(crate) fn token_facts() -> io::Result<WindowsToken> {
             offset_of!(TOKEN_PRIVILEGES, Privileges),
         )
     }?;
-    let mut privileges = Vec::new();
-    for name in WRITE_PAST_A_LIST {
-        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
-        let mut luid = LUID {
-            LowPart: 0,
-            HighPart: 0,
-        };
-        // SAFETY: `wide` is a string ended with a zero, alive for the call;
-        // the system's name is null, for this machine; `luid` is a live,
-        // writable location.
-        if unsafe { LookupPrivilegeValueW(ptr::null(), wide.as_ptr(), &raw mut luid) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if held
-            .iter()
-            .any(|entry| entry.Luid.LowPart == luid.LowPart && entry.Luid.HighPart == luid.HighPart)
-        {
-            privileges.push(name);
-        }
-    }
+    let privileges = held
+        .iter()
+        .map(|entry| privilege_name(&entry.Luid))
+        .collect::<io::Result<Vec<String>>>()?;
     Ok(WindowsToken {
         elevation_type,
         elevated: elevation.TokenIsElevated != 0,
         administrators_enabled,
         administrators_deny_only,
+        hyper_v_administrators,
         privileges,
     })
+}
+
+/// A well-known group of this machine's, as an identifier in a buffer large
+/// enough for any.
+fn well_known_sid(kind: WELL_KNOWN_SID_TYPE) -> io::Result<[u8; SECURITY_MAX_SID_SIZE as usize]> {
+    let mut sid = [0_u8; SECURITY_MAX_SID_SIZE as usize];
+    let mut size = SECURITY_MAX_SID_SIZE;
+    // SAFETY: `sid` is writable for `size` bytes, its whole length, which
+    // is enough for any identifier. The domain is optional and null: the
+    // group is the machine's own.
+    if unsafe {
+        CreateWellKnownSid(
+            kind,
+            ptr::null_mut(),
+            sid.as_mut_ptr().cast(),
+            &raw mut size,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(sid)
+}
+
+/// The name of the privilege `luid` stands for on this machine, such as
+/// `SeChangeNotifyPrivilege`. One that cannot be named is an error, so that
+/// the anchor refuses rather than pass what it cannot name.
+fn privilege_name(luid: &LUID) -> io::Result<String> {
+    /// Longer than any privilege's name, in UTF-16 units with its zero.
+    const ROOM: u32 = 128;
+    let mut name = [0_u16; ROOM as usize];
+    let mut length = ROOM;
+    // SAFETY: the system's name is null, for this machine; `luid` is a live
+    // value; `name` is writable for `length` units, its whole length; and
+    // `length` is a live `u32`, which the call sets to the name's length
+    // without its zero when it succeeds.
+    if unsafe { LookupPrivilegeNameW(ptr::null(), luid, name.as_mut_ptr(), &raw mut length) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let length = usize::try_from(length.min(ROOM)).map_err(io::Error::other)?;
+    String::from_utf16(&name[..length])
+        .map_err(|_| io::Error::other("a privilege's name did not convert to text"))
 }
 
 /// One fixed-size answer about `token` into `out`, which is writable for

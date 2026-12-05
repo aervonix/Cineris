@@ -22,9 +22,12 @@
 //!
 //! # Made only by the check
 //!
-//! [`Anchor::read`] is the only way to an [`Anchor`]: it reads the file
-//! through [`cineris_base::admin_file::read`], which gives its bytes only
-//! when no one but an administrator can change it, whatever the group.
+//! [`Anchor::read`] is the only way to an [`Anchor`]: it asks
+//! [`holds_here`] first, and reads nothing where the anchor does not hold
+//! ([`AnchorError::DoesNotHold`]); then it reads the file through
+//! [`cineris_base::admin_file::read_below`], which gives its bytes only
+//! when no one but an administrator can change it, or any folder from
+//! `<program data>\cineris` down on Windows, whatever the group.
 //! There is no constructor from bytes, from text or from a file the check
 //! did not pass, and none for tests in a build another crate can turn on:
 //! this crate's own unit tests make one in their `#[cfg(test)]` module. A
@@ -42,13 +45,18 @@
 //!
 //! - **Linux in a user namespace** is refused ([`namespace_refusal`]):
 //!   there a file of the namespace's root passes the owner check.
-//! - **Linux under WSL with interop on, or its state unknown**
-//!   ([`wsl_refusal`]): `wsl.exe -u root` gives any program of the user's
-//!   root with no password.
+//! - **Linux run as root, or holding a capability** ([`root_refusal`]):
+//!   an effective user id of 0, or a `CapEff`, `CapPrm` or `CapAmb` set
+//!   that is not empty; such a harness can write the file itself.
+//! - **Linux under WSL, whatever its interop** ([`wsl_refusal`]): through
+//!   the Windows drives, a program of the user's can make Windows run
+//!   `wsl.exe -u root` at the next log-on.
 //! - **A Linux user holding, or listed in, `docker`, `lxd`,
-//!   `incus-admin`, `libvirt` or `disk`** ([`group_refusal`]): each gives
-//!   root with no password and no scoping.
-//! - **Windows: only a standard user, not elevated** ([`token_refusal`]).
+//!   `incus-admin`, `libvirt`, `disk` or `microk8s`** ([`group_refusal`]):
+//!   each gives root with no password and no scoping.
+//! - **Windows: only a standard user, not elevated** ([`token_refusal`]):
+//!   not an administrator, not in Hyper-V Administrators, and no privilege
+//!   outside a standard user's.
 //!
 //! A `sudo` rule with `NOPASSWD` is a warning, not a refusal, since the
 //! rule may be scoped to other commands ([`sudo_warning`]). Asking it
@@ -85,9 +93,16 @@ pub struct Anchor {
     made_at: Timestamp,
 }
 
-/// Why an anchor that is there was not read.
+/// Why an anchor was not read.
 #[derive(Debug, thiserror::Error)]
 pub enum AnchorError {
+    /// The anchor may not be used where Cineris runs ([`holds_here`]): no
+    /// file was looked at, and the password is asked as before.
+    #[error("the administrator's key is not used here: {reason}")]
+    DoesNotHold {
+        /// Why, a sentence: [`Holding::refusal`].
+        reason: String,
+    },
     /// Someone other than an administrator could change it, or what it is
     /// in: it is not used, and the password is asked as before.
     #[error(
@@ -125,41 +140,20 @@ struct OnDisk {
 }
 
 impl Anchor {
-    /// The anchor at `path`, read only when the file is an administrator's
-    /// ([`cineris_base::admin_file::read`]). `None` when there is none.
-    /// This is the only way to an `Anchor`.
+    /// The anchor at `path`, read only where it holds ([`holds_here`],
+    /// asked first, before any file is looked at) and only when the file is
+    /// an administrator's ([`cineris_base::admin_file::read_below`], from
+    /// the folder that holds `anchors`, `<program data>\cineris` on
+    /// Windows, down). `None` when there is none. This is the only way to
+    /// an `Anchor`.
     ///
     /// # Errors
     ///
-    /// When the file is there and the user could change it, or what it is
-    /// in; when it cannot be read; when it is not an anchor.
+    /// [`AnchorError::DoesNotHold`] where the anchor may not be used; when
+    /// the file is there and the user could change it, or what it is in;
+    /// when it cannot be read; when it is not an anchor.
     pub fn read(path: &Path) -> Result<Option<Self>, AnchorError> {
-        let shown = || path.display().to_string();
-        let bytes = match admin_file::read(path) {
-            Ok(bytes) => bytes,
-            Err(AdminFileError::Missing { .. }) => return Ok(None),
-            Err(AdminFileError::NotAdministrators { why, .. }) => {
-                return Err(AnchorError::NotAdministrators { path: shown(), why });
-            }
-            Err(AdminFileError::Unreadable { source, .. }) => {
-                return Err(AnchorError::Unreadable {
-                    path: shown(),
-                    problem: source.to_string(),
-                });
-            }
-            Err(error @ AdminFileError::TooLarge { .. }) => {
-                return Err(AnchorError::NotUnderstood {
-                    path: shown(),
-                    problem: error.to_string(),
-                });
-            }
-        };
-        anchor_from_text(&bytes)
-            .map(Some)
-            .map_err(|problem| AnchorError::NotUnderstood {
-                path: shown(),
-                problem,
-            })
+        read(path, &holds_here())
     }
 
     /// The first eight bytes of the key, in hexadecimal, as
@@ -185,6 +179,50 @@ impl fmt::Debug for Anchor {
             self.made_at.as_str()
         )
     }
+}
+
+/// [`Anchor::read`] with `holding` for where it holds: the seam its tests
+/// use, since no test can make [`holds_here`] refuse, or hold, on every
+/// machine. Private: no other crate can reach it in any build, and it
+/// takes a path, never bytes, and reads only through the administrator's
+/// check. Named `read` because it is the one caller of
+/// [`anchor_from_text`].
+fn read(path: &Path, holding: &Holding) -> Result<Option<Anchor>, AnchorError> {
+    if let Some(reason) = &holding.refusal {
+        return Err(AnchorError::DoesNotHold {
+            reason: reason.clone(),
+        });
+    }
+    let shown = || path.display().to_string();
+    // The folder that holds `anchors`: `<program data>\cineris` on
+    // Windows, every folder from which down is asked of; on Linux the walk
+    // asks of every folder from `/` whatever it is.
+    let root = path.parent().and_then(Path::parent).unwrap_or(path);
+    let bytes = match admin_file::read_below(root, path) {
+        Ok(bytes) => bytes,
+        Err(AdminFileError::Missing { .. }) => return Ok(None),
+        Err(AdminFileError::NotAdministrators { why, .. }) => {
+            return Err(AnchorError::NotAdministrators { path: shown(), why });
+        }
+        Err(AdminFileError::Unreadable { source, .. }) => {
+            return Err(AnchorError::Unreadable {
+                path: shown(),
+                problem: source.to_string(),
+            });
+        }
+        Err(error @ AdminFileError::TooLarge { .. }) => {
+            return Err(AnchorError::NotUnderstood {
+                path: shown(),
+                problem: error.to_string(),
+            });
+        }
+    };
+    anchor_from_text(&bytes)
+        .map(Some)
+        .map_err(|problem| AnchorError::NotUnderstood {
+            path: shown(),
+            problem,
+        })
 }
 
 /// An anchor's text, from its file's bytes: the only place an [`Anchor`]
@@ -386,13 +424,16 @@ pub enum PlaceFacts {
 pub struct LinuxFacts {
     /// `/proc/self/uid_map`, or `None` when it cannot be read.
     pub uid_map: Option<String>,
-    /// Whether it is WSL, and the state of its interop.
+    /// `/proc/self/status`, or `None` when it cannot be read: the
+    /// effective user id and the capability sets ([`root_refusal`]).
+    pub status: Option<String>,
+    /// Whether it is WSL.
     pub wsl: WslFacts,
     /// The user's groups.
     pub groups: GroupFacts,
 }
 
-/// What tells WSL, and the state of its interop.
+/// What tells WSL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WslFacts {
     /// `/proc/sys/kernel/osrelease`, or `None` when it cannot be read.
@@ -401,45 +442,6 @@ pub struct WslFacts {
     pub distro_name_set: bool,
     /// Whether `WSL_INTEROP` is set.
     pub interop_set: bool,
-    /// `/proc/sys/fs/binfmt_misc/status`: whether the kernel runs
-    /// registered formats at all.
-    pub binfmt: Interop,
-    /// `/proc/sys/fs/binfmt_misc/WSLInterop` and `WSLInterop-late`, in that
-    /// order: [`INTEROP_NAMES`].
-    pub interop: [Interop; 2],
-}
-
-/// The names WSL registers its interop under in `binfmt_misc`: the older
-/// and the later one.
-pub const INTEROP_NAMES: [&str; 2] = ["WSLInterop", "WSLInterop-late"];
-
-/// A `binfmt_misc` entry's state, as its file's first line says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Interop {
-    /// It reads `enabled`.
-    Enabled,
-    /// It reads `disabled`.
-    Disabled,
-    /// It is not there: nothing is registered under the name.
-    Missing,
-    /// It could not be read, or reads something else.
-    Unknown,
-}
-
-impl Interop {
-    /// The state a `binfmt_misc` file's read gives.
-    #[must_use]
-    pub fn from_read(read: io::Result<String>) -> Self {
-        match read {
-            Ok(text) => match text.lines().next().map(str::trim) {
-                Some("enabled") => Self::Enabled,
-                Some("disabled") => Self::Disabled,
-                _ => Self::Unknown,
-            },
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Self::Missing,
-            Err(_) => Self::Unknown,
-        }
-    }
 }
 
 /// What tells which groups the user has: those the process holds, and
@@ -459,7 +461,14 @@ pub struct GroupFacts {
 
 /// The groups that give root with no password and no scoping: a member of
 /// any of them is refused the anchor.
-pub const ROOT_GROUPS: [&str; 5] = ["docker", "lxd", "incus-admin", "libvirt", "disk"];
+pub const ROOT_GROUPS: [&str; 6] = [
+    "docker",
+    "lxd",
+    "incus-admin",
+    "libvirt",
+    "disk",
+    "microk8s",
+];
 
 /// Why a user namespace refuses the anchor: `uid_map` (`None` when it
 /// cannot be read) is not the initial map, one line of the numbers 0, 0 and
@@ -490,9 +499,65 @@ pub fn namespace_refusal(uid_map: Option<&str>) -> Option<String> {
     })
 }
 
-/// Why WSL refuses the anchor: on WSL (`osrelease` naming Microsoft, or
-/// `WSL_DISTRO_NAME` or `WSL_INTEROP` set), interop is on under either of
-/// [`INTEROP_NAMES`], or its state cannot be read. Not on WSL: `None`.
+/// Why root or a capability refuses the anchor, from the text of
+/// `/proc/self/status` (`None` when it cannot be read): an effective user
+/// id of 0 (or a real, saved or file system one, to which the effective
+/// one can return), or a `CapEff`, `CapPrm` or `CapAmb` set that is not
+/// empty. A
+/// harness that is root, or holds a capability, can write the anchor's file
+/// itself, or past its owner and mode. What cannot be read refuses.
+#[must_use]
+pub fn root_refusal(status: Option<&str>) -> Option<String> {
+    let unread = |what: &str| {
+        Some(format!(
+            "{what} could not be read from `/proc/self/status`, so root cannot be ruled out"
+        ))
+    };
+    let Some(status) = status else {
+        return unread("the process's user and capabilities");
+    };
+    // Every id of the `Uid:` line: the real, effective, saved and file
+    // system user. A process may set its effective user back to its real
+    // or saved one with no capability, so root in any of them is root.
+    let ids: Vec<Option<u32>> = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Uid:"))
+        .map(|ids| ids.split_whitespace().map(|id| id.parse().ok()).collect())
+        .unwrap_or_default();
+    if ids.len() != 4 || ids.contains(&None) {
+        return unread("the process's user");
+    }
+    if ids.contains(&Some(0)) {
+        return Some(
+            "a harness run as root can write the administrator's key itself: run Cineris as \
+             your own user"
+                .to_owned(),
+        );
+    }
+    for set in ["CapEff", "CapPrm", "CapAmb"] {
+        let value = status
+            .lines()
+            .find_map(|line| line.strip_prefix(set)?.strip_prefix(':'))
+            .and_then(|hex| u64::from_str_radix(hex.trim(), 16).ok());
+        match value {
+            None => return unread(&format!("`{set}`")),
+            Some(0) => {}
+            Some(_) => {
+                return Some(format!(
+                    "a harness holding capabilities (`{set}` is not empty) can write past the \
+                     administrator's key's owner: run Cineris without them"
+                ));
+            }
+        }
+    }
+    None
+}
+
+/// Why WSL refuses the anchor: it is WSL, told by `osrelease` naming
+/// Microsoft, or by `WSL_DISTRO_NAME` or `WSL_INTEROP` being set. Not on
+/// WSL: `None`. Whether Windows interop is on does not matter: through the
+/// Windows drives, code here can arrange for Windows to run
+/// `wsl.exe -u root` at the next log-on.
 #[must_use]
 pub fn wsl_refusal(facts: &WslFacts) -> Option<String> {
     let on_wsl = facts.distro_name_set
@@ -501,33 +566,12 @@ pub fn wsl_refusal(facts: &WslFacts) -> Option<String> {
             .osrelease
             .as_deref()
             .is_some_and(|release| release.to_ascii_lowercase().contains("microsoft"));
-    if !on_wsl {
-        return None;
-    }
-    for (name, state) in INTEROP_NAMES.iter().zip(facts.interop) {
-        match state {
-            Interop::Enabled => {
-                return Some(format!(
-                    "under WSL with Windows interop on (`{name}` is enabled), `wsl.exe -u root` \
-                     gives any program of yours root with no password"
-                ));
-            }
-            Interop::Unknown => {
-                return Some(format!(
-                    "under WSL, whether Windows interop is on cannot be read (`{name}`)"
-                ));
-            }
-            Interop::Disabled | Interop::Missing => {}
-        }
-    }
-    match facts.binfmt {
-        Interop::Enabled | Interop::Disabled => None,
-        Interop::Missing | Interop::Unknown => Some(
-            "under WSL, whether Windows interop is on cannot be read (`binfmt_misc` cannot be \
-             read)"
-                .to_owned(),
-        ),
-    }
+    on_wsl.then(|| {
+        "Cineris runs under WSL: through the Windows drives, a program of yours here can make \
+         Windows run `wsl.exe -u root` at your next log-on, so an administrator's file in this \
+         Linux is not out of its reach"
+            .to_owned()
+    })
 }
 
 /// The group ids the process holds, in the text of `/proc/self/status`:
@@ -601,9 +645,10 @@ pub fn group_refusal(facts: &GroupFacts) -> Option<String> {
 /// Why a Windows token refuses the anchor: anything but a standard user,
 /// not elevated. Its elevation type must be `TokenElevationTypeDefault` and
 /// `TokenIsElevated` false; it must hold the Administrators group neither
-/// enabled nor for deny only; and it must hold none of the privileges that
-/// write past an access list, enabled or not. A token that could not be
-/// read refuses.
+/// enabled nor for deny only, and the Hyper-V Administrators group neither;
+/// and every privilege it holds, enabled or not, must be one of a standard
+/// user's ([`admin_file::STANDARD_USER_PRIVILEGES`]). A token that could
+/// not be read refuses.
 #[must_use]
 pub fn token_refusal(token: Result<&WindowsToken, &str>) -> Option<String> {
     let token = match token {
@@ -621,9 +666,23 @@ pub fn token_refusal(token: Result<&WindowsToken, &str>) -> Option<String> {
                 .to_owned(),
         );
     }
-    token.privileges.first().map(|privilege| {
-        format!("the account holds `{privilege}`, which writes past a folder's access list")
-    })
+    if token.hyper_v_administrators {
+        return Some(
+            "the account is in Hyper-V Administrators, which can give a virtual machine of \
+             yours the system's disk to write: the anchor holds only for a standard user"
+                .to_owned(),
+        );
+    }
+    token
+        .privileges
+        .iter()
+        .find(|privilege| !admin_file::STANDARD_USER_PRIVILEGES.contains(&privilege.as_str()))
+        .map(|privilege| {
+            format!(
+                "the account holds `{privilege}`, which a standard user does not: the anchor \
+                 holds only for a standard user"
+            )
+        })
 }
 
 /// Whether the anchor may be used where `facts` say the process runs.
@@ -631,6 +690,7 @@ pub fn token_refusal(token: Result<&WindowsToken, &str>) -> Option<String> {
 pub fn holding(facts: &PlaceFacts) -> Holding {
     let refusal = match facts {
         PlaceFacts::Linux(linux) => namespace_refusal(linux.uid_map.as_deref())
+            .or_else(|| root_refusal(linux.status.as_deref()))
             .or_else(|| wsl_refusal(&linux.wsl))
             .or_else(|| group_refusal(&linux.groups)),
         PlaceFacts::Windows(token) => token_refusal(token.as_ref().map_err(String::as_str)),
@@ -680,8 +740,6 @@ impl LinuxFacts {
     #[must_use]
     pub fn read() -> Self {
         let read = |path: &str| std::fs::read_to_string(path);
-        let binfmt =
-            |name: &str| Interop::from_read(read(&format!("/proc/sys/fs/binfmt_misc/{name}")));
         let status = read("/proc/self/status").ok();
         let euid = status.as_deref().and_then(effective_uid);
         let user = euid.and_then(|euid| {
@@ -695,14 +753,13 @@ impl LinuxFacts {
                 osrelease: read("/proc/sys/kernel/osrelease").ok(),
                 distro_name_set: std::env::var_os("WSL_DISTRO_NAME").is_some(),
                 interop_set: std::env::var_os("WSL_INTEROP").is_some(),
-                binfmt: binfmt("status"),
-                interop: INTEROP_NAMES.map(binfmt),
             },
             groups: GroupFacts {
                 held: status.as_deref().and_then(held_groups),
                 user,
                 group_file: read("/etc/group").ok(),
             },
+            status,
         }
     }
 }
@@ -754,14 +811,27 @@ mod tests {
         assert!(anchor_from_text(&[0xff, 0xfe, 0x00]).is_err());
     }
 
+    /// Where the anchor holds, for the tests of the file: [`holding`]'s
+    /// answer where every fact allows it.
+    fn holds() -> Holding {
+        Holding::default()
+    }
+
     /// A file of the user's at the anchor's place fails the check and is
-    /// not used, whatever it holds; nothing there is no anchor.
+    /// not used, whatever it holds; nothing there is no anchor on Linux,
+    /// and on Windows is refused by the folder of the user's above it.
     #[test]
     fn an_anchor_the_user_could_change_is_refused() {
         let scratch = Scratch::new();
         std::fs::create_dir_all(&scratch.0).unwrap();
         let file = scratch.0.join("1000.pub");
-        assert!(matches!(Anchor::read(&file), Ok(None)));
+        #[cfg(unix)]
+        assert!(matches!(read(&file, &holds()), Ok(None)));
+        #[cfg(windows)]
+        assert!(matches!(
+            read(&file, &holds()),
+            Err(AnchorError::NotAdministrators { .. })
+        ));
         let person = key(b"correct horse battery", 1);
         std::fs::write(&file, anchor_text(&person.verifier(), &at())).unwrap();
         let owned_by_root = {
@@ -777,7 +847,7 @@ mod tests {
         // Run as root, every file the test makes is root's, under the
         // sticky temporary folder: only a user's file is asked to fail.
         if !owned_by_root {
-            match Anchor::read(&file) {
+            match read(&file, &holds()) {
                 Err(AnchorError::NotAdministrators { path, why }) => {
                     assert_eq!(path, file.display().to_string());
                     assert!(!why.is_empty());
@@ -794,9 +864,61 @@ mod tests {
     #[test]
     fn a_file_of_an_administrators_that_is_no_anchor_is_not_understood() {
         assert!(matches!(
-            Anchor::read(Path::new("/etc/passwd")),
+            read(Path::new("/etc/passwd"), &holds()),
             Err(AnchorError::NotUnderstood { .. })
         ));
+    }
+
+    /// Where the anchor does not hold, nothing is read: a file that is not
+    /// there, a file of the user's and a file of root's that is no anchor
+    /// are each refused as not holding, with the reason, before the check
+    /// would have said anything else of them.
+    #[test]
+    fn where_the_anchor_does_not_hold_nothing_is_read() {
+        let scratch = Scratch::new();
+        std::fs::create_dir_all(&scratch.0).unwrap();
+        let mine = scratch.0.join("1000.pub");
+        std::fs::write(&mine, "not an anchor").unwrap();
+        let refusing = Holding {
+            refusal: Some("Cineris runs in a test that refuses".to_owned()),
+            warnings: Vec::new(),
+        };
+        for path in [
+            scratch.0.join("missing.pub"),
+            mine,
+            PathBuf::from("/etc/passwd"),
+        ] {
+            match read(&path, &refusing) {
+                Err(AnchorError::DoesNotHold { reason }) => {
+                    assert_eq!(reason, "Cineris runs in a test that refuses");
+                }
+                other => panic!("{}: read where it does not hold: {other:?}", path.display()),
+            }
+        }
+        let said = AnchorError::DoesNotHold {
+            reason: "why".to_owned(),
+        }
+        .to_string();
+        assert_eq!(said, "the administrator's key is not used here: why");
+    }
+
+    /// `Anchor::read` asks where it runs before it reads: where the place
+    /// refuses (under WSL, as root, in `docker`, as an administrator on
+    /// Windows, which are the machines the tests run on), it refuses with
+    /// the same reason; where it holds, a file that is not there is no
+    /// anchor.
+    #[test]
+    fn reading_the_anchor_asks_where_it_runs() {
+        let missing = Path::new(LINUX_FOLDER)
+            .join("cineris-test-missing")
+            .join("x.pub");
+        match (Anchor::read(&missing), holds_here().refusal) {
+            (Err(AnchorError::DoesNotHold { reason }), Some(refusal)) => {
+                assert_eq!(reason, refusal);
+            }
+            (Ok(None), None) => {}
+            other => panic!("read and where it holds disagree: {other:?}"),
+        }
     }
 
     // ------------------------------------------------------------- the place
@@ -869,92 +991,127 @@ mod tests {
 
     // ------------------------------------------------------------------- WSL
 
-    fn wsl(osrelease: &str, distro: bool, interop: bool, states: [Interop; 2]) -> WslFacts {
+    fn wsl(osrelease: &str, distro: bool, interop: bool) -> WslFacts {
         WslFacts {
             osrelease: Some(osrelease.to_owned()),
             distro_name_set: distro,
             interop_set: interop,
-            binfmt: Interop::Enabled,
-            interop: states,
         }
     }
 
     const PLAIN: &str = "6.8.0-45-generic\n";
     const WSL: &str = "6.6.87.2-microsoft-standard-WSL2\n";
 
+    /// WSL is told by its release or either variable, and each refuses
+    /// whatever Windows interop's state: with interop off, with
+    /// `WSL_INTEROP` set and nothing registered in `binfmt_misc`, nothing
+    /// about interop is asked. The reason says why in the person's terms.
     #[test]
-    fn wsl_is_told_by_its_release_or_either_variable() {
-        let on = [Interop::Enabled, Interop::Missing];
-        assert_eq!(wsl_refusal(&wsl(PLAIN, false, false, on)), None);
-        assert!(wsl_refusal(&wsl(WSL, false, false, on)).is_some());
-        assert!(wsl_refusal(&wsl("4.4.0-19041-Microsoft\n", false, false, on)).is_some());
-        assert!(wsl_refusal(&wsl(PLAIN, true, false, on)).is_some());
-        assert!(wsl_refusal(&wsl(PLAIN, false, true, on)).is_some());
-        let mut unread = wsl(PLAIN, false, false, on);
+    fn wsl_is_refused_whatever_its_interop_by_its_release_or_either_variable() {
+        assert_eq!(wsl_refusal(&wsl(PLAIN, false, false)), None);
+        for (case, facts) in [
+            ("release", wsl(WSL, false, false)),
+            ("old release", wsl("4.4.0-19041-Microsoft\n", false, false)),
+            ("WSL_DISTRO_NAME", wsl(PLAIN, true, false)),
+            ("WSL_INTEROP", wsl(PLAIN, false, true)),
+            ("all", wsl(WSL, true, true)),
+        ] {
+            let said = wsl_refusal(&facts).unwrap_or_else(|| panic!("{case}: held"));
+            assert!(said.contains("under WSL"), "{case}: {said}");
+            assert!(said.contains("Windows drives"), "{case}: {said}");
+            assert!(
+                said.contains("`wsl.exe -u root` at your next log-on"),
+                "{case}: {said}"
+            );
+        }
+        let mut unread = wsl(PLAIN, false, false);
         unread.osrelease = None;
         assert_eq!(wsl_refusal(&unread), None);
     }
 
-    #[test]
-    fn wsl_refuses_interop_on_under_either_name_or_unknown() {
-        use Interop::{Disabled, Enabled, Missing, Unknown};
-        for (states, refused) in [
-            ([Enabled, Missing], Some("`WSLInterop` is enabled")),
-            ([Missing, Enabled], Some("`WSLInterop-late` is enabled")),
-            ([Disabled, Enabled], Some("`WSLInterop-late` is enabled")),
-            ([Unknown, Missing], Some("cannot be read (`WSLInterop`)")),
-            (
-                [Missing, Unknown],
-                Some("cannot be read (`WSLInterop-late`)"),
-            ),
-            ([Disabled, Missing], None),
-            ([Missing, Disabled], None),
-            ([Disabled, Disabled], None),
-            ([Missing, Missing], None),
-        ] {
-            let said = wsl_refusal(&wsl(WSL, true, true, states));
-            match refused {
-                Some(words) => assert!(
-                    said.as_deref().unwrap().contains(words),
-                    "{states:?}: {said:?}"
-                ),
-                None => assert_eq!(said, None, "{states:?}"),
-            }
-        }
-        // `binfmt_misc` itself unreadable: the state is not known.
-        for binfmt in [Interop::Missing, Interop::Unknown] {
-            let mut facts = wsl(WSL, true, true, [Missing, Missing]);
-            facts.binfmt = binfmt;
-            assert!(wsl_refusal(&facts).unwrap().contains("cannot be read"));
-        }
-    }
+    // ------------------------------------------------- root and capabilities
 
+    const STATUS: &str = "Name:\tcineris\nUid:\t1000\t1000\t1000\t1000\n\
+                          Gid:\t1000\t1000\t1000\t1000\nCapInh:\t0000000000000000\n\
+                          CapPrm:\t0000000000000000\nCapEff:\t0000000000000000\n\
+                          CapBnd:\t000001ffffffffff\nCapAmb:\t0000000000000000\n";
+
+    /// Root, or any of the three capability sets not empty, refuses; the
+    /// inherited and bounding sets do not (every process has a bounding
+    /// set); what cannot be read refuses.
     #[test]
-    fn an_interop_files_first_line_is_its_state() {
-        assert_eq!(
-            Interop::from_read(Ok("enabled\ninterpreter /init\nflags: PF\n".to_owned())),
-            Interop::Enabled
-        );
-        assert_eq!(
-            Interop::from_read(Ok("disabled\n".to_owned())),
-            Interop::Disabled
-        );
-        assert_eq!(Interop::from_read(Ok("on\n".to_owned())), Interop::Unknown);
-        assert_eq!(Interop::from_read(Ok(String::new())), Interop::Unknown);
-        assert_eq!(
-            Interop::from_read(Err(io::Error::from(io::ErrorKind::NotFound))),
-            Interop::Missing
-        );
-        assert_eq!(
-            Interop::from_read(Err(io::Error::from(io::ErrorKind::PermissionDenied))),
-            Interop::Unknown
+    fn root_or_a_capability_refuses_the_anchor() {
+        assert_eq!(root_refusal(Some(STATUS)), None);
+        // Root as the effective user; and as the real or saved one, to
+        // which the effective one can go back.
+        for uids in [
+            "Uid:\t1000\t0\t1000\t1000",
+            "Uid:\t0\t0\t0\t0",
+            "Uid:\t0\t1000\t1000\t1000",
+            "Uid:\t1000\t1000\t0\t1000",
+        ] {
+            let root = STATUS.replace("Uid:\t1000\t1000\t1000\t1000", uids);
+            assert!(
+                root_refusal(Some(&root))
+                    .unwrap()
+                    .contains("a harness run as root"),
+                "{uids}"
+            );
+        }
+        for unread in ["Uid:\t1000\t1000", "Uid:\t1000\tx\t1000\t1000"] {
+            let status = STATUS.replace("Uid:\t1000\t1000\t1000\t1000", unread);
+            assert!(
+                root_refusal(Some(&status))
+                    .unwrap()
+                    .contains("could not be read"),
+                "{unread}"
+            );
+        }
+        for set in ["CapEff", "CapPrm", "CapAmb"] {
+            let held = STATUS.replace(
+                &format!("{set}:\t0000000000000000"),
+                &format!("{set}:\t0000000000200000"),
+            );
+            let said = root_refusal(Some(&held)).unwrap();
+            assert!(
+                said.contains("a harness holding capabilities"),
+                "{set}: {said}"
+            );
+            assert!(said.contains(set), "{set}: {said}");
+            // Unreadable: the line gone, or not a number.
+            let gone = STATUS.replace(&format!("{set}:\t0000000000000000\n"), "");
+            assert!(
+                root_refusal(Some(&gone))
+                    .unwrap()
+                    .contains("could not be read"),
+                "{set}"
+            );
+            let garbled = STATUS.replace(
+                &format!("{set}:\t0000000000000000"),
+                &format!("{set}:\tnone"),
+            );
+            assert!(
+                root_refusal(Some(&garbled))
+                    .unwrap()
+                    .contains("could not be read"),
+                "{set}"
+            );
+        }
+        let inherited = STATUS.replace("CapInh:\t0000000000000000", "CapInh:\t00000000ffffffff");
+        assert_eq!(root_refusal(Some(&inherited)), None);
+        assert!(root_refusal(None).unwrap().contains("could not be read"));
+        assert!(
+            root_refusal(Some("Name:\tcineris\n"))
+                .unwrap()
+                .contains("could not be read")
         );
     }
 
     // ---------------------------------------------------------------- groups
 
     const GROUPS: &str = "root:x:0:\nwheel:x:10:ann\ndisk:x:6:\nlxd:x:118:\n\
-                          libvirt:x:119:\nincus-admin:x:120:\ndocker:x:999:\nann:x:1000:\n";
+                          libvirt:x:119:\nincus-admin:x:120:\ndocker:x:999:\nann:x:1000:\n\
+                          microk8s:x:997:\n";
 
     fn groups(held: &[u32], members: &str) -> GroupFacts {
         GroupFacts {
@@ -976,6 +1133,7 @@ mod tests {
             ("incus-admin", 120),
             ("libvirt", 119),
             ("disk", 6),
+            ("microk8s", 997),
         ] {
             // Held, as the process's groups.
             let said = group_refusal(&groups(&[1000, gid], GROUPS)).unwrap();
@@ -1053,9 +1211,23 @@ mod tests {
             elevated,
             administrators_enabled: enabled,
             administrators_deny_only: deny_only,
-            privileges: Vec::new(),
+            hyper_v_administrators: false,
+            privileges: STANDARD_USER
+                .iter()
+                .map(|&privilege| privilege.to_owned())
+                .collect(),
         }
     }
+
+    /// A standard user's privileges, as `whoami /priv` lists them: each of
+    /// the allowed ones.
+    const STANDARD_USER: [&str; 5] = [
+        "SeShutdownPrivilege",
+        "SeChangeNotifyPrivilege",
+        "SeUndockPrivilege",
+        "SeIncreaseWorkingSetPrivilege",
+        "SeTimeZonePrivilege",
+    ];
 
     #[test]
     fn on_windows_only_a_standard_user_not_elevated_holds() {
@@ -1093,11 +1265,43 @@ mod tests {
                 "{case}"
             );
         }
-        for privilege in cineris_base::admin_file::WRITE_PAST_A_LIST {
-            let mut held = standard.clone();
-            held.privileges = vec![privilege];
-            assert!(token_refusal(Ok(&held)).unwrap().contains(privilege));
+        // Fewer than a standard user's holds too.
+        let mut fewer = standard.clone();
+        fewer.privileges.truncate(1);
+        assert_eq!(token_refusal(Ok(&fewer)), None);
+        // Any privilege outside a standard user's, alone or beside theirs.
+        for privilege in [
+            "SeBackupPrivilege",
+            "SeRestorePrivilege",
+            "SeTakeOwnershipPrivilege",
+            "SeDebugPrivilege",
+            "SeImpersonatePrivilege",
+            "SeCreateSymbolicLinkPrivilege",
+            "SeLoadDriverPrivilege",
+            "SeManageVolumePrivilege",
+            "SeSecurityPrivilege",
+            "SeIncreaseBasePriorityPrivilege",
+            "SeChangeNotifyPrivilegeX",
+            "",
+        ] {
+            let mut beside = standard.clone();
+            beside.privileges.push(privilege.to_owned());
+            let mut alone = standard.clone();
+            alone.privileges = vec![privilege.to_owned()];
+            for held in [beside, alone] {
+                let said = token_refusal(Ok(&held)).unwrap_or_else(|| panic!("{privilege}"));
+                assert!(said.contains(&format!("`{privilege}`")), "{said}");
+            }
         }
+        // Hyper-V Administrators, enabled or for deny only: the token says
+        // either as held.
+        let mut hyper_v = standard.clone();
+        hyper_v.hyper_v_administrators = true;
+        assert!(
+            token_refusal(Ok(&hyper_v))
+                .unwrap()
+                .contains("Hyper-V Administrators")
+        );
         assert!(
             token_refusal(Err("denied"))
                 .unwrap()
@@ -1109,7 +1313,8 @@ mod tests {
     fn the_place_holds_only_when_every_fact_allows_it() {
         let linux = LinuxFacts {
             uid_map: Some("0 0 4294967295\n".to_owned()),
-            wsl: wsl(PLAIN, false, false, [Interop::Missing, Interop::Missing]),
+            status: Some(STATUS.to_owned()),
+            wsl: wsl(PLAIN, false, false),
             groups: groups(&[1000], GROUPS),
         };
         let held = holding(&PlaceFacts::Linux(linux.clone()));
@@ -1117,9 +1322,23 @@ mod tests {
         let mut namespaced = linux.clone();
         namespaced.uid_map = Some("0 1000 1\n".to_owned());
         assert!(!holding(&PlaceFacts::Linux(namespaced)).holds());
+        let mut root = linux.clone();
+        root.status = Some(STATUS.replace("Uid:\t1000\t1000", "Uid:\t1000\t0"));
+        assert!(!holding(&PlaceFacts::Linux(root)).holds());
+        let mut capable = linux.clone();
+        capable.status =
+            Some(STATUS.replace("CapEff:\t0000000000000000", "CapEff:\t0000000000000001"));
+        assert!(!holding(&PlaceFacts::Linux(capable)).holds());
+        let mut unread = linux.clone();
+        unread.status = None;
+        assert!(!holding(&PlaceFacts::Linux(unread)).holds());
+        // WSL with nothing of interop's in sight: `WSL_INTEROP` set alone.
         let mut on_wsl = linux.clone();
-        on_wsl.wsl = wsl(WSL, true, true, [Interop::Missing, Interop::Enabled]);
+        on_wsl.wsl = wsl(PLAIN, false, true);
         assert!(!holding(&PlaceFacts::Linux(on_wsl)).holds());
+        let mut microk8s = linux.clone();
+        microk8s.groups = groups(&[1000, 997], GROUPS);
+        assert!(!holding(&PlaceFacts::Linux(microk8s)).holds());
         let mut docker = linux;
         docker.groups = groups(&[1000, 999], GROUPS);
         assert!(!holding(&PlaceFacts::Linux(docker)).holds());
@@ -1145,6 +1364,7 @@ mod tests {
                 panic!("Linux's facts on Linux");
             };
             assert!(linux.uid_map.is_some());
+            assert!(linux.status.is_some());
             assert!(linux.groups.held.is_some());
             assert!(anchor_path().unwrap().starts_with(LINUX_FOLDER));
         }

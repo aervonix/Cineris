@@ -59,6 +59,11 @@
 //! of them where it can tell (`cineris-policy`'s `signed::anchor`), from
 //! the facts [`WindowsToken`] gives on Windows.
 //!
+//! The administrator's anchor is read with [`read_below`], which on Windows
+//! asks the same of every folder from `<program data>\cineris` down to the
+//! anchor's own ([`check_below`]); the managed file's [`check`] and [`read`]
+//! are as they were.
+//!
 //! The facts are read here, and judged by [`unix_refusal`] and
 //! [`windows_refusal`], which take them as values, so that each system's
 //! rules are tested on every system. Nothing here reads a file unchecked:
@@ -160,8 +165,75 @@ pub enum AdminFileError {
 /// [`AdminFileError::NotAdministrators`] when the user could change it, or
 /// what it is in; otherwise when it cannot be read or is too large.
 pub fn read(path: &Path) -> Result<Vec<u8>, AdminFileError> {
+    read_after(path, check(path))
+}
+
+/// The names [`check_below`] asks about on Windows, in order: `root`, each
+/// folder below it on the way to `file`, and `file`, with the role each is
+/// asked as. `None` when `file` is not below `root`.
+#[must_use]
+pub fn chain_below(root: &Path, file: &Path) -> Option<Vec<(PathBuf, Role)>> {
+    if file == root || !file.starts_with(root) {
+        return None;
+    }
+    let mut chain: Vec<(PathBuf, Role)> = file
+        .ancestors()
+        .skip(1)
+        .take_while(|folder| folder.starts_with(root))
+        .map(|folder| (folder.to_path_buf(), Role::Folder))
+        .collect();
+    chain.reverse();
+    chain.push((file.to_path_buf(), Role::File));
+    Some(chain)
+}
+
+/// Whether the file at `file`, below the folder `root`, is an
+/// administrator's: [`check`], and on Windows every folder from `root` down
+/// to the file's own as well ([`chain_below`]), each owned by an
+/// administrator, no link or junction, and none of them the user's to
+/// delete, to delete in, or to change the access list or owner of. On
+/// Linux [`check`]'s walk already asks of every folder from `/`. A file
+/// not below `root` is refused. It blocks, as [`check`] does.
+///
+/// For the administrator's anchor, whose folder `<program data>\cineris\anchors`
+/// is below the one the managed file is in; the managed file's own check is
+/// [`check`], unchanged.
+pub fn check_below(root: &Path, file: &Path) -> Verdict {
+    let Some(chain) = chain_below(root, file) else {
+        return Verdict::NotAdministrators(format!(
+            "`{}` is not below `{}`",
+            file.display(),
+            root.display()
+        ));
+    };
+    #[cfg(unix)]
+    {
+        // The walk asks of every folder from `/`, the chain's among them.
+        let _ = chain;
+        unix::check(file)
+    }
+    #[cfg(windows)]
+    {
+        windows::check_chain(&chain)
+    }
+}
+
+/// The bytes of the file at `path`, below the folder `root`, only when
+/// [`check_below`] finds no one but an administrator can change it, and at
+/// most [`MAX_BYTES`] of them. It blocks.
+///
+/// # Errors
+///
+/// As [`read`]'s, and [`AdminFileError::NotAdministrators`] when `path` is
+/// not below `root`.
+pub fn read_below(root: &Path, path: &Path) -> Result<Vec<u8>, AdminFileError> {
+    read_after(path, check_below(root, path))
+}
+
+/// The bytes of the file at `path`, after `verdict`, its check.
+fn read_after(path: &Path, verdict: Verdict) -> Result<Vec<u8>, AdminFileError> {
     let shown = || path.display().to_string();
-    match check(path) {
+    match verdict {
         Verdict::Missing => return Err(AdminFileError::Missing { path: shown() }),
         Verdict::NotAdministrators(why) => {
             return Err(AdminFileError::NotAdministrators { path: shown(), why });
@@ -226,18 +298,27 @@ pub struct WindowsToken {
     /// Whether it holds the Administrators group for deny only, as a
     /// filtered administrator's token does.
     pub administrators_deny_only: bool,
-    /// Which of [`WRITE_PAST_A_LIST`] it holds, enabled or not.
-    pub privileges: Vec<&'static str>,
+    /// Whether it holds the Hyper-V Administrators group (`S-1-5-32-578`),
+    /// enabled or for deny only: a member can attach the system's disk to
+    /// a virtual machine of theirs and write it.
+    pub hyper_v_administrators: bool,
+    /// The name of every privilege it holds, enabled or not: a token may
+    /// enable one it holds disabled at will.
+    pub privileges: Vec<String>,
 }
 
-/// The privileges that write past a folder's access list, each of which
-/// a token may hold disabled and enable at will: backing up, restoring,
-/// taking ownership, and debugging another's process.
-pub const WRITE_PAST_A_LIST: [&str; 4] = [
-    "SeBackupPrivilege",
-    "SeRestorePrivilege",
-    "SeTakeOwnershipPrivilege",
-    "SeDebugPrivilege",
+/// The privileges a standard user's token holds, and the only ones the
+/// administrator's anchor allows: passing through folders, shutting down,
+/// undocking, growing the working set and changing the time zone. Any
+/// other (backing up, restoring, taking ownership and debugging another's
+/// process among them, which write past a folder's access list) refuses
+/// it.
+pub const STANDARD_USER_PRIVILEGES: [&str; 5] = [
+    "SeChangeNotifyPrivilege",
+    "SeShutdownPrivilege",
+    "SeUndockPrivilege",
+    "SeIncreaseWorkingSetPrivilege",
+    "SeTimeZonePrivilege",
 ];
 
 /// The process's token, as [`WindowsToken`] gives it. It blocks for a few
@@ -542,7 +623,7 @@ mod unix {
 #[cfg(windows)]
 mod windows {
     use std::io;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use super::{Role, Verdict, WindowsEntry, windows_refusal};
 
@@ -570,6 +651,24 @@ mod windows {
             Some(why) => Verdict::NotAdministrators(why),
             None => Verdict::Administrators,
         }
+    }
+
+    /// Each name of `chain` in turn, from the top: the first that is not
+    /// there makes the file missing, and the first the user could change
+    /// refuses it. A folder is judged before anything below it is looked
+    /// at, so that a link or a junction is never gone through.
+    pub(super) fn check_chain(chain: &[(PathBuf, Role)]) -> Verdict {
+        for (path, role) in chain {
+            let found = match entry(path) {
+                Ok(Some(found)) => found,
+                Ok(None) => return Verdict::Missing,
+                Err(why) => return Verdict::NotAdministrators(why),
+            };
+            if let Some(why) = windows_refusal(&found, *role) {
+                return Verdict::NotAdministrators(why);
+            }
+        }
+        Verdict::Administrators
     }
 
     /// The entry at `path`, its own and not a link's target. `None` when
@@ -852,6 +951,86 @@ mod tests {
         assert!(windows_refusal(&all, Role::File).is_some());
     }
 
+    /// Below a root, every folder from the root down to the file's own is
+    /// asked as a folder, in order, and the file last; a file not below
+    /// the root has no chain.
+    #[test]
+    fn below_a_root_every_folder_from_the_root_down_is_asked() {
+        let root = PathBuf::from(r"C:\ProgramData").join("cineris");
+        let anchors = root.join("anchors");
+        let file = anchors.join("S-1-5-21-1-2-3-1001.pub");
+        assert_eq!(
+            chain_below(&root, &file),
+            Some(vec![
+                (root.clone(), Role::Folder),
+                (anchors.clone(), Role::Folder),
+                (file.clone(), Role::File),
+            ])
+        );
+        // The managed file, directly in the root: the root and the file.
+        let managed = root.join("config.toml");
+        assert_eq!(
+            chain_below(&root, &managed),
+            Some(vec![(root.clone(), Role::Folder), (managed, Role::File)])
+        );
+        // Not below it, or the root itself.
+        let elsewhere = PathBuf::from(r"C:\Users").join("ann").join("x.pub");
+        assert_eq!(chain_below(&root, &elsewhere), None);
+        assert_eq!(chain_below(&root, &root), None);
+        assert_eq!(
+            chain_below(&anchors, &root.join("anchors-not").join("x.pub")),
+            None
+        );
+        match check_below(&anchors, &elsewhere) {
+            Verdict::NotAdministrators(why) => assert!(why.contains("is not below"), "{why}"),
+            other => panic!("a file not below the root was not refused: {other:?}"),
+        }
+    }
+
+    /// The `cineris` folder at the top of the anchor's chain is asked as
+    /// every folder is: one the user made (its default access list lets
+    /// them) is refused by its owner, and one that is a link or a junction
+    /// is refused, whatever the folders below it are.
+    #[test]
+    fn on_windows_a_cineris_folder_of_the_users_or_a_link_refuses_the_chain() {
+        let root = PathBuf::from(r"C:\ProgramData").join("cineris");
+        let file = root.join("anchors").join("S-1-5-21-1-2-3-1001.pub");
+        let chain = chain_below(&root, &file).unwrap();
+        let (top, role) = &chain[0];
+        assert_eq!((top, *role), (&root, Role::Folder));
+
+        let mut theirs = windows(r"C:\ProgramData\cineris", "S-1-5-21-1-2-3-1001", READ);
+        theirs.path.clone_from(top);
+        assert!(
+            windows_refusal(&theirs, *role)
+                .unwrap()
+                .contains("is owned by S-1-5-21-1-2-3-1001")
+        );
+        let mut link = windows(r"C:\ProgramData\cineris", "S-1-5-32-544", READ);
+        link.path.clone_from(top);
+        link.link = true;
+        assert!(
+            windows_refusal(&link, *role)
+                .unwrap()
+                .contains("is a link or a junction")
+        );
+        // Each right over the folder the chain refuses.
+        for right in [
+            rights::DELETE,
+            rights::DELETE_CHILD,
+            rights::WRITE_DAC,
+            rights::WRITE_OWNER,
+        ] {
+            let mut open = windows(
+                r"C:\ProgramData\cineris",
+                "S-1-5-18",
+                FOLDER_DEFAULT | right,
+            );
+            open.path.clone_from(top);
+            assert!(windows_refusal(&open, *role).is_some(), "{right:#x}");
+        }
+    }
+
     /// The walk follows each link as the system does, and lists every
     /// folder it goes through and every link, so that a folder only a
     /// link leads to is asked about too.
@@ -969,6 +1148,16 @@ mod tests {
         ));
         let passwd = read(Path::new("/etc/passwd")).unwrap();
         assert!(passwd.starts_with(b"root:"), "{passwd:?}");
+        assert_eq!(
+            read_below(Path::new("/etc"), Path::new("/etc/passwd")).unwrap(),
+            passwd
+        );
+        if std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&file).unwrap()) != 0 {
+            assert!(matches!(
+                read_below(&scratch.0, &file),
+                Err(AdminFileError::NotAdministrators { .. })
+            ));
+        }
         assert!(matches!(
             read(&scratch.0.join("missing")),
             Err(AdminFileError::Missing { .. })
