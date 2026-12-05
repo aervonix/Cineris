@@ -448,30 +448,58 @@ fn environment(home: &Path, port: u16) -> Result<Vec<(String, String)>> {
     Ok(variables)
 }
 
+/// How long a headless run may take from its start to its end before it is
+/// stopped: a run takes tens of milliseconds, so this is a run that hangs.
+const RUN_LIMIT: Duration = Duration::from_secs(60);
+
 /// Runs `command` and returns the time from its start to its request's
 /// head reaching `listener`.
 ///
 /// A run that ends before it sends a request (a base too old for an option
-/// a row gives it, a configuration key it does not know, a crash) is an
-/// error that says how it ended, never a wait with no end: a thread waits
-/// for the process, and when it ends before its connection was taken,
-/// connects to `listener` itself, so that the wait for a connection ends
-/// and the run is refused. The thread is started before the clock, so that
-/// what is measured is the run's and nothing of this command's.
-fn to_request(mut command: Command, listener: &TcpListener) -> Result<Duration> {
+/// a row gives it, a configuration key it does not know, a crash), or that
+/// has not ended [`RUN_LIMIT`] after it started, is an error that says so,
+/// never a wait with no end: a thread watches the process, stops it at the
+/// limit, and when it ends before its connection was taken, connects to
+/// `listener` itself so that the wait for a connection ends. The thread is
+/// started before the clock, so that what is measured is the run's. A
+/// connection left waiting by an earlier run is taken and dropped before
+/// the run starts, so that it is never read as this run's.
+fn to_request(command: Command, listener: &TcpListener) -> Result<Duration> {
+    to_request_within(command, listener, RUN_LIMIT)
+}
+
+/// [`to_request`] with the limit given.
+fn to_request_within(
+    mut command: Command,
+    listener: &TcpListener,
+    limit: Duration,
+) -> Result<Duration> {
     let program = command.get_program().to_string_lossy().into_owned();
     let address = listener.local_addr().map_err(|error| error.to_string())?;
+    drain(listener)?;
     let accepted = Arc::new(AtomicBool::new(false));
     let (send, receive) = mpsc::channel::<std::process::Child>();
     let waiter = {
         let accepted = Arc::clone(&accepted);
         std::thread::spawn(move || {
             let mut child = receive.recv().ok()?;
-            let status = child.wait();
+            let since = Instant::now();
+            let ended = loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break Ended::Exited(status),
+                    Ok(None) if since.elapsed() >= limit => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break Ended::Stopped;
+                    }
+                    Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+                    Err(error) => break Ended::Unknown(error.to_string()),
+                }
+            };
             if !accepted.load(Ordering::SeqCst) {
                 let _ = TcpStream::connect(address);
             }
-            Some(status)
+            Some(ended)
         })
     };
     let started = Instant::now();
@@ -492,22 +520,54 @@ fn to_request(mut command: Command, listener: &TcpListener) -> Result<Duration> 
     let _ = send.send(child);
     let accepted_connection = listener.accept();
     accepted.store(true, Ordering::SeqCst);
-    let (mut connection, _) = accepted_connection.map_err(|error| error.to_string())?;
-    let read = read_head(&mut connection);
+    let read = accepted_connection
+        .map_err(|error| error.to_string())
+        .and_then(|(mut connection, _)| read_head(&mut connection));
     let elapsed = started.elapsed();
-    drop(connection);
     let ended = waiter
         .join()
         .map_err(|_| format!("the wait for {program} failed"))?;
-    match read {
-        Ok(()) => Ok(elapsed),
-        Err(error) => Err(match ended {
-            Some(Ok(status)) => {
-                format!("`{program}` ended ({status}) before its request arrived: {error}")
-            }
-            _ => format!("`{program}`: {error}"),
-        }),
+    match (read, ended) {
+        (_, Some(Ended::Stopped)) => Err(format!(
+            "`{program}` had not ended {} s after it started, and was stopped",
+            limit.as_secs()
+        )),
+        (Ok(()), _) => Ok(elapsed),
+        (Err(error), Some(Ended::Exited(status))) => Err(format!(
+            "`{program}` ended ({status}) before its request arrived: {error}"
+        )),
+        (Err(error), Some(Ended::Unknown(why))) => Err(format!(
+            "`{program}`: {error} (how it ended could not be read: {why})"
+        )),
+        (Err(error), None) => Err(format!("`{program}`: {error}")),
     }
+}
+
+/// How a headless run's process ended.
+enum Ended {
+    Exited(std::process::ExitStatus),
+    /// Stopped at the limit.
+    Stopped,
+    /// Its state could not be read.
+    Unknown(String),
+}
+
+/// Takes and drops every connection waiting on `listener`.
+fn drain(listener: &TcpListener) -> Result<()> {
+    listener
+        .set_nonblocking(true)
+        .map_err(|error| error.to_string())?;
+    let drained = loop {
+        match listener.accept() {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break Ok(()),
+            Err(error) => break Err(error.to_string()),
+        }
+    };
+    listener
+        .set_nonblocking(false)
+        .map_err(|error| error.to_string())?;
+    drained
 }
 
 /// Reads until the end of a request's head.
@@ -624,6 +684,62 @@ mod tests {
             &["--profile", "dist", "--base", "no-such-tree-here"],
             "is not a checkout of the workspace",
         );
+    }
+
+    /// The variable that tells [`as_a_headless_run`] where to send its
+    /// request.
+    const HELPER_PORT: &str = "CINERIS_XTASK_STARTUP_HELPER_PORT";
+
+    /// A headless run as `startup` sees one, as the system test below starts
+    /// it: connects, sends a request's head, and waits for the connection
+    /// to close. Outside that test it does nothing.
+    #[test]
+    #[ignore = "run by sys_a_run_is_timed_to_its_own_request_and_not_to_one_left_waiting"]
+    fn as_a_headless_run() {
+        use std::io::{Read, Write};
+        let Some(port) = std::env::var_os(HELPER_PORT) else {
+            return;
+        };
+        let port: u16 = port.to_string_lossy().parse().unwrap();
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .write_all(b"POST /v1/messages HTTP/1.1\r\nhost: startup\r\n\r\n")
+            .unwrap();
+        let mut rest = Vec::new();
+        let _ = stream.read_to_end(&mut rest);
+    }
+
+    #[test]
+    fn sys_a_run_is_timed_to_its_own_request_and_not_to_one_left_waiting() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // A connection an earlier run left, its request already sent: taken
+        // as this run's, the run would be timed at nothing, and this run's
+        // own connection would be left for the next.
+        let mut left = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        left.write_all(b"POST /v1/messages HTTP/1.1\r\n\r\n")
+            .unwrap();
+        let run = || {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args(["--exact", "startup::tests::as_a_headless_run", "--ignored"])
+                .env(HELPER_PORT, port.to_string());
+            command
+        };
+        // Its own connection taken, it ends when that closes, well within
+        // the limit; a run that took the one left waiting would leave its
+        // own unread, wait for an answer, and be stopped at the limit.
+        let limit = std::time::Duration::from_secs(5);
+        let elapsed = super::to_request_within(run(), &listener, limit).unwrap();
+        assert!(elapsed > std::time::Duration::ZERO);
+        // The one left waiting was taken and closed, not answered.
+        let mut rest = Vec::new();
+        let _ = left.read_to_end(&mut rest);
+        // And a second run is timed to its own request too.
+        super::to_request_within(run(), &listener, limit).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        assert!(listener.accept().is_err(), "nothing is left waiting");
     }
 
     #[test]

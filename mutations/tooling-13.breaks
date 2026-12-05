@@ -369,3 +369,21 @@ find: if results.subject.is_none()
 replace: if results.subject.is_some() || results.subject.is_none()
 caught-by:
     try_result::tests::a_performance_ab_run_prints_both_sides_numbers_and_the_difference
+
+[break] startup-run-takes-a-connection-left-waiting
+rule: A connection left waiting by an earlier run is never read as this run's.
+file: xtask/src/startup.rs
+in: to_request_within
+find: drain(listener)?;
+replace: let _ = drain;
+caught-by:
+    startup::tests::sys_a_run_is_timed_to_its_own_request_and_not_to_one_left_waiting
+
+[break] startup-run-that-ended-waits-for-ever
+rule: A run that ends before its request ends the wait for a connection, and is an error, not a wait to the job's limit.
+file: xtask/src/startup.rs
+in: to_request_within
+find: let _ = TcpStream::connect(address);
+replace: let _ = address;
+caught-by:
+    startup::tests::sys_a_run_that_ends_before_its_request_is_an_error_and_not_a_wait
