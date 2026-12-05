@@ -94,9 +94,11 @@ pub fn extend_change_line(name: &str) -> String {
 /// user's extensions standing approved in the session), says after the
 /// harness's line which extension the person asks to change, sends the
 /// rest as the request, and gives the name, for the turn to be marked with
-/// (section 6). It comes from the command's structured field, which only a
-/// user client sends, never from text in a prompt. A first word that names
-/// no such extension is the request's first word.
+/// (section 6). It comes from the command's structured field, never from
+/// text in a prompt, and the mark is taken from a `user` client's call
+/// only: `turn/start` admits a supervisor too, and for its call `approved`
+/// is empty, since a supervisor never stands for the person (section 7). A first
+/// word that names no such extension is the request's first word.
 fn extend(
     refused: Option<String>,
     approved: Vec<String>,
@@ -126,8 +128,10 @@ fn extend(
         vec![Part::text(text)],
         PromptCommand {
             name: EXTEND.to_owned(),
-            // The person's own: typed by them, and sent only by a user
-            // client (`turn/start`'s `command`).
+            // The harness's own command, defined for the person: where its
+            // definition lives, not who sent it. `turn/start` takes it from
+            // a supervisor too; the mark is taken from a `user` client's
+            // call only ([`expand`]).
             source: CommandSource::User,
             extension: None,
             args: call.args,
@@ -331,10 +335,19 @@ pub(crate) async fn expand(
     live: &Arc<Live>,
     call: CommandCall,
     run: &Run<'_>,
+    by_person: bool,
 ) -> Result<(Vec<Part>, PromptCommand, Option<String>), OpError> {
     // As the application matches it: in any case.
     if call.name.eq_ignore_ascii_case(EXTEND) {
-        return extend(cannot_propose(core, live), users_approved(live), call);
+        // Only a user client's `/extend <name> …` names the person's
+        // extension and marks the turn: a supervisor's is a plain request
+        // (the independent review of the fourth pull request).
+        let approved = if by_person {
+            users_approved(live)
+        } else {
+            Vec::new()
+        };
+        return extend(cannot_propose(core, live), approved, call);
     }
     let (input, command) = expand_found(core, live, call, run).await?;
     Ok((input, command, None))

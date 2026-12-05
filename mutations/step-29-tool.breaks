@@ -49,6 +49,7 @@ caught-by:
 rule: A rejection remembers the proposal's hash for the session.
 file: crates/cineris-core/src/ext/propose.rs
 find: .insert(hash);
+occurrence: 1
 replace: .insert(ContentHash::of(b"another"));
 caught-by:
     cineris-core::it proposing::a_rejection_is_quoted_and_the_same_proposal_is_not_asked_again

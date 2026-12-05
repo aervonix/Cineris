@@ -2319,11 +2319,18 @@ impl Core {
                 // are settled and looked at again, before the loop takes the
                 // prompt: its `prompt.submit` hooks see the expanded text, and
                 // a gate they hold refuses it (step 28).
+                // Whether the sender is a person's client: only a `user`
+                // client's `/extend <name>` marks its turn (sections 6 and 7).
+                let by_person = self
+                    .inner
+                    .clients
+                    .info(client)
+                    .is_some_and(|info| info.role == ClientRole::User);
                 let (input, command, named) = match (params.command, run.as_ref()) {
                     (Some(call), Some((run, name))) => {
                         run.go_on(name)?;
                         let (input, command, named) =
-                            crate::commands::expand(self, &live, call, run).await?;
+                            crate::commands::expand(self, &live, call, run, by_person).await?;
                         // The text that came with it follows the expanded
                         // text after a blank line, in one text part, as
                         // headless mode joins its standard input and words.

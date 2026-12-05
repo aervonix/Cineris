@@ -33,20 +33,36 @@ caught-by:
     cineris-core::it proposing_source::with_no_person_to_ask_it_is_refused
 
 [break] the-models-approved-proposal-is-asked-about
-rule: A read of an extension the model proposed and the person approved in this session is not asked.
+rule: A read of a version the model proposed and the person approved in this session is not asked.
 file: crates/cineris-core/src/ext/propose.rs
-find: .contains(name)
-replace: .contains("")
+find: .contains(&loaded_hash)
+replace: .contains(&ContentHash::of(b"another"))
 caught-by:
     cineris-core::it proposing_source::a_read_after_the_models_approved_proposal_is_not_asked
 
-[break] an-approved-proposal-is-not-remembered
-rule: A proposal the person approved is remembered by its name for the session's reads.
+[break] any-version-of-a-proposed-name-is-read-unasked
+rule: The model's approved proposal spares the read of that version only: a later version of the same name is asked.
 file: crates/cineris-core/src/ext/propose.rs
-find: .insert(proposal.name.clone());
-replace: .insert(String::new());
+find: .contains(&loaded_hash)
+replace: .iter().next().is_some()
+caught-by:
+    cineris-core::it proposing_source::a_later_version_than_the_models_approved_proposal_is_asked
+
+[break] an-approved-proposal-is-not-remembered
+rule: A proposal the person approved is remembered by its version for the session's reads.
+file: crates/cineris-core/src/ext/propose.rs
+find: self.mark_proposed(hash);
+replace: self.mark_proposed(ContentHash::of(b"another"));
 caught-by:
     cineris-core::it proposing_source::a_read_after_the_models_approved_proposal_is_not_asked
+
+[break] a-supervisors-extend-marks-its-turn
+rule: `/extend <name> …` marks its turn only when a `user` client sent it: a supervisor never stands for the person.
+file: crates/cineris-core/src/core.rs
+find: .is_some_and(|info| info.role == ClientRole::User)
+replace: .is_some_and(|_| true)
+caught-by:
+    cineris-core::it proposing_source::a_supervisors_extend_with_a_name_marks_nothing_and_the_read_is_asked
 
 [break] a-mark-outlives-its-turn
 rule: `/extend <name>` marks its own turn alone: a read in the next turn is asked again.
