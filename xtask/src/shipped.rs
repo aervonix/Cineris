@@ -235,6 +235,7 @@ pub(crate) fn build(target: Option<&str>) -> Result<()> {
         tree: None,
         target_dir: None,
         variables: &[],
+        features: &[],
     })
 }
 
@@ -251,16 +252,13 @@ pub(crate) struct Options<'a> {
     pub(crate) target_dir: Option<&'a Path>,
     /// More environment: a profile setting, as `CARGO_PROFILE_DIST_STRIP`.
     pub(crate) variables: &'a [(&'a str, &'a str)],
+    /// Cargo's feature arguments (`--no-default-features`, `--features
+    /// LIST`), or none for the shipped feature set.
+    pub(crate) features: &'a [String],
 }
 
-/// Builds `cineris` as `options` say, with the build machine's folders taken
-/// out of its paths.
-pub(crate) fn build_with(options: &Options) -> Result<()> {
-    let root = options.tree.map_or_else(workspace::root, Path::to_path_buf);
-    let target_dir = match options.target_dir {
-        Some(directory) => directory.to_path_buf(),
-        None => workspace::metadata(&root)?.target_directory,
-    };
+/// Cargo's arguments for a build of `cineris` as `options` say.
+pub(crate) fn build_arguments<'a>(options: &Options<'a>) -> Vec<&'a str> {
     let mut arguments = vec![
         "build",
         "--locked",
@@ -274,6 +272,19 @@ pub(crate) fn build_with(options: &Options) -> Result<()> {
     if let Some(target) = options.target {
         arguments.extend(["--target", target]);
     }
+    arguments.extend(options.features.iter().map(String::as_str));
+    arguments
+}
+
+/// Builds `cineris` as `options` say, with the build machine's folders taken
+/// out of its paths.
+pub(crate) fn build_with(options: &Options) -> Result<()> {
+    let root = options.tree.map_or_else(workspace::root, Path::to_path_buf);
+    let target_dir = match options.target_dir {
+        Some(directory) => directory.to_path_buf(),
+        None => workspace::metadata(&root)?.target_directory,
+    };
+    let arguments = build_arguments(options);
     let triple = match options.target {
         Some(target) => target.to_owned(),
         None => crate::nonblocking::host_target()?,

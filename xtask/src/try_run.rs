@@ -4895,6 +4895,28 @@ mod tests {
                 "{breakdown:?}"
             );
         }
+        // A feature set is passed on as it is given, checked as `size` checks it.
+        assert_eq!(
+            try_command(&[
+                "--command",
+                "size --no-default-features --features mcp",
+                "--profile",
+                "release"
+            ]),
+            Ok(format!(
+                "size --no-default-features --features mcp --profile release{musl}"
+            ))
+        );
+        for (command, expected) in [
+            ("size --features -x", "is not a feature's name"),
+            (
+                "size --check --no-default-features",
+                "the budgets are of the shipped binary",
+            ),
+        ] {
+            let error = try_command(&["--command", command]).unwrap_err();
+            assert!(error.contains(expected), "{command}: {error}");
+        }
         // A target that is named is the one built.
         let own = if cfg!(target_os = "linux") {
             "x86_64-unknown-linux-musl"

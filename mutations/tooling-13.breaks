@@ -2043,3 +2043,142 @@ find: ")" if depth == 0 => return true,
 replace: ")" if depth == 0 => return false,
 caught-by:
     rules::test_skips::tests::a_skip_after_a_check_is_refused
+
+# Part H: what size measured.
+
+[break] size-behind-and-ahead-swapped
+rule: The commits `origin/main` has that the measured commit lacks are counted as behind, and those it has that `origin/main` lacks as ahead.
+file: xtask/src/measured.rs
+in: gather
+find: (Some(Ok(ahead)), Some(Ok(behind)))
+replace: (Some(Ok(behind)), Some(Ok(ahead)))
+caught-by:
+    measured::tests::sys_a_real_repository_gives_the_commit_its_changes_and_its_distance_from_main
+
+[break] size-origin-main-missing-not-said
+rule: A repository with no `origin/main` is said to have none.
+file: xtask/src/measured.rs
+in: gather
+find: Main::Missing
+replace: Main::NotCompared
+occurrence: 1
+caught-by:
+    measured::tests::sys_a_real_repository_gives_the_commit_its_changes_and_its_distance_from_main
+
+[break] size-origin-main-not-compared
+rule: A repository with `origin/main` has the measured commit compared with it.
+file: xtask/src/measured.rs
+in: gather
+find: &format!("{MAIN}^{{commit}}")
+replace: &format!("{MAIN}.not^{{commit}}")
+caught-by:
+    measured::tests::sys_a_real_repository_gives_the_commit_its_changes_and_its_distance_from_main
+
+[break] size-uncommitted-not-read
+rule: A tree with changes that no commit holds is read as having them.
+file: xtask/src/measured.rs
+in: gather
+find: .is_some_and(|status| !status.is_empty());
+replace: .is_some_and(|status| status.is_empty());
+caught-by:
+    measured::tests::sys_a_real_repository_gives_the_commit_its_changes_and_its_distance_from_main
+
+[break] size-uncommitted-not-said
+rule: The header says when the tree had uncommitted changes.
+file: xtask/src/measured.rs
+in: header
+find: if measured.uncommitted {
+replace: if false && measured.uncommitted {
+caught-by:
+    measured::tests::the_header_says_the_commit_its_changes_and_its_distance_from_main
+
+[break] size-github-sha-not-taken
+rule: Where git cannot read the checkout, a runner's `GITHUB_SHA` is the commit measured.
+file: xtask/src/measured.rs
+in: gather
+find: Some(sha) => Commit::Github(sha.to_owned()),
+replace: Some(_) => Commit::Unknown,
+caught-by:
+    measured::tests::sys_a_real_repository_gives_the_commit_its_changes_and_its_distance_from_main
+
+[break] size-behind-not-warned
+rule: A measured commit behind `origin/main` by even one commit is warned of.
+file: xtask/src/measured.rs
+in: warning
+find: if *behind > 0
+replace: if *behind > 1
+caught-by:
+    measured::tests::a_commit_behind_main_or_unknown_is_warned_of_and_no_other
+
+[break] size-unknown-not-warned
+rule: A commit that is not known is warned of.
+file: xtask/src/measured.rs
+in: warning
+find: (Commit::Unknown, _) => Some(
+replace: (Commit::Unknown, _) if false => Some(
+caught-by:
+    measured::tests::a_commit_behind_main_or_unknown_is_warned_of_and_no_other
+
+[break] size-features-not-given-to-cargo
+rule: The feature set asked for reaches cargo's build of the binary.
+file: xtask/src/shipped.rs
+in: build_arguments
+find: arguments.extend(options.features.iter().map(String::as_str));
+replace: arguments.extend(options.features.iter().take(0).map(String::as_str));
+caught-by:
+    nonblocking::tests::a_feature_set_is_read_refused_where_it_makes_no_sense_and_reaches_cargo
+
+[break] size-features-list-not-joined
+rule: `--features` gives cargo its list as one comma-separated word after the flag.
+file: xtask/src/nonblocking.rs
+in: SizeRequest::feature_arguments
+find: arguments.extend(["--features".to_owned(), self.features.join(",")]);
+replace: arguments.extend(self.features.iter().cloned());
+caught-by:
+    nonblocking::tests::a_feature_set_is_read_refused_where_it_makes_no_sense_and_reaches_cargo
+
+[break] size-feature-option-taken
+rule: A feature's name that starts with `-` is refused, so that no option reaches cargo through it.
+file: xtask/src/nonblocking.rs
+in: feature_name
+find: && !text.starts_with('-')
+replace: && !text.starts_with("---")
+caught-by:
+    nonblocking::tests::a_feature_set_is_read_refused_where_it_makes_no_sense_and_reaches_cargo
+
+[break] size-unknown-feature-taken
+rule: A feature `cineris-cli` does not have is refused before anything is built.
+file: xtask/src/nonblocking.rs
+in: known_features
+find: if !name.contains('/') && !known.contains(&name.as_str()) {
+replace: if false && !known.contains(&name.as_str()) {
+caught-by:
+    nonblocking::tests::a_feature_set_is_read_refused_where_it_makes_no_sense_and_reaches_cargo
+
+[break] size-features-checked-against-budget
+rule: `--check` and `--against-main` are refused with a feature set that is not the shipped one.
+file: xtask/src/nonblocking.rs
+in: SizeRequest::parse
+find: if let Some(features) = request.features_label() {
+replace: if let Some(features) = request.features_label().filter(|_| false) {
+caught-by:
+    nonblocking::tests::a_feature_set_is_read_refused_where_it_makes_no_sense_and_reaches_cargo
+    try_run::tests::a_size_run_takes_its_options_and_the_profile_chooses_the_build
+
+[break] size-features-given-a-budget
+rule: A feature set that is not the shipped one has no budget in the report.
+file: xtask/src/nonblocking.rs
+in: report
+find: let shipped = profile == PROFILE && features.is_none();
+replace: let shipped = profile == PROFILE;
+caught-by:
+    nonblocking::tests::a_feature_set_that_is_not_shipped_has_no_budget_and_says_so
+
+[break] size-features-share-a-folder
+rule: Each feature set is built in a folder of its own, so that two sets never rebuild each other.
+file: xtask/src/nonblocking.rs
+in: SizeRequest::features_folder
+find: "none".to_owned()
+replace: "default".to_owned()
+caught-by:
+    nonblocking::tests::a_feature_set_is_read_refused_where_it_makes_no_sense_and_reaches_cargo

@@ -180,6 +180,7 @@ fn build(profile: &str, tree: Option<&Path>) -> Result<PathBuf> {
         tree,
         target_dir: None,
         variables: &[],
+        features: &[],
     })?;
     let root = tree.map_or_else(crate::workspace::root, Path::to_path_buf);
     Ok(crate::workspace::metadata(&root)?
