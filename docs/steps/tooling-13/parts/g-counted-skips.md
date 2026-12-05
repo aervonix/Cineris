@@ -37,6 +37,7 @@ Item 6 of the step, its part (B). One sentence a line.
 
 - **`cargo xtask test -p cineris-sandbox`** there: 208 tests, none skipped, since the sandbox enforces on that machine, and nothing was printed.
 - **The cost:** one environment variable per test process, and a file write only when a test skips.
+- **On a runner** (2026-12-05, `try` with `-f os=linux-22.04 -f command="test -p cineris-sandbox"`, run 47530647266): the run ended "1 test skipped on this machine: 1 × Landlock 4 does not scope signals: the gap the status names", naming `cineris-sandbox::it confined::sys_a_signal_to_a_process_outside_the_sandbox_is_refused`. Before this part that test passed there with nothing said.
 
 ## The review
 
@@ -53,5 +54,7 @@ An independent reviewer read the whole diff. Every finding is fixed with a test 
 2. Three more forms passed. A skip in a loop with a check after it in the body (`for c in cs { if !made(c) { return cineris_testkit::skip("no"); } assert!(c); }`): the second round records after the first round's check, so a check anywhere in the loop's body now counts. A check with an attribute before it (`#[cfg(unix)] assert!(x);`) is now read as a statement. A check in a closure handed to a call that ends before the skip (`std::thread::scope(|s| { assert!(x); });`) now counts, as a `let`-bound one called before it did.
 
 The rule finds none of these forms on the tree. Known and accepted, under the gaps the rule's doc names (a check by `.unwrap()`, or a `panic!` inside an expression): the `.unwrap()`s of the code under test before the link skips in `state.rs:861`, `pins.rs:903`, `approvals.rs:1247` and `trust.rs:2430`, and `harden.rs:432`'s skip after an `.unwrap_or_else(|| panic!(…))`.
+
+**After the review:** a `try` run of `test` on `ubuntu-22.04` printed no summary, though a test skips there: such a run is `ci --tiers`, which counted nothing. It counts now, as `ci` does, except with `--base`, whose tree's skips would be counted with its own; the run above is after that change.
 
 The helper's doc said it prints the reason "as the test printed it before", but it prints on standard output, where some tests printed on standard error. It now says so.
