@@ -420,8 +420,9 @@ fn shown(path: &Path, home: Option<&Path>) -> String {
 }
 
 /// The store's content read with no key, taken as if its signature
-/// checked: the pin a listing shows the file against before the person's
-/// password. With none, as the load with the key would judge it: where
+/// checked, when it carries one: the pin a listing shows the file against
+/// before the person's password. With none, as the load with the key would
+/// judge it: where
 /// approvals are set up, the defaults whole ([`UserPinState::AwaitingYes`]),
 /// since the password opens them; otherwise with nobody to approve
 /// ([`UserPinState::NoPin`]). It approves nothing: a yes is worked out
@@ -445,7 +446,10 @@ pub(crate) fn unchecked_pin(inner: &Inner, state: Option<&StateDir>) -> UserPinS
     match UserConfigStore::new(state.user_config_file(), Arc::clone(&inner.options.clock))
         .unchecked()
     {
-        Ok(Some(unchecked)) => {
+        // Only content that carries a signature can be the person's: an
+        // unsigned one, which the key will not take, is listed against the
+        // defaults, as the key will list it.
+        Ok(Some(unchecked)) if unchecked.signed => {
             UserPin::from_canonical(&unchecked.content).map_or(none, UserPinState::Verified)
         }
         _ => none,
@@ -482,8 +486,12 @@ pub enum UserConfigApproved {
     },
     /// Nothing of the file waits now: nothing was signed.
     Nothing,
-    /// What waits is not what was shown (the file or its approval changed
-    /// since, or the approval was not signed by this key): nothing was
+    /// What waits, listed with the key, is not what was shown (the file or
+    /// its approval changed since, or the listing before the password took
+    /// an approval this key does not verify): nothing was signed, and here
+    /// it is as it is now, for the person to be asked about once more.
+    Differs(Box<UserConfigWaiting>),
+    /// What waits kept changing while it was worked out: nothing was
     /// signed.
     Changed,
 }
@@ -506,18 +514,11 @@ impl crate::core::Core {
         let wanted = crate::own_proposal::own_wanted(workspace);
         let inner = &self.inner;
         let (options, loaded) = crate::assemble::user_config_load(inner, &wanted, true)?;
-        let first = StateDir::from_dirs(&options.dirs).is_none_or(|state| {
-            matches!(
-                UserConfigStore::new(state.user_config_file(), Arc::clone(&inner.options.clock))
-                    .unchecked(),
-                Ok(None)
-            )
-        });
         Ok(
             listing(inner, &options, &loaded).map(|(resources, entries)| UserConfigWaiting {
                 file: file_of(inner, &loaded),
                 resources,
-                first,
+                first: first(inner),
                 entries,
             }),
         )
@@ -560,7 +561,12 @@ impl crate::core::Core {
                 return Ok(UserConfigApproved::Nothing);
             };
             if others(&question.entries) != before {
-                return Ok(UserConfigApproved::Changed);
+                return Ok(UserConfigApproved::Differs(Box::new(UserConfigWaiting {
+                    file: question.file.clone(),
+                    resources: question.resources.clone(),
+                    first: first(&self.inner),
+                    entries: question.entries,
+                })));
             }
             let signature = key.sign(question.proposal.statement());
             match crate::assemble::answer_user_config(
@@ -586,6 +592,23 @@ impl crate::core::Core {
         }
         Ok(UserConfigApproved::Changed)
     }
+}
+
+/// Whether no approval of the user's file was kept before: the first, which
+/// a person is asked once after the upgrade that pins the file.
+fn first(inner: &Inner) -> bool {
+    let dirs = inner
+        .options
+        .dirs
+        .clone()
+        .unwrap_or_else(|| cineris_config::Dirs::from_env(&inner.options.env));
+    StateDir::from_dirs(&dirs).is_none_or(|state| {
+        matches!(
+            UserConfigStore::new(state.user_config_file(), Arc::clone(&inner.options.clock))
+                .unchecked(),
+            Ok(None)
+        )
+    })
 }
 
 /// `entries`, in one order.

@@ -174,9 +174,25 @@ pub(crate) fn signed_key(
     )
 }
 
+/// What is said when what waits, listed with the key, is not what was
+/// shown before the password: the list as it is now, before it is asked
+/// about once more.
+pub(crate) fn differs_text(now: &UserConfigWaiting) -> String {
+    let mut text = "What of your configuration file waits is not what was shown before your \
+                    password (the file or its approval changed, or the approval shown was not \
+                    signed by your key). As it is now:\n"
+        .to_owned();
+    for resource in &now.resources {
+        text.push_str(&format!("  - {}\n", resource.detail.replace('\n', " ")));
+    }
+    text
+}
+
 /// Signs the file as it is now with `key` when what waits is what was
 /// shown (`also`: the keys the command itself wrote since), and says how it
-/// ended.
+/// ended. When what waits, listed with the key, differs from what was
+/// shown, it is shown as it is and asked about once more, at the terminal;
+/// a second difference approves nothing.
 pub(crate) fn finish(
     name: &str,
     core: &Core,
@@ -185,28 +201,42 @@ pub(crate) fn finish(
     also: &[String],
     key: &cineris_core::signed::PersonKey,
 ) -> Result<Done, Done> {
-    match core
-        .approve_user_config(workspace, shown, also, key)
-        .map_err(|error| crate::ext::fail(name, &error))?
-    {
-        UserConfigApproved::Approved { revision } => {
-            out(&approved_text(revision));
-            Ok(exit::COMPLETED)
-        }
-        UserConfigApproved::Nothing => {
-            out("Nothing of your configuration file waits for your approval any more.\n");
-            Ok(exit::COMPLETED)
-        }
-        UserConfigApproved::Changed => {
-            say(
-                name,
-                &format!(
-                    "nothing was approved: what of your configuration file waits is not what was \
-                     shown (the file or its approval changed since). Run `{name} config approve` \
-                     to see it as it is now"
-                ),
-            );
-            Err(exit::USAGE)
+    let mut shown = shown.cloned();
+    let mut asked_again = false;
+    loop {
+        match core
+            .approve_user_config(workspace, shown.as_ref(), also, key)
+            .map_err(|error| crate::ext::fail(name, &error))?
+        {
+            UserConfigApproved::Approved { revision } => {
+                out(&approved_text(revision));
+                return Ok(exit::COMPLETED);
+            }
+            UserConfigApproved::Nothing => {
+                out("Nothing of your configuration file waits for your approval any more.\n");
+                return Ok(exit::COMPLETED);
+            }
+            UserConfigApproved::Differs(now) if !asked_again => {
+                asked_again = true;
+                out(&differs_text(&now));
+                crate::print_out("Approve them as they are now? [y/N] ");
+                if !crate::approvals::read_yes() {
+                    say(name, "nothing of your configuration file was approved");
+                    return Err(exit::USAGE);
+                }
+                shown = Some(*now);
+            }
+            UserConfigApproved::Differs(_) | UserConfigApproved::Changed => {
+                say(
+                    name,
+                    &format!(
+                        "nothing was approved: what of your configuration file waits is not what \
+                         was shown (the file or its approval changed since). Run `{name} config \
+                         approve` to see it as it is now"
+                    ),
+                );
+                return Err(exit::USAGE);
+            }
         }
     }
 }
