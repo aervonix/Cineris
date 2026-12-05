@@ -36,7 +36,7 @@ pub enum UserClass {
 
 /// The protective keys, a `*` standing for any one name, and a `*` at the
 /// end for anything below.
-const PROTECTIVE: [&str; 10] = [
+const PROTECTIVE: [&str; 11] = [
     "permissions.rules",
     "permissions.mode",
     "verify.mode",
@@ -47,6 +47,7 @@ const PROTECTIVE: [&str; 10] = [
     "shell.env_remove",
     "hooks.*",
     "extensions.*.enabled",
+    "compat.*",
 ];
 
 /// Keys of the user's alone that are free all the same: they spend, wait
@@ -656,6 +657,8 @@ pub(crate) fn narrower_or_same(key: &KeyPath, file: &Value, approved: Option<&Va
         ["sandbox", "enabled"] => file.as_bool() == Some(true),
         ["sandbox", "network"] => file.as_str() == Some("off"),
         ["sandbox", "sysv_ipc"] => file.as_bool() == Some(false),
+        // Reading other tools' files less is narrower.
+        ["compat", _] => file.as_bool() == Some(false),
         // An extension's switch has no narrow side: turning one off lets
         // its gates go, and turning one on runs its code.
         _ => false,

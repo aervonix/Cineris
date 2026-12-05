@@ -175,7 +175,6 @@ fn a_free_key_grants_nothing() {
         "profile",
         "credentials.store",
         "session.data_dir",
-        "compat.mcp",
         "project.learn",
         "log.level",
         "usage.refresh",
@@ -194,6 +193,12 @@ fn a_free_key_grants_nothing() {
         assert_eq!(info.user, UserClass::Pinned, "{pinned}");
     }
     assert_eq!(user_pin::user_class(&key("model.mian")), UserClass::Pinned);
+    // Another tool's files: off is narrower (the maintainers, while
+    // building the signed approvals' third pull request).
+    assert_eq!(
+        user_pin::user_class(&key("compat.mcp")),
+        UserClass::Protective
+    );
     assert_eq!(
         user_pin::user_class(&key("context.instruction_names")),
         UserClass::Free
@@ -807,6 +812,47 @@ fn with_no_pin_the_defaults_are_approved() {
         value(&loaded, "providers.corp.base_url"),
         "\"https://corp.example/v1\""
     );
+}
+
+/// A pinned key set to the value in force waits for nothing: the default
+/// with no pin, the default with a pin that does not name it, and the
+/// file's pin in a profile. Its wide side still waits. The compatibility
+/// switches are protective, `false` their narrow side.
+#[test]
+fn a_pinned_key_at_the_value_in_force_waits_for_nothing() {
+    let file = "[permissions]\nread_skill_folders = false\n";
+    let (_, loaded) = unpinned("user_pin_in_force_none", file);
+    assert_eq!(keys_waiting(&loaded), Vec::<String>::new());
+    let (_, loaded) = judged("user_pin_in_force_pinned", "model.main = \"m\"\n", file);
+    assert_eq!(keys_waiting(&loaded), Vec::<String>::new());
+
+    let wide = "[permissions]\nread_skill_folders = true\n";
+    let (_, loaded) = unpinned("user_pin_in_force_wide", wide);
+    assert_eq!(keys_waiting(&loaded), ["permissions.read_skill_folders"]);
+    assert!(!loaded.settings.permissions.read_skill_folders);
+
+    // In a profile, the file's pin is what is in force.
+    let approved =
+        "profile = \"p\"\n[shell]\nprogram = \"bash\"\n[profiles.p]\nmodel.main = \"m\"\n";
+    let file = "profile = \"p\"\n[shell]\nprogram = \"bash\"\n\
+                [profiles.p]\nmodel.main = \"m\"\nshell.program = \"bash\"\n";
+    let (_, loaded) = judged("user_pin_in_force_profile", approved, file);
+    assert_eq!(keys_waiting(&loaded), Vec::<String>::new());
+    assert_eq!(loaded.settings.shell.program.as_deref(), Some("bash"));
+
+    // The compatibility switches: off applies at once, on waits.
+    let off = "[compat]\ninstructions = false\nskills = false\nmcp = false\n";
+    let (_, loaded) = unpinned("user_pin_compat_off", off);
+    assert_eq!(keys_waiting(&loaded), Vec::<String>::new());
+    assert_eq!(value(&loaded, "compat.instructions"), "false");
+    assert_eq!(value(&loaded, "compat.skills"), "false");
+    let (_, loaded) = judged(
+        "user_pin_compat_on",
+        "[compat]\ninstructions = false\n",
+        "[compat]\ninstructions = true\n",
+    );
+    assert_eq!(keys_waiting(&loaded), ["compat.instructions"]);
+    assert_eq!(value(&loaded, "compat.instructions"), "false");
 }
 
 /// A key the managed file locks is not judged against the pin: the lock

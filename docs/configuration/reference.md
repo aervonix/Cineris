@@ -120,9 +120,9 @@ Every key a Cineris configuration file may hold. The design is in [architecture/
 
 | Key | Type | Default | From a project | From your own file | Takes effect | What it is |
 |---|---|---|---|---|---|---|
-| `compat.instructions` | `true` or `false` | `true` | user only | pinned | next session | Instruction files under the names other tools use, `AGENTS.md` and `CLAUDE.md`, in the workspace. Off, only the names in `context.instruction_names` are read there; the user's own files in the configuration directory are read either way. |
-| `compat.mcp` | `true` or `false` | `true` | user only | pinned | next session | MCP server definitions of other clients, offered for import, and the project's `.mcp.json`, read as the project's own servers: each proposed in the trust question and started only once the project is trusted and the server approved. |
-| `compat.skills` | `true` or `false` | `true` | user only | pinned | next session | Agent Skills folders: `.agents/skills` and `.claude/skills`. |
+| `compat.instructions` | `true` or `false` | `true` | user only | protective | next session | Instruction files under the names other tools use, `AGENTS.md` and `CLAUDE.md`, in the workspace. Off, only the names in `context.instruction_names` are read there; the user's own files in the configuration directory are read either way. |
+| `compat.mcp` | `true` or `false` | `true` | user only | protective | next session | MCP server definitions of other clients, offered for import, and the project's `.mcp.json`, read as the project's own servers: each proposed in the trust question and started only once the project is trusted and the server approved. |
+| `compat.skills` | `true` or `false` | `true` | user only | protective | next session | Agent Skills folders: `.agents/skills` and `.claude/skills`. |
 
 ## `[log]`
 
