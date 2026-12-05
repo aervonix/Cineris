@@ -1,0 +1,2331 @@
+# From mutations/step-29-approval.breaks (part `approval`).
+# Step 29, what the person's signed yes to a self-written extension does
+# (`cineris_core::ext::approving`): the approved copy and the registration
+# written, the pin committed, the folder written, the session settled at
+# once; the approved copies kept and pruned against every pin; and the
+# reload and the release of an extension's hooks with no gate lapsing.
+# Broken one at a time, with the tests that must fail (step 29's design,
+# sections 3 and 5).
+
+[break] the-folder-is-written-before-the-commit
+rule: The folder is written only after the pin is committed: a refused commit leaves the version on disk as it was.
+file: crates/cineris-core/src/ext/approving/session.rs
+find: cineris_base::hook::point(BEFORE_THE_PIN_IS_COMMITTED);
+replace: let _ = private::create_dir_all(&root).map(|()| write_folder(&target, &snapshot)); cineris_base::hook::point(BEFORE_THE_PIN_IS_COMMITTED);
+caught-by:
+    cineris-core::it extensions_approving::an_approved_proposal_is_written_pinned_and_callable_at_once
+    cineris-core::it extensions_approving::a_refused_commit_writes_no_folder_and_leaves_the_approved_version_as_it_was
+
+[break] a-refused-commit-is-gone-on-with
+rule: A commit the store refuses ends the approval: nothing after it is done.
+file: crates/cineris-core/src/ext/approving/session.rs
+find:
+    _ => not(said),
+        }
+    })?;
+replace:
+    _ => not(said),
+        }
+    })
+    .ok();
+caught-by:
+    cineris-core::it extensions_approving::a_refused_commit_writes_no_folder_and_leaves_the_approved_version_as_it_was
+
+[break] no-approved-copy-is-written
+rule: An approval writes the approved copy of what it pins, before the pin.
+file: crates/cineris-core/src/ext/approving/session.rs
+find: copies::write(state, &snapshot, &**places.clock)
+occurrence: 1
+replace: Ok::<(), String>(())
+caught-by:
+    cineris-core::it extensions_approving::a_copy_and_registration_pruned_before_the_commit_are_written_again
+
+[break] ext-add-keeps-no-copy
+rule: `cineris ext add` keeps the approved copy of what it pinned.
+file: crates/cineris-core/src/ext/manage.rs
+find:
+    if let Ok(state) = self.state()
+        && let Err(why) = super::approving::copies::write(
+replace:
+    if let Some(state) = None::<cineris_config::StateDir>
+        && let Err(why) = super::approving::copies::write(
+caught-by:
+    cineris-core::it extensions_approving::ext_add_keeps_the_approved_copy_of_what_it_pinned
+
+[break] the-copy-is-not-owner-only
+rule: An approved copy is written owner-only.
+file: crates/cineris-core/src/ext/approving/copies.rs
+find: owner_only: true
+replace: owner_only: false
+caught-by:
+    cineris-core ext::approving::copies::tests::an_approved_copy_is_written_owner_only_under_its_hash_and_read_back_as_a_copy
+os: linux
+
+[break] a-link-at-the-copys-name-is-kept
+rule: A link at an approved copy's name is taken away, never written through.
+file: crates/cineris-core/src/ext/approving/copies.rs
+find: if is_link(&at) {
+replace: if false {
+caught-by:
+    cineris-core ext::approving::copies::tests::an_approved_copy_is_never_written_through_a_link
+os: linux
+
+[break] a-folder-of-copies-that-is-a-link-is-written-into
+rule: No approved copy is written into a folder of copies that is a link.
+file: crates/cineris-core/src/ext/approving/copies.rs
+find: if is_link(&folder) {
+replace: if false {
+caught-by:
+    cineris-core ext::approving::copies::tests::an_approved_copy_is_never_written_through_a_link
+os: linux
+
+[break] the-copy-is-written-in-place
+rule: An approved copy takes its name whole: what was there stays until the new copy replaces it.
+file: crates/cineris-core/src/ext/approving/copies.rs
+find: let at = path_of(state, &snapshot.hash());
+replace: let at = path_of(state, &snapshot.hash()); std::fs::write(&at, b"").map_err(|error| error.to_string())?;
+caught-by:
+    cineris-core ext::approving::copies::tests::an_approved_copy_takes_its_name_whole
+
+[break] the-copies-are-not-pruned
+rule: The approved copies are pruned with the registration cache, of the hashes no pin names.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+find: copies::prune(&self.state, |hash| pinned.contains(hash))
+replace: copies::prune(&self.state, |_| true)
+caught-by:
+    cineris-core ext::found::pipeline::tests::the_approved_copies_are_pruned_of_what_no_pin_names_and_never_blind
+
+[break] a-held-pins-copy-is-pruned
+rule: Every pin keeps its copy, the pins held unsigned beside the person's among them.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+in: pinned
+find: .held()
+replace: .named()
+caught-by:
+    cineris-core ext::found::pipeline::tests::the_approved_copies_are_pruned_of_what_no_pin_names_and_never_blind
+
+[break] no-settle-at-once
+rule: An approval settles the session at once, inside the call, as a turn's start would.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+find: let settled = held.settle(None).await;
+replace: let settled: Result<Option<Kept>, String> = Ok(None);
+caught-by:
+    cineris-core::it extensions_approving::an_approved_proposal_is_written_pinned_and_callable_at_once
+
+[break] a-reload-withdraws-then-adds
+rule: A loaded extension approved at a new version is not withdrawn before its new hooks replace the old.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+find: !wanted.contains(key) && !reloaded.iter().any(|(s, n)| *s == key.0 && *n == key.1)
+replace: !wanted.contains(key)
+caught-by:
+    cineris-core::it extensions_approving::a_reload_replaces_tools_and_hooks_with_no_moment_without_a_gate
+
+[break] a-held-gate-goes-before-its-hooks-come
+rule: A held extension about to be loaded keeps its held gates until its hooks come in.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+find: self.hold_gates_keeping(&found_gates, &coming);
+replace: self.hold_gates_keeping(&found_gates, &[]);
+caught-by:
+    cineris-core::it extensions_approving::a_held_extension_approved_again_keeps_its_gate_across_the_switch
+    cineris-core::it extensions_approving::approvals_opened_mid_session_load_a_pinned_extension_at_the_next_turn_with_no_gap
+
+[break] release-takes-on-first
+rule: `ScriptHooks::release` takes the held gates' lock, then the lock of the hooks on.
+file: crates/cineris-core/src/ext/script_hooks.rs
+in: ScriptHooks::release
+find: let (mut held, mut on) = self.both();
+replace: let mut on = lock(&self.on); let mut held = lock(&self.held);
+caught-by:
+    cineris-core::it extensions_approving::a_held_extension_approved_again_keeps_its_gate_across_the_switch
+
+[break] release-in-two-steps
+rule: `ScriptHooks::release` moves an extension from the held gates to the hooks on in one step, both locks held.
+file: crates/cineris-core/src/ext/script_hooks.rs
+in: ScriptHooks::release
+find: held.retain(|hook| hook.extension != extension.name());
+replace: held.retain(|hook| hook.extension != extension.name()); drop(held);
+caught-by:
+    cineris-core::it extensions_approving::a_held_extension_approved_again_keeps_its_gate_across_the_switch
+
+[break] a-held-extension-is-added-not-released
+rule: A held extension that becomes loaded is moved through `release`, never `add` alone.
+file: crates/cineris-core/src/ext/script_hooks.rs
+in: ScriptHooks::put
+find: if holds {
+replace: if false && holds {
+caught-by:
+    cineris-core::it extensions_approving::a_held_extension_approved_again_keeps_its_gate_across_the_switch
+
+[break] a-reader-takes-on-first
+rule: Every reader of both of the hooks' lists takes the held gates' lock first.
+file: crates/cineris-core/src/ext/script_hooks.rs
+in: ScriptHooks::wants
+find: let (held, on) = self.both();
+replace: let on = lock(&self.on); let held = lock(&self.held);
+caught-by:
+    cineris-core::it extensions_approving::a_reload_replaces_tools_and_hooks_with_no_moment_without_a_gate
+
+[break] add-out-of-the-lock
+rule: A reload replaces an extension's hooks in place in one step, under the lock of the hooks on.
+file: crates/cineris-core/src/ext/script_hooks.rs
+in: ScriptHooks::add
+find:
+    let mut on = lock(&self.on);
+    replace(&mut on, extension, added);
+replace:
+    let mut on = std::mem::take(&mut *lock(&self.on));
+    replace(&mut on, extension, added);
+    *lock(&self.on) = on;
+caught-by:
+    cineris-core::it extensions_approving::a_reload_replaces_tools_and_hooks_with_no_moment_without_a_gate
+
+# The person's key read live (the maintainers, step 29): the finding reads
+# the core's open key at each look, so that approvals opened while a session
+# runs count from its next look; only the open key counts; the prompt waits
+# for the next epoch.
+
+[break] the-key-is-read-once
+rule: A look counts the stores' signatures with the key open now, not the one open as the session opened.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+in: Held::settle
+find: let key = self.inputs.person.verifier();
+replace: let key = self.inputs.verifier;
+caught-by:
+    cineris-core::it extensions_approving::a_proposal_approved_after_the_approvals_are_opened_in_a_locked_session_loads_at_once
+    cineris-core::it extensions_approving::approvals_opened_mid_session_load_a_pinned_extension_at_the_next_turn_with_no_gap
+
+[break] a-key-opened-since-is-no-change
+rule: A turn's start looks again when the approvals were opened since the last look, though no file changed.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+in: Shared::recheck
+find: changed.is_none() && held.inputs.person.verifier() == held.inputs.verifier
+replace: changed.is_none()
+caught-by:
+    cineris-core::it extensions_approving::approvals_opened_mid_session_load_a_pinned_extension_at_the_next_turn_with_no_gap
+
+[break] another-key-is-opened-in-place-of-the-open-one
+rule: Only the open key counts: a core opens one key, and another is refused, never put in its place.
+file: crates/cineris-core/src/person.rs
+in: Core::open_approvals
+find: Some(open) if open != key.verifier() => Err(KeyRefusal::NotTheOpenKey),
+replace: Some(open) if open != key.verifier() => { self.inner.person.open(key.verifier()); Ok(()) }
+caught-by:
+    cineris-core::it extensions_approving::only_the_open_key_counts_and_no_other_is_opened_beside_it
+
+[break] the-prompt-changes-mid-epoch
+rule: An extension that starts counting while a session runs has its text wait for the next epoch: the prompt of every request in the epoch is the first's.
+file: crates/cineris-agent/src/turn/epochs.rs
+find: if self.context.epoch.is_none() || self.context.unchecked {
+replace: if true {
+packages: cineris-core
+caught-by:
+    cineris-core::it extensions_approving::approvals_opened_mid_session_load_a_pinned_extension_at_the_next_turn_with_no_gap
+
+[break] a-rewritten-registration-is-taken
+rule: A registration cache entry other than the one the person signed in the pin is not taken: the extension is registered again from its approved code.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+find: && registration == Some(entry.hash())
+replace: && registration.is_some()
+caught-by:
+    cineris-core::it extensions_approving::a_rewritten_registration_is_not_taken_over_the_one_signed
+
+[break] a-new-command-is-named-bare
+rule: The model is told each new command as it is typed after `/`, `name:command`.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+find: .map(|command| format!("{name}:{}", command.name))
+replace: .map(|command| command.name.clone())
+caught-by:
+    cineris-core::it proposing::a_new_command_is_named_to_the_model_as_it_is_typed
+
+[break] a-live-registration-other-than-the-signed-one-is-loaded
+rule: An approved extension the cache misses is registered again from its code, and loaded only if that registers what the person signed in the pin.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+find: Some(signed) if entry.hash() != signed =>
+replace: Some(signed) if false && entry.hash() != signed =>
+caught-by:
+    cineris-core::it extensions_approving::a_live_registration_other_than_the_signed_one_is_not_loaded
+
+[break] a-pruned-copy-is-not-written-again
+rule: Once the pin names the hash, an approval writes again an approved copy another session's prune took before the commit.
+file: crates/cineris-core/src/ext/approving/session.rs
+find: if copies::read(state, &hash).is_err() {
+replace: if false {
+caught-by:
+    cineris-core::it extensions_approving::a_copy_and_registration_pruned_before_the_commit_are_written_again
+
+[break] a-projects-trust-is-read-with-the-key-opened-later
+rule: A project's trust is read with the key as the session opened, so that it stays as the session opened with it when the approvals open later.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+find: match store.project(key, inputs.trust_verifier.as_ref()) {
+replace: match store.project(key, inputs.verifier.as_ref()) {
+caught-by:
+    cineris-core::it extensions_approving::a_projects_trust_stays_as_the_session_opened_when_the_approvals_open_later
+
+[break] the-result-says-written-when-not
+rule: The model is told the folder was written only when it was.
+file: crates/cineris-core/src/ext/propose.rs
+find: let mut lines = vec![if approved.written {
+replace: let mut lines = vec![if true {
+caught-by:
+    cineris-core ext::propose::tests::the_result_says_the_folder_was_written_only_when_it_was
+
+[break] no-registration-is-kept-before-the-pin
+rule: An approval keeps the registration it pins in the cache before the pin.
+file: crates/cineris-core/src/ext/approving/session.rs
+find: .put(&hash, entry)
+replace: .load().cache.get(&hash).map_or(Ok(()), |_| Ok::<(), cineris_ext::cache::CacheError>(())).map(|()| drop(entry))
+caught-by:
+    cineris-core::it extensions_approving::a_copy_and_registration_pruned_before_the_commit_are_written_again
+
+# From mutations/step-29-bare-child.breaks (part `bare-child`).
+# Step 29, the bare child: the process the checks run the model's code in
+# (docs/steps/29/answered.md, "How the model's code runs"), broken one rule
+# at a time. The part's own list, put together into step-29.breaks with the
+# step's other parts.
+
+[break] bare-child-keeps-the-harness-environment
+rule: A bare child is started with no environment at all: no provider key, token or CINERIS_ variable can be in it.
+file: crates/cineris-sandbox/src/bare.rs
+in: Bare::start
+find: .env_clear()
+replace:
+# The backends are built only with cineris-core beside it.
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it bare::sys_a_bare_child_has_no_environment_and_works_in_an_empty_folder_of_its_own
+    cineris-sandbox::it bare::sys_a_bare_child_that_sheds_can_neither_start_a_program_write_nor_reach_another_process
+
+[break] bare-child-inherits-a-leaked-descriptor
+rule: Every descriptor of the harness's above the standard three is marked to close as a bare child starts, whatever made it.
+file: crates/cineris-sandbox/src/bare/linux.rs
+in: prepare
+find: mark_descriptors();
+replace:
+os: linux
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it bare::sys_a_bare_child_has_no_environment_and_works_in_an_empty_folder_of_its_own
+
+[break] bare-child-filter-allows-what-it-does-not-list
+rule: A shed child's filter is a list of what it may call: every call not on it is refused (EPERM), not allowed.
+file: crates/cineris-sandbox/src/bare/linux.rs
+find: programs.push(program(allowed()?, refuse(libc::EPERM)?, SeccompAction::Allow)?);
+replace: programs.push(program(allowed()?, SeccompAction::Allow, SeccompAction::Allow)?);
+os: linux
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it bare::sys_a_bare_child_that_sheds_can_neither_start_a_program_write_nor_reach_another_process
+
+[break] bare-child-may-run-a-program
+rule: A bare child that has shed cannot become a program (execve is not on its list).
+file: crates/cineris-sandbox/src/bare/linux.rs
+in: always
+find: libc::SYS_exit, libc::SYS_exit_group
+replace: libc::SYS_exit, libc::SYS_exit_group, libc::SYS_execve
+os: linux
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it bare::sys_a_bare_child_that_sheds_can_neither_start_a_program_write_nor_reach_another_process
+
+[break] bare-child-may-open-and-connect-a-socket
+rule: A bare child that has shed makes no socket and connects nowhere, loopback included.
+file: crates/cineris-sandbox/src/bare/linux.rs
+in: always
+find: libc::SYS_getrandom, libc::SYS_clock_gettime
+replace: libc::SYS_getrandom, libc::SYS_socket, libc::SYS_socketpair, libc::SYS_connect, libc::SYS_clock_gettime
+os: linux
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it bare::sys_a_bare_child_that_sheds_can_neither_start_a_program_write_nor_reach_another_process
+
+[break] bare-child-may-open-a-file
+rule: A bare child that has shed opens nothing: no file of the user's, nothing under /proc, no terminal, with or without Landlock.
+file: crates/cineris-sandbox/src/bare/linux.rs
+in: always
+find: libc::SYS_close, libc::SYS_lseek
+replace: libc::SYS_close, libc::SYS_openat, libc::SYS_lseek
+os: linux
+packages: cineris-sandbox, cineris-core
+needs: landlock>=3
+caught-by:
+    cineris-sandbox::it bare::sys_a_bare_child_that_sheds_can_neither_start_a_program_write_nor_reach_another_process
+    cineris-sandbox::it bare::launched::sys_a_bare_child_through_its_launcher_reads_only_what_it_needs_to_start
+
+[break] bare-child-may-start-a-process
+rule: A bare child that has shed starts no process: clone is allowed only with CLONE_THREAD, and only threads are made.
+file: crates/cineris-sandbox/src/bare/linux.rs
+in: allowed
+find: SeccompCmpOp::MaskedEq(thread), thread
+replace: SeccompCmpOp::MaskedEq(0), 0
+os: linux
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it bare::sys_a_bare_child_that_sheds_can_neither_start_a_program_write_nor_reach_another_process
+
+[break] bare-child-may-call-the-x32-table
+rule: On x86-64 a shed child that makes a call of the x32 table is killed: the filters would otherwise see its calls under numbers of their own.
+file: crates/cineris-sandbox/src/bare/linux.rs
+find: programs.push(no_x32());
+replace:
+os: linux
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it bare::sys_a_shed_child_that_makes_a_call_of_the_x32_table_is_killed
+
+[break] bare-child-may-clone3
+rule: clone3, whose flags a filter cannot read, is answered as missing, so that a new process can only be asked for through clone, which the filter reads.
+file: crates/cineris-sandbox/src/bare/linux.rs
+find: missing.insert(libc::SYS_clone3, Vec::new());
+replace:
+os: linux
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it bare::sys_a_bare_child_that_sheds_can_neither_start_a_program_write_nor_reach_another_process
+
+[break] bare-child-may-signal-another-process
+rule: A bare child that has shed sends no signal to any process but itself.
+file: crates/cineris-sandbox/src/bare/linux.rs
+in: allowed
+find: rules.insert(call, one_of(0, &[own], &[])?);
+replace: rules.insert(call, Vec::new());
+os: linux
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it bare::sys_a_bare_child_that_sheds_can_neither_start_a_program_write_nor_reach_another_process
+
+[break] bare-child-may-set-a-descriptor-owner
+rule: A bare child that has shed sets no owner on a descriptor (F_SETOWN), through which the kernel would signal another process for it.
+file: crates/cineris-sandbox/src/bare/linux.rs
+in: allowed
+find: [libc::F_GETFD, libc::F_SETFD, libc::F_GETFL]
+replace: [libc::F_GETFD, libc::F_SETFD, libc::F_GETFL, libc::F_SETOWN]
+os: linux
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it bare::sys_a_bare_child_that_sheds_can_neither_start_a_program_write_nor_reach_another_process
+
+[break] bare-child-may-set-another-process-priority
+rule: A bare child that has shed sets no other process's priority.
+file: crates/cineris-sandbox/src/bare/linux.rs
+in: always
+find: libc::SYS_sigaltstack, libc::SYS_sched_yield
+replace: libc::SYS_sigaltstack, libc::SYS_setpriority, libc::SYS_sched_yield
+os: linux
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it bare::sys_a_bare_child_that_sheds_can_neither_start_a_program_write_nor_reach_another_process
+
+[break] bare-child-may-gain-privileges
+rule: A bare child is kept from gaining privileges (PR_SET_NO_NEW_PRIVS) before its filter loads, and sheds nothing short of it.
+file: crates/cineris-sandbox/src/bare/linux.rs
+in: shed
+find: libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)
+replace: 0
+os: linux
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it bare::sys_a_bare_child_that_sheds_can_neither_start_a_program_write_nor_reach_another_process
+
+[break] bare-child-runs-on-when-its-filter-did-not-load
+rule: Shedding fails closed: a child whose filter could not be loaded is told so, and runs nothing.
+file: crates/cineris-sandbox/src/bare/linux.rs
+in: shed
+find: filter::apply()?;
+replace: let _ = filter::apply();
+os: linux
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it bare::launched::sys_a_bare_child_that_cannot_shed_runs_nothing
+
+[break] bare-launcher-reads-everything
+rule: A bare child's launcher reads only what the program needs to start: its own file and the system's libraries, not the user's files.
+file: crates/cineris-sandbox/src/launch.rs
+in: Launcher::bare
+find: read: Reach::Only(start_reads(&program))
+replace: read: Reach::All
+os: linux
+packages: cineris-sandbox, cineris-core
+needs: landlock>=3
+caught-by:
+    cineris-sandbox::it bare::launched::sys_a_bare_child_through_its_launcher_reads_only_what_it_needs_to_start
+
+[break] bare-child-may-read-the-clipboard
+rule: On Windows a bare child's job has every UI limit: among them, no reading of the clipboard.
+file: crates/cineris-sandbox/src/tree/windows.rs
+find: | windows_sys::Win32::System::JobObjects::JOB_OBJECT_UILIMIT_READCLIPBOARD
+replace:
+os: windows
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it bare::sys_a_bare_child_that_sheds_can_neither_start_a_program_write_nor_reach_another_process
+
+[break] bare-child-job-has-no-ui-limits
+rule: On Windows a bare child's job has its UI limits set before the child is in it.
+file: crates/cineris-sandbox/src/tree/windows.rs
+in: Inner::spawn_bare
+find: limit_ui(&job, BARE_UI)?;
+replace:
+os: windows
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it bare::sys_a_bare_child_that_sheds_can_neither_start_a_program_write_nor_reach_another_process
+
+[break] bare-child-may-start-many-processes
+rule: A bare child's tree allows one process.
+file: crates/cineris-sandbox/src/bare.rs
+in: Bare::limits
+find: processes: Some(1)
+replace: processes: Some(Limits::PROCESSES)
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it bare::sys_a_bare_child_has_no_environment_and_works_in_an_empty_folder_of_its_own
+
+[break] bare-child-job-has-no-limits
+rule: On Windows a bare child's job holds it to one process and its memory cap.
+file: crates/cineris-sandbox/src/tree/windows.rs
+in: Inner::spawn_bare
+find: let job = create_job(limits)?;
+replace: let job = create_job(Limits::NONE)?;
+os: windows
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it bare::sys_a_bare_child_has_no_environment_and_works_in_an_empty_folder_of_its_own
+    cineris-sandbox::it bare::sys_a_bare_child_that_sheds_can_neither_start_a_program_write_nor_reach_another_process
+
+[break] bare-child-keeps-medium-integrity
+rule: On Windows a bare child lowers its token to low integrity before it runs anything, so that it can write none of the user's files.
+file: crates/cineris-sandbox/src/bare/windows.rs
+in: lower
+find: WinLowLabelSid
+replace: windows_sys::Win32::Security::WinMediumLabelSid
+os: windows
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it bare::sys_a_bare_child_that_sheds_can_neither_start_a_program_write_nor_reach_another_process
+    cineris-sandbox::it bare::sys_a_bare_child_cannot_attach_to_the_console_of_the_harness_that_started_it
+
+[break] bare-child-on-the-harness-console
+rule: On Windows a bare child has a console of its own, never the harness's.
+file: crates/cineris-sandbox/src/tree/windows.rs
+in: Inner::spawn_bare
+find: CREATE_NEW_PROCESS_GROUP | windows_sys::Win32::System::Threading::CREATE_NO_WINDOW | CREATE_SUSPENDED
+replace: CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED
+os: windows
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it bare::sys_a_bare_child_that_sheds_can_neither_start_a_program_write_nor_reach_another_process
+    cineris-sandbox::it bare::sys_a_bare_child_cannot_attach_to_the_console_of_the_harness_that_started_it
+
+[break] bare-child-may-attach-to-the-harness-console
+rule: On Windows a bare child that has shed cannot leave its console for its harness's: its low integrity refuses the attach.
+file: crates/cineris-sandbox/src/bare/windows.rs
+in: shed
+find: let token = own_token()
+replace: if std::hint::black_box(true) { return Ok(()); } let token = own_token()
+os: windows
+packages: cineris-sandbox, cineris-core
+caught-by:
+    cineris-sandbox::it bare::sys_a_bare_child_cannot_attach_to_the_console_of_the_harness_that_started_it
+    cineris-sandbox::it bare::sys_a_bare_child_that_sheds_can_neither_start_a_program_write_nor_reach_another_process
+
+[break] ext-check-not-the-harness-own
+rule: Guard A refuses `cineris __ext-check` to every command of a session as one of the harness's own internal subcommands.
+file: crates/cineris-policy/src/approving.rs
+find: "__tree-guard", "__ext-check"
+replace: "__tree-guard", "__ext-checks"
+caught-by:
+    cineris-policy approving::tests::each_refusal_names_the_run_it_refuses
+
+# From mutations/step-29-checks-lib.breaks (part `checks-lib`).
+# Step 29, the pre-review check library in `cineris-ext`: a proposal's
+# rules, the checks and their stub host, the report checked again in the
+# core, the broad capabilities, the approved copy, and the hash of a
+# registration cache's entry. Broken one at a time, with the tests that must
+# fail (step 29's design, sections 1, 2, 4 and 5, and call 8).
+
+[break] a-proposal-path-takes-any-character
+rule: A proposal's path is made of plain ASCII names: letters, digits, `_`, `-` and `.`.
+file: crates/cineris-ext/src/proposal.rs
+find: character.is_ascii_alphanumeric() || "_-.".contains(character)
+replace: !character.is_control()
+caught-by:
+    cineris-ext proposal::tests::paths_are_plain_ascii_names
+
+[break] a-proposal-name-may-end-in-a-dot
+rule: No name of a proposal's path ends in `.`, which Windows takes off.
+file: crates/cineris-ext/src/proposal.rs
+find: if name.ends_with('.') {
+replace: if false {
+caught-by:
+    cineris-ext proposal::tests::paths_are_plain_ascii_names
+
+[break] a-proposal-path-may-be-seventeen-deep
+rule: A proposal's path is at most 16 names deep.
+file: crates/cineris-ext/src/proposal.rs
+find: if names.len() > MAX_DEPTH {
+replace: if names.len() > MAX_DEPTH + 1 {
+caught-by:
+    cineris-ext proposal::tests::paths_are_plain_ascii_names
+
+[break] two-proposal-paths-may-differ-only-in-case
+rule: No two paths of a proposal, or a path and a folder, differ only in ASCII case.
+file: crates/cineris-ext/src/proposal.rs
+find: if *other != node {
+replace: if false {
+caught-by:
+    cineris-ext proposal::tests::no_two_paths_differ_only_in_case
+
+[break] a-lone-carriage-return-is-taken
+rule: A carriage return in a proposal's file is allowed only before a line feed.
+file: crates/cineris-ext/src/proposal.rs
+find: '\r' if characters.peek() == Some(&'\n') => None,
+replace: '\r' => None,
+caught-by:
+    cineris-ext proposal::tests::text_keeps_its_lines
+
+[break] a-paragraph-separator-is-taken
+rule: A proposal's file holds no U+2028 or U+2029, at which JavaScript ends a line.
+file: crates/cineris-ext/src/proposal.rs
+find: '\u{2028}' | '\u{2029}' =>
+replace: '\u{2028}' =>
+caught-by:
+    cineris-ext proposal::tests::text_keeps_its_lines
+
+[break] the-stub-takes-an-answer-for-another-function
+rule: The stub host answers a call only with an answer that names its function.
+file: crates/cineris-ext/src/checks/stub.rs
+find: Some(next) if next.function == function => {
+replace: Some(_) => {
+caught-by:
+    cineris-ext::it checks::a_call_with_no_answer_or_an_answer_for_another_function_is_rejected
+
+[break] the-stub-acts-with-no-answer
+rule: A call the test gave no answer for is rejected, and nothing is made up for it.
+file: crates/cineris-ext/src/checks/stub.rs
+find: None => Err(HostError::Failed(NO_ANSWER.to_owned()))
+replace: None => Ok(Given::Read(String::new()))
+caught-by:
+    cineris-ext::it checks::a_call_with_no_answer_or_an_answer_for_another_function_is_rejected
+
+[break] a-test-calls-are-not-recorded
+rule: Every host call a test's script makes is recorded with its answer, the manifest's refusals included.
+file: crates/cineris-ext/src/engine/mod.rs
+find: observe(call, answer);
+replace: let _ = (observe, call, answer);
+caught-by:
+    cineris-ext::it checks::a_test_runs_a_tool_against_the_tests_answers
+    cineris-ext::it checks::a_call_the_manifest_refuses_is_recorded_as_refused
+
+[break] the-core-takes-a-reported-hook-the-manifest-does-not-allow
+rule: The core checks a report's registration again with the cache's own checks, a hook's event against the manifest among them.
+file: crates/cineris-ext/src/checks/report.rs
+find: entry.fits(manifest, snapshot)?;
+replace: let _ = entry.fits(manifest, snapshot);
+caught-by:
+    cineris-ext::it checks::the_core_checks_a_report_again_and_trusts_nothing_in_it
+
+[break] the-words-show-what-acts-unseen
+rule: Every text of the child's reaches the model with every character that acts unseen escaped, variation selectors included.
+file: crates/cineris-ext/src/checks/report.rs
+find: cut(&visible_to_the_model(text), WORDS_ITEM_BYTES)
+replace: cut(text, WORDS_ITEM_BYTES)
+caught-by:
+    cineris-ext::it checks::the_words_for_the_model_are_visible_and_bounded
+
+[break] more-than-32-tests-run
+rule: A proposal carries at most 32 tests.
+file: crates/cineris-ext/src/checks/running.rs
+find: if input.tests.len() > MAX_TESTS {
+replace: if input.tests.len() > MAX_TESTS + 1 {
+caught-by:
+    cineris-ext::it checks::more_than_32_tests_are_refused
+
+[break] a-module-no-import-reaches-is-not-parsed
+rule: Every module of a proposal parses, one no import reaches included.
+file: crates/cineris-ext/src/engine/mod.rs
+find: .filter(|path| path.ends_with(".js") || path.ends_with(".mjs"))
+replace: .filter(|path| *path == "main.js")
+caught-by:
+    cineris-ext::it checks::a_syntax_error_a_throw_and_a_refused_registration_are_said
+
+[break] the-checks-evaluation-has-the-engines-ten-seconds
+rule: The checks' evaluation of the main module is stopped at 2 s, not the engine's 10.
+file: crates/cineris-ext/src/engine/mod.rs
+find: let mut limit = timer.sleep(evaluation);
+replace: let mut limit = timer.sleep(EVALUATION_TIME);
+caught-by:
+    cineris-ext::it checks::a_main_module_that_loops_for_ever_is_stopped_at_two_seconds
+
+[break] an-entrys-hash-sorts-keys-backwards
+rule: An entry's hash is over its JSON with every object's keys sorted by their UTF-8 bytes, at every level.
+file: crates/cineris-ext/src/cache.rs
+find: keys.sort_by(|first, second| first.as_bytes().cmp(second.as_bytes()));
+replace: keys.sort_by(|first, second| second.as_bytes().cmp(first.as_bytes()));
+caught-by:
+    cineris-ext cache::tests::an_entrys_hash_is_of_its_sorted_compact_json_and_fixed
+    cineris-ext cache::tests::key_order_in_an_entry_does_not_change_its_hash
+
+[break] an-entrys-hash-leaves-out-a-field
+rule: An entry's hash is over every field it serializes as: a tool's `read_only` included.
+file: crates/cineris-ext/src/cache.rs
+find: ("read_only", Value::Bool(tool.read_only))
+replace: ("read_only", Value::Bool(false))
+caught-by:
+    cineris-ext cache::tests::an_entrys_hash_is_of_its_sorted_compact_json_and_fixed
+    cineris-ext cache::tests::an_entrys_hashed_value_is_the_one_it_serializes_as
+    cineris-ext cache::tests::every_field_of_an_entry_counts_in_its_hash
+
+[break] every-entry-hashes-alike
+rule: No two entries that differ share a hash: none is hashed as one value whatever it holds.
+file: crates/cineris-ext/src/cache.rs
+find: write_sorted(&self.hashed(), &mut text);
+replace: write_sorted(&serde_json::Value::Null, &mut text);
+caught-by:
+    cineris-ext cache::tests::an_entrys_hash_is_of_its_sorted_compact_json_and_fixed
+    cineris-ext cache::tests::every_field_of_an_entry_counts_in_its_hash
+
+[break] a-shell-is-not-a-broad-program
+rule: A program that runs other code (a shell, an interpreter, a runner) is flagged as broad.
+file: crates/cineris-ext/src/broad.rs
+find: if runs_other_code(&name) || OWN_NAMES.contains(&name.as_str()) {
+replace: if OWN_NAMES.contains(&name.as_str()) {
+caught-by:
+    cineris-ext broad::tests::a_program_that_runs_other_code_is_broad
+
+[break] a-private-address-is-not-broad
+rule: A `net` entry of a private address is flagged as this machine or its network.
+file: crates/cineris-ext/src/broad.rs
+find: || address.is_private()
+replace: || false
+caught-by:
+    cineris-ext broad::tests::this_machine_or_its_network_is_broad
+
+[break] a-hook-on-every-tool-call-is-not-broad
+rule: A hook on `tool.before` with no filter of tools is flagged as seeing every tool call's arguments.
+file: crates/cineris-ext/src/broad.rs
+find: Some(Event::ToolBefore) if every_tool =>
+replace: Some(Event::ToolBefore) if false =>
+caught-by:
+    cineris-ext broad::tests::a_hook_on_everything_is_broad
+
+[break] an-approved-copy-is-read-whatever-it-hashes-to
+rule: An approved copy is read only when its bytes hash to the version it is kept as.
+file: crates/cineris-ext/src/approved.rs
+find: if ContentHash::of(bytes) != *hash {
+replace: if false {
+caught-by:
+    cineris-ext approved::tests::a_copy_that_does_not_hash_to_its_name_or_is_not_one_is_refused
+
+# From mutations/step-29-dialog.breaks (part `dialog`).
+# Step 29, the review dialog in the application: what it draws, when
+# approving is offered, how the yes is signed and a rejection carries its
+# note, and `/extend` and `/extensions`. Broken one at a time, with the
+# tests that must fail (step 29's design, section 3, and its third part's
+# record, `docs/steps/29/parts/dialog.md`).
+
+[break] approving-is-offered-before-the-review-was-seen-whole
+rule: Approving is offered only once every row of the review has been on screen.
+file: crates/cineris-tui/src/app/dialog.rs
+find: if !*signing && cannot_sign.is_none() && self.rows_made_for(width) && (!clipped || self.seen_whole) {
+replace: if !*signing && cannot_sign.is_none() && self.rows_made_for(width) {
+caught-by:
+    cineris-tui app::state::review::tests::approving_waits_for_every_row_seen_and_again_after_a_width_change
+    cineris-tui app::state::review::tests::the_review_at_a_narrow_and_a_wide_width
+
+[break] a-review-seen-whole-stays-seen-after-a-width-change
+rule: A change of the window's width starts the reading again, since the rows change.
+file: crates/cineris-tui/src/app/dialog.rs
+find: self.seen_whole = false;
+replace: self.seen_whole |= false;
+caught-by:
+    cineris-tui app::state::review::tests::approving_waits_for_every_row_seen_and_again_after_a_width_change
+
+[break] the-dialogs-are-not-told-the-width-changed
+rule: The application tells each dialog when the window's width changes.
+file: crates/cineris-tui/src/app/state.rs
+find: self.dialogs.iter_mut().for_each(Dialog::width_changed);
+replace: self.dialogs.iter_mut().for_each(drop);
+caught-by:
+    cineris-tui app::state::review::tests::approving_waits_for_every_row_seen_and_again_after_a_width_change
+
+[break] approving-is-offered-with-nothing-to-sign-with
+rule: With no approvals given, approving is not offered, and the review says why.
+file: crates/cineris-tui/src/app/dialog.rs
+find: if !*signing && cannot_sign.is_none() && self.rows_made_for(width) && (!clipped || self.seen_whole) {
+replace: if !*signing && self.rows_made_for(width) && (!clipped || self.seen_whole) {
+caught-by:
+    cineris-tui app::state::review::tests::with_no_approvals_approving_is_not_offered_and_it_says_why
+
+[break] a-review-does-not-open-in-the-viewer
+rule: A review opens in the viewer, with its search.
+file: crates/cineris-tui/src/app/state/review.rs
+find: .is_some_and(Dialog::opens_in_viewer)
+replace: .is_some_and(|_| false)
+caught-by:
+    cineris-tui app::state::review::tests::approving_waits_for_every_row_seen_and_again_after_a_width_change
+    cineris-tui app::state::review::tests::a_withdrawn_review_closes_and_one_withdrawn_before_it_is_shown_never_opens
+
+[break] the-flags-are-not-drawn-first
+rule: The broad capabilities come first in the review, as warnings.
+file: crates/cineris-tui/src/view/dialog.rs
+find: for flag in &shown.flags {
+replace: for flag in shown.flags.iter().filter(|_| false) {
+caught-by:
+    cineris-tui app::state::review::tests::the_flags_come_first_and_a_files_unseen_characters_are_counted
+    cineris-tui app::state::review::tests::the_review_at_a_narrow_and_a_wide_width
+
+[break] a-files-unseen-characters-are-not-counted
+rule: A file or a diff with characters that act unseen is flagged with how many.
+file: crates/cineris-tui/src/view/dialog.rs
+find: section.unseen > 0
+replace: section.unseen > 99
+caught-by:
+    cineris-tui app::state::review::tests::the_flags_come_first_and_a_files_unseen_characters_are_counted
+    cineris-tui app::state::review::tests::the_review_at_a_narrow_and_a_wide_width
+
+[break] a-diffs-added-line-is-not-coloured
+rule: A diff's line is coloured by its first character.
+file: crates/cineris-tui/src/view/dialog.rs
+find: Some(b'+') => theme.style(Token::DiffAdd),
+replace: Some(b'+') => theme.style(Token::DiffContext),
+caught-by:
+    cineris-tui app::state::review::tests::the_review_at_a_narrow_and_a_wide_width
+
+[break] a-files-wrapped-row-takes-a-number
+rule: A file's line too long for the width goes on below with its number left blank, never in another line's place.
+file: crates/cineris-tui/src/view/dialog.rs
+find: " ".repeat(digits)
+replace: format!("{:>digits$}", place + 2)
+caught-by:
+    cineris-tui app::state::review::tests::the_review_at_a_narrow_and_a_wide_width
+
+[break] no-key-set-up-asks-to-sign-not-to-choose
+rule: With no key set up, the yes asks for a password chosen, typed twice.
+file: crates/cineris-tui/src/app/state/review.rs
+in: review_yes
+find: Purpose::Choose
+replace: Purpose::Sign
+caught-by:
+    cineris-tui app::state::review::tests::approving_signs_with_the_password_and_chooses_one_when_none_is_set_up
+
+[break] a-wrong-password-rejects
+rule: A password that is not the person's asks again, saying so.
+file: crates/cineris-tui/src/app/state/review.rs
+find: self.review_yes(Some(said));
+replace: self.review_not_signed(&id, &said);
+caught-by:
+    cineris-tui app::state::review::tests::a_wrong_password_asks_again_and_a_failure_is_not_a_no
+
+[break] a-failed-signing-is-left-unanswered
+rule: A failure to sign is said, and answered as a failure, not as the person's no.
+file: crates/cineris-tui/src/app/state/review.rs
+find: } => self.review_not_signed(&id, &said)
+replace: } => drop((id, said))
+caught-by:
+    cineris-tui app::state::review::tests::a_wrong_password_asks_again_and_a_failure_is_not_a_no
+
+[break] esc-at-the-password-rejects
+rule: `Esc` at the password goes back to the review, not to a rejection.
+file: crates/cineris-tui/src/app/state/review.rs
+find: None => app.review_back(&id)
+replace: None => app.review_not_signed(&id, "no password was given")
+caught-by:
+    cineris-tui app::state::review::tests::esc_at_the_password_goes_back_to_the_review
+
+[break] a-rejections-note-is-dropped
+rule: A rejection's note goes to the model as the person's words.
+file: crates/cineris-tui/src/app/dialog.rs
+in: with_note
+find: signature: None, note
+occurrence: 1
+replace: signature: None, note: None
+caught-by:
+    cineris-tui app::state::review::tests::a_rejection_carries_the_note_and_esc_rejects_with_none
+
+[break] with-no-reviews-a-review-is-left-unanswered
+rule: With no reviews given, a review is answered at once as a failure, not as the person's no.
+file: crates/cineris-tui/src/app/state/review.rs
+in: review_asked
+find: self.link.respond(id, failure(NO_REVIEWS));
+replace: drop(id);
+caught-by:
+    cineris-tui app::state::review::tests::no_reviews_or_a_refused_show_answers_a_failure
+
+[break] a-review-withdrawn-while-worded-is-shown
+rule: A review the core withdraws while it is being worded is never shown.
+file: crates/cineris-tui/src/app/state/review.rs
+find: here.showing.retain(|showing| id.is_some_and(|id| id != showing));
+replace: here.showing.retain(|_| true);
+caught-by:
+    cineris-tui app::state::review::tests::a_withdrawn_review_closes_and_one_withdrawn_before_it_is_shown_never_opens
+
+[break] extend-is-not-sent-as-a-command
+rule: `/extend <request>` goes as the command `extend`, the request as its arguments, with no input of its own.
+file: crates/cineris-tui/src/app/state/custom.rs
+find: if name.eq_ignore_ascii_case(super::EXTEND) {
+replace: if false && name.eq_ignore_ascii_case(super::EXTEND) {
+caught-by:
+    cineris-tui app::tests::commands::extend_sends_the_command_and_alone_says_how
+
+[break] extend-with-a-request-is-taken-as-the-built-in
+rule: `/extend` with a request is sent, and only with nothing after it says how to use it.
+file: crates/cineris-tui/src/app/state.rs
+find: if name.eq_ignore_ascii_case(EXTEND) && !rest.trim().is_empty() {
+replace: if false {
+caught-by:
+    cineris-tui app::tests::commands::extend_sends_the_command_and_alone_says_how
+
+[break] extensions-leaves-out-what-could-not-be-read
+rule: `/extensions` lists the session's extensions with their standings, and what could not be read.
+file: crates/cineris-tui/src/app/state/commands.rs
+find: lines.extend(status.problems.iter().cloned());
+replace: drop(&status.problems);
+caught-by:
+    cineris-tui app::tests::commands::extensions_lists_each_with_its_standing
+
+[break] a-reviews-rows-are-made-at-the-frame
+rule: A review's rows are made on a thread, never at a frame: at a proposal's cap they take tens of milliseconds, and until they come the dialog says they are being made.
+file: crates/cineris-tui/src/app/dialog.rs
+in: rows_at
+find: std::sync::Arc::new(dialog::review_laying_out(width, look))
+replace: dialog::review_sections(shown, width, look)
+caught-by:
+    cineris-tui app::state::review::tests::a_reviews_rows_are_made_off_the_interfaces_thread_once_for_each_width
+
+[break] a-reviews-rows-are-asked-again-while-a-call-makes-them
+rule: One call at a time makes a review's rows, however many frames are drawn and however often the width changes while it is out.
+file: crates/cineris-tui/src/app/dialog.rs
+in: rows_wanted
+find: if self.rows_asked || self.rows_made_for(width) {
+replace: if self.rows_made_for(width) {
+caught-by:
+    cineris-tui app::state::review::tests::a_reviews_rows_are_made_off_the_interfaces_thread_once_for_each_width
+
+[break] the-frame-does-not-ask-for-a-reviews-rows
+rule: A frame asks for the rows of the review in front at its width.
+file: crates/cineris-tui/src/app/state.rs
+in: prepare
+find: self.ask_review_rows(width);
+replace:
+caught-by:
+    cineris-tui app::state::review::tests::a_reviews_rows_are_made_off_the_interfaces_thread_once_for_each_width
+
+[break] the-viewer-does-not-ask-for-a-reviews-rows
+rule: The viewer's frame asks for the rows of the review it shows at its width.
+file: crates/cineris-tui/src/app/state/viewer.rs
+in: App::viewer_frame
+find: self.ask_review_rows(width);
+replace:
+caught-by:
+    cineris-tui app::state::review::tests::a_review_shown_while_its_rows_are_made_is_not_read_whole
+
+[break] rows-made-with-an-old-look-are-kept
+rule: Rows a call made with a look that has changed since are not kept.
+file: crates/cineris-tui/src/app/state/review.rs
+in: review_answer
+find: dialog.rows_came(made.width, (made.looks == looks).then_some(made.rows));
+replace: dialog.rows_came(made.width, Some(made.rows));
+caught-by:
+    cineris-tui app::state::review::tests::rows_made_with_an_old_look_are_made_again_and_approving_waits_for_them
+
+[break] a-change-of-look-is-not-counted
+rule: Each change of the look is counted, so that rows made with an older one are known.
+file: crates/cineris-tui/src/app/state.rs
+in: look_changed
+find: self.looks = self.looks.wrapping_add(1);
+replace:
+caught-by:
+    cineris-tui app::state::review::tests::rows_made_with_an_old_look_are_made_again_and_approving_waits_for_them
+
+[break] approving-is-offered-while-the-rows-are-made
+rule: While a review's rows for the width are being made, approving is not offered, though it was read whole before.
+file: crates/cineris-tui/src/app/dialog.rs
+in: Dialog::answers
+find: && self.rows_made_for(width)
+replace:
+caught-by:
+    cineris-tui app::state::review::tests::rows_made_with_an_old_look_are_made_again_and_approving_waits_for_them
+
+[break] the-line-that-says-the-rows-are-made-is-read-whole
+rule: The viewer showing the line that says a review's rows are being made is not the review read whole.
+file: crates/cineris-tui/src/app/state/viewer.rs
+in: App::viewer_frame
+find: && dialog.rows_made_for(width)
+replace:
+caught-by:
+    cineris-tui app::state::review::tests::a_review_shown_while_its_rows_are_made_is_not_read_whole
+
+[break] a-failed-layout-is-left-unanswered
+rule: A review whose rows could not be made is answered as the program's failure, and said.
+file: crates/cineris-tui/src/app/state/review.rs
+in: review_answer
+find: self.review_answered(&id, failure(&why));
+replace: drop(why);
+caught-by:
+    cineris-tui app::state::review::tests::a_call_with_no_thread_rejects_and_says_why
+
+[break] a-note-is-offered-while-signing
+rule: While the yes is signed, a rejection with a note is not offered: the signature would overtake it.
+file: crates/cineris-tui/src/app/dialog.rs
+find: if !*signing { answers.push(act(Action::DenyWithNote, "Reject with a note"));
+replace: if true { answers.push(act(Action::DenyWithNote, "Reject with a note"));
+caught-by:
+    cineris-tui app::state::review::tests::while_signing_only_the_plain_rejection_is_offered
+
+[break] approving-is-offered-again-while-signing
+rule: While the yes is signed, approving is not offered again.
+file: crates/cineris-tui/src/app/dialog.rs
+find: if !*signing && cannot_sign.is_none() && self.rows_made_for(width) && (!clipped || self.seen_whole) {
+replace: if cannot_sign.is_none() && self.rows_made_for(width) && (!clipped || self.seen_whole) {
+caught-by:
+    cineris-tui app::state::review::tests::while_signing_only_the_plain_rejection_is_offered
+
+[break] a-width-change-leaves-what-was-offered
+rule: A change of width takes away at once what the review offered at the old width.
+file: crates/cineris-tui/src/app/dialog.rs
+in: width_changed
+find: self.hide();
+replace:
+caught-by:
+    cineris-tui app::state::review::tests::a_y_right_after_a_width_change_is_not_taken
+
+[break] ctrl-o-after-the-viewer-waits-for-a-frame
+rule: A review opened in the viewer is shown whole again by `Ctrl+O` before its dialog's first frame.
+file: crates/cineris-tui/src/app/dialog.rs
+find: (self.ready.shown().is_some() || matches!(self.asks, Asks::Review { .. }))
+replace: self.ready.shown().is_some()
+caught-by:
+    cineris-tui app::state::review::tests::ctrl_o_right_after_esc_from_the_viewer_reopens_it
+
+[break] a-withdrawn-reviews-password-stays
+rule: A review withdrawn while its password is asked closes the password.
+file: crates/cineris-tui/src/app/state/review.rs
+find: self.close_review_passwords(id);
+replace:
+caught-by:
+    cineris-tui app::state::review::tests::a_review_withdrawn_at_its_password_closes_the_password
+
+[break] a-call-with-no-thread-is-left-unanswered
+rule: A call no thread can be made for is answered: a show rejected, a layout or a signing failed, each said.
+file: crates/cineris-tui/src/app/state/review.rs
+find: self.review_answer(unmade.because(format!("no thread could be made for it ({error})")));
+replace: drop((unmade, error));
+caught-by:
+    cineris-tui app::state::review::tests::a_call_with_no_thread_rejects_and_says_why
+
+[break] a-signing-for-a-review-gone-is-made
+rule: A signing for a review no longer open is not made.
+file: crates/cineris-tui/src/app/state/review.rs
+in: review_call
+find: && self.review_dialog(id).is_none()
+replace: && self.review_dialog(id).is_none() && false
+caught-by:
+    cineris-tui app::state::review::tests::a_signing_for_a_review_gone_is_not_made
+
+[break] a-signature-after-a-withdrawal-answers
+rule: A review withdrawn already is not answered when its signature comes.
+file: crates/cineris-tui/src/app/state/review.rs
+in: review_answered
+find: let Some(at) = self.dialogs.iter().position(|dialog| dialog.is_for(id)) else { return; };
+replace: let at = self.dialogs.iter().position(|dialog| dialog.is_for(id)).unwrap_or(usize::MAX);
+caught-by:
+    cineris-tui app::state::review::tests::a_signature_after_the_review_was_withdrawn_answers_nothing
+
+[break] a-panicking-call-is-left-unanswered
+rule: A call that panics inside the program is answered as a failure.
+file: crates/cineris-tui/src/app/state/review.rs
+find: std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(reviews, call))).unwrap_or(fallback)
+replace: { drop(fallback); run(reviews, call) }
+caught-by:
+    cineris-tui app::state::review::tests::a_call_that_panics_rejects
+
+[break] the-turns-end-leaves-a-review-being-worded
+rule: A review still being worded when every request closes is never shown.
+file: crates/cineris-tui/src/app/state.rs
+find: self.turn_reviews_withdrawn();
+replace:
+caught-by:
+    cineris-tui app::state::review::tests::a_review_worded_after_its_turn_ended_is_not_shown
+
+[break] approvals-refused-here-are-asked
+rule: Approvals that may not be asked here refuse the yes, saying why.
+file: crates/cineris-tui/src/app/state/review.rs
+in: review_yes
+find: if let Some(why) = self.approvals_refused_here() {
+replace: if let Some(why) = None::<String> {
+caught-by:
+    cineris-tui app::state::review::tests::approvals_refused_here_reject_the_yes_and_say_why
+
+[break] a-blank-note-is-sent
+rule: A note of nothing but white space rejects with no note.
+file: crates/cineris-tui/src/app/dialog.rs
+in: with_note
+find: let note = (!note.trim().is_empty()).then_some(note);
+replace: let note = Some(note);
+caught-by:
+    cineris-tui app::state::review::tests::a_blank_note_rejects_with_none
+
+[break] a-failure-is-answered-as-the-persons-no
+rule: An answer the person did not choose (a refused show, a failed sign, approvals refused here, no thread, a panic) says it failed, and why, so that the core does not take it as their no.
+file: crates/cineris-tui/src/app/state/review.rs
+in: failure
+find: failed: Some(why.to_owned())
+replace: failed: Some(why.to_owned()).filter(|_| false)
+caught-by:
+    cineris-tui app::state::review::tests::no_reviews_or_a_refused_show_answers_a_failure
+    cineris-tui app::state::review::tests::a_wrong_password_asks_again_and_a_failure_is_not_a_no
+    cineris-tui app::state::review::tests::a_call_with_no_thread_rejects_and_says_why
+    cineris-tui app::state::review::tests::a_call_that_panics_rejects
+    cineris-tui app::state::review::tests::approvals_refused_here_reject_the_yes_and_say_why
+
+[break] a-late-failure-is-said-after-the-persons-no
+rule: A failure to sign that comes after the person rejected the review is not said: their no stands.
+file: crates/cineris-tui/src/app/state/review.rs
+in: review_not_signed
+find: if self.dialogs.iter().any(|dialog| dialog.is_for(id)) {
+replace: if true {
+caught-by:
+    cineris-tui app::state::review::tests::while_signing_only_the_plain_rejection_is_offered
+
+# From mutations/step-29-hand-edits.breaks (part `hand-edits`).
+# Step 29, reviewing a hand edit: `extensions/review`, who may ask and
+# what it refuses before anything is read, the review it puts marked
+# `changed_outside`, the folder put back as shown, the held extension's
+# notice, `/extensions`' offer, the dialog's line, a turn's end leaving the
+# review, and the signing side's acceptance of a folder's files. Broken one
+# at a time, with the tests that must fail (step 29's design, sections 3,
+# 5, 7 and 8, and its part's record, `docs/steps/29/parts/hand-edits.md`).
+
+[break] a-client-of-any-role-may-ask-for-a-review
+rule: Only a `user` client may ask for a review of a hand edit.
+file: crates/cineris-core/src/core.rs
+in: review_hand_edit
+find: Some(ClientRole::User)
+replace: Some(ClientRole::User | ClientRole::Supervisor | ClientRole::Observer)
+caught-by:
+    cineris-core::it hand_edits::a_client_not_the_users_is_refused
+
+[break] a-review-is-asked-for-with-nobody-to-sign-it
+rule: With no user client of the session that declared `reviews`, the review is refused before anything is read.
+file: crates/cineris-core/src/ext/propose/hand_edit.rs
+find: if self.parts.policy.reviewers().is_empty() {
+replace: if self.parts.policy.reviewers().is_empty() && false {
+caught-by:
+    cineris-core::it hand_edits::a_review_not_for_a_held_extension_of_the_users_is_refused
+
+[break] a-locked-review-is-put-where-nothing-can-open-the-approvals
+rule: While the person's approvals are locked in a core whose front ends cannot open them, the review is refused.
+file: crates/cineris-core/src/ext/propose/hand_edit.rs
+find: if locked && !self.parts.unlocks {
+replace: if locked && !self.parts.unlocks && false {
+caught-by:
+    cineris-core::it hand_edits::while_locked_with_nothing_to_open_them_it_is_refused
+
+[break] a-projects-extension-is-taken-for-the-users
+rule: A project's extension is approved through the project's trust question, never reviewed here.
+file: crates/cineris-core/src/ext/propose/hand_edit.rs
+find: .find(|one| one.source == Source::User && one.name == name)
+replace: .find(|one| one.name == name)
+caught-by:
+    cineris-core::it hand_edits::a_review_not_for_a_held_extension_of_the_users_is_refused
+
+[break] an-approved-extension-is-not-told-it-stands-approved
+rule: One that stands approved as it is is refused with words that say so.
+file: crates/cineris-core/src/ext/propose/hand_edit.rs
+find: ExtensionStanding::Approved => Err(format!(
+replace: ExtensionStanding::Approved if false => Err(format!(
+caught-by:
+    cineris-core::it hand_edits::a_review_not_for_a_held_extension_of_the_users_is_refused
+
+[break] two-reviews-are-open-at-once-in-a-session
+rule: One review of an extension at a time in a session: a second is refused while one is open.
+file: crates/cineris-core/src/ext/propose/hand_edit.rs
+find: let Ok(_one) = self.one.try_lock() else {
+replace: let Some(_one) = Some(self.one.try_lock()) else {
+caught-by:
+    cineris-core::it hand_edits::a_second_review_while_one_is_open_is_refused
+
+[break] a-hand-edits-review-is-not-marked
+rule: A hand edit's review is marked `changed_outside`.
+file: crates/cineris-core/src/ext/propose/hand_edit.rs
+find: changed_outside: true
+replace: changed_outside: false
+caught-by:
+    cineris-core::it hand_edits::a_hand_edit_is_reviewed_approved_and_loaded_with_its_gates_never_absent
+    cineris-core::it hand_edits::a_folder_never_approved_is_reviewed_and_loaded
+
+[break] a-rejection-is-not-said-to-be-one
+rule: The result says a rejection is the person's.
+file: crates/cineris-core/src/ext/propose/hand_edit.rs
+find: rejected: true
+replace: rejected: false
+caught-by:
+    cineris-core::it hand_edits::a_rejection_leaves_it_held
+    cineris-core::it hand_edits::a_second_review_while_one_is_open_is_refused
+
+[break] a-folder-changed-after-the-read-is-left-as-it-is
+rule: A yes puts the folder back as the person was shown it if it changed after the read.
+file: crates/cineris-core/src/ext/approving/session.rs
+find: .is_ok_and(|there| there.hash() == hash)
+replace: .is_ok()
+caught-by:
+    cineris-core::it hand_edits::a_folder_changed_after_the_read_is_put_back_as_shown
+
+[break] the-held-notice-does-not-say-it-is-held-until-reviewed
+rule: The notice of a changed extension of the user's says it is held until reviewed, and how.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+in-string: held until you review
+replace: not loaded until you look at
+caught-by:
+    cineris-core::it hand_edits::a_hand_edit_is_reviewed_approved_and_loaded_with_its_gates_never_absent
+
+[break] the-gates-notice-does-not-name-extensions
+rule: The held gate's notice names `/extensions` as the way back in the application.
+file: crates/cineris-core/src/ext/script_hooks.rs
+in-string: `/extensions` in the application
+replace: the application
+caught-by:
+    cineris-core::it hand_edits::a_hand_edit_is_reviewed_approved_and_loaded_with_its_gates_never_absent
+
+[break] extensions-offers-a-projects-extension
+rule: `/extensions` offers a review of the user's own extensions only.
+file: crates/cineris-tui/src/app/state/commands.rs
+find: .filter(|extension| extension.source == Some(ExtensionSource::User))
+replace: .filter(|extension| extension.source.is_some())
+caught-by:
+    cineris-tui app::tests::commands::extensions_offers_a_review_of_each_held_one_of_the_users
+
+[break] extensions-does-not-offer-one-never-approved
+rule: `/extensions` offers a review of one never approved, as of one changed.
+file: crates/cineris-tui/src/app/state/commands.rs
+find: | ExtensionStanding::NotApproved
+replace: | ExtensionStanding::Gone
+caught-by:
+    cineris-tui app::tests::commands::extensions_offers_a_review_of_each_held_one_of_the_users
+
+[break] the-dialog-does-not-say-the-files-changed-outside-a-proposal
+rule: A marked review says at its head who may have changed its files.
+file: crates/cineris-tui/src/view/dialog.rs
+find: if head.changed_outside {
+replace: if head.changed_outside && false {
+caught-by:
+    cineris-tui app::state::review::tests::a_hand_edits_review_says_its_files_were_changed_outside_a_proposal
+
+[break] a-turns-end-closes-a-hand-edits-review
+rule: A turn's end does not close a review put outside any turn.
+file: crates/cineris-tui/src/app/state.rs
+find: .partition(|dialog| dialog.outside_a_turn());
+replace: .partition(|_| false);
+caught-by:
+    cineris-tui app::state::review::tests::a_turns_end_leaves_a_review_put_outside_any_turn
+
+[break] a-turns-end-drops-a-hand-edits-review-being-worded
+rule: A turn's end does not drop a review put outside any turn while it is worded.
+file: crates/cineris-tui/src/app/state/review.rs
+find: if request.changed_outside {
+replace: if request.changed_outside && false {
+caught-by:
+    cineris-tui app::state::review::tests::a_turns_end_leaves_a_review_put_outside_any_turn
+
+[break] a-hand-edits-files-are-held-to-a-proposals-rules
+rule: A hand edit's files are a folder's, read within the folder's caps, not held to a proposal's rules.
+file: crates/cineris-core/src/ext/review.rs
+find: let snapshot = if request.changed_outside {
+replace: let snapshot = if request.changed_outside && false {
+packages: cineris-cli
+caught-by:
+    cineris-cli::bin/cineris review::tests::a_hand_edits_review_is_checked_and_signed_as_a_proposals
+
+[break] a-hand-edits-review-claims-tests
+rule: A hand edit's review says it has no tests.
+file: crates/cineris-cli/src/review.rs
+find: if request.changed_outside {
+replace: if request.changed_outside && false {
+caught-by:
+    cineris-cli::bin/cineris review::tests::a_hand_edits_review_is_checked_and_signed_as_a_proposals
+
+[break] a-hand-edits-review-waits-in-the-lane
+rule: `extensions/review` runs beside the lane, never blocking an interrupt or a prompt behind it.
+file: crates/cineris-rpc/src/lane.rs
+find: if matches!(op, Op::ExtensionsReview(_)) {
+replace: if matches!(op, Op::ExtensionsReview(_)) && false {
+caught-by:
+    cineris-rpc lane::tests::a_hand_edits_review_runs_beside_the_lane_always
+
+# ------------------------------------------- the fixes of the independent review
+
+[break] a-hand-edits-yes-settles-under-a-running-turn
+rule: A hand edit's yes settles the session at once only when no turn runs: nothing is reloaded under a running call.
+file: crates/cineris-core/src/core.rs
+find: if live.handle.turn_running() {
+replace: if live.handle.turn_running() && false {
+caught-by:
+    cineris-core::it hand_edits::a_yes_while_a_turn_runs_loads_at_the_next_turns_start
+
+[break] a-hand-edits-yes-never-settles-at-once
+rule: With no turn running, a hand edit's yes loads it in the session at once.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+find: (guard.is_some(), guard)
+replace: (false, guard)
+caught-by:
+    cineris-core::it hand_edits::a_hand_edit_is_reviewed_approved_and_loaded_with_its_gates_never_absent
+    cineris-core::it hand_edits::a_folder_never_approved_is_reviewed_and_loaded
+
+[break] a-hand-edits-review-outlives-its-reviewers-and-session
+rule: A hand edit's review ends as no answer when no reviewer is left in the session, and when the session ends.
+file: crates/cineris-core/src/policy.rs
+find: self.clients.ask_people_once(&session, &asked, put)
+replace: self.clients.ask_people(&session, &asked, put)
+caught-by:
+    cineris-core::it hand_edits::a_review_ends_when_no_reviewer_is_left
+    cineris-core::it hand_edits::a_review_ends_with_its_session
+
+[break] a-hand-edits-review-outlives-its-last-reviewer
+rule: A request that ends with its askers ends when the last of them disconnects, a hand edit's review among them.
+file: crates/cineris-core/src/clients.rs
+in: Clients::disconnect
+find: !open.ends_with_askers || open.asked.iter().any(|asked| clients.contains_key(asked))
+replace: true
+caught-by:
+    cineris-core::it hand_edits::a_review_ends_when_no_reviewer_is_left
+
+[break] the-approved-version-is-read-as-a-proposal
+rule: The approved version a change is diffed against is read as a folder, within the folder's caps, not held to a proposal's rules.
+file: crates/cineris-core/src/ext/review.rs
+find: let hash = folder_of(before)
+replace: let hash = snapshot_of(before)
+packages: cineris-cli
+caught-by:
+    cineris-cli::bin/cineris review::tests::an_approved_version_is_read_as_a_folder
+
+[break] a-folder-that-holds-what-was-shown-is-written-again
+rule: A yes leaves in place, unwritten, a folder that still holds what was shown.
+file: crates/cineris-core/src/ext/approving/session.rs
+find: .is_ok_and(|there| there.hash() == hash)
+replace: .is_ok_and(|_| false)
+caught-by:
+    cineris-core::it hand_edits::a_hand_edit_is_reviewed_approved_and_loaded_with_its_gates_never_absent
+
+[break] a-hand-edits-settle-lets-turns-start
+rule: A hand edit's yes settles the session at once only with turn starts held off: the lock a turn's start takes is held until the settle is done (the second round of the fourth pull request's review).
+file: crates/cineris-core/src/ext/found/pipeline.rs
+in: approve
+find: let (settle_now, _idle) = match &approval.settle {
+replace: let (settle_now, _) = match &approval.settle {
+caught-by:
+    cineris-core::it hand_edits::a_hand_edits_settle_holds_turn_starts_off
+
+# From mutations/step-29-reload.breaks (part `reload`).
+# Step 29, a version approved again: the script engine's wait for a thread
+# being stopped is keyed by the extension (where it was found and its name)
+# as well as by its snapshot's hash, so that a new version does not start
+# while the old version's thread is being stopped; what is disabled stays
+# keyed by the hash. Broken one at a time, with the tests that must fail
+# (step 29's design, section 5: "No old thread is left uncounted").
+
+[break] the-wait-ignores-the-extension
+rule: A start or a call waits for a thread of its extension being stopped under any hash, not only for one of its own hash.
+file: crates/cineris-ext/src/engine/mod.rs
+find: other.hash == self.hash || (self.extension.is_some() && other.extension == self.extension)
+replace: other.hash == self.hash
+caught-by:
+    cineris-ext::it left_running::a_new_version_waits_for_the_old_versions_thread_and_starts_once_that_one_is_left
+    cineris-ext::it left_running::a_new_version_waits_for_the_old_versions_thread_and_starts_once_that_one_ends
+
+[break] the-wait-ignores-where-it-was-found
+rule: An extension is told apart by where it was found as well as by its name: the project's `probe` is not held by the user's.
+file: crates/cineris-ext/src/engine/mod.rs
+find: other.hash == self.hash || (self.extension.is_some() && other.extension == self.extension)
+replace: other.hash == self.hash || (self.extension.is_some() && other.extension.as_ref().map(|(_, name)| name) == self.extension.as_ref().map(|(_, name)| name))
+caught-by:
+    cineris-ext::it left_running::another_extensions_start_is_not_held_by_a_thread_being_stopped
+
+[break] a-start-with-no-extension-waits-for-any
+rule: A start that names no extension (the pre-review checks') waits by its hash alone.
+file: crates/cineris-ext/src/engine/mod.rs
+find: other.hash == self.hash || (self.extension.is_some() && other.extension == self.extension)
+replace: other.hash == self.hash || self.extension.is_none() || other.extension == self.extension
+caught-by:
+    cineris-ext::it left_running::a_checks_start_is_not_held_by_an_extension_of_its_name_being_stopped
+
+[break] disabled-is-keyed-by-the-extension
+rule: What is disabled for the process stays keyed by the hash, so that a new version the person approves starts fresh.
+file: crates/cineris-ext/src/engine/mod.rs
+find: if is_disabled(&hash) {
+replace: if is_disabled(&hash) || (key.extension.is_some() && abandoned > 0) {
+caught-by:
+    cineris-ext::it left_running::a_new_version_of_a_disabled_extension_starts
+    cineris-ext::it left_running::a_new_version_waits_for_the_old_versions_thread_and_starts_once_that_one_is_left
+
+[break] the-core-names-no-extension
+rule: The core's start names the extension it starts (where it was found), so that its wait covers the extension's other versions.
+file: crates/cineris-core/src/ext/tools.rs
+find: Some(self.approved.source)
+replace: None
+caught-by:
+    cineris-core::it extensions::a_new_versions_start_waits_for_the_old_versions_thread_being_stopped
+
+[break] a-registration-at-a-cache-miss-names-no-extension
+rule: A session that registers an approved extension its cache misses waits, as a start to load it does, for a thread of that extension being stopped under any hash.
+file: crates/cineris-ext/src/engine/mod.rs
+in: register_found
+find: Some(found)
+replace: None
+caught-by:
+    cineris-ext::it left_running::a_new_versions_registration_waits_for_the_old_versions_thread
+
+# From mutations/step-29-signing.breaks (part `signing`).
+# Step 29, the program's side of a self-written extension's review in the
+# application: what the review shows is worked out from its files and
+# checked against what is signed, a review put while the approvals are
+# locked is proposed by the core at the yes and only there, and `/extend`.
+# Broken one at a time, with the tests that must fail
+# (`docs/steps/29/parts/dialog.md`).
+
+[break] the-files-hash-is-not-checked
+rule: A review whose files do not hash to its hash is refused: what would be approved is not what is shown.
+file: crates/cineris-cli/src/review.rs
+in: checked_against
+find: if read.hash != request.hash {
+replace: if false {
+caught-by:
+    cineris-cli::bin/cineris review::tests::a_review_whose_files_do_not_hash_to_its_hash_is_refused
+
+[break] the-pin-is-not-held-to-the-files-shown
+rule: The proposal signed pins the extension at exactly the hash of the files shown.
+file: crates/cineris-cli/src/review.rs
+in: pins_exactly
+find: if pin.hash != read.hash {
+replace: if false {
+caught-by:
+    cineris-cli::bin/cineris review::tests::a_proposal_pinning_other_files_or_another_registration_is_refused
+    cineris-cli::bin/cineris review::tests::the_locked_paths_proposal_is_checked_before_it_is_signed
+
+[break] the-pin-is-not-held-to-the-registration-shown
+rule: The proposal signed carries the registration's hash rebuilt from what the review shows it registered.
+file: crates/cineris-cli/src/review.rs
+in: pins_exactly
+find: if pin.registration.as_deref() != Some(read.registration.as_str()) {
+replace: if false {
+caught-by:
+    cineris-cli::bin/cineris review::tests::a_proposal_pinning_other_files_or_another_registration_is_refused
+
+[break] sign-does-not-check-what-it-signs
+rule: The yes signs only a proposal that passes the one check `shown` makes, the core's proposal for a locked review among them.
+file: crates/cineris-cli/src/review.rs
+in: sign_with
+find: pins_exactly(request, &read, &proposal).map_err(Refused::Failed)?;
+replace: let _ = &read;
+caught-by:
+    cineris-cli::bin/cineris review::tests::the_locked_paths_proposal_is_checked_before_it_is_signed
+
+[break] a-bidirectional-control-is-left-as-it-is
+rule: Every character of a file or a diff that would act unseen is written as its escape, and counted.
+file: crates/cineris-cli/src/review.rs
+in: shown_line
+find: let (shown, count) = visible_counted(rest, &[]);
+replace: let (shown, count) = visible_counted(rest, &['\u{202e}']);
+caught-by:
+    cineris-cli::bin/cineris review::tests::every_character_that_acts_unseen_is_an_escape_counted_per_file
+    cineris-cli::bin/cineris review::tests::a_change_is_shown_as_each_changed_files_diff
+
+[break] a-locked-review-is-put-without-unlocks
+rule: While the person's approvals are locked, a core whose front end cannot open them (over `serve`) refuses the tool at once, before any check.
+file: crates/cineris-core/src/ext/propose.rs
+find: if core.person.verifier().is_none() && !self.parts.unlocks {
+replace: if core.person.verifier().is_none() && !self.parts.unlocks && false {
+caught-by:
+    cineris-core::it proposing::while_the_approvals_are_locked_it_is_refused_before_any_check
+
+[break] a-yes-is-taken-before-the-core-proposes
+rule: A yes to a review put with no proposal is refused, as an unsigned yes is, until the core has proposed the pins for it.
+file: crates/cineris-core/src/clients.rs
+find: let Some(proposal) = &asked.proposal else {
+replace: let Some(proposal) = &asked.proposal else { return None;
+caught-by:
+    cineris-core::it proposing::a_yes_before_the_core_proposes_is_refused
+
+[break] the-open-question-is-not-given-the-proposal
+rule: The proposal the core makes for a locked review is given to its open question, against which the yes is checked.
+file: crates/cineris-core/src/ext/propose.rs
+find: if !give(view.clone()) {
+replace: if false {
+caught-by:
+    cineris-core::it proposing::while_locked_a_review_with_no_proposal_is_signed_once_the_core_proposes_it
+
+[break] propose-review-ignores-the-hash
+rule: The core proposes the pins only for the review of the hash the application asks about, the one waiting in that session.
+file: crates/cineris-core/src/ext/propose.rs
+in: ReviewSlot::propose
+find: .filter(|locked| locked.locked && locked.hash.to_hex() == hash)
+replace: .filter(|locked| locked.locked)
+caught-by:
+    cineris-core::it proposing::propose_review_is_refused_while_locked_for_another_hash_or_session
+
+[break] extend-is-available-where-the-tool-is-not
+rule: `/extend` is available only in a session that declares `propose_extension`.
+file: crates/cineris-core/src/commands.rs
+find: if live.reviews.is_none() {
+replace: if false {
+caught-by:
+    cineris-core::it commands::extend_is_not_available_where_the_tool_is_not
+
+[break] the-application-does-not-declare-reviews
+rule: The application connects as a client that declares `reviews`, since it is given `Start.reviews`: without it every proposal is refused before any check.
+file: crates/cineris-cli/src/interactive.rs
+find: info.capabilities.reviews = cfg!(feature = "scripts");
+replace: info.capabilities.reviews = false;
+caught-by:
+    cineris-cli::bin/cineris interactive::tests::the_application_declares_reviews_and_unlocks
+
+[break] serve-inherits-unlocks
+rule: Only the application, whose dialog is in its own process, has its core put a review while the approvals are locked; a server's clients could never sign one.
+file: crates/cineris-cli/src/interactive.rs
+in: core_options
+find: options.reviews = true;
+replace: options.reviews = true; options.unlocks = true;
+caught-by:
+    cineris-cli::bin/cineris interactive::tests::the_application_declares_reviews_and_unlocks
+
+[break] a-locked-review-claims-the-folder-there
+rule: A review put while the approvals were locked says nothing of whether the folder there is a version the person approved.
+file: crates/cineris-cli/src/review.rs
+in: replaces
+find: let Some(approved) = approved else {
+replace: let Some(approved) = approved.or(Some(None)) else {
+caught-by:
+    cineris-cli::bin/cineris review::tests::a_locked_review_claims_nothing_of_the_folder_there
+
+[break] the-proposal-is-not-held-to-the-stores
+rule: What is signed is exactly what the person's pins' store proposes now for the one approval: no other pin, held list or revision.
+file: crates/cineris-cli/src/review.rs
+in: same_as_now
+find: if *proposal == now.proposal {
+replace: if true {
+caught-by:
+    cineris-cli::bin/cineris review::tests::a_proposal_that_pins_something_else_too_is_refused
+
+[break] what-else-a-yes-changes-is-not-above-the-password
+rule: What a yes also changes in the approvals is said above the password, in the store's words.
+file: crates/cineris-cli/src/review.rs
+find: password_lines.extend(now.also().iter().map(|line| sentence(line)));
+replace: let _ = now.also();
+caught-by:
+    cineris-cli::bin/cineris review::tests::what_else_a_yes_changes_is_shown_in_the_stores_words
+
+[break] a-locked-yes-signs-what-it-did-not-show
+rule: A review put while the approvals were locked is not signed over changes it did not show: it is put again.
+file: crates/cineris-cli/src/review.rs
+in: sign_with
+find: if !now.also().is_empty() && signing.shown_changes.as_ref() != Some(&now.changes) {
+replace: if false {
+caught-by:
+    cineris-cli::bin/cineris review::tests::a_locked_review_is_not_signed_over_what_it_did_not_show
+
+[break] the-diff-base-is-not-hashed
+rule: A change is diffed only against files that hash to the approved version it names.
+file: crates/cineris-core/src/ext/review.rs
+in: read
+find: if hash != approved.hash {
+replace: if false {
+packages: cineris-cli
+caught-by:
+    cineris-cli::bin/cineris review::tests::a_diff_base_that_is_not_the_approved_version_is_refused
+
+[break] the-diff-base-is-not-held-to-the-pins
+rule: The approved version a change is diffed against is the one the person's pins approve now.
+file: crates/cineris-cli/src/review.rs
+in: held_to_now
+find: if named != now.approved.as_ref() {
+replace: if false {
+caught-by:
+    cineris-cli::bin/cineris review::tests::a_diff_base_that_is_not_the_approved_version_is_refused
+
+[break] a-change-of-line-endings-shows-nothing
+rule: A file whose only change is how its lines end says so, with the counts.
+file: crates/cineris-cli/src/review.rs
+in: diffs
+find: if lines.is_empty() {
+replace: if false {
+caught-by:
+    cineris-cli::bin/cineris review::tests::a_change_of_line_endings_alone_shows_something
+
+[break] a-tab-after-the-indentation-is-drawn-as-spaces
+rule: Only a line's indentation has its tabs drawn as spaces; any other tab is its escape, counted.
+file: crates/cineris-cli/src/review.rs
+in: shown_line
+find: let (shown, count) = visible_counted(rest, &[]);
+replace: let spaced = rest.replace('\t', "    "); let (shown, count) = visible_counted(&spaced, &[]);
+caught-by:
+    cineris-cli::bin/cineris review::tests::a_tab_after_the_indentation_is_an_escape
+
+[break] a-review-marked-again-is-rejected
+rule: The failed answer to a review marked to be put again puts it again, and no rejection is recorded.
+file: crates/cineris-core/src/ext/propose.rs
+in: ProposeTool::ask
+find: if again {
+replace: if false {
+caught-by:
+    cineris-core::it proposing::a_locked_review_that_would_change_more_than_shown_is_put_again
+    cineris-core::it proposing::a_marked_open_review_is_put_again_at_its_failed_answer
+
+[break] the-mark-outlives-its-review
+rule: The mark to put a review again is for the one answer it was made for: the review put again is marked by nothing.
+file: crates/cineris-core/src/ext/propose.rs
+in: ProposeTool::ask
+find: again: false
+replace: again: true
+caught-by:
+    cineris-core::it proposing::the_mark_to_put_a_review_again_is_for_one_answer
+
+[break] a-held-entry-kept-is-a-change
+rule: A held entry kept as it is is no change of the approvals: a review put while they were locked is not put again for it.
+file: crates/cineris-core/src/ext/review.rs
+in: changes_of
+find: if before.held_list().iter().any(|old| same_pin(old, pin)) {
+replace: if false {
+packages: cineris-cli
+caught-by:
+    cineris-cli::bin/cineris review::tests::a_held_entry_kept_as_it_is_signs_at_the_first_yes
+
+[break] a-pin-moved-to-held-is-no-change
+rule: A pin of a set that does not count with the person's key, moved to the held list by a yes, is a change the review shows, and a review put while the approvals were locked is put again for it.
+file: crates/cineris-core/src/ext/review.rs
+in: changes_of
+find: for pin in next_held {
+replace: for pin in next_held.iter().take(0) {
+packages: cineris-cli
+caught-by:
+    cineris-cli::bin/cineris review::tests::a_locked_review_is_not_signed_over_what_it_did_not_show
+    cineris-cli::bin/cineris review::tests::what_else_a_yes_changes_is_shown_in_the_stores_words
+
+[break] a-failed-answer-is-the-persons-no
+rule: A failed answer (`failed`) is never the person's no: unmarked, it ends the call with the front end's words, and nothing is recorded as rejected.
+file: crates/cineris-core/src/ext/propose.rs
+in: ProposeTool::ask
+find: if let Some(failed) = &answer.failed {
+replace: if let Some(failed) = answer.failed.as_ref().filter(|_| false) {
+caught-by:
+    cineris-core::it proposing::a_failed_answer_is_not_the_persons_no
+
+[break] a-plain-no-is-put-again-when-marked
+rule: A plain no is the person's even when the front end marked the review to be put again: the mark is taken and ignored.
+file: crates/cineris-core/src/ext/propose.rs
+in: ProposeTool::ask
+find: if let Some(failed) = &answer.failed {
+replace: if again && answer.failed.is_none() { continue; } if let Some(failed) = &answer.failed {
+caught-by:
+    cineris-core::it proposing::a_plain_no_ignores_a_mark
+
+[break] only-a-locked-review-can-be-marked
+rule: Any review waiting for its answer can be marked to be put again, an open one whose pins moved since it was shown among them.
+file: crates/cineris-core/src/ext/propose.rs
+in: ReviewSlot::ask_again
+find: .filter(|locked| locked.hash.to_hex() == hash)
+replace: .filter(|locked| locked.locked && locked.hash.to_hex() == hash)
+caught-by:
+    cineris-core::it proposing::a_marked_open_review_is_put_again_at_its_failed_answer
+
+[break] a-re-ask-is-counted-as-a-yes
+rule: The last refusal of a call that was put again as many times as it may be says how many times it was put, and why each could not be kept, a re-ask as a re-ask.
+file: crates/cineris-core/src/ext/propose.rs
+in: ProposeTool::ask
+in-string: their interface put it to them again
+replace: their pins changed under their yes
+caught-by:
+    cineris-core::it proposing::the_last_refusal_counts_the_asks_and_says_why_each
+
+[break] pins-that-moved-are-not-put-again
+rule: A yes over pins that moved since the review was shown signs nothing, and the review is put to the person again, as the pins stand now.
+file: crates/cineris-cli/src/review.rs
+in: moved
+find: then_again(again, "as they stand now")
+replace: then_again(false, "as they stand now")
+caught-by:
+    cineris-cli::bin/cineris review::tests::a_yes_over_pins_that_moved_since_shown_is_put_again
+
+[break] a-change-proposed-while-locked-is-signed-with-no-diff
+rule: A change of a version the person approved, proposed while their approvals were locked, is not signed with no diff: it is put again with its diff.
+file: crates/cineris-cli/src/review.rs
+in: sign_with
+find: if let Some(approved) = &now.approved {
+replace: if let Some(approved) = now.approved.as_ref().filter(|_| false) {
+caught-by:
+    cineris-cli::bin/cineris review::tests::a_change_proposed_while_locked_is_put_again_with_its_diff
+
+[break] extend-ignores-the-tools-pre-check
+rule: `/extend` is refused where the tool's checks before any other would refuse a review: the level, and no front end that can sign one.
+file: crates/cineris-core/src/commands.rs
+find: let why = crate::ext::propose::cannot_be_reviewed(&live.policy).or_else(|| {
+replace: let why = None.or_else(|| {
+caught-by:
+    cineris-core::it commands::extend_is_available_only_where_a_review_could_be_put
+
+[break] extend-ignores-the-locked-approvals
+rule: `/extend` is refused while the approvals are locked in a core whose front ends cannot open them at the yes.
+file: crates/cineris-core/src/commands.rs
+find: (core.inner.person.verifier().is_none() && !core.inner.options.unlocks)
+replace: (false)
+caught-by:
+    cineris-core::it commands::extend_is_available_only_where_a_review_could_be_put
+
+[break] extend-is-matched-in-one-case
+rule: `/extend` is the harness's in any case, as the application matches it.
+file: crates/cineris-core/src/commands.rs
+in: expand
+find: if call.name.eq_ignore_ascii_case(EXTEND) {
+replace: if call.name == EXTEND {
+caught-by:
+    cineris-core::it commands::extend_asks_for_an_extension_where_the_tool_is_declared
+
+# From mutations/step-29-source.breaks (part `source`).
+# Step 29, the `source` read, `/extend <name>`'s mark and `ext add`'s diff:
+# what a read reaches, from where, who is asked and when not, what the model
+# is given, and what `ext add` shows of a change. Broken one at a time, with
+# the tests that must fail (step 29's design, sections 5, 6 and 8).
+
+[break] a-projects-extension-is-read
+rule: The `source` read reaches only the person's own extension that stands approved in the session, never a project's.
+file: crates/cineris-core/src/ext/propose.rs
+find: one.name() == name && one.approved().source == cineris_ext::source::Source::User
+replace: one.name() == name
+caught-by:
+    cineris-core::it proposing_source::a_projects_extension_is_refused_unasked
+
+[break] a-version-the-pins-no-longer-approve-is-read
+rule: The version read is the one the person's pins approve now, as well as the one the session loaded.
+file: crates/cineris-core/src/ext/propose.rs
+find: let Some(hash) = pinned.filter(|hash| *hash == loaded_hash) else {
+replace: let Some(hash) = Some(loaded_hash) else {
+caught-by:
+    cineris-core::it proposing_source::a_pin_moved_since_the_session_loaded_it_refuses_the_read
+
+[break] a-read-is-never-asked
+rule: A read is asked of a person each time, unless the model proposed the extension in this session or the person named it in this turn.
+file: crates/cineris-core/src/ext/propose.rs
+find: if !exempt {
+replace: if false {
+caught-by:
+    cineris-core::it proposing_source::a_read_is_asked_and_once_allowed_gives_the_approved_files
+    cineris-core::it proposing_source::a_read_denied_gives_nothing
+    cineris-core::it proposing_source::extend_with_a_name_marks_its_turn_and_the_next_is_asked
+    cineris-core::it proposing_source::extend_marks_only_from_the_commands_field_and_a_name_it_holds
+    cineris-core::it proposing_source::a_pin_moved_since_the_session_loaded_it_refuses_the_read
+    cineris-core::it proposing_source::with_no_person_to_ask_it_is_refused
+
+[break] the-models-approved-proposal-is-asked-about
+rule: A read of a version the model proposed and the person approved in this session is not asked.
+file: crates/cineris-core/src/ext/propose.rs
+find: .contains(&loaded_hash)
+replace: .contains(&ContentHash::of(b"another"))
+caught-by:
+    cineris-core::it proposing_source::a_read_after_the_models_approved_proposal_is_not_asked
+
+[break] any-version-of-a-proposed-name-is-read-unasked
+rule: The model's approved proposal spares the read of that version only: a later version of the same name is asked.
+file: crates/cineris-core/src/ext/propose.rs
+find: .contains(&loaded_hash)
+replace: .iter().next().is_some()
+caught-by:
+    cineris-core::it proposing_source::a_later_version_than_the_models_approved_proposal_is_asked
+
+[break] an-approved-proposal-is-not-remembered
+rule: A proposal the person approved is remembered by its version for the session's reads.
+file: crates/cineris-core/src/ext/propose.rs
+find: self.mark_proposed(hash);
+replace: self.mark_proposed(ContentHash::of(b"another"));
+caught-by:
+    cineris-core::it proposing_source::a_read_after_the_models_approved_proposal_is_not_asked
+
+[break] a-supervisors-extend-marks-its-turn
+rule: `/extend <name> …` marks its turn only when a `user` client sent it: a supervisor never stands for the person.
+file: crates/cineris-core/src/core.rs
+find: .is_some_and(|info| info.role == ClientRole::User)
+replace: .is_some_and(|_| true)
+caught-by:
+    cineris-core::it proposing_source::a_supervisors_extend_with_a_name_marks_nothing_and_the_read_is_asked
+
+[break] a-mark-outlives-its-turn
+rule: `/extend <name>` marks its own turn alone: a read in the next turn is asked again.
+file: crates/cineris-core/src/ext/propose.rs
+find: .any(|(marked, named)| marked == turn && named == name)
+replace: .any(|(_, named)| named == name)
+caught-by:
+    cineris-core::it proposing_source::extend_with_a_name_marks_its_turn_and_the_next_is_asked
+
+[break] the-turn-is-not-marked
+rule: The turn a person's `/extend <name>` starts is marked with the name as the prompt is handed to the loop.
+file: crates/cineris-core/src/commands.rs
+find: return reviews.slot().naming(named, start);
+replace: return start();
+caught-by:
+    cineris-core::it proposing_source::extend_with_a_name_marks_its_turn_and_the_next_is_asked
+
+[break] any-first-word-marks-an-extension
+rule: Only a first word that names the person's own extension standing approved marks it; any other is the request's first word.
+file: crates/cineris-core/src/commands.rs
+find: let named = approved.into_iter().find(|name| name == first);
+replace: let named = approved.into_iter().next();
+caught-by:
+    cineris-core::it proposing_source::extend_marks_only_from_the_commands_field_and_a_name_it_holds
+
+[break] the-expansion-does-not-name-the-extension
+rule: `/extend <name> …`'s expansion says which extension the person asks to change.
+file: crates/cineris-core/src/commands.rs
+find: format!("{EXTEND_LINE} {}\n\n{rest}", extend_change_line(name))
+replace: format!("{EXTEND_LINE} {}\n\n{rest}", name)
+caught-by:
+    cineris-core::it proposing_source::extend_with_a_name_marks_its_turn_and_the_next_is_asked
+
+[break] a-read-offers-more-than-once
+rule: A read's question offers only "allow once" and "deny", whatever the rules or the level say.
+file: crates/cineris-core/src/policy.rs
+in: put_to_a_person
+find: vec![ApprovalChoice::AllowOnce, ApprovalChoice::Deny]
+replace: vec![ApprovalChoice::AllowOnce, ApprovalChoice::AllowSession, ApprovalChoice::Deny]
+caught-by:
+    cineris-core::it proposing_source::a_read_is_asked_and_once_allowed_gives_the_approved_files
+
+[break] a-denied-read-is-allowed
+rule: A person's "deny" refuses the read, and nothing of the files is given.
+file: crates/cineris-core/src/policy.rs
+find: PersonAnswer::Denied(response.note)
+replace: PersonAnswer::Allowed
+caught-by:
+    cineris-core::it proposing_source::a_read_denied_gives_nothing
+    cineris-core::it proposing_source::extend_marks_only_from_the_commands_field_and_a_name_it_holds
+
+[break] a-read-nobody-can-be-asked-is-allowed
+rule: Where no person can be asked, the read is refused.
+file: crates/cineris-core/src/policy.rs
+find: return PersonAnswer::Nobody;
+replace: return PersonAnswer::Allowed;
+caught-by:
+    cineris-core::it proposing_source::with_no_person_to_ask_it_is_refused
+
+[break] a-read-is-given-as-it-is
+rule: What a read gives is made visible before it reaches the model: each character that acts unseen written as its escape.
+file: crates/cineris-core/src/ext/propose.rs
+find: let shown = cineris_base::visible_keeping(content, &['\n', '\t']);
+replace: let shown = std::borrow::Cow::Borrowed(content);
+caught-by:
+    cineris-core ext::propose::tests::the_files_given_are_made_visible
+
+[break] a-reads-selectors-are-kept
+rule: A variation selector in what a read gives is its escape, wherever it stands.
+file: crates/cineris-core/src/ext/propose.rs
+find: let shown = cineris_base::selectors_escaped(&shown);
+replace: let shown: &str = &shown;
+caught-by:
+    cineris-core ext::propose::tests::the_files_given_are_made_visible
+
+[break] the-size-asked-about-is-rounded-down
+rule: The question names the size a read sends, in KiB rounded up.
+file: crates/cineris-core/src/ext/propose.rs
+find: format!("{} KiB", bytes.div_ceil(1024))
+replace: format!("{} KiB", bytes / 1024)
+caught-by:
+    cineris-core ext::propose::tests::the_question_counts_the_files_and_their_size
+
+[break] a-read-takes-a-proposals-fields
+rule: `source` takes the extension's name alone: files or tests given with it are refused.
+file: crates/cineris-core/src/ext/propose.rs
+find: .find(|key| object.get(*key).is_some_and(|value| !value.is_null()))
+replace: .find(|_| false)
+caught-by:
+    cineris-core ext::propose::tests::a_source_read_takes_its_name_alone
+
+[break] ext-add-diffs-against-nothing
+rule: `ext add` of a name pinned at another version diffs against that version's approved copy.
+file: crates/cineris-core/src/ext/manage.rs
+find: .map(|(hash, _)| self.approved_files(hash));
+replace: .map(|_| ApprovedBefore::NotKept);
+packages: cineris-core, cineris-cli
+caught-by:
+    cineris-cli::bin/cineris ext::tests::ext_add_shows_the_diff_against_the_approved_copy
+
+[break] ext-add-without-a-copy-shows-nothing-whole
+rule: Where the approved version's files are not kept, `ext add` says so and shows the new version whole.
+file: crates/cineris-cli/src/ext.rs
+find: for file in crate::review::in_order(&after, to_add.main()) {
+replace: for file in crate::review::in_order(&[], to_add.main()) {
+caught-by:
+    cineris-cli::bin/cineris ext::tests::ext_add_shows_the_diff_against_the_approved_copy
+
+[break] a-locked-add-signs-a-change-unshown
+rule: An `ext add` of a change whose approved version was not shown against it, read while the approvals were locked, is refused at the key before anything is evaluated, written or pinned.
+file: crates/cineris-core/src/ext/manage.rs
+find: self.approved_version_shown(&to_add, key)?;
+replace: let _ = &to_add;
+caught-by:
+    cineris-core::it extensions_approving::a_locked_ext_add_of_a_change_is_refused_until_shown_against_the_approved_version
+
+[break] the-unshown-version-is-read-with-the-cores-key
+rule: The version approved is read with the key the password made, never only with the approvals the core has open.
+file: crates/cineris-core/src/ext/manage.rs
+in: approved_version_shown
+find: .pins(Some(&verifier))
+replace: .pins(self.verifier().as_ref())
+packages: cineris-core, cineris-cli
+caught-by:
+    cineris-core::it extensions_approving::a_locked_ext_add_of_a_change_is_refused_until_shown_against_the_approved_version
+    cineris-cli::bin/cineris ext::tests::a_locked_ext_add_of_a_change_is_read_again_against_the_approved_version
+
+[break] ext-add-does-not-ask-again
+rule: On the refusal of a change not shown against its approved version, `ext add` reads it again with the approvals open and asks once more.
+file: crates/cineris-cli/src/ext.rs
+find: refused.code == cineris_core::APPROVED_VERSION_NOT_SHOWN
+replace: refused.code.is_empty()
+caught-by:
+    cineris-cli::bin/cineris ext::tests::a_locked_ext_add_of_a_change_is_read_again_against_the_approved_version
+
+[break] a-version-read-again-is-evaluated-again
+rule: A version read again holding the same snapshot keeps its evaluation, so that its script is not evaluated twice.
+file: crates/cineris-core/src/ext/manage.rs
+find: if earlier.hash == self.hash && earlier.evaluated
+replace: if earlier.hash != self.hash && earlier.evaluated
+packages: cineris-core, cineris-cli
+caught-by:
+    cineris-cli::bin/cineris ext::tests::a_locked_ext_add_of_a_change_is_read_again_against_the_approved_version
+
+[break] ext-add-read-again-asks-what-is-approved-already
+rule: Read again once the approvals are open, a change that is approved as it is already (its folder put back meanwhile to the version approved) is nothing to do: `ext add` says so and asks no password again (the second round of the fourth pull request's review).
+file: crates/cineris-cli/src/ext.rs
+in: after_the_key
+find: if let Some(said) = nothing_to_do(&to_add) {
+replace: if let Some(said) = nothing_to_do(&to_add).filter(|_| false) {
+caught-by:
+    cineris-cli::bin/cineris ext::tests::a_change_read_again_as_the_approved_version_is_nothing_to_do
+
+# From mutations/step-29-tool.breaks (part `tool`).
+# Step 29, `propose_extension` and `extension/review`: who is put a review,
+# how a yes is checked, what refuses a proposal before any check, and what a
+# signed yes hands the approval. Broken one at a time, with the tests that
+# must fail (step 29's design, sections 1, 3, 6 and 7).
+
+[break] a-review-is-put-to-clients-that-did-not-declare-reviews
+rule: `extension/review` is put only to the session's `user` clients that declared `reviews`.
+file: crates/cineris-core/src/clients.rs
+find: Self::Review => capabilities.reviews
+replace: Self::Review => true
+caught-by:
+    cineris-core::it proposing::only_a_user_client_that_declared_reviews_is_put_a_review
+    cineris-core::it proposing::with_no_client_that_can_sign_it_is_refused_before_any_check
+
+[break] a-review-is-answered-by-anyone-it-was-put-to
+rule: A review is a person's: put through the people-only path, so that no other role is put it or answers it.
+file: crates/cineris-core/src/policy.rs
+find: self.clients.ask_people(&session, &asked, put)
+replace: self.clients.ask_people(&session, &self.sink.subscribers(), put)
+caught-by:
+    cineris-core::it proposing::only_a_user_client_that_declared_reviews_is_put_a_review
+
+[break] a-yes-is-taken-unsigned
+rule: A yes to a review is the person's signature over exactly the proposal asked: one that is not is refused, and the question stays open.
+file: crates/cineris-core/src/clients.rs
+in: review_answer_problem
+find: unsigned_yes(proposal, answer.signature.as_deref(), verifier)
+replace: None
+caught-by:
+    cineris-core::it proposing::a_yes_not_signed_over_the_proposal_asked_leaves_the_review_open
+
+[break] a-review-answer-is-not-checked
+rule: A review's answer is checked where it is given, as a trust answer is.
+file: crates/cineris-core/src/clients.rs
+find: && let Some(problem) = review_answer_problem(&request.request, answer, verifier)
+replace: && let Some(problem) = review_answer_problem(&request.request, answer, verifier).filter(|_| false)
+caught-by:
+    cineris-core::it proposing::a_yes_not_signed_over_the_proposal_asked_leaves_the_review_open
+
+[break] a-rejected-hash-is-asked-again
+rule: A proposal of the same hash as one the person rejected in this session is refused without asking.
+file: crates/cineris-core/src/ext/propose.rs
+find: if self.was_rejected(&hash) {
+replace: if false && self.was_rejected(&hash) {
+caught-by:
+    cineris-core::it proposing::a_rejection_is_quoted_and_the_same_proposal_is_not_asked_again
+
+[break] a-rejection-is-not-remembered
+rule: A rejection remembers the proposal's hash for the session.
+file: crates/cineris-core/src/ext/propose.rs
+find: .insert(hash);
+occurrence: 1
+replace: .insert(ContentHash::of(b"another"));
+caught-by:
+    cineris-core::it proposing::a_rejection_is_quoted_and_the_same_proposal_is_not_asked_again
+
+[break] the-note-is-not-quoted
+rule: A rejection's note reaches the model as the person's words.
+file: crates/cineris-core/src/ext/propose.rs
+find: let note = note.map(str::trim).filter(|note| !note.is_empty());
+replace: let note = note.map(str::trim).filter(|_| false);
+caught-by:
+    cineris-core::it proposing::a_rejection_is_quoted_and_the_same_proposal_is_not_asked_again
+
+[break] read-only-is-not-refused
+rule: `propose_extension` is refused at the `read-only` level, before any check.
+file: crates/cineris-core/src/ext/propose.rs
+in: cannot_be_reviewed
+find: if *policy.engine().level() == Level::ReadOnly {
+replace: if *policy.engine().level() == Level::Unrestricted {
+caught-by:
+    cineris-core::it proposing::at_read_only_it_is_refused_before_any_check
+
+[break] no-reviewer-is-not-refused-at-once
+rule: Where no client of the session can sign, the tool is refused at once, before any check.
+file: crates/cineris-core/src/ext/propose.rs
+in: cannot_be_reviewed
+find: if policy.reviewers().is_empty() {
+replace: if false && policy.reviewers().is_empty() {
+caught-by:
+    cineris-core::it proposing::with_no_client_that_can_sign_it_is_refused_before_any_check
+
+[break] the-checks-run-before-the-refusals
+rule: Nothing is checked before the refusals that come at once: the reviewers' look comes first.
+file: crates/cineris-core/src/ext/propose.rs
+find: let core = match self.may_ask() {
+replace: if let Err(error) = cineris_ext::proposal::snapshot(&proposal.files) { return ToolResult::error(error.to_string()); } let core = match self.may_ask() {
+caught-by:
+    cineris-core::it proposing::with_no_client_that_can_sign_it_is_refused_before_any_check
+    cineris-core::it proposing::at_read_only_it_is_refused_before_any_check
+
+[break] a-deny-rule-does-not-reach-it
+rule: A `deny` rule on `propose_extension` refuses it: its plan names it in an `ext` effect.
+file: crates/cineris-core/src/ext/propose.rs
+find: tool: NAME.to_owned()
+occurrence: 2
+replace: tool: format!("{NAME}-not")
+caught-by:
+    cineris-core::it proposing::a_deny_rule_on_it_refuses_it
+
+[break] it-is-declared-headless
+rule: The tool is declared only where a person may review, never in a headless run.
+file: crates/cineris-core/src/assemble.rs
+find: if options.reviews {
+replace: if true {
+caught-by:
+    cineris-core::it proposing::it_is_declared_only_where_a_person_may_review
+
+[break] a-project-extensions-name-is-taken
+rule: A project's extension's name is refused before any check.
+file: crates/cineris-core/src/ext/propose.rs
+find: *source == cineris_ext::source::Source::Project && taken.eq_ignore_ascii_case(name)
+replace: *source == cineris_ext::source::Source::Project && taken == name
+caught-by:
+    cineris-core::it proposing::a_name_another_holds_is_refused_and_a_users_own_is_a_change
+
+[break] an-mcp-servers-name-is-taken
+rule: A name an MCP server of the session holds is refused before any check.
+file: crates/cineris-core/src/ext/propose.rs
+find: .sources_of(SourceKind::Mcp)
+replace: .sources_of(SourceKind::Extension)
+caught-by:
+    cineris-core::it proposing::a_name_another_holds_is_refused_and_a_users_own_is_a_change
+
+[break] the-arguments-are-not-bounded
+rule: `propose_extension`'s arguments are at most 512 KiB.
+file: crates/cineris-core/src/ext/propose.rs
+find: if size > MAX_ARGUMENT_BYTES {
+replace: if size > MAX_ARGUMENT_BYTES * 4 {
+caught-by:
+    cineris-core ext::propose::tests::arguments_over_512_kib_are_refused
+
+[break] moved-does-not-ask-again
+rule: A store that moved under a signed yes is proposed and asked again, afresh.
+file: crates/cineris-core/src/ext/propose.rs
+find: asked.push(format!("their pins changed under their yes: {why}"));
+replace: return ToolResult::error(why);
+caught-by:
+    cineris-core::it proposing::pins_that_moved_under_a_yes_ask_again
+
+[break] the-approval-is-handed-another-snapshot
+rule: A signed yes hands the approval exactly the snapshot shown, the entry checked, the proposal signed and the signature.
+file: crates/cineris-core/src/ext/propose.rs
+find: snapshot: snapshot.clone()
+replace: snapshot: cineris_ext::folder::Snapshot::from_files(BTreeMap::new())
+caught-by:
+    cineris-core::it proposing::a_signed_yes_hands_the_approval_exactly_what_was_shown
+
+[break] an-interrupt-does-not-withdraw-the-review
+rule: An interrupt withdraws the review, and nothing is written.
+file: crates/cineris-core/src/ext/propose.rs
+find: let Some(answered) = cancel.race(self.parts.policy.put_review(request, changed_outside)).await
+replace: let Some(answered) = Some(self.parts.policy.put_review(request, changed_outside).await)
+caught-by:
+    cineris-core::it proposing::nothing_is_written_or_loaded_before_a_signed_yes
+
+[break] a-users-name-differing-in-case-is-proposed
+rule: A proposal whose name differs only in case from one of the user's own extensions is refused before any check.
+file: crates/cineris-core/src/ext/propose.rs
+find: && other.eq_ignore_ascii_case(name)
+replace: && false
+caught-by:
+    cineris-core::it proposing::a_name_differing_only_in_case_from_a_users_extension_is_refused
+
+[break] a-review-does-not-name-its-destination
+rule: A review names the folder a yes writes, as the person is shown paths (section 3).
+file: crates/cineris-core/src/ext/propose.rs
+find: (shown_path(&target, home), there_now(&target, home))
+replace: (String::new(), there_now(&target, home))
+caught-by:
+    cineris-core::it proposing::a_review_says_what_a_yes_replaces_at_the_destination
+
+[break] nothing-there-is-read-as-unreadable
+rule: A destination with nothing at it is named as nothing: a yes replaces nothing there.
+file: crates/cineris-core/src/ext/propose.rs
+find: Err(error) if error.kind() == std::io::ErrorKind::NotFound =>
+replace: Err(error) if false && error.kind() == std::io::ErrorKind::NotFound =>
+caught-by:
+    cineris-core::it proposing::a_review_says_what_a_yes_replaces_at_the_destination
+
+[break] a-link-at-the-destination-is-followed
+rule: A link at the destination is named as a link, which a yes unlinks: it is not followed.
+os: linux
+file: crates/cineris-core/src/ext/propose.rs
+find: match std::fs::symlink_metadata(target) {
+replace: match std::fs::metadata(target) {
+caught-by:
+    cineris-core::it proposing::a_link_at_the_destination_is_named_as_a_link
+
+[break] the-folder-there-is-not-hashed
+rule: A folder at the destination is named by its hash, read unfollowed, so the person sees whether a yes replaces what they approved or something else.
+file: crates/cineris-core/src/ext/propose.rs
+find: hash: there.hash().to_hex()
+replace: hash: String::new()
+caught-by:
+    cineris-core::it proposing::a_review_says_what_a_yes_replaces_at_the_destination
+    cineris-core::it proposing::a_change_carries_the_approved_version_from_its_copy
+
+[break] the-approved-version-is-read-without-the-key
+rule: The approved version a review shows is the one the user's pins approve, counted with the session's key.
+file: crates/cineris-core/src/ext/propose.rs
+find: .pins(Some(verifier))
+replace: .pins(None)
+caught-by:
+    cineris-core::it proposing::a_change_carries_the_approved_version_from_its_copy
+
+[break] the-approved-files-are-not-read-from-the-copy
+rule: A change carries the approved version's files, read from its approved copy (section 5).
+file: crates/cineris-core/src/ext/propose.rs
+find: .and_then(|state| super::approving::copies::read(state, &hash).ok())
+replace: .and_then(|state| super::approving::copies::read(state, &hash).ok().filter(|_| false))
+caught-by:
+    cineris-core::it proposing::a_change_carries_the_approved_version_from_its_copy
+
+[break] the-checks-run-before-the-locked-refusal
+rule: While the person's approvals are locked, the tool is refused at once, before any check (call 12).
+file: crates/cineris-core/src/ext/propose.rs
+find: if core.person.verifier().is_none() && !self.parts.unlocks {
+replace: if let Err(error) = cineris_ext::proposal::snapshot(&proposal.files) { return ToolResult::error(error.to_string()); } if core.person.verifier().is_none() && !self.parts.unlocks {
+caught-by:
+    cineris-core::it proposing::while_the_approvals_are_locked_it_is_refused_before_any_check
+
+
+[break] the-tools-schema-text-asks-less
+rule: The tool's argument schema, read from its text, is the one it was written as: the definition the model is given does not change with the way it is built.
+file: crates/cineris-core/src/ext/propose.rs
+find: "required": ["name"]
+occurrence: 1
+replace: "required": []
+caught-by:
+    cineris-core ext::propose::tests::the_schema_is_the_text_read
+
+# From mutations/step-29-wiring.breaks (part `wiring`).
+# Step 29, the checks wired into a child process: `cineris __ext-check`
+# (`cineris_core::ext::checks::child_main`), the parent that starts it and
+# reads its report as a claim (`Checks`), and `cineris ext add`'s evaluation
+# moved into it. Broken one at a time, with the tests that must fail (step
+# 29's design, section 2).
+
+[break] the-child-runs-without-shedding
+rule: The checks' child sheds what it can before it reads its input or runs anything.
+file: crates/cineris-core/src/ext/checks.rs
+find: if let Err(error) = cineris_sandbox::bare::shed() {
+replace: if let Err(error) = Ok::<(), cineris_sandbox::bare::ShedError>(()) {
+packages: cineris-cli
+caught-by:
+    cineris-cli::system ext_check::sys_ext_check_runs_a_proposal_in_a_child_that_has_shed
+
+[break] the-report-is-taken-without-the-recheck
+rule: The core checks the child's report again against its own manifest and snapshot, and builds the entry itself.
+file: crates/cineris-core/src/ext/checks.rs
+find: let checked = report.checked(manifest, snapshot);
+replace: let checked = Ok::<_, String>(Entry::new(manifest, report.registration.clone().unwrap_or_default(), None));
+caught-by:
+    cineris-core ext::checks::tests::a_forged_report_is_refused_or_fails_closed_at_load
+
+[break] the-report-is-read-without-a-cap
+rule: The child's output is read to at most 256 KiB, and no further.
+file: crates/cineris-core/src/ext/checks.rs
+find: read_capped(read, MAX_BYTES, false)
+replace: read_capped(read, usize::MAX, false)
+caught-by:
+    cineris-core ext::checks::tests::a_report_is_read_to_its_cap_and_no_further
+
+[break] the-deadline-is-not-held
+rule: The parent ends the checks' child at the deadline, on the core's timer.
+file: crates/cineris-core/src/ext/checks.rs
+find: if deadline.as_mut().poll(context).is_ready() {
+replace: if false && deadline.as_mut().poll(context).is_ready() {
+caught-by:
+    cineris-core ext::checks::tests::a_child_that_never_answers_is_ended_at_the_deadline
+
+[break] ext-add-evaluates-in-its-own-process
+rule: `cineris ext add` evaluates the folder in the checks' child, never in its own process.
+file: crates/cineris-core/src/ext/checks.rs
+find: inner.sandbox.program().map(std::path::Path::to_path_buf)
+replace: inner.sandbox.program().map(std::path::Path::to_path_buf).filter(|_| false)
+packages: cineris-cli
+caught-by:
+    cineris-cli::system ext_check::sys_ext_add_evaluates_a_folder_in_the_checks_child
+os: linux
+
+[break] ext-check-is-not-internal
+rule: The CLI's grammar names `__ext-check` an internal subcommand, refused to a session's commands as what it is.
+file: crates/cineris-cli/src/nested.rs
+find: && (first == SANDBOX || first == GUARD || first == EXT_CHECK)
+replace: && (first == SANDBOX || first == GUARD)
+caught-by:
+    cineris-cli::bin/cineris nested::tests::each_command_is_refused_by_the_engine_exactly_when_its_standing_says
+
+[break] checks-run-in-process-without-the-test-hooks
+rule: Where the harness's own program is not known, a build without the test hooks refuses the checks and never runs them in its own process.
+file: crates/cineris-core/src/ext/checks.rs
+find: None if in_process => How::InProcess(std::sync::Arc::clone(clock)),
+replace: None => How::InProcess(std::sync::Arc::clone(clock)),
+caught-by:
+    cineris-core ext::checks::tests::checks_with_nowhere_to_run_are_refused_never_run_in_process
+
+[break] the-child-starts-with-no-guard-on-linux
+rule: On Linux the checks' child is started only under the guard of process trees.
+file: crates/cineris-core/src/ext/checks.rs
+find: Some(_) if cfg!(target_os = "linux") && guard.is_none() => How::Nowhere(
+replace: Some(_) if false => How::Nowhere(
+caught-by:
+    cineris-core ext::checks::tests::checks_with_nowhere_to_run_are_refused_never_run_in_process
+os: linux
+
+# The review of the first pull request: what a forged report can make the
+# core say, a child left running, and what `ext add` refused that a
+# session loads.
+
+[break] an-untrusted-reason-is-shown-raw
+rule: A reason the core gives for a report it cannot trust is made visible and cut before it reaches the words.
+file: crates/cineris-core/src/ext/checks.rs
+find: shown_to_the_model(why)
+replace: why
+occurrence: 1
+caught-by:
+    cineris-core ext::checks::tests::untrusted_words_are_made_visible_and_cut
+
+[break] a-reason-the-checks-did-not-run-is-shown-raw
+rule: A reason the checks did not run, the child's standard error in it, is made visible and cut before it reaches the words.
+file: crates/cineris-core/src/ext/checks.rs
+find: shown_to_the_model(why)
+replace: why
+occurrence: 2
+caught-by:
+    cineris-core ext::checks::tests::untrusted_words_are_made_visible_and_cut
+
+[break] the-reader-quotes-what-it-read
+rule: The refusal of a report or an input the JSON reader cannot read quotes nothing of it, only where it stopped.
+file: crates/cineris-ext/src/checks/mod.rs
+find: format!(
+replace: format!("{error} {}", 0) + &format!(
+in: where_it_stops
+packages: cineris-ext, cineris-core
+caught-by:
+    cineris-core ext::checks::tests::untrusted_words_are_made_visible_and_cut
+    cineris-ext checks::encoding::tests::a_path_the_child_would_refuse_is_refused_when_written
+
+[break] a-forged-count-of-tests-is-read
+rule: A report that counts more tests, left out or not, than a proposal carries is refused when it is read.
+file: crates/cineris-ext/src/checks/report.rs
+find: if report.tests.len().saturating_add(report.tests_left_out) > super::MAX_TESTS {
+replace: if false {
+packages: cineris-core
+caught-by:
+    cineris-core ext::checks::tests::a_forged_count_left_out_is_refused_when_read
+
+[break] a-forged-count-of-calls-is-read
+rule: A report that counts more calls of one test than a test can make is refused when it is read.
+file: crates/cineris-ext/src/checks/report.rs
+find: .any(|test| test.calls.len().saturating_add(test.calls_left_out) > MAX_CALLS)
+replace: .any(|_| false)
+packages: cineris-core
+caught-by:
+    cineris-core ext::checks::tests::a_forged_count_left_out_is_refused_when_read
+
+[break] a-start-nobody-waits-for-is-left-running
+rule: A child whose caller stopped waiting while it started (an interrupt) is ended, reaped, and its folder removed.
+file: crates/cineris-core/src/ext/checks.rs
+find: drop(unsent);
+replace: std::mem::forget(unsent);
+caught-by:
+    cineris-core ext::checks::tests::sys_a_start_nobody_waits_for_is_ended_and_its_folder_removed
+
+[break] the-end-on-drop-ends-nothing
+rule: What ends the child's tree when the caller lets it go ends it.
+file: crates/cineris-core/src/ext/checks.rs
+in: EndOnDrop::drop
+find: tree.end();
+replace: drop(tree);
+caught-by:
+    cineris-core ext::checks::tests::sys_a_child_past_the_deadline_is_ended_and_its_folder_removed
+    cineris-core ext::checks::tests::sys_a_start_nobody_waits_for_is_ended_and_its_folder_removed
+
+[break] the-deadline-lets-the-child-run
+rule: At the deadline the parent ends the child's tree, and its thread then reaps it and removes its folder.
+file: crates/cineris-core/src/ext/checks.rs
+find: drop(end);
+replace: std::mem::forget(end);
+caught-by:
+    cineris-core ext::checks::tests::sys_a_child_past_the_deadline_is_ended_and_its_folder_removed
+
+[break] a-folder-is-given-the-proposals-time
+rule: A folder's main module is given the engine's own time to evaluate, as a session's load gives it.
+file: crates/cineris-ext/src/checks/mod.rs
+find: Kind::Folder => FOLDER_EVALUATION_TIME
+replace: Kind::Folder => EVALUATION_TIME
+caught-by:
+    cineris-ext checks::encoding::tests::a_folder_is_given_the_engines_time_to_evaluate
+
+[break] an-overlong-path-reaches-the-child
+rule: A folder's path longer than the child takes is refused when the input is written, before a process is started.
+file: crates/cineris-ext/src/checks/encoding.rs
+find: if path.len() > MAX_PATH_BYTES {
+replace: if false {
+caught-by:
+    cineris-ext checks::encoding::tests::a_path_the_child_would_refuse_is_refused_when_written
+
+[break] localhost-with-the-roots-dot-is-not-local
+rule: A host name ending in the root's `.` is judged as the name it is.
+file: crates/cineris-ext/src/broad.rs
+find: let host = host.strip_suffix('.').unwrap_or(host);
+replace: let host = host.strip_suffix('\u{0}').unwrap_or(host);
+caught-by:
+    cineris-ext broad::tests::this_machine_in_another_form_is_broad
+
+[break] an-ipv4-address-in-ipv6s-form-is-not-local
+rule: An IPv4 address in IPv6's form is judged as that IPv4 address.
+file: crates/cineris-ext/src/broad.rs
+find: .map(|address| address.to_canonical())
+replace: .map(|address| address)
+caught-by:
+    cineris-ext broad::tests::this_machine_in_another_form_is_broad
+
+[break] every-file-with-a-dot-is-not-the-whole-workspace
+rule: A `read` glob of `*` and `.` alone, such as `**/*.*`, is flagged as reading the whole workspace.
+file: crates/cineris-ext/src/broad.rs
+find: .all(|character| character == '*' || character == '.')
+replace: .all(|character| character == '*')
+caught-by:
+    cineris-ext broad::tests::reading_the_whole_workspace_is_broad
+
+[break] a-registration-may-count-other-tests
+rule: A report that registered and counts other tests than were given is not trusted.
+file: crates/cineris-core/src/ext/checks.rs
+find: if report.evaluation == Evaluation::Registered && counted != input.tests.len() {
+replace: if false {
+caught-by:
+    cineris-core ext::checks::tests::a_forged_count_left_out_is_refused_when_read
