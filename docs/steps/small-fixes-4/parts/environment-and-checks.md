@@ -19,7 +19,7 @@ The harness's own git runs with `GIT_NO_LAZY_FETCH=1`, so that in a partial clon
 
 ## Linux 22.04's tier 1
 
-The maintainers saw tier 1 warn on the runner with Landlock ABI 4. Two runs of `test` there on `main` (`try` 47540660443 and 47540662747) read tier 1 at 12.9 s and 11.1 s above the start of the tests' processes, 65% and 55% of its 20 s budget: no warning. `cineris-tui`'s unit tests took 5.2 s and 4.8 s of it, the slowest 0.32 s (`app::panels::tests::the_live_region_keeps_its_limit_with_a_round_running`). Nothing was changed.
+The maintainers saw tier 1 warn on the runner with Landlock ABI 4. Two runs of `test` there on `main` (`try` 47540660443 and 47540662747), on runners that started a test's process in 2 ms, read tier 1 at 12.9 s and 11.1 s above that start, 65% and 55% of its 20 s budget. The schema part's final run (`try` 47542427161) drew a runner at 4 ms and read it at 21.2 s (106%), with tiers 2 and 3 slower in the same proportion, about 1.6 times. No test is the cause: the slowest unit test took 1.1 s (an `xtask` test), and `cineris-tui`'s unit tests 8.4 s against 5.2. The cause is the runner drawn, and it is written in [testing-and-ci.md](../../../testing-and-ci.md), under the final run. No test was changed, and no budget.
 
 ## Not seen again
 
