@@ -35,7 +35,9 @@ The constructors, from the symbols of the unstripped build:
 | `Toolbox::read_only` (`read`, `outline` and `tool_search` made inline) | 11,772 | 1,578 |
 | `schema_from_text` | | 99 |
 
-Windows was not measured here.
+On a hosted Windows runner (`try` 47540645076, `size --check --against-main`, `dist` profile), `x86_64-pc-windows-msvc`: 24,244,224 bytes against `main`'s 24,345,600 (run 47537212994), **−101,376 (−99.0 KiB)**.
+
+**Start-up** on one Windows runner, the head against `main`, five rounds of 30 runs each, `dist` build (`try` 47540648005, `startup`): every measurement within noise, from −0.26 ms (−1.4%) to +0.33 ms (+1.8%); `cineris -p` to its request 23.14 ms against 23.22. The schemas are read once as the tools are made, never per request.
 
 ## The review
 
