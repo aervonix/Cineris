@@ -224,7 +224,7 @@ mod tests {
             dirs,
             workspace: Some(workspace),
             trust,
-            ..LoadOptions::new(env)
+            ..LoadOptions::new(env, cineris_config::UserPinState::FileAsIs)
         };
         cineris_config::load(&options).unwrap()
     }

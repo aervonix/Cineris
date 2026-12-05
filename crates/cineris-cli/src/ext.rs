@@ -79,12 +79,14 @@ fn fail(name: &str, error: &OpError) -> Done {
 /// is not echoed (`crate::approvals::Taken`).
 fn core(name: &str, asks: bool) -> Result<(Core, Option<crate::approvals::Taken>), Done> {
     let env = Env::from_process();
-    let loaded = cineris_config::load(&cineris_config::LoadOptions::new(env.clone())).map_err(
-        |failure| {
-            say(name, &failure.render(&env));
-            exit::USAGE
-        },
-    )?;
+    let loaded = cineris_config::load(&cineris_config::LoadOptions::new(
+        env.clone(),
+        cineris_config::UserPinState::NoPin,
+    ))
+    .map_err(|failure| {
+        say(name, &failure.render(&env));
+        exit::USAGE
+    })?;
     let taken = if asks {
         crate::approvals::Taken::take(crate::interactive::overrides(&loaded.settings.terminal))
     } else {

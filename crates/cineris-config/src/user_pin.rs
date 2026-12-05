@@ -12,6 +12,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use cineris_protocol::lease::{Rule, RuleAction};
 use toml::Value;
 
 use crate::key::KeyPath;
@@ -51,8 +52,9 @@ const PROTECTIVE: [&str; 10] = [
 /// Keys of the user's alone that are free all the same: they spend, wait
 /// or show, and grant nothing. `managed.locked` is read only from the
 /// managed file.
-const FREE: [&str; 13] = [
+const FREE: [&str; 14] = [
     "terminal.*",
+    "tui.*",
     "usage.week_start",
     "usage.ranges",
     "providers.*.idle_timeout",
@@ -197,7 +199,7 @@ fn setting_key(key: &KeyPath) -> KeyPath {
 
 /// Where the user's file stands against the person's approval: what the
 /// loader judges its user's file by (`LoadOptions::user_pin`).
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum UserPinState {
     /// No verified pin: none was signed, approvals are not set up, there is
     /// no terminal to ask the password at, or the store does not check.
@@ -207,10 +209,9 @@ pub enum UserPinState {
     NoPin,
     /// The pin the store holds, its signature verified.
     Verified(UserPin),
-    /// The file as it is, unjudged: as before the pin. A later part of the
-    /// same pull request makes every caller choose; until then it is the
-    /// default, so that every caller loads as it did.
-    #[default]
+    /// The file as it is, unjudged: as before the pin. Nothing of the
+    /// product passes it but a headless run with no terminal, where the
+    /// owner chose it; a test of the file's own meaning may.
     FileAsIs,
 }
 
@@ -240,6 +241,34 @@ pub(crate) fn gate_of(hook: &Value) -> Option<HookSettings> {
         Some(HookEventName::ToolBefore | HookEventName::PromptSubmit)
     );
     (hook.enabled && !hook.observe && decides).then_some(hook)
+}
+
+/// What the gate `file` gates beyond what the pin's gate of its name gates
+/// (`pinned`, `None` where the pin has no gate of it): the tools it adds,
+/// an empty list for every tool, or `None` when it gates nothing more. One
+/// the pin lacks, or has on another event, gates all it names; a
+/// `tool.before` gate whose list names more tools gates those more; one
+/// whose list is empty where the pin's is not gates every tool. The lists
+/// are compared entry by entry, as written: an entry the pin's list does
+/// not have is more, whatever it matches.
+#[must_use]
+pub fn gated_beyond(file: &HookSettings, pinned: Option<HookSettings>) -> Option<Vec<String>> {
+    let Some(pinned) = pinned.filter(|pinned| pinned.event == file.event) else {
+        return Some(file.tools.clone());
+    };
+    if file.event == Some(HookEventName::PromptSubmit) || pinned.tools.is_empty() {
+        return None;
+    }
+    if file.tools.is_empty() {
+        return Some(Vec::new());
+    }
+    let more: Vec<String> = file
+        .tools
+        .iter()
+        .filter(|tool| !pinned.tools.contains(tool))
+        .cloned()
+        .collect();
+    (!more.is_empty()).then_some(more)
 }
 
 /// The pinned part of the user's file: every key whose [`UserClass`] is not
@@ -314,6 +343,34 @@ impl UserPin {
     /// The profiles with pinned keys, by name.
     pub fn profile_names(&self) -> impl Iterator<Item = &str> {
         self.profiles.keys().map(String::as_str)
+    }
+
+    /// The `allow` rules the pin approves, at the file's top level and in
+    /// each profile, each once: what the permission engine keeps of the
+    /// user's own `allow` rules when it checks them again
+    /// (`docs/architecture/06-permissions-and-sandbox.md`, "The user's own
+    /// grants"). A rule is its three fields together. An entry that does not
+    /// read as a rule approves nothing.
+    #[must_use]
+    pub fn allow_rules(&self) -> Vec<Rule> {
+        let mut rules: Vec<Rule> = Vec::new();
+        for table in std::iter::once(&self.file).chain(self.profiles.values()) {
+            let Some(Value::Array(entries)) = table
+                .get("permissions")
+                .and_then(|permissions| permissions.get("rules"))
+            else {
+                continue;
+            };
+            for entry in entries {
+                if let Ok(rule) = entry.clone().try_into::<Rule>()
+                    && rule.action == RuleAction::Allow
+                    && !rules.contains(&rule)
+                {
+                    rules.push(rule);
+                }
+            }
+        }
+        rules
     }
 
     /// Whether nothing is pinned.

@@ -280,6 +280,10 @@ pub struct ResetReport {
     /// accepted asks again, and every entry is kept (the signed approvals'
     /// second pull request, call 3).
     pub learned: usize,
+    /// Whether the approval of the user's own configuration file carried a
+    /// signature, now taken off: what widens in the file waits for the
+    /// person's yes again (the signed approvals' third pull request).
+    pub user_config: bool,
     /// Each store the reset left as it was, a sentence that names its file
     /// (under `~`) and why: it could not be read (another program wrote what
     /// this version does not understand, or put a folder or a link at its
@@ -574,6 +578,7 @@ impl Core {
             Some(_) => Ok(()),
             None => {
                 self.inner.person.open(key.verifier());
+                crate::user_config::approvals_opened(&self.inner);
                 Ok(())
             }
         }
@@ -821,7 +826,12 @@ impl Core {
         // What stands at a lock's name and is not a file (a folder, a link)
         // would keep the reset from taking it: moved aside. A lock file
         // holds nothing; one another process holds is waited for.
-        for file in [state.pins_file(), state.trust_file(), key_file.clone()] {
+        for file in [
+            state.pins_file(),
+            state.trust_file(),
+            state.user_config_file(),
+            key_file.clone(),
+        ] {
             let lock = lock_path(&file);
             if !is_file(&lock) {
                 set_aside(&lock).map_err(|failure| KeyRefusal::Failed(shown(failure, &lock)))?;
@@ -927,6 +937,25 @@ impl Core {
                 )),
             }
         }
+        // The approval of the user's own configuration file: its signature
+        // taken off as the other stores' are, the content kept to show what
+        // was approved (the signed approvals' third pull request).
+        let user_config_file = state.user_config_file();
+        let user_config = free_within(&user_config_file, wait).and_then(|()| {
+            cineris_policy::UserConfigStore::new(&user_config_file, Arc::clone(&clock))
+                .strip_signature()
+                .map_err(|failure| failure.to_string())
+        });
+        match user_config {
+            Ok(stripped) => report.user_config = stripped,
+            Err(failure) => report.left.push(shown(
+                format!(
+                    "The approval of your own configuration was left as it was, and counts for \
+                     nothing under your new password: {failure}"
+                ),
+                &user_config_file,
+            )),
+        }
         let (learned, left) =
             crate::knowledge::strip_ledgers(state.root(), &self.inner.options.clock);
         report.learned = learned;
@@ -957,6 +986,7 @@ impl Core {
         // A reset's new key replaces an open one: the old one checks
         // nothing that is left signed.
         self.inner.person.open(key.verifier());
+        crate::user_config::approvals_opened(&self.inner);
         Ok((key, report))
     }
 
@@ -970,6 +1000,7 @@ impl Core {
         // A reset's new key replaces an open one: the old one checks
         // nothing that is left signed.
         self.inner.person.open(key.verifier());
+        crate::user_config::approvals_opened(&self.inner);
         Ok(key)
     }
 }

@@ -1629,6 +1629,14 @@ open_enum! {
         /// A setting of the project's that raises cost or widens access,
         /// held back until the project is trusted (since step 23).
         Settings => "settings",
+        /// A change in the person's own configuration file that widens what
+        /// runs without asking them, waiting for their signed yes: in the
+        /// question about that file, whose `proposal` is of the unit
+        /// `user_config` (since the signed approvals' third pull request).
+        /// Its `name` is the key (a profile's as `profiles.<name>.<key>`, a
+        /// hook's as `hooks.<name>`); its `detail` the value the file gives,
+        /// what is in force meanwhile, and where the file sets it.
+        UserSetting => "user_setting",
     }
 }
 
@@ -1659,12 +1667,22 @@ pub struct TrustResource {
 }
 
 /// `trust/request`: may this project's executable resources be used?
+///
+/// Since the signed approvals' third pull request it also asks about the
+/// person's own configuration file, when the file widens what runs without
+/// asking them past what they approved: its `proposal` is then of the unit
+/// `user_config`, its `workspace` is the file, its resources are each of
+/// the kind `user_setting`, and it is answered yes, signed, or not now
+/// (`trusted` false, with neither `never` nor `keep`, which are refused).
+/// Not now goes on as approved: the narrowings apply, and what widens
+/// waits.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct TrustRequest {
     /// The session.
     pub session_id: SessionId,
-    /// The project's workspace root.
+    /// The project's workspace root; for a question about the person's own
+    /// configuration, that file, as a person reads it.
     pub workspace: String,
     /// What it asks to be trusted with.
     pub resources: Vec<TrustResource>,

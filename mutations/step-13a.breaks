@@ -290,14 +290,8 @@ caught-by:
 [break] nobody-to-ask-allows
 rule: A call that needs an answer runs only when somebody allows it: with nobody to ask it is refused.
 file: crates/cineris-core/src/policy.rs
-find:
-    if asked.is_empty() && !waits {
-        return self.nobody(&call, &question, host.is_none());
-    }
-replace:
-    if asked.is_empty() && !waits {
-        return Verdict::Allow;
-    }
+find: return self.nobody(&call, &question, host.is_none());
+replace: return Verdict::Allow;
 caught-by:
     cineris-core::it approvals::with_fail_on_denial_a_call_nobody_can_answer_ends_the_turn_as_denied
     cineris-core::it approvals::with_nobody_to_ask_the_call_is_refused_recorded_and_the_run_goes_on
