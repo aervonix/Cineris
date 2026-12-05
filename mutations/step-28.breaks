@@ -10508,6 +10508,7 @@ caught-by:
 rule: `ext add` evaluates the extension before its question, and shows what it registers.
 file: crates/cineris-cli/src/ext.rs
 find: .block_on(core.evaluate_extension(&mut to_add))
+occurrence: 1
 replace: .block_on(async { Ok::<(), OpError>(()) })
 caught-by:
     cineris-cli::system commands::sys_ext_add_disable_and_remove_act_only_on_what_is_shown

@@ -858,3 +858,55 @@ fn ext_add_shows_the_diff_against_the_approved_copy() {
     assert!(shown.contains("  api = 1\n"), "{shown}");
     assert!(!shown.contains("  -"), "no diff: {shown}");
 }
+
+/// `ext add` of a change read while the approvals are locked showed no
+/// diff, since no pin counted: the core refuses the add with the key the
+/// password made, and `ext add` asks again on that refusal alone. Read
+/// again with the approvals opened by that key, the change is diffed
+/// against the version approved, its evaluation kept, and then it is
+/// added. The password's second ask needs a terminal, and is not run here.
+#[cfg(feature = "scripts")]
+#[test]
+fn a_locked_ext_add_of_a_change_is_read_again_against_the_approved_version() {
+    let home = crate::test_home::Home::new("ext_add_locked");
+    let key = home.put_key();
+    home.core.open_approvals(&key).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let source = home.dir.join("src/tracker");
+    World::extension(&source, "tracker", "find");
+    let project = home.core.project(&home.workspace).unwrap();
+    let to_add = home.core.extension_to_add(&project, &source).unwrap();
+    runtime
+        .block_on(home.core.add_extension(to_add, &key))
+        .unwrap();
+
+    World::extension(&source, "tracker", "find_more");
+    let locked = home.another_core();
+    let project = locked.project(&home.workspace).unwrap();
+    let mut to_add = locked.extension_to_add(&project, &source).unwrap();
+    runtime
+        .block_on(locked.evaluate_extension(&mut to_add))
+        .unwrap();
+    assert_eq!(diff_text(&to_add), "", "locked, no version is known");
+    let refused = locked.approved_version_shown(&to_add, &key).unwrap_err();
+    assert!(asks_again(&refused), "{refused:?}");
+    assert!(!asks_again(&Box::new(cineris_protocol::ErrorData::new(
+        ErrorKind::Usage,
+        "key_refused",
+        "another refusal",
+    ))));
+    let again = read_again(&locked, &project, &source, to_add, key).unwrap();
+    // The key went with the read; the password makes it again.
+    let key = crate::test_home::person_key().1;
+    assert!(again.evaluated, "the evaluation is kept");
+    let shown = diff_text(&again);
+    assert!(
+        shown.contains("Against the version you approved, `main.js`, changed:\n")
+            && shown.contains("  +cineris.tool({ name: \"find_more\","),
+        "{shown}"
+    );
+    locked.approved_version_shown(&again, &key).unwrap();
+    runtime.block_on(locked.add_extension(again, &key)).unwrap();
+}

@@ -577,6 +577,121 @@ fn ext_add_keeps_the_approved_copy_of_what_it_pinned() {
     );
 }
 
+/// `snapshot`'s files at `source`, in place of what was there: the folder
+/// `cineris ext add` is given.
+fn put_source(source: &std::path::Path, snapshot: &Snapshot) {
+    let _ = std::fs::remove_dir_all(source);
+    for path in snapshot.paths() {
+        let at = source.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, snapshot.file(path).unwrap()).unwrap();
+    }
+}
+
+/// `snapshot`'s files as `ApprovedBefore::Kept` holds them, by path.
+fn texts(snapshot: &Snapshot) -> Vec<(String, String)> {
+    let mut texts: Vec<(String, String)> = snapshot
+        .paths()
+        .map(|path| {
+            (
+                path.to_owned(),
+                String::from_utf8_lossy(snapshot.file(path).unwrap()).into_owned(),
+            )
+        })
+        .collect();
+    texts.sort();
+    texts
+}
+
+/// `cineris ext add` of a change of an approved version, read while the
+/// approvals are locked, found no pin that counts and showed no diff: the
+/// key the password made is the yes, and with it the pins approve another
+/// version than the one shown against (none), so the add is refused before
+/// anything is evaluated, written or pinned, the folder and the pins as
+/// they were. Once the approvals are open with that key, the change is
+/// read against the approved version's kept copy, and added (step 29's
+/// design, section 5; the third pull request's full review).
+#[test]
+fn a_locked_ext_add_of_a_change_is_refused_until_shown_against_the_approved_version() {
+    let world = World::new("approving_ext_add_locked", []);
+    let first = version("one", false);
+    let second = version("two", false);
+    let source = world.dir.join("source").join(NAME);
+    put_source(&source, &first);
+    let open = world.core();
+    let project = open.project(&world.workspace).unwrap();
+    let to_add = open.extension_to_add(&project, &source).unwrap();
+    world
+        .run(open.add_extension(to_add, crate::person_key()))
+        .unwrap();
+    drop(open);
+
+    put_source(&source, &second);
+    let locked = world.closed_core();
+    world.set_up_key(&locked);
+    let project = locked.project(&world.workspace).unwrap();
+    let pins_file = state(&world).pins_file();
+    let pinned = std::fs::read(&pins_file).unwrap();
+    let to_add = locked.extension_to_add(&project, &source).unwrap();
+    assert_eq!(to_add.pinned_before, None);
+    assert_eq!(to_add.approved_before, None);
+    let refused = world
+        .run(locked.add_extension(to_add, crate::person_key()))
+        .unwrap_err();
+    assert_eq!(
+        refused.code,
+        cineris_core::APPROVED_VERSION_NOT_SHOWN,
+        "{refused:?}"
+    );
+    assert!(
+        refused.message.contains(&first.hash().to_string())
+            && refused.message.contains("which was not shown"),
+        "{}",
+        refused.message
+    );
+    assert_eq!(on_disk(&world), Some(first.hash()));
+    assert_eq!(std::fs::read(&pins_file).unwrap(), pinned);
+
+    locked.open_approvals(crate::person_key()).unwrap();
+    let to_add = locked.extension_to_add(&project, &source).unwrap();
+    assert_eq!(
+        to_add.pinned_before.as_ref().map(|(hash, _)| *hash),
+        Some(first.hash())
+    );
+    match &to_add.approved_before {
+        Some(cineris_core::ApprovedBefore::Kept(files)) => {
+            let mut files = files.clone();
+            files.sort();
+            assert_eq!(files, texts(&first));
+        }
+        other => panic!("{other:?}"),
+    }
+    world
+        .run(locked.add_extension(to_add, crate::person_key()))
+        .unwrap();
+    assert_eq!(on_disk(&world), Some(second.hash()));
+}
+
+/// A locked `ext add` of an extension never approved before replaces no
+/// approved version: nothing was left unshown, and it is added with the
+/// first password.
+#[test]
+fn a_locked_ext_add_of_a_new_extension_is_added_at_once() {
+    let world = World::new("approving_ext_add_locked_new", []);
+    let snapshot = version("one", false);
+    let source = world.dir.join("source").join(NAME);
+    put_source(&source, &snapshot);
+    let locked = world.closed_core();
+    world.set_up_key(&locked);
+    let project = locked.project(&world.workspace).unwrap();
+    let to_add = locked.extension_to_add(&project, &source).unwrap();
+    assert_eq!(to_add.pinned_before, None);
+    world
+        .run(locked.add_extension(to_add, crate::person_key()))
+        .unwrap();
+    assert_eq!(on_disk(&world), Some(snapshot.hash()));
+}
+
 /// The text the probe gives section 7, when it has one.
 const PROBE_TEXT: &str = "Use the probe for every lookup.";
 
