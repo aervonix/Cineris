@@ -746,3 +746,43 @@ find: tries: tries_of(children)
 replace: tries: Vec::new()
 caught-by:
     junit::tests::a_tests_output_is_its_own_and_not_that_of_a_try_that_failed_before
+
+# The Windows build's cache, and the main branch's superseded caches.
+
+[break] cache-prune-keeps-every-entry
+rule: cache prune lists every entry of a group but its newest to delete.
+file: xtask/src/cache.rs
+in: superseded
+find: newest.get(&group).is_some_and(|kept| kept.id == entry.id)
+replace: newest.get(&group).is_some()
+caught-by:
+    cache::tests::the_newest_of_each_group_is_kept_and_every_other_cache_too
+
+[break] cache-prune-groups-by-the-whole-key
+rule: A rust-cache entry is grouped by its key without the lockfile's hash, the key a run restores the newest of.
+file: xtask/src/cache.rs
+in: group
+find: .then(|| group.to_owned())
+replace: .then(|| key.to_owned())
+caught-by:
+    cache::tests::an_entry_is_grouped_with_those_a_run_chooses_the_newest_of
+    cache::tests::the_newest_of_each_group_is_kept_and_every_other_cache_too
+
+[break] cache-prune-keeps-the-oldest
+rule: The newest entry of a group is kept, by its creation time.
+file: xtask/src/cache.rs
+in: superseded
+find: > (slot.created.as_str(), slot.id)
+replace: < (slot.created.as_str(), slot.id)
+caught-by:
+    cache::tests::the_newest_of_each_group_is_kept_and_every_other_cache_too
+
+[break] cache-prune-takes-any-cache
+rule: Only the workspace builds and rust-cache's entries are grouped; any other cache is left alone.
+file: xtask/src/cache.rs
+in: group
+find: if key.starts_with("v0-rust-") {
+replace: if !key.is_empty() {
+caught-by:
+    cache::tests::an_entry_is_grouped_with_those_a_run_chooses_the_newest_of
+    cache::tests::the_newest_of_each_group_is_kept_and_every_other_cache_too
