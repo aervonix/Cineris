@@ -95,6 +95,60 @@ A test cannot make a file of root's, so `Anchor::read` of a real anchor that pas
 
 ## Left open
 
-- **Root.** A harness run as root (euid 0) passes every condition, and its programs can write `/etc/cineris/anchors/0.pub`. The design names no refusal for it; refusing the anchor for euid 0, as Windows refuses an elevated harness, is recommended.
+- **Root.** Settled by the review fixes, below.
 - **Groups from other sources.** Membership is read from `/etc/group`, `/etc/passwd` and the process's own groups; a group an NSS source (sssd, LDAP) gives that is not held now is not seen. The process's held groups are seen whatever their source.
-- **WSL's interop socket.** The refusal follows the design: `binfmt_misc`'s entries. A program could also reach Windows through the socket `WSL_INTEROP` names with interop's `binfmt` entries off; whether `wsl.exe -u root` is then reachable was not measured.
+- **WSL's interop socket.** Settled by the review fixes: the anchor does not hold anywhere on WSL.
+
+## Review fixes
+
+The maintainers settled these findings of the review of this part on 2026-12-05; the constructor rule's move to `cargo xtask rules` is the session's, apart. They change C1 and C3, in commits after the C4 commit that are not part of it.
+
+- **Root and capabilities (Linux).** `root_refusal(status)` refuses a harness whose effective user is root, and also one whose real, saved or file system user is (a process may set its effective user back to its real or saved one with no capability); and one whose `CapEff`, `CapPrm` or `CapAmb` in `/proc/self/status` is not empty. What cannot be read refuses. `LinuxFacts` holds the text of `/proc/self/status` beside `uid_map`, as `status`, and `holding` asks it after the namespace.
+- **WSL: no anchor anywhere on WSL.** WSL is told as before (`osrelease` naming Microsoft, or `WSL_DISTRO_NAME` or `WSL_INTEROP` set), and refuses whatever interop's state: through the Windows drives, a program here can make Windows run `wsl.exe -u root` at the next log-on. `Interop`, `INTEROP_NAMES` and the reads of `binfmt_misc` are gone; `WslFacts` keeps the three facts that tell WSL.
+- **The Windows folder chain.** `admin_file::check_below(root, file)` and `read_below(root, path)` ask of every folder from `root` down to the file's own, as `check` asks of the managed file's folder: owned by SYSTEM, the Administrators group or TrustedInstaller, no link or junction, and none of `DELETE`, `DELETE_CHILD`, `WRITE_DAC` and `WRITE_OWNER` the user's, each folder judged before anything below it is looked at. `chain_below(root, file)` gives the names asked and their roles, a pure function tested on every system; a file not below `root` is refused. On Linux the walk from `/` already asks of every folder. The anchor is read with `read_below` from the folder that holds `anchors` (`<program data>\cineris`); the managed file's `check` and `read` are as they were.
+- **Windows privileges as an allow-list.** `WRITE_PAST_A_LIST` is replaced by `STANDARD_USER_PRIVILEGES`: `SeChangeNotifyPrivilege`, `SeShutdownPrivilege`, `SeUndockPrivilege`, `SeIncreaseWorkingSetPrivilege` and `SeTimeZonePrivilege`. Any other privilege the token holds, enabled or not, refuses. `WindowsToken::privileges` is now every privilege's name (`Vec<String>`), read with `LookupPrivilegeNameW`; one that cannot be named fails the read, which refuses.
+- **`Anchor::read` asks `holds_here()` itself**, before any file is looked at, and refuses with `AnchorError::DoesNotHold { reason }`. Its tests reach it through a private function of the module, `read(path, &Holding)`, which takes a path, never bytes, and reads only through the administrator's check; nothing outside the module can call it in any build.
+- **Groups.** `microk8s` joins the Linux groups. On Windows a token holding Hyper-V Administrators (`S-1-5-32-578`), enabled or for deny only, is refused (`WindowsToken::hyper_v_administrators`). `docker-users` is a residual that `security.md` states.
+
+### The interfaces that changed
+
+```rust
+// cineris-base, admin_file
+pub fn chain_below(root: &Path, file: &Path) -> Option<Vec<(PathBuf, Role)>>;
+pub fn check_below(root: &Path, file: &Path) -> Verdict;
+pub fn read_below(root: &Path, path: &Path) -> Result<Vec<u8>, AdminFileError>;
+pub const STANDARD_USER_PRIVILEGES: [&str; 5];   // in place of WRITE_PAST_A_LIST
+pub struct WindowsToken { elevation_type, elevated, administrators_enabled, administrators_deny_only,
+                          hyper_v_administrators: bool, privileges: Vec<String> }
+
+// cineris-policy, signed::anchor
+pub enum AnchorError { DoesNotHold { reason: String }, NotAdministrators { .. }, Unreadable { .. }, NotUnderstood { .. } }
+pub struct LinuxFacts { pub uid_map: Option<String>, pub status: Option<String>, pub wsl: WslFacts, pub groups: GroupFacts }
+pub struct WslFacts { pub osrelease: Option<String>, pub distro_name_set: bool, pub interop_set: bool }
+pub fn root_refusal(status: Option<&str>) -> Option<String>;
+pub const ROOT_GROUPS: [&str; 6];                 // microk8s added
+// gone: Interop, INTEROP_NAMES
+```
+
+### Tests added or changed
+
+| Test | What it shows |
+|---|---|
+| `cineris-base admin_file::tests::below_a_root_every_folder_from_the_root_down_is_asked` | The chain from `<program data>\cineris` to the anchor: the root, `anchors`, the file; the managed file's; none for a file not below the root, which `check_below` refuses |
+| `…::on_windows_a_cineris_folder_of_the_users_or_a_link_refuses_the_chain` | The chain's top, a `cineris` folder the user owns or that is a link, refused; each of the four rights over it refused |
+| `…::on_linux_a_file_of_the_users_is_refused_and_one_of_roots_passes` | Also `read_below` |
+| `cineris-policy signed::anchor::tests::root_or_a_capability_refuses_the_anchor` | Root as the effective, real or saved user; each of the three capability sets; the inherited and bounding sets do not refuse; unreadable, a line gone and a garbled one refuse |
+| `…::wsl_is_refused_whatever_its_interop_by_its_release_or_either_variable` | Each sign of WSL refuses with nothing of interop's asked, and says why in the person's terms |
+| `…::on_windows_only_a_standard_user_not_elevated_holds` | A standard user's five privileges hold, and fewer; each of twelve others, alone or beside them, refuses; Hyper-V Administrators refuses |
+| `…::a_group_that_gives_root_refuses_held_or_listed` | `microk8s` held, listed and primary |
+| `…::where_the_anchor_does_not_hold_nothing_is_read` | Through the seam: a file not there, the user's and root's are each refused as not holding, with the reason |
+| `…::reading_the_anchor_asks_where_it_runs` | `Anchor::read` refuses as `holds_here` does where it runs, and reads where it holds |
+| `…::the_place_holds_only_when_every_fact_allows_it` | Root, a capability, an unreadable status, `WSL_INTEROP` alone and `microk8s` each refuse together with the other facts |
+
+The reviewer's probes are turned: root no longer passes `holding`; WSL with interop off, and WSL with `WSL_INTEROP` set and nothing registered, refuse; `microk8s` refuses.
+
+### Breaks
+
+Added to `mutations/signed-approvals-admin-anchor-base.breaks`: the chain's grandparent not checked; `Anchor::read` not asking `holds_here`; the refusal not heeded before reading; root passed; the capabilities not read; WSL taken as holding; the privilege allow-list widened; Hyper-V Administrators not asked; `microk8s` dropped. The two interop breaks are gone with the interop reading, `privileges-not-asked` became `privilege-allow-list-widened`, and `admin-file-read-unchecked` and `anchor-read-unchecked` follow their code. Every break is of code every system builds.
+
+**`read-not-asking-holds-here` is caught only where the anchor does not hold.** No test can make `holds_here` refuse on every machine, so its test compares `Anchor::read` with `holds_here` where it runs: it bites on WSL, as root, in `docker` (the hosted Linux runners' user is) and on an administrator's Windows account (the hosted Windows runners'), and on a native Linux machine where the anchor holds the break survives.
