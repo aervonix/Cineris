@@ -4323,6 +4323,29 @@ mod tests {
         ] {
             assert!(workflow.contains(exact), "{exact}");
         }
+        // Each share marks its record begun before anything can fail, and
+        // uploads it, with its kept reports, over an earlier attempt's; the
+        // gathering keeps the shares' reports for try-result.
+        for exact in [
+            "      - name: Mark the share as begun\n        if: matrix.shard != 0\n",
+            "printf '{\"shard\":%d,\"of\":%d,\"os\":\"%s\",\"end\":null}\\n' \"$TRY_SHARD\" \"$TRY_SHARDS\" \"$TRY_OS\" > target/mutate/shard.json",
+            "          path: |\n            target/mutate/shard.json\n            target/mutate/logs/baseline-*.junit.xml\n",
+            "            ${{ runner.temp }}/try-output.log\n            ${{ runner.temp }}/shards/*/logs/baseline-*.junit.xml\n",
+        ] {
+            assert!(workflow.contains(exact), "{exact}");
+        }
+        assert_eq!(
+            workflow.matches("upload-artifact@").count(),
+            workflow.matches("          overwrite: true\n").count(),
+            "every upload replaces an earlier attempt's"
+        );
+        let mark = workflow.find("Mark the share as begun").unwrap();
+        let checkout = workflow.find("actions/checkout@").unwrap();
+        let toolchain = workflow.find("rustup toolchain install").unwrap();
+        assert!(
+            checkout < mark && mark < toolchain,
+            "after the checkout, which cleans the tree, and before anything that can fail"
+        );
         // It reads this run's artifacts and no other's.
         let gather_job = &workflow[workflow.find("\n  gather:\n").unwrap()..];
         for never in ["run-id:", "github-token:", "repository:"] {

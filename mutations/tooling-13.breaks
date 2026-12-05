@@ -6,30 +6,30 @@
 rule: Every break is in exactly one share: the shares do not overlap.
 file: xtask/src/mutate/shard.rs
 in: share
-find: let from = (shard.index - 1) * total / shard.of;
-replace: let from = shard.index.saturating_sub(2) * total / shard.of;
+find: place % shard.of == shard.index - 1
+replace: place % shard.of <= shard.index - 1
 caught-by:
-    mutate::shard::tests::every_break_is_in_one_share_and_a_set_of_crates_stays_together_where_it_can
+    mutate::shard::tests::every_break_is_in_one_share_and_each_share_has_its_part_of_every_set
     mutate::drive::tests::a_run_cut_into_shares_and_gathered_says_and_ends_as_the_run_whole_does
 
-[break] shard-last-share-short
-rule: The last share runs to the end of the breaks: none is left out.
+[break] shard-last-break-left-out
+rule: Every break is in a share: none is left out.
 file: xtask/src/mutate/shard.rs
 in: share
-find: let to = shard.index * total / shard.of;
-replace: let to = (shard.index * total / shard.of).min(total.saturating_sub(1));
+find: .filter(|(place, _)| place % shard.of == shard.index - 1)
+replace: .filter(|(place, _)| place % shard.of == shard.index - 1 && place + 1 < breaks.len())
 caught-by:
-    mutate::shard::tests::every_break_is_in_one_share_and_a_set_of_crates_stays_together_where_it_can
+    mutate::shard::tests::every_break_is_in_one_share_and_each_share_has_its_part_of_every_set
     mutate::drive::tests::a_run_cut_into_shares_and_gathered_says_and_ends_as_the_run_whole_does
 
-[break] shard-sets-not-kept-together
-rule: A set of crates' breaks stay together, so that a share runs few sets' tests with nothing broken.
+[break] shard-cut-not-dealt
+rule: Each share has its even part of every set of crates' breaks, so that a slow set's breaks are not all in one share.
 file: xtask/src/mutate/shard.rs
 in: share
-find: Some((_, members)) => members.push(one),
-replace: Some(_) => sets.push((set, vec![one])),
+find: place % shard.of == shard.index - 1
+replace: place * shard.of / breaks.len() == shard.index - 1
 caught-by:
-    mutate::shard::tests::every_break_is_in_one_share_and_a_set_of_crates_stays_together_where_it_can
+    mutate::shard::tests::every_break_is_in_one_share_and_each_share_has_its_part_of_every_set
 
 [break] shard-parse-takes-one-share
 rule: A run is shared out among two shares or more: `--shard 1/1` is refused.
@@ -245,3 +245,32 @@ find: (self.by_relevance.is_some(), "--budget")
 replace: (false, "--budget")
 caught-by:
     mutate::tests::a_share_and_a_gathering_take_only_what_goes_with_them
+
+# The second review's fixes.
+
+[break] flakes-second-run-replaces-the-held-report
+rule: Only the whole run with nothing broken holds its report: a known flake's second run leaves the first run's, which is the one to keep.
+file: xtask/src/mutate/drive.rs
+in: holds_report
+find: unbroken && extra.is_empty()
+replace: unbroken
+caught-by:
+    mutate::drive::tests::the_real_runner_keeps_a_held_report_only_when_told_and_a_flakes_second_run_holds_none
+
+[break] held-report-kept-twice
+rule: A held report is kept once: the runner lets go of it when it keeps it.
+file: xtask/src/mutate/drive.rs
+in: CargoRunner::keep_failed_baseline
+find: self.pending_report.take()
+replace: self.pending_report.clone()
+caught-by:
+    mutate::drive::tests::the_real_runner_keeps_a_held_report_only_when_told_and_a_flakes_second_run_holds_none
+
+[break] time-of-a-break-that-does-not-compile-lost
+rule: A break's time is kept whatever its outcome, and the gathering says it as the run did.
+file: xtask/src/mutate/drive.rs
+in: Results::put_outcome
+find: json!({ "break": id, "status": "does-not-compile", "detail": detail, "seconds": seconds })
+replace: json!({ "break": id, "status": "does-not-compile", "detail": detail })
+caught-by:
+    mutate::drive::tests::a_breaks_time_is_kept_whatever_its_outcome_and_the_gathering_says_it

@@ -6,10 +6,11 @@
 //!
 //! Every share chooses the breaks as the whole run would (names, lists,
 //! `--file`, `--changed`), then takes its own part of them: the breaks in
-//! the order of the sets of crates whose tests they run, cut into N runs of
-//! nearly equal length. A set's breaks stay together where the cut allows,
-//! so a share runs few sets' tests with nothing broken, and every break is
-//! in exactly one share.
+//! the order of the sets of crates whose tests they run, dealt to the
+//! shares in turn, so that each share has its even part of every set's
+//! breaks. A break's time is mostly its set's (a break of `cineris-core`
+//! takes six times one of `cineris-policy`), so each share's time is near
+//! the others', and every break is in exactly one share.
 //!
 //! A share writes its record ([`RECORD`]) twice: what it chose, before it
 //! runs anything, and how it ended, with what it found for each break of its
@@ -61,8 +62,18 @@ impl Shard {
 
 /// The share `shard` of `breaks`: the breaks in the order of their sets of
 /// crates (each set where its first break is), each set in the lists'
-/// order, cut into `shard.of` runs whose lengths differ by one at most. A
-/// share may be empty, when there are fewer breaks than shares.
+/// order, dealt to the `shard.of` shares in turn, the first to share 1.
+/// Each share has every set's breaks but one at most of its even part, and
+/// the shares' lengths differ by one at most. A share may be empty, when
+/// there are fewer breaks than shares.
+///
+/// Dealt, not cut: a cut into runs kept each set's breaks together, so that
+/// a share ran few sets' tests with nothing broken, and put all of a slow
+/// set's breaks in one or two shares. On 187 breaks of `cineris-policy`
+/// and `cineris-core` in five shares, those took 24 and 28 minutes and the
+/// first two 6 and 7. Dealt, each share runs the tests with nothing broken
+/// of more sets, which is a run of each set's tests and no build of its
+/// own: a minute or two on a runner.
 pub(crate) fn share(breaks: &[Break], shard: Shard) -> Result<Vec<Break>> {
     let mut sets: Vec<(Vec<String>, Vec<&Break>)> = Vec::new();
     for one in breaks {
@@ -75,10 +86,12 @@ pub(crate) fn share(breaks: &[Break], shard: Shard) -> Result<Vec<Break>> {
         }
     }
     let ordered: Vec<&Break> = sets.into_iter().flat_map(|(_, members)| members).collect();
-    let total = ordered.len();
-    let from = (shard.index - 1) * total / shard.of;
-    let to = shard.index * total / shard.of;
-    Ok(ordered[from..to].iter().map(|one| (*one).clone()).collect())
+    Ok(ordered
+        .into_iter()
+        .enumerate()
+        .filter(|(place, _)| place % shard.of == shard.index - 1)
+        .map(|(_, one)| one.clone())
+        .collect())
 }
 
 /// What a share chose, kept until it ends.
@@ -530,8 +543,8 @@ pub(crate) fn gather(directory: &Path, of: usize, say: &mut dyn FnMut(&str)) -> 
                     None => {
                         problems.push(format!(
                             "share {index} of {of} did not finish: it was stopped while it ran \
-                             (its job's time limit, or a cancel), and its breaks have no \
-                             verdict here"
+                             (its job's time limit, or a cancel), or failed before it chose \
+                             its breaks, and its breaks have no verdict here; its log says why"
                         ));
                         format!("{breaks}, stopped before it ended")
                     }
@@ -742,7 +755,7 @@ mod tests {
     }
 
     #[test]
-    fn every_break_is_in_one_share_and_a_set_of_crates_stays_together_where_it_can() {
+    fn every_break_is_in_one_share_and_each_share_has_its_part_of_every_set() {
         let body = |crate_name: &str| {
             format!("rule: r\nfile: crates/{crate_name}/src/lib.rs\nfind: x\nreplace: y\n")
         };
@@ -767,17 +780,33 @@ mod tests {
             let mut ids: Vec<&String> = all.iter().map(|one| &one.id).collect();
             ids.sort();
             assert_eq!(seen, ids, "{of} shares: every break once");
+            // Each share has its even part of each set: a's three, b's two
+            // and c's two breaks, dealt in turn.
+            for set in [
+                ["mixed/n0", "mixed/n2", "mixed/n5"].as_slice(),
+                &["mixed/n1", "mixed/n4"],
+                &["mixed/n3", "mixed/n6"],
+            ] {
+                let parts: Vec<usize> = shares
+                    .iter()
+                    .map(|share| share.iter().filter(|id| set.contains(&id.as_str())).count())
+                    .collect();
+                let most = parts.iter().max().copied().unwrap_or(0);
+                let least = parts.iter().min().copied().unwrap_or(0);
+                assert!(most - least <= 1, "{of} shares, set {set:?}: {parts:?}");
+            }
             let lengths: Vec<usize> = shares.iter().map(Vec::len).collect();
             let most = lengths.iter().max().copied().unwrap_or(0);
             let least = lengths.iter().min().copied().unwrap_or(0);
             assert!(most - least <= 1, "{of} shares: {lengths:?}");
         }
-        // Two shares: a's three breaks first, then b's two and c's two.
+        // Two shares: the sets in order (a's n0 n2 n5, b's n1 n4, c's n3
+        // n6), dealt in turn.
         let first: Vec<String> = share(&all, Shard { index: 1, of: 2 })
             .unwrap()
             .into_iter()
             .map(|one| one.id)
             .collect();
-        assert_eq!(first, ["mixed/n0", "mixed/n2", "mixed/n5"]);
+        assert_eq!(first, ["mixed/n0", "mixed/n5", "mixed/n4", "mixed/n6"]);
     }
 }

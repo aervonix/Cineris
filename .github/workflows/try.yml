@@ -182,6 +182,21 @@ jobs:
           ref: ${{ inputs.commit }}
           persist-credentials: false
           fetch-depth: ${{ startsWith(inputs.command, 'mutate') && '0' || '1' }}
+      # A share's record says it began, before anything can fail: a share
+      # that fails before it chooses its breaks then uploads a record that
+      # did not end, which its gathering names, and never leaves the
+      # gathering an earlier attempt's record to read. `mutate --shard`
+      # replaces it when it starts.
+      - name: Mark the share as begun
+        if: matrix.shard != 0
+        shell: bash
+        env:
+          TRY_SHARD: ${{ matrix.shard }}
+          TRY_SHARDS: ${{ inputs.shards }}
+          TRY_OS: ${{ runner.os == 'Windows' && 'windows' || 'linux' }}
+        run: |
+          mkdir -p target/mutate
+          printf '{"shard":%d,"of":%d,"os":"%s","end":null}\n' "$TRY_SHARD" "$TRY_SHARDS" "$TRY_OS" > target/mutate/shard.json
       - name: Keep cargo's and rustup's files off the system disk (Windows)
         if: runner.os == 'Windows'
         run: |

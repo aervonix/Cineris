@@ -433,6 +433,14 @@ impl Drop for RemovedWhenDone {
     }
 }
 
+/// Whether a run's JUnit report replaces the one held of the set's run with
+/// nothing broken: only that whole run's does. A known flake's second run
+/// (a run with nothing broken given a filter, `extra`) leaves the first
+/// run's held, which is the one to keep if the set fails for good.
+fn holds_report(unbroken: bool, extra: &[String]) -> bool {
+    unbroken && extra.is_empty()
+}
+
 /// Whether a run's tests' scratch folders are kept for whoever looks: when
 /// the run was one with nothing broken (`unbroken`) and a test failed, or
 /// the run failed some other way. A break's run is not: its tests are meant
@@ -811,7 +819,7 @@ impl CargoRunner {
         let (status, output) = self.cargo(tree, &arguments)?;
         let read = (status == Some(0) || status == Some(NEXTEST_TESTS_FAILED))
             .then(|| junit::read(&report));
-        if unbroken {
+        if holds_report(unbroken, extra) {
             self.pending_report = None;
             if let Some(Ok(cases)) = &read
                 && cases.iter().any(|case| case.failed)
@@ -3804,6 +3812,99 @@ error: could not compile `demo` (lib test) due to 2 previous errors
     }
 
     #[test]
+    fn the_real_runner_keeps_a_held_report_only_when_told_and_a_flakes_second_run_holds_none() {
+        let scratch =
+            std::env::temp_dir().join(format!("cineris-xtask-held-report-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&scratch);
+        fs::create_dir_all(&scratch).unwrap();
+        let report = scratch.join("junit.xml");
+        fs::write(&report, "<testsuites/>").unwrap();
+        let mut runner = CargoRunner::new(&scratch, 0);
+        let logs = || -> Vec<String> {
+            fs::read_dir(scratch.join("logs"))
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        // Nothing held: nothing kept.
+        runner.keep_failed_baseline();
+        assert!(logs().is_empty(), "{:?}", logs());
+        runner.hold_baseline_report(&report);
+        assert!(logs().is_empty(), "held, not kept: {:?}", logs());
+        runner.keep_failed_baseline();
+        let kept = logs();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert!(
+            kept[0].starts_with(BASELINE_REPORT) && kept[0].ends_with("-1.junit.xml"),
+            "{kept:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(scratch.join("logs").join(&kept[0])).unwrap(),
+            "<testsuites/>"
+        );
+        // Kept once: told again, it keeps nothing more.
+        runner.keep_failed_baseline();
+        assert_eq!(logs().len(), 1);
+        // Only the whole run with nothing broken holds its report.
+        assert!(super::holds_report(true, &[]));
+        assert!(!super::holds_report(false, &[]));
+        let flake = ["-E".to_owned(), "test(=x)".to_owned()];
+        assert!(!super::holds_report(true, &flake));
+        let _ = fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn a_breaks_time_is_kept_whatever_its_outcome_and_the_gathering_says_it() {
+        let scratch =
+            std::env::temp_dir().join(format!("cineris-xtask-kept-times-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&scratch);
+        fs::create_dir_all(&scratch).unwrap();
+        let mut results = Results {
+            path: scratch.join("results.jsonl"),
+            lines: BTreeMap::new(),
+        };
+        let list = breaks("demo", LIST);
+        let outcomes = [
+            Outcome::Ran {
+                failed: vec!["demo tests::at_the_budget_is_not_over".to_owned()],
+                seconds: 1.3,
+            },
+            Outcome::DoesNotCompile("error[E0425]".to_owned()),
+            Outcome::Broken("the disk was full".to_owned()),
+        ];
+        let mut gathered_in = Vec::new();
+        for (index, (one, outcome)) in list.iter().zip(&outcomes).enumerate() {
+            let key = format!("run-{index}");
+            let seconds = 10.0 * (index as f64 + 1.0) + 0.5;
+            results
+                .put_outcome(&key, &one.id, outcome, seconds)
+                .unwrap();
+            gathered_in.push((
+                one.clone(),
+                KeptLines {
+                    run: results.lines.get(&key).cloned(),
+                    ..KeptLines::default()
+                },
+            ));
+        }
+        let mut said = String::new();
+        let _ = gathered(&gathered_in, &mut |line| {
+            said.push_str(line);
+            said.push('\n');
+        });
+        // A run's own time is the one its outcome holds; the others', the
+        // time kept beside them.
+        for expected in ["(1.3 s)", "(20.5 s)", "(30.5 s)"] {
+            assert!(said.contains(expected), "`{expected}` is not in:\n{said}");
+        }
+        let _ = fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
     fn a_stalled_run_with_nothing_broken_keeps_no_report() {
         let mut run = Run::new("stalled-keeps-none");
         run.runner.runs_to_stall = 1;
@@ -4688,13 +4789,10 @@ os: {other}
         .unwrap()
         .unwrap();
         let ids: Vec<&str> = mine.iter().map(|one| one.id.as_str()).collect();
-        assert_eq!(
-            ids,
-            ["demo/label-unseen", "demo/label-flipped", "demo/not-rust"]
-        );
+        assert_eq!(ids, ["demo/far-over-factor", "demo/label-flipped"]);
         assert_eq!(
             said,
-            "Share 2 of 2: 3 of the 5 break(s) run on this system.\n"
+            "Share 2 of 2: 2 of the 5 break(s) run on this system.\n"
         );
         // Written down before anything runs: a plan, and no end.
         let record: serde_json::Value =
@@ -4702,7 +4800,7 @@ os: {other}
                 .unwrap();
         assert!(record["end"].is_null(), "{record}");
         assert_eq!(record["plan"]["chosen"].as_array().unwrap().len(), 5);
-        assert_eq!(record["plan"]["mine"].as_array().unwrap().len(), 3);
+        assert_eq!(record["plan"]["mine"].as_array().unwrap().len(), 2);
 
         // Share 3 of 4 of one break has none, and says so.
         let mut said = String::new();
@@ -4730,6 +4828,23 @@ os: {other}
         // What the share that ended found is still said, and the rest are
         // not run yet: none is read as a pass.
         assert!(said.contains("not run yet"), "{said}");
+
+        // A share that failed before it chose: the record the workflow
+        // marks it begun with, as it writes it, and nothing more.
+        let begun = records.join("shard-record-linux-2");
+        fs::create_dir_all(&begun).unwrap();
+        fs::write(
+            begun.join(shard::RECORD),
+            "{\"shard\":2,\"of\":3,\"os\":\"linux\",\"end\":null}\n",
+        )
+        .unwrap();
+        let error = gather(&records, 3).0.unwrap_err();
+        assert!(!error.contains("share 2 of 3 left no record"), "{error}");
+        assert!(
+            error.contains("share 2 of 3 did not finish")
+                && error.contains("failed before it chose"),
+            "{error}"
+        );
         fs::remove_dir_all(&records).unwrap();
 
         // No record at all, and no folder.
