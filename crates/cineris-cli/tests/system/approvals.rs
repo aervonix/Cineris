@@ -55,9 +55,20 @@ impl Ended {
 
 impl Machine {
     /// Sets the person's approvals up with [`PASSWORD`], as `cineris
-    /// approvals setup` would, but at a test's cost: the key file written
-    /// to the state directory.
+    /// approvals setup` would, but at a test's cost, and approves the
+    /// user's file as it is then ([`Machine::approve_user_config`]): where
+    /// approvals are set up, where a provider's key is sent waits for the
+    /// person's yes until the file is approved (the review of the signed
+    /// approvals' third pull request, finding 1), and the machine's
+    /// scripted provider would give way to the built-in one. A session of
+    /// this person then has approvals to use, and asks the password first.
     pub fn person(&self) {
+        self.approve_user_config();
+    }
+
+    /// The key file alone, nothing of the user's file approved: what it
+    /// widens, the machine's provider included, waits for the person's yes.
+    pub fn person_unapproved(&self) {
         use cineris_core::signed::KEY_FILE;
         let state = cineris_config::StateDir::from_dirs(&self.dirs()).unwrap();
         std::fs::create_dir_all(state.root()).unwrap();
@@ -543,18 +554,41 @@ fn raw_so_far(session: &Session) -> String {
 /// the signed approvals, finding 5): a password typed while a headless run
 /// starts is thrown away, not left for the shell after it, and not sent;
 /// and one typed while the application starts never reaches its input
-/// box.
+/// box. The user's own file then widens nothing: the machine's provider
+/// is given on the command line, since in the file it would wait for the
+/// person's yes, and be something to use (the review of the signed
+/// approvals' third pull request, finding 1).
 #[cfg(all(unix, feature = "scripts"))]
 #[test]
 fn sys_a_password_typed_before_a_subcommand_or_a_run_asks_is_never_echoed() {
     let mut machine = Machine::new("approvals_typed_early");
     machine.quick_dialogs();
-    machine.person();
+    machine.person_unapproved();
+    machine.raw_user_config(&format!(
+        "session.durability = \"never\"\nmodel.main = \"{}\"\nretry.attempts = 1\n",
+        crate::MODEL
+    ));
+    let url = format!(
+        "providers.anthropic.base_url=\"{}\"",
+        machine.server.base_url()
+    );
+    let provider = ["-c", url.as_str(), "-c", "credentials.store=\"file\""];
+    let with = |arguments: &[&'static str]| -> Vec<String> {
+        provider
+            .iter()
+            .map(|argument| (*argument).to_owned())
+            .chain(arguments.iter().map(|argument| (*argument).to_owned()))
+            .collect()
+    };
+    let headless = with(&["-p", "hi"]);
+    let headless: Vec<&str> = headless.iter().map(String::as_str).collect();
+    let application = with(&[]);
+    let application: Vec<&str> = application.iter().map(String::as_str).collect();
 
     // A headless run with nothing to use asks nothing: what was typed is
     // read and thrown away before the terminal is put back.
     machine.reply_text("Nothing to use.");
-    let mut session = typed_while_held_saying(&mut machine, &["-p", "hi"], true);
+    let mut session = typed_while_held_saying(&mut machine, &headless, true);
     let ran = ended(&mut session);
     ran.expect_code(0);
     assert!(ran.screen.contains("Nothing to use."), "{}", ran.screen);
@@ -577,7 +611,7 @@ fn sys_a_password_typed_before_a_subcommand_or_a_run_asks_is_never_echoed() {
 
     // The application with nothing to use opens with no dialog: what was
     // typed never reaches its input box, and nothing is sent.
-    let mut session = typed_while_held(&mut machine, &[]);
+    let mut session = typed_while_held(&mut machine, &application);
     session.wait_for(LIMIT, "the session's model", |t| {
         shows_ever(t, crate::MODEL)
     });
@@ -617,7 +651,7 @@ fn sys_a_password_typed_before_a_subcommand_or_a_run_asks_is_never_echoed() {
 
     // The pin carries a signature: a headless run at a terminal asks.
     machine.reply_text("Ran.");
-    let mut session = typed_while_held(&mut machine, &["-p", "hi"]);
+    let mut session = typed_while_held(&mut machine, &headless);
     assert_eq!(
         holds_any_of(&raw_so_far(&session), PASSWORD),
         None,
@@ -638,7 +672,7 @@ fn sys_a_password_typed_before_a_subcommand_or_a_run_asks_is_never_echoed() {
     // The application takes the terminal before its core starts too (the
     // full review of the signed approvals: it took it only after).
     let sent = machine.server.requests().len();
-    let mut session = typed_while_held(&mut machine, &[]);
+    let mut session = typed_while_held(&mut machine, &application);
     assert_eq!(
         holds_any_of(&raw_so_far(&session), PASSWORD),
         None,
@@ -836,7 +870,7 @@ fn sys_ext_add_is_signed_with_the_password_at_a_terminal() {
 fn sys_config_approve_signs_the_users_own_file_at_a_terminal() {
     let mut machine = Machine::new("approvals_config_approve");
     machine.quick_dialogs();
-    machine.person();
+    machine.person_unapproved();
     machine.user_config("usage.refresh = [\"anthropic\"]\n");
     let store = machine.key_file().with_file_name("user-config.toml");
 
