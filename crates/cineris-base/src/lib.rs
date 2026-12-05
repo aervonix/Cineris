@@ -22,6 +22,7 @@
 //! | [`framing`] | The newline-delimited JSON reader and writer of the RPC protocol. |
 //! | [`watch`] | [`WatchList`]: the modification-time check behind hot-reload. |
 //! | [`zone`] | [`Zone`] and [`LocalDate`]: the local date at a moment, for the usage view's days. |
+//! | [`admin_file`] | [`admin_file::read`]: a file's bytes only when no one but an administrator can change it, the managed configuration's check (moved here in the signed approvals step's fourth pull request); on Windows, the facts of the process's token the administrator's anchor asks. |
 //! | [`program_data`] | Windows only: the folder of every user's program data (`C:\ProgramData`), as the system records it and not as a variable says (since the signed approvals step). |
 //!
 //! # Blocking and async
@@ -49,13 +50,18 @@
 //! path resolver's walk
 //! (`docs/decisions/0029-owner-only-files-on-windows.md`), and asks
 //! Windows's own access check what the user may do to a file (since the
-//! signed approvals step); `zone::windows`, which reads the system's time
+//! signed approvals step), and reads the process's token's elevation,
+//! groups and privileges for the administrator's anchor
+//! (`admin_file::windows_token`, since that step's fourth pull request;
+//! the check of an administrator's file, [`admin_file`], moved from
+//! `cineris-config` then, uses no `unsafe` of its own); `zone::windows`, which reads the system's time
 //! zone, which only that API can give; and, since the signed approvals
 //! step, `program_data::windows`, which reads the program data folder as
 //! the system records it. Everywhere else in the crate the workspace's
 //! `unsafe_code = "deny"` holds.
 
 pub mod address;
+pub mod admin_file;
 pub mod atomic;
 pub mod cancel;
 pub mod child_env;

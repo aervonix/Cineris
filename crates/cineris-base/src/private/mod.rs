@@ -86,7 +86,7 @@ pub use windows::{
 };
 
 #[cfg(windows)]
-pub(crate) use windows::{attributes, file_identity, on_a_fixed_disk, reparse_tag};
+pub(crate) use windows::{attributes, file_identity, on_a_fixed_disk, reparse_tag, token_facts};
 
 #[cfg(not(any(unix, windows)))]
 compile_error!("owner-only files are implemented for Unix and for Windows");
