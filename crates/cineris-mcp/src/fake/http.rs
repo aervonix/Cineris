@@ -13,7 +13,9 @@ use cineris_tools::{BoxFuture, Json};
 use serde_json::json;
 use tokio::sync::{mpsc, watch};
 
-use crate::http::{Body, Connector, Events, HttpError, Link, Method, Reach, Request, Response};
+use crate::http::{
+    Body, Connector, Event, Events, HttpError, Link, Method, Reach, Request, Response,
+};
 use crate::transport::lock;
 
 /// How a stream of events ends once its queued events are sent.
@@ -108,7 +110,7 @@ impl Seen {
 }
 
 type Once = Box<dyn FnOnce(&Seen) -> FakeReply + Send>;
-type Sender = mpsc::UnboundedSender<Result<String, HttpError>>;
+type Sender = mpsc::UnboundedSender<Result<Event, HttpError>>;
 
 struct Inner {
     /// The legacy revision it speaks, or `None` for a modern server.
@@ -249,7 +251,7 @@ impl FakeHttp {
             .rev()
             .find(|(of, _)| of == rpc)
         {
-            let _sent = sender.send(Ok(message.to_string()));
+            let _sent = sender.send(Ok(Event::Data(message.to_string())));
         }
     }
 
@@ -272,7 +274,20 @@ impl FakeHttp {
             .rev()
             .find(|(of, _)| of == rpc)
         {
-            let _sent = sender.send(Ok(data.to_owned()));
+            let _sent = sender.send(Ok(Event::Data(data.to_owned())));
+        }
+    }
+
+    /// Sends `bytes` of lines that carry no event (comments, blank lines)
+    /// on the last stream of `rpc` held open, as the harness's HTTP reports
+    /// them.
+    pub fn push_skipped(&self, rpc: &str, bytes: usize) {
+        if let Some((_, sender)) = lock(&self.inner.streams)
+            .iter()
+            .rev()
+            .find(|(of, _)| of == rpc)
+        {
+            let _sent = sender.send(Ok(Event::Skipped(bytes)));
         }
     }
 
@@ -477,15 +492,15 @@ impl FakeHttp {
 
 struct FakeEvents {
     queue: VecDeque<String>,
-    receiver: mpsc::UnboundedReceiver<Result<String, HttpError>>,
+    receiver: mpsc::UnboundedReceiver<Result<Event, HttpError>>,
     end: End,
 }
 
 impl Events for FakeEvents {
-    fn next(&mut self) -> BoxFuture<'_, Option<Result<String, HttpError>>> {
+    fn next(&mut self) -> BoxFuture<'_, Option<Result<Event, HttpError>>> {
         Box::pin(async move {
             if let Some(data) = self.queue.pop_front() {
-                return Some(Ok(data));
+                return Some(Ok(Event::Data(data)));
             }
             match self.end {
                 End::Close => None,

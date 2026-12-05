@@ -57,8 +57,8 @@ caught-by:
 rule: A `2025-03-26` server's batch is read, each message in it.
 file: crates/cineris-mcp/src/stdio.rs
 in: StdioTransport::take
-find: Decoded::Batch(messages) if self.batches.load(Ordering::Acquire) =>
-replace: Decoded::Batch(messages) if false =>
+find: self.batches.load(Ordering::Acquire)
+replace: false
 caught-by:
     cineris-mcp::it calls::a_batch_is_read_only_from_a_server_of_the_revision_that_has_them
 
@@ -66,10 +66,10 @@ caught-by:
 
 [break] messages-that-answer-nothing-are-not-counted
 rule: Every message that is not the answer to a pending request (a notification, a server's request, a stray or duplicate answer) is counted with its bytes.
-file: crates/cineris-mcp/src/stdio.rs
-in: StdioTransport::route
-find: budget.spend(bytes).map_err(ClientError::Protocol)?;
-replace:
+file: crates/cineris-mcp/src/transport.rs
+in: sort
+find: let messages = unread.saturating_add(u32::try_from(others.len()).unwrap_or(u32::MAX));
+replace: let messages = unread;
 caught-by:
     cineris-mcp::it flood::a_server_that_sends_notices_in_a_loop_is_stopped_and_another_server_goes_on
     cineris-mcp::it flood::every_kind_of_message_that_answers_nothing_counts
@@ -77,10 +77,10 @@ caught-by:
 
 [break] what-is-not-a-message-is-not-counted
 rule: A line that is not a message, and a batch a server may not send, are counted with their bytes.
-file: crates/cineris-mcp/src/stdio.rs
-in: StdioTransport::take
-find: Decoded::Batch(_) | Decoded::Malformed => budget.spend(line.len()).map_err(misbehaving)
-replace: Decoded::Batch(_) | Decoded::Malformed => Ok(())
+file: crates/cineris-mcp/src/transport.rs
+in: sort
+find: Decoded::Batch(_) | Decoded::Malformed => unread = 1
+replace: Decoded::Batch(_) | Decoded::Malformed => {}
 caught-by:
     cineris-mcp::it flood::every_kind_of_message_that_answers_nothing_counts
 
@@ -96,7 +96,7 @@ caught-by:
 [break] the-allowance-of-messages-is-doubled
 rule: Past 1,000 messages that answer nothing in a minute, the server is stopped as misbehaving.
 file: crates/cineris-mcp/src/transport.rs
-in: Budget::spend
+in: Budget::charge
 find: if self.messages > MESSAGES_A_MINUTE {
 replace: if self.messages > MESSAGES_A_MINUTE * 2 {
 caught-by:
@@ -107,7 +107,7 @@ caught-by:
 [break] the-allowance-of-bytes-is-gone
 rule: Past 16 MiB of messages that answer nothing in a minute, the server is stopped as misbehaving.
 file: crates/cineris-mcp/src/transport.rs
-in: Budget::spend
+in: Budget::charge
 find: if self.bytes > BYTES_A_MINUTE {
 replace: if false {
 caught-by:
@@ -578,28 +578,29 @@ caught-by:
 
 [break] an-empty-batch-is-not-counted
 rule: An empty batch answers nothing: it is counted as one message, with its bytes.
-file: crates/cineris-mcp/src/stdio.rs
-in: StdioTransport::take
-find: return budget.spend(line.len()).map_err(misbehaving);
-replace: return Ok(());
+file: crates/cineris-mcp/src/transport.rs
+in: sort
+find: if members.is_empty() { unread = 1; }
+replace: if members.is_empty() {}
 caught-by:
     cineris-mcp::it flood::empty_batches_count_from_a_server_that_may_batch_and_from_one_that_may_not
+    cineris-mcp::it counting::both_transports_charge_each_line_alike
 
 [break] batched-answers-are-charged
-rule: A batch's answers to pending requests cost nothing, as answers do: the line's bytes go with the first message counted.
-file: crates/cineris-mcp/src/stdio.rs
-in: StdioTransport::take
-find: let mut bytes = line.len();
-replace: budget.spend(line.len()).map_err(misbehaving)?; let mut bytes = 0;
+rule: A batch's answers to pending requests cost nothing, as answers do: the line's bytes go with what in it was counted.
+file: crates/cineris-mcp/src/transport.rs
+in: sort
+find: Some(message) => others.extend(answer(message)),
+replace: Some(message) => { unread = unread.saturating_add(1); others.extend(answer(message)) }
 caught-by:
     cineris-mcp::it flood::batched_answers_cost_nothing_and_batched_strays_cost_their_bytes
 
 [break] a-batch-line-s-bytes-are-not-counted
-rule: The bytes of a batch line are counted with the first message in it that answers nothing.
-file: crates/cineris-mcp/src/stdio.rs
-in: StdioTransport::take
-find: let mut bytes = line.len();
-replace: let mut bytes = 0;
+rule: The bytes of a batch line are counted once, with what in it answered nothing.
+file: crates/cineris-mcp/src/transport.rs
+in: sort
+find: bytes: if messages > 0 { line.len() } else { 0 }
+replace: bytes: if messages > 0 && !line.starts_with(b"[") { line.len() } else { 0 }
 caught-by:
     cineris-mcp::it flood::batched_answers_cost_nothing_and_batched_strays_cost_their_bytes
 

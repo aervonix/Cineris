@@ -23,12 +23,26 @@ pub enum LineError {
     TooLong(usize),
 }
 
+/// How the reader of a server's output passes on the empty lines it
+/// skipped: as a line of this byte alone, once for each byte skipped (the
+/// line ends, and a `\r` before one). No line of output holds it, since
+/// lines are split at it, so such a line is never a message; the client
+/// counts its bytes against the server's allowance.
+pub const SKIPPED: u8 = b'\n';
+
+/// The line that stands for `bytes` bytes of empty lines skipped.
+#[must_use]
+pub fn skipped_line(bytes: usize) -> Vec<u8> {
+    vec![SKIPPED; bytes]
+}
+
 /// A started server: its pipes and its process.
 pub struct ServerPipes {
     /// Lines for its standard input, each without its line end, which the
     /// writer adds. Dropping the sender closes the server's input.
     pub input: tokio::sync::mpsc::Sender<Vec<u8>>,
-    /// The lines it writes to its standard output, without their line ends.
+    /// The lines it writes to its standard output, without their line ends,
+    /// and the empty lines skipped between them as [`skipped_line`]s.
     /// The channel ends when its output closes, after an error if one
     /// ended it.
     pub output: tokio::sync::mpsc::Receiver<Result<Vec<u8>, LineError>>,

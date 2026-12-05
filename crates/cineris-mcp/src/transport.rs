@@ -24,7 +24,7 @@ use cineris_tools::{BoxFuture, Json};
 use tokio::sync::{oneshot, watch};
 
 use crate::client::{ClientError, Era};
-use crate::jsonrpc::{Answer, Message};
+use crate::jsonrpc::{self, Answer, Decoded, Message};
 
 /// How the protocol's messages reach one server.
 pub(crate) trait Transport: Send + Sync {
@@ -228,7 +228,7 @@ pub(crate) const BUDGET_WINDOW: Duration = Duration::from_secs(60);
 
 /// What a server has sent in the current window that was not the answer to
 /// a pending request: notifications, its requests, stray and duplicate
-/// answers, and what could not be read.
+/// answers, what could not be read, and the bytes of what carried nothing.
 #[derive(Debug, Default)]
 pub(crate) struct Budget {
     messages: u32,
@@ -236,13 +236,12 @@ pub(crate) struct Budget {
 }
 
 impl Budget {
-    /// Counts one message of `bytes`. The words of the end when it is one
-    /// too many.
-    pub(crate) fn spend(&mut self, bytes: usize) -> Result<(), String> {
-        self.messages = self.messages.saturating_add(1);
+    /// Counts `charge`. The words of the end when it is too much.
+    pub(crate) fn charge(&mut self, charge: Charge) -> Result<(), String> {
+        self.messages = self.messages.saturating_add(charge.messages);
         self.bytes = self
             .bytes
-            .saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
+            .saturating_add(u64::try_from(charge.bytes).unwrap_or(u64::MAX));
         if self.messages > MESSAGES_A_MINUTE {
             return Err(format!(
                 "it sent more than {MESSAGES_A_MINUTE} messages in a minute that answered nothing \
@@ -261,13 +260,87 @@ impl Budget {
 
     /// Whether anything was counted in this window.
     pub(crate) fn is_open(&self) -> bool {
-        self.messages > 0
+        self.messages > 0 || self.bytes > 0
     }
 
     /// Starts a new window.
     pub(crate) fn reset(&mut self) {
         *self = Self::default();
     }
+}
+
+/// What one line of standard I/O, or one event or body over HTTP, costs
+/// against a server's [`Budget`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Charge {
+    /// The messages counted.
+    pub(crate) messages: u32,
+    /// The bytes counted.
+    pub(crate) bytes: usize,
+}
+
+impl Charge {
+    /// Bytes that carried nothing to read (empty lines between messages; an
+    /// event stream's comments, blank lines and fields other than `data`):
+    /// their bytes alone, as no message. Nothing of them is parsed, so they
+    /// cost the client no more than their bytes, and an honest server's
+    /// keep-alive of a few bytes now and then stays far inside the
+    /// allowance.
+    pub(crate) fn skipped(bytes: usize) -> Self {
+        Self { messages: 0, bytes }
+    }
+}
+
+/// One line or event, sorted: the messages in it that answered no pending
+/// request, and what it costs.
+#[derive(Debug)]
+pub(crate) struct Sorted {
+    /// The messages to hand to the session, in order.
+    pub(crate) others: Vec<Message>,
+    /// What the line or event costs.
+    pub(crate) charge: Charge,
+}
+
+/// Sorts one line (standard I/O) or one event or body (HTTP): the one rule
+/// of counting both transports follow, so that they cannot drift.
+///
+/// `answer` is given each message: it takes one that answers a pending
+/// request, and gives back any other. A batch is read only when `batches`
+/// (a `2025-03-26` server). Then:
+///
+/// - each message that answered nothing is one message, and so is each
+///   member of a batch that is not a message, an empty batch, a batch from
+///   a server that may not send one, and what is not a message at all;
+/// - the line's bytes are charged once, when anything in it was counted;
+/// - answers to pending requests cost nothing, batched or not.
+pub(crate) fn sort(
+    line: &[u8],
+    batches: bool,
+    mut answer: impl FnMut(Message) -> Option<Message>,
+) -> Sorted {
+    let mut others = Vec::new();
+    let mut unread: u32 = 0;
+    match jsonrpc::decode(line) {
+        Decoded::One(message) => others.extend(answer(message)),
+        Decoded::Batch(members) if batches => {
+            if members.is_empty() {
+                unread = 1;
+            }
+            for member in members {
+                match member {
+                    Some(message) => others.extend(answer(message)),
+                    None => unread = unread.saturating_add(1),
+                }
+            }
+        }
+        Decoded::Batch(_) | Decoded::Malformed => unread = 1,
+    }
+    let messages = unread.saturating_add(u32::try_from(others.len()).unwrap_or(u32::MAX));
+    let charge = Charge {
+        messages,
+        bytes: if messages > 0 { line.len() } else { 0 },
+    };
+    Sorted { others, charge }
 }
 
 /// An inbound handler shared by the transport and the session.
@@ -277,23 +350,68 @@ pub(crate) type SharedInbound = Arc<dyn Inbound>;
 mod tests {
     use super::*;
 
+    fn one(bytes: usize) -> Charge {
+        Charge { messages: 1, bytes }
+    }
+
     #[test]
     fn the_budget_ends_at_one_message_too_many_or_one_byte_too_many() {
         let mut budget = Budget::default();
         assert!(!budget.is_open());
         for _ in 0..MESSAGES_A_MINUTE {
-            budget.spend(10).unwrap();
+            budget.charge(one(10)).unwrap();
         }
         assert!(budget.is_open());
-        let words = budget.spend(10).unwrap_err();
+        let words = budget.charge(one(10)).unwrap_err();
         assert!(words.contains("more than 1000 messages"), "{words}");
 
         budget.reset();
         budget
-            .spend(usize::try_from(BYTES_A_MINUTE).unwrap())
+            .charge(one(usize::try_from(BYTES_A_MINUTE).unwrap()))
             .unwrap();
-        let words = budget.spend(1).unwrap_err();
+        let words = budget.charge(one(1)).unwrap_err();
         assert!(words.contains("more than 16 MiB"), "{words}");
+
+        // Bytes skipped open the window, and count toward its bytes alone.
+        budget.reset();
+        budget.charge(Charge::skipped(5)).unwrap();
+        assert!(budget.is_open());
+        let words = budget
+            .charge(Charge::skipped(usize::try_from(BYTES_A_MINUTE).unwrap()))
+            .unwrap_err();
+        assert!(words.contains("more than 16 MiB"), "{words}");
+    }
+
+    /// The one rule both transports count by (the review of step 30,
+    /// finding 4): an empty batch and each member that is not a message
+    /// are one message, each message that answered nothing is one, the
+    /// line's bytes are charged once, and answers cost nothing.
+    #[test]
+    fn a_line_is_charged_its_messages_and_its_bytes_once() {
+        let notice = r#"{"jsonrpc":"2.0","method":"notifications/message"}"#;
+        let answer = r#"{"jsonrpc":"2.0","id":1,"result":{}}"#;
+        let ours = |message: Message| match message {
+            Message::Response { .. } => None,
+            other => Some(other),
+        };
+        let cases: [(String, bool, u32, usize); 9] = [
+            (notice.to_owned(), false, 1, 1),
+            (answer.to_owned(), false, 0, 0),
+            ("not json".to_owned(), false, 1, 0),
+            ("[]".to_owned(), true, 1, 0),
+            ("[0]".to_owned(), true, 1, 0),
+            (format!("[{notice},{notice},0,{answer}]"), true, 3, 2),
+            (format!("[{answer},{answer}]"), true, 0, 0),
+            // A batch from a server that may not send one is not read.
+            (format!("[{notice},{answer}]"), false, 1, 0),
+            ("[0,0,0,0]".to_owned(), true, 4, 0),
+        ];
+        for (line, batches, messages, handed) in cases {
+            let sorted = sort(line.as_bytes(), batches, ours);
+            let bytes = if messages > 0 { line.len() } else { 0 };
+            assert_eq!(sorted.charge, Charge { messages, bytes }, "{line}");
+            assert_eq!(sorted.others.len(), handed, "{line}");
+        }
     }
 
     #[test]

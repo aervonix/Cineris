@@ -80,6 +80,11 @@ pub enum McpHttpError {
     /// The rules refused it; nothing was sent.
     #[error("{0}")]
     Refused(String),
+    /// Its headers are not ones the rules let HTTP carry (too many, too
+    /// long, or one HTTP sets itself); nothing was sent, and nothing is
+    /// wrong with the connection.
+    #[error("{0}")]
+    Unsendable(String),
     /// No connection was made; nothing was sent.
     #[error("{0}")]
     Connect(String),
@@ -126,6 +131,7 @@ pub struct McpResponse {
 pub struct McpEvents {
     response: reqwest::Response,
     parser: SseParser,
+    skipped: SkippedLines,
 }
 
 impl std::fmt::Debug for McpEvents {
@@ -134,24 +140,156 @@ impl std::fmt::Debug for McpEvents {
     }
 }
 
+/// What a stream of events gave.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpEvent {
+    /// An event's data.
+    Data(String),
+    /// The bytes of lines read that are no event's data: comments, blank
+    /// lines that end no event, and every field but `data`. The parser
+    /// passes over them; they are reported so that the client can count
+    /// them against the server's allowance.
+    Skipped(usize),
+}
+
 impl McpEvents {
-    /// The data of the next event; `None` at the stream's end; an error
-    /// when it broke or an event was over [`BODY_CAP`].
-    pub async fn next(&mut self) -> Option<Result<String, McpHttpError>> {
+    /// The next event, or the bytes skipped since the last; `None` at the
+    /// stream's end; an error when it broke or an event was over
+    /// [`BODY_CAP`].
+    pub async fn next(&mut self) -> Option<Result<McpEvent, McpHttpError>> {
         loop {
+            let skipped = self.skipped.take();
+            if skipped > 0 {
+                return Some(Ok(McpEvent::Skipped(skipped)));
+            }
             if let Some(event) = self.parser.next_event() {
                 return Some(
                     event
-                        .map(|event| event.data.to_owned())
+                        .map(|event| McpEvent::Data(event.data.to_owned()))
                         .map_err(|error| McpHttpError::TooLarge(format!("it sent {error}"))),
                 );
             }
             match self.response.chunk().await {
-                Ok(Some(bytes)) => self.parser.push(&bytes),
+                Ok(Some(bytes)) => {
+                    self.parser.push(&bytes);
+                    self.skipped.push(&bytes);
+                }
                 Ok(None) => return None,
                 Err(error) => return Some(Err(McpHttpError::Broken(describe(&error)))),
             }
         }
+    }
+}
+
+/// Counts the bytes of an event stream's lines that are no event's data,
+/// beside the parser the providers share (which passes over them, and is
+/// left as it is): every line but a `data` field, and the blank line that
+/// ends an event with data. A line's end and a byte-order mark at the start
+/// count with what they end or begin. It keeps no line, only its first five
+/// bytes.
+#[derive(Debug)]
+struct SkippedLines {
+    /// The first bytes of the line being read: enough to tell `data:`.
+    head: [u8; 5],
+    head_len: usize,
+    /// How many bytes of the line being read have come.
+    line: usize,
+    /// Whether a `data` line came since the last blank line.
+    has_data: bool,
+    /// The last byte was a `\r` that ended a line, counted or not: a `\n`
+    /// first in the next bytes ends it with it.
+    after_cr: Option<bool>,
+    /// How much of a byte-order mark has come at the stream's start; `None`
+    /// once past it.
+    bom: Option<usize>,
+    /// Bytes counted and not yet taken.
+    bytes: usize,
+}
+
+impl Default for SkippedLines {
+    fn default() -> Self {
+        Self {
+            head: [0; 5],
+            head_len: 0,
+            line: 0,
+            has_data: false,
+            after_cr: None,
+            bom: Some(0),
+            bytes: 0,
+        }
+    }
+}
+
+impl SkippedLines {
+    /// Reads `bytes`, as the parser is given them.
+    fn push(&mut self, mut bytes: &[u8]) {
+        const BOM: &[u8] = b"\xEF\xBB\xBF";
+        while let Some(seen) = self.bom {
+            let Some((&byte, rest)) = bytes.split_first() else {
+                return;
+            };
+            if BOM.get(seen) != Some(&byte) {
+                self.bom = None;
+                break;
+            }
+            self.bytes += 1;
+            bytes = rest;
+            self.bom = (seen + 1 < BOM.len()).then_some(seen + 1);
+        }
+        if let Some(counted) = self.after_cr.take()
+            && let Some(rest) = bytes.strip_prefix(b"\n")
+        {
+            self.bytes += usize::from(counted);
+            bytes = rest;
+        }
+        while !bytes.is_empty() {
+            let end = bytes.iter().position(|byte| matches!(byte, b'\n' | b'\r'));
+            let text = &bytes[..end.unwrap_or(bytes.len())];
+            let room = (self.head.len() - self.head_len).min(text.len());
+            self.head[self.head_len..self.head_len + room].copy_from_slice(&text[..room]);
+            self.head_len += room;
+            self.line += text.len();
+            let Some(end) = end else {
+                return;
+            };
+            let mut ending = 1;
+            let mut cr_last = false;
+            if bytes[end] == b'\r' {
+                match bytes.get(end + 1) {
+                    Some(b'\n') => ending = 2,
+                    Some(_) => {}
+                    None => cr_last = true,
+                }
+            }
+            let head = &self.head[..self.head_len];
+            let counted = if head == b"data:" || head == b"data" {
+                self.has_data = true;
+                false
+            } else if self.line == 0 && self.has_data {
+                // The blank line that ends an event with data.
+                self.has_data = false;
+                false
+            } else {
+                if self.line == 0 {
+                    self.has_data = false;
+                }
+                true
+            };
+            if counted {
+                self.bytes += self.line + ending;
+            }
+            if cr_last {
+                self.after_cr = Some(counted);
+            }
+            self.line = 0;
+            self.head_len = 0;
+            bytes = &bytes[end + ending..];
+        }
+    }
+
+    /// The bytes counted since the last take.
+    fn take(&mut self) -> usize {
+        std::mem::take(&mut self.bytes)
     }
 }
 
@@ -341,9 +479,10 @@ impl McpLink {
     ///
     /// # Errors
     ///
-    /// [`McpHttpError::Refused`] for a redirect, a header HTTP will not
-    /// carry, or an unchecked peer; [`McpHttpError::Connect`] when nothing
-    /// was sent; [`McpHttpError::Broken`] otherwise.
+    /// [`McpHttpError::Refused`] for a redirect or an unchecked peer;
+    /// [`McpHttpError::Unsendable`] for headers HTTP will not carry;
+    /// [`McpHttpError::Connect`] when nothing was sent;
+    /// [`McpHttpError::Broken`] otherwise.
     pub async fn send(
         &self,
         method: McpMethod,
@@ -351,7 +490,7 @@ impl McpLink {
         body: Vec<u8>,
     ) -> Result<McpResponse, McpHttpError> {
         let headers =
-            header_map(headers).map_err(|error| McpHttpError::Refused(error.to_string()))?;
+            header_map(headers).map_err(|error| McpHttpError::Unsendable(error.to_string()))?;
         let method = match method {
             McpMethod::Post => reqwest::Method::POST,
             McpMethod::Get => reqwest::Method::GET,
@@ -407,6 +546,7 @@ impl McpLink {
             "text/event-stream" => McpBody::Events(Box::new(McpEvents {
                 response,
                 parser: SseParser::with_max_event_len(BODY_CAP),
+                skipped: SkippedLines::default(),
             })),
             _ => McpBody::Other(read(&mut response, OTHER_BODY_CAP, false).await?),
         };
@@ -451,6 +591,41 @@ mod tests {
     use cineris_testkit::{ServerReply, SseServer};
 
     use super::*;
+
+    /// The bytes of every line that is no event's data are counted, a
+    /// comment, a blank line that ends no event, a field but `data`, and a
+    /// byte-order mark, however the stream is cut (the review of step 30,
+    /// finding 7); an event's own lines, and the blank line ending it, are
+    /// not.
+    #[test]
+    fn the_lines_that_are_no_events_data_are_counted_however_the_stream_is_cut() {
+        let stream: &[u8] = b"\xEF\xBB\xBF: ping\n\ndata: {\"a\":1}\nid: 7\n\n:x\r\n\r\n\
+            event: e\n\ndata\r\n\r\n:y\r";
+        let expected = 3
+            + ": ping\n\n".len()
+            + "id: 7\n".len()
+            + ":x\r\n\r\n".len()
+            + "event: e\n\n".len()
+            + ":y\r".len();
+        let whole = |pieces: &[&[u8]]| {
+            let mut lines = SkippedLines::default();
+            let mut counted = 0;
+            for piece in pieces {
+                lines.push(piece);
+                counted += lines.take();
+            }
+            counted
+        };
+        assert_eq!(whole(&[stream]), expected);
+        for cut in 0..=stream.len() {
+            let (first, second) = stream.split_at(cut);
+            assert_eq!(whole(&[first, second]), expected, "cut at {cut}");
+        }
+        let bytes: Vec<&[u8]> = stream.chunks(1).collect();
+        assert_eq!(whole(&bytes), expected, "a byte at a time");
+        // A stream of comments, a `\r\n` split across reads.
+        assert_eq!(whole(&[b":x\r", b"\n:x\r", b"\n"]), 8);
+    }
 
     /// The second guard: a response whose connection's peer is not one of
     /// the checked addresses is refused, even when the client reached it.

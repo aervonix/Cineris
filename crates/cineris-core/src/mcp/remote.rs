@@ -21,10 +21,10 @@ use std::sync::{Arc, PoisonError};
 
 use cineris_base::{Secret, SharedTimer, child_env, in_code};
 use cineris_llm::mcp_http::{
-    McpBody, McpEvents, McpHttp, McpHttpError, McpLink, McpMethod, McpReach,
+    McpBody, McpEvent, McpEvents, McpHttp, McpHttpError, McpLink, McpMethod, McpReach,
 };
 use cineris_mcp::http::{
-    Body, Connector, Events, HttpError, HttpServer, Link, Method, Reach, Request, Response,
+    Body, Connector, Event, Events, HttpError, HttpServer, Link, Method, Reach, Request, Response,
 };
 use cineris_mcp::{ClientError, ClientOptions, Era, HttpClient, Launch, Origin, ServerDefinition};
 use cineris_tools::BoxFuture;
@@ -213,14 +213,21 @@ impl Link for Over {
 struct EventsOver(Box<McpEvents>);
 
 impl Events for EventsOver {
-    fn next(&mut self) -> BoxFuture<'_, Option<Result<String, HttpError>>> {
-        Box::pin(async move { self.0.next().await.map(|event| event.map_err(error)) })
+    fn next(&mut self) -> BoxFuture<'_, Option<Result<Event, HttpError>>> {
+        Box::pin(async move {
+            self.0.next().await.map(|event| match event {
+                Ok(McpEvent::Data(data)) => Ok(Event::Data(data)),
+                Ok(McpEvent::Skipped(bytes)) => Ok(Event::Skipped(bytes)),
+                Err(failed) => Err(error(failed)),
+            })
+        })
     }
 }
 
 fn error(error: McpHttpError) -> HttpError {
     match error {
         McpHttpError::Refused(words) => HttpError::Refused(words),
+        McpHttpError::Unsendable(words) => HttpError::Unsendable(words),
         McpHttpError::Connect(words) => HttpError::Connect(words),
         McpHttpError::Broken(words) => HttpError::Broken(words),
         McpHttpError::TooLarge(words) => HttpError::TooLarge(words),
@@ -255,6 +262,172 @@ mod tests {
             start_timeout: std::time::Duration::from_secs(10),
             call_timeout: std::time::Duration::from_secs(60),
         }
+    }
+
+    /// A JSON reply of the scripted server.
+    fn json_reply(body: &serde_json::Value) -> cineris_testkit::ServerReply {
+        cineris_testkit::ServerReply::status(200)
+            .header("content-type", "application/json")
+            .send(body.to_string())
+    }
+
+    /// One call whose arguments the harness's HTTP will not carry as
+    /// headers fails alone, before it is sent, and the server's other
+    /// tools go on (the review of step 30, finding 3): an argument longer
+    /// than a header may carry, named with the limit, and a tool whose
+    /// annotated arguments come to more headers than a request may hold.
+    #[test]
+    fn a_call_whose_headers_cannot_be_sent_fails_alone_and_the_connection_stands() {
+        use cineris_mcp::{Client, ClientError};
+        use cineris_testkit::{FakeClock, FakeTimer, SseServer};
+        use serde_json::json;
+
+        let local = SseServer::start();
+        let wide: serde_json::Map<String, serde_json::Value> = (0..60)
+            .map(|index| {
+                (
+                    format!("p{index}"),
+                    json!({"type": "string", "x-mcp-header": format!("P{index}")}),
+                )
+            })
+            .collect();
+        local.push(json_reply(&json!({"jsonrpc": "2.0", "id": 1, "result": {
+            "supportedVersions": ["2026-07-28"],
+            "capabilities": {"tools": {"listChanged": false}}}})));
+        local.push(json_reply(&json!({"jsonrpc": "2.0", "id": 2, "result": {
+        "resultType": "complete",
+        "tools": [
+            {"name": "search", "inputSchema": {"type": "object", "properties": {
+                "query": {"type": "string", "x-mcp-header": "Query"}}}},
+            {"name": "wide", "inputSchema": {"type": "object", "properties": wide}},
+            {"name": "other", "inputSchema": {"type": "object"}}
+        ]}})));
+        // Each call takes an id, sent or not.
+        for id in [4, 6] {
+            local.push(json_reply(&json!({"jsonrpc": "2.0", "id": id, "result": {
+                "resultType": "complete", "content": [{"type": "text", "text": "done"}]}})));
+        }
+        let mut definition = server(Origin::User, Vec::new());
+        if let Launch::Remote { url, .. } = &mut definition.launch {
+            *url = local.url("/mcp");
+        }
+        let remote = Remote {
+            connector: Remote::system(),
+            inherited: Vec::new(),
+            withheld: Vec::new(),
+            filter: Arc::new(std::sync::RwLock::new(cineris_base::SecretFilter::new())),
+        };
+        let timer: SharedTimer = Arc::new(FakeTimer::manual(&FakeClock::default()));
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let client = connect(&definition, &remote, None, timer, ClientOptions::default())
+                    .await
+                    .unwrap();
+                let cancel = cineris_base::CancelToken::new();
+                assert_eq!(client.list_tools(&cancel).await.unwrap().len(), 3);
+
+                // 70,000 characters: an ordinary long argument.
+                let query = "q".repeat(70_000);
+                let long = client
+                    .call("search", json!({"query": query}), &cancel)
+                    .await;
+                let Err(ClientError::NotSent(words)) = &long else {
+                    panic!("the long argument's call: {long:?}");
+                };
+                assert!(
+                    words.contains("`query`") && words.contains("Mcp-Param-Query"),
+                    "{words}"
+                );
+                assert!(
+                    words.contains("70000 bytes") && words.contains("8192"),
+                    "{words}"
+                );
+                let other = client.call("other", json!({}), &cancel).await;
+                assert!(other.is_ok(), "after the long argument: {other:?}");
+
+                // Sixty annotated arguments, and the request's own headers:
+                // more than a request may hold.
+                let arguments: serde_json::Map<String, serde_json::Value> = (0..60)
+                    .map(|index| (format!("p{index}"), json!("v")))
+                    .collect();
+                let many = client.call("wide", json!(arguments), &cancel).await;
+                assert!(
+                    matches!(&many, Err(ClientError::NotSent(words)) if words.contains("headers")),
+                    "the many headers' call: {many:?}"
+                );
+                let other = client.call("other", json!({}), &cancel).await;
+                assert!(other.is_ok(), "after the many headers: {other:?}");
+                client.shutdown().await;
+            });
+        // The two calls that could not be sent never reached the server.
+        let methods: Vec<Option<String>> = local
+            .requests()
+            .iter()
+            .map(|request| request.header("mcp-name").map(str::to_owned))
+            .collect();
+        assert_eq!(
+            methods,
+            [
+                None,
+                None,
+                Some("other".to_owned()),
+                Some("other".to_owned())
+            ]
+        );
+    }
+
+    /// An answer's stream that sends nothing but comments is charged their
+    /// bytes, through the harness's HTTP, and past the minute's 16 MiB the
+    /// server is ended as misbehaving (the review of step 30, finding 7).
+    #[test]
+    fn a_stream_of_comments_is_charged_and_ends_the_server_past_the_allowance() {
+        use cineris_mcp::{Client, ClientError};
+        use cineris_testkit::{FakeClock, FakeTimer, ServerReply, SseServer};
+        use serde_json::json;
+
+        let local = SseServer::start();
+        local.push(json_reply(&json!({"jsonrpc": "2.0", "id": 1, "result": {
+            "supportedVersions": ["2026-07-28"],
+            "capabilities": {"tools": {"listChanged": false}}}})));
+        local.push(json_reply(&json!({"jsonrpc": "2.0", "id": 2, "result": {
+            "resultType": "complete",
+            "tools": [{"name": "slow", "inputSchema": {"type": "object"}}]}})));
+        // 17 lines of 1 MiB of comment, then the answer.
+        let comment = format!(":{}\n", "x".repeat(1024 * 1024 - 2));
+        let answer =
+            r#"data: {"jsonrpc":"2.0","id":3,"result":{"resultType":"complete","content":[]}}"#;
+        local.push(ServerReply::sse().send(format!("{}{answer}\n\n", comment.repeat(17))));
+        let mut definition = server(Origin::User, Vec::new());
+        if let Launch::Remote { url, .. } = &mut definition.launch {
+            *url = local.url("/mcp");
+        }
+        let remote = Remote {
+            connector: Remote::system(),
+            inherited: Vec::new(),
+            withheld: Vec::new(),
+            filter: Arc::new(std::sync::RwLock::new(cineris_base::SecretFilter::new())),
+        };
+        let timer: SharedTimer = Arc::new(FakeTimer::manual(&FakeClock::default()));
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let client = connect(&definition, &remote, None, timer, ClientOptions::default())
+                    .await
+                    .unwrap();
+                let cancel = cineris_base::CancelToken::new();
+                client.list_tools(&cancel).await.unwrap();
+                let called = client.call("slow", json!({}), &cancel).await;
+                assert!(
+                    matches!(&called, Err(ClientError::Protocol(words)) if words.contains("16 MiB")),
+                    "{called:?}"
+                );
+                assert!(matches!(client.closed().await, ClientError::Protocol(_)));
+            });
     }
 
     fn env(name: &str) -> ValueSource {
