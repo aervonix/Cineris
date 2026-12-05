@@ -151,8 +151,17 @@ in: propose
 find: .checked_add(1)
 replace: .checked_add(0)
 caught-by:
-    cineris-policy user_config::tests::no_file_is_no_pin_and_the_first_yes_is_revision_one
     cineris-policy user_config::tests::a_signed_pin_is_read_back_with_its_key_and_again_at_every_look
+
+[break] the-first-yes-is-not-at-one
+rule: Each yes is at the next revision, the first at 1.
+file: crates/cineris-policy/src/user_config.rs
+packages: cineris-policy
+in: propose
+find: None => (1, None)
+replace: None => (2, None)
+caught-by:
+    cineris-policy user_config::tests::no_file_is_no_pin_and_the_first_yes_is_revision_one
 
 [break] the-store-is-written-open-to-others
 rule: The store is written owner-only on every write.
