@@ -29,7 +29,10 @@
 //!   and a NUL are refused there, naming the argument and the character:
 //!   `cmd.exe` has no way to carry the first ones unchanged, and a script
 //!   that expands an argument again (`set A=%~1`, then `echo %A%`) acts on
-//!   the others.
+//!   the others. The script's own path, the user's and not the model's, is
+//!   refused only for `"`, `%`, `!`, `&`, a line's end and a NUL
+//!   ([`SCRIPT_PATH_REFUSED`]), so that a shim under `Program Files (x86)`
+//!   starts.
 
 use std::path::{Path, PathBuf};
 

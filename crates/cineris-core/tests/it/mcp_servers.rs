@@ -530,7 +530,10 @@ fn sys_a_server_never_runs_a_repositorys_own_fsmonitor() {
         std::fs::set_permissions(&monitor, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     let workspace = place.workspace();
-    cineris_testkit::scratch::git(&workspace, &["config", "core.fsmonitor", &forward(&monitor)]);
+    cineris_testkit::scratch::git(
+        &workspace,
+        &["config", "core.fsmonitor", &forward(&monitor)],
+    );
     let repository = place.scratch.join("work").display().to_string();
     let _ = std::process::Command::new("git")
         .args(["-C", &repository, "status", "--porcelain"])

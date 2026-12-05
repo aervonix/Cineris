@@ -72,6 +72,7 @@ impl Spawner for Spawned {
     }
 
     fn spawn(&self, server: &ServerDefinition) -> Result<ServerPipes, SpawnError> {
+        assert_ne!(server.name, "boom", "a spawner that panics");
         self.asked
             .lock()
             .unwrap()
@@ -965,10 +966,12 @@ fn a_remote_server_that_leaves_while_it_connects_sends_no_listing() {
     });
 }
 
-/// A project's approved server whose start is held at its listing when the
-/// project's trust is taken away: the session says it stopped, and by then
-/// its process has been asked to end, not left running in the workspace
-/// until its start's limit (the review 30 fixes, finding 2).
+/// A project's approved server whose process has started, its start not
+/// holding its pipes yet (held at `cineris_core::mcp::SPAWNED`), when the
+/// project's trust is taken away: the session says it stopped, and its
+/// process, which runs on when its input closes, is ended by its leaving,
+/// not left running in the workspace until the session ends (the review 30
+/// fixes, finding 2).
 #[test]
 fn a_local_server_that_leaves_while_it_starts_is_ended() {
     let world = World::new("mcp_life_local_leave", [says("One.")]);
@@ -977,18 +980,23 @@ fn a_local_server_that_leaves_while_it_starts_is_ended() {
     let key = crate::extension_folders::project_key(&world);
     let trust = TrustStore::new(state(&world).trust_file(), Arc::new(world.clock.clone()));
     crate::person().trust(&trust, &key, "~/work/app", &[server_pin(&projects)], false);
-    let gate = Gate::new();
     let proj = FakeServer::modern()
         .tools(vec![tool("p")])
-        .list_gate(&gate);
+        .ignores_closed_input();
     let spawned = Spawned::with(&[("proj", &[&proj])]);
     let core = world.core_with(|options| {
         options.mcp = given(Vec::new(), Arc::clone(&spawned));
     });
+    let started = cineris_testkit::Hold::new(cineris_core::mcp::SPAWNED);
     world.run(async {
         let front = Front::start(&world, &core).await;
-        // Its process runs, and its start waits on the listing.
-        settle(|| !proj.of("tools/list").is_empty()).await;
+        assert!(
+            started
+                .wait_reached_times_async(1, Duration::from_secs(5))
+                .await,
+            "{}",
+            started.name()
+        );
         assert!(trust.forget(&key).unwrap());
         front
             .op(Op::ConfigReload(ConfigReloadParams {
@@ -1005,11 +1013,11 @@ fn a_local_server_that_leaves_while_it_starts_is_ended() {
                 .contains("no longer trusted"),
             "{gone:?}"
         );
-        // Said stopped: its process has been asked to end, its listing
-        // still held.
+        // Said stopped: its process has been asked to end, its start still
+        // held.
         settle(|| !proj.shutdowns().is_empty()).await;
         assert_eq!(proj.spawns(), 1, "started once, and not again");
-        gate.open();
+        started.release();
         front.close().await;
     });
 }
@@ -1124,7 +1132,9 @@ fn a_start_in_flight_as_the_session_closes_is_ended_before_the_close_returns() {
     world.real_threads();
     let entry = local("docs", Origin::User, "docs-mcp", &[]);
     pin(&world, &[server_pin(&entry)]);
-    let docs = FakeServer::modern().tools(vec![tool("find")]);
+    let docs = FakeServer::modern()
+        .tools(vec![tool("find")])
+        .ignores_closed_input();
     let spawned = Spawned::with(&[("docs", &[&docs])]);
     let core = world.core_with(|options| {
         options.mcp = given(vec![entry.clone()], Arc::clone(&spawned));
@@ -1162,5 +1172,156 @@ fn a_start_in_flight_as_the_session_closes_is_ended_before_the_close_returns() {
             1,
             "the process started as the session closed was not ended by the close"
         );
+    });
+}
+
+/// How long the session's close waits for the starts in flight before it
+/// ends what it has (`mcp::lifecycle`'s `STARTS_WAIT`).
+const STARTS_WAIT: Duration = Duration::from_secs(5);
+
+/// Polls `future` with the runtime until `first` completes, and says
+/// whether `future` was still pending then.
+async fn pending_until(
+    future: std::pin::Pin<&mut impl std::future::Future<Output = ()>>,
+    first: impl std::future::Future<Output = ()>,
+) -> bool {
+    let mut future = future;
+    let mut first = std::pin::pin!(first);
+    std::future::poll_fn(|context| {
+        if future.as_mut().poll(context).is_ready() {
+            return std::task::Poll::Ready(false);
+        }
+        first.as_mut().poll(context).map(|()| true)
+    })
+    .await
+}
+
+/// Lets the runtime run until `done` holds, for work on the blocking
+/// pool's real threads, up to a limit of real time that only a failure
+/// spends.
+async fn eventually(done: impl Fn() -> bool) {
+    let limit = std::time::Instant::now() + Duration::from_secs(5);
+    while !done() {
+        assert!(std::time::Instant::now() < limit, "it never happened");
+        tokio::task::yield_now().await;
+    }
+}
+
+/// A start counted in flight, not yet checked, as the session's close sets
+/// every server gone (held at `cineris_core::mcp::START_COUNTED`): the close
+/// waits for it, and the start, which looks only after it is counted, sees
+/// its server gone and starts nothing (the review 30 fixes, finding 5: a
+/// start counts itself before it looks, so none slips past the close).
+#[test]
+fn a_start_counted_as_the_session_closes_is_waited_for_and_starts_nothing() {
+    let mut world = World::new("mcp_life_close_counted", [says("One.")]);
+    world.real_threads();
+    let entry = local("docs", Origin::User, "docs-mcp", &[]);
+    pin(&world, &[server_pin(&entry)]);
+    let docs = FakeServer::modern().tools(vec![tool("find")]);
+    let spawned = Spawned::with(&[("docs", &[&docs])]);
+    let core = world.core_with(|options| {
+        options.mcp = given(vec![entry.clone()], Arc::clone(&spawned));
+    });
+    let counted = cineris_testkit::Hold::new(cineris_core::mcp::START_COUNTED);
+    let gone = cineris_testkit::Hold::new(cineris_core::mcp::SHUTDOWN_PHASE_SET);
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        assert!(
+            counted
+                .wait_reached_times_async(1, Duration::from_secs(5))
+                .await,
+            "{}",
+            counted.name()
+        );
+        let mut closing = std::pin::pin!(front.close());
+        gone.drive_until_reached(closing.as_mut()).await;
+        gone.release();
+        assert!(
+            pending_until(closing.as_mut(), world.timer.sleeping_for(STARTS_WAIT)).await,
+            "the close returned without waiting for a start counted in flight"
+        );
+        counted.release();
+        closing.await;
+        assert_eq!(
+            docs.spawns(),
+            0,
+            "a start that looked after its server was set gone started a process"
+        );
+    });
+}
+
+/// A start stuck in its spawn as the session closes (held at
+/// `cineris_core::mcp::BEFORE_THE_SPAWN`): the close waits for it only its
+/// share of its bound, then ends what it has and returns; the start, let go
+/// after, sees its server gone once its process has started and ends it
+/// itself (the review 30 fixes, finding 5).
+#[test]
+fn a_start_stuck_in_its_spawn_holds_the_close_only_its_share_and_ends_its_own_process() {
+    let mut world = World::new("mcp_life_close_stuck", [says("One.")]);
+    world.real_threads();
+    let entry = local("docs", Origin::User, "docs-mcp", &[]);
+    pin(&world, &[server_pin(&entry)]);
+    let docs = FakeServer::modern()
+        .tools(vec![tool("find")])
+        .ignores_closed_input();
+    let spawned = Spawned::with(&[("docs", &[&docs])]);
+    let core = world.core_with(|options| {
+        options.mcp = given(vec![entry.clone()], Arc::clone(&spawned));
+    });
+    let spawning = cineris_testkit::Hold::new(cineris_core::mcp::BEFORE_THE_SPAWN);
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        assert!(
+            spawning
+                .wait_reached_times_async(1, Duration::from_secs(5))
+                .await,
+            "{}",
+            spawning.name()
+        );
+        let mut closing = std::pin::pin!(front.close());
+        assert!(
+            pending_until(closing.as_mut(), world.timer.sleeping_for(STARTS_WAIT)).await,
+            "the close returned without waiting for the start in flight"
+        );
+        world.timer.advance(STARTS_WAIT);
+        closing.await;
+        assert_eq!(docs.spawns(), 0, "the close returned before the spawn");
+        spawning.release();
+        eventually(|| docs.spawns() == 1 && !docs.shutdowns().is_empty()).await;
+    });
+}
+
+/// A start whose spawn panics is no longer counted in flight: the session's
+/// close does not wait for it (the review 30 fixes, finding 5: the count is
+/// lowered as the start's work ends, however it ends).
+#[test]
+fn a_start_whose_spawn_panics_is_not_waited_for_at_the_close() {
+    let mut world = World::new("mcp_life_close_panic", [says("One.")]);
+    world.real_threads();
+    let entry = local("boom", Origin::User, "boom-mcp", &[]);
+    pin(&world, &[server_pin(&entry)]);
+    let boom = FakeServer::modern().tools(vec![tool("find")]);
+    let spawned = Spawned::with(&[("boom", &[&boom])]);
+    let core = world.core_with(|options| {
+        options.mcp = given(vec![entry.clone()], Arc::clone(&spawned));
+    });
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        let failed = until(&front, "boom", ComponentState::Failed).await;
+        assert!(
+            failed
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("abandoned"),
+            "{failed:?}"
+        );
+        let mut closing = std::pin::pin!(front.close());
+        assert!(
+            !pending_until(closing.as_mut(), world.timer.sleeping_for(STARTS_WAIT)).await,
+            "the close waited for a start whose spawn had panicked"
+        );
+        assert_eq!(boom.spawns(), 0);
     });
 }
