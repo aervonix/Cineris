@@ -1325,3 +1325,57 @@ fn a_start_whose_spawn_panics_is_not_waited_for_at_the_close() {
         assert_eq!(boom.spawns(), 0);
     });
 }
+
+/// Polls `future` with the runtime, up to a limit of real time that only a
+/// failure spends, and says whether it completed.
+async fn finishes(future: impl std::future::Future<Output = ()>) -> bool {
+    let limit = std::time::Instant::now() + Duration::from_secs(5);
+    let mut future = std::pin::pin!(future);
+    std::future::poll_fn(|context| {
+        if future.as_mut().poll(context).is_ready() {
+            return std::task::Poll::Ready(true);
+        }
+        if std::time::Instant::now() >= limit {
+            return std::task::Poll::Ready(false);
+        }
+        context.waker().wake_by_ref();
+        std::task::Poll::Pending
+    })
+    .await
+}
+
+/// A process started whose start has not taken its pipes yet (held at
+/// `cineris_core::mcp::SPAWNED`) as the session closes: the close's cut
+/// drops the pipes, and the close itself ends the process, which runs on
+/// when its input closes (the review 30 fixes, finding 5).
+#[test]
+fn a_process_its_start_had_not_taken_yet_is_ended_by_the_close() {
+    let world = World::new("mcp_life_close_untaken", [says("One.")]);
+    let entry = local("docs", Origin::User, "docs-mcp", &[]);
+    pin(&world, &[server_pin(&entry)]);
+    let docs = FakeServer::modern()
+        .tools(vec![tool("find")])
+        .ignores_closed_input();
+    let spawned = Spawned::with(&[("docs", &[&docs])]);
+    let core = world.core_with(|options| {
+        options.mcp = given(vec![entry.clone()], Arc::clone(&spawned));
+    });
+    let started = cineris_testkit::Hold::new(cineris_core::mcp::SPAWNED);
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        assert!(
+            started
+                .wait_reached_times_async(1, Duration::from_secs(5))
+                .await,
+            "{}",
+            started.name()
+        );
+        assert!(
+            finishes(front.close()).await,
+            "the close waited for a process it never ended"
+        );
+        assert_eq!(docs.spawns(), 1);
+        assert_eq!(docs.shutdowns().len(), 1, "{:?}", docs.shutdowns());
+        started.release();
+    });
+}
