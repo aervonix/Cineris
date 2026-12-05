@@ -20,7 +20,10 @@ Item 5 of the step. One sentence a line.
 
 - **A dry run** (`try --dry-run --os linux --scratch cineris-base FILE`, a file of 158 characters): 0.07 s on the reference machine, building nothing; with `--ignored --against main`, the same, and the command is `perf-ab … --scratch $RUNNER_TEMP/scratch/NAME.rs`.
 - **What it spares:** a commit, a push and its removal for each throwaway test run on a runner; the run itself costs what `scratch-test` costs there, after the job's set-up.
-- **The runners themselves** were not measured here: the first run on a runner is the one dispatched on the branch that adds this.
+- **On the runners** (2026-12-05, at 84fe7d6f; a file of 671 characters with a test that checks `ü😀` came through whole, and an ignored `perf_` test):
+  - `try --scratch cineris-index FILE`, run 47513224058: both jobs passed, Linux and Windows, in 2 min 6 s in all, the job's set-up and a build of the crate's tests included. The test ran beside the crate's tests (`cineris-index::it scratch_runner_probe::…`), and the text came through Windows' variable whole.
+  - `try --scratch cineris-index FILE --ignored --profile release --against main --count 3 --os linux`, run 47513237243: 1 min 44 s; `try-result` printed the A/B's table for `scratch.sum` (main 0.247 ms, this tree 0.246 ms, within noise), as it does for `perf -p`.
+  - Neither needed a commit, a push or a branch for the file.
 
 ## The review
 
