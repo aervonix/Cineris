@@ -236,23 +236,49 @@ fn a_hand_edit_is_reviewed_approved_and_loaded_with_its_gates_never_absent() {
     });
 }
 
-/// A rejection, with a note or without, changes nothing: nothing pinned,
-/// the folder as it was, the extension still held; and it may be asked for
-/// again.
+/// One review of an extension at a time in a session: asked for again
+/// while one is open, it is refused, and the open one is answered as ever.
+/// That answer, a rejection, with a note or without, changes nothing:
+/// nothing pinned, the folder as it was, the extension still held; and it
+/// may be asked for again.
 #[test]
-fn a_rejection_leaves_it_held() {
+fn a_second_review_while_one_is_open_is_refused_and_a_rejection_leaves_it_held() {
     let world = World::new("hand_edit_no", [says("Done.")]);
     let core = reviewing(&world);
     let (first, second) = (version("one", true), version("two", true));
     world.run(async {
         let front = open(&world, &core).await;
         held(&world, &core, &front, &first, &second).await;
-        let (result, _) = reviewed(&front, NAME, |_| ExtensionReviewResponse {
-            note: Some("Not this version.".to_owned()),
-            ..ExtensionReviewResponse::default()
+        let (result, again) = both(front.op(asked(&front, NAME)), async {
+            let (id, _) = review(&front, 0).await;
+            let again = front.op(asked(&front, NAME)).await;
+            answer(
+                &front,
+                &id,
+                ExtensionReviewResponse {
+                    note: Some("Not this version.".to_owned()),
+                    ..ExtensionReviewResponse::default()
+                },
+            )
+            .expect("the answer is taken");
+            again
         })
         .await;
-        let result = result.expect("the review is put");
+        let error = again.expect_err("a second review is refused");
+        assert_eq!(
+            error.code,
+            code::REVIEW_REFUSED,
+            "a second review: {error:?}"
+        );
+        assert!(
+            error.message.contains("Another review"),
+            "a second review: {error:?}"
+        );
+
+        // The open one is answered as ever: rejected.
+        let Ok(OpResult::ExtensionsReview(result)) = result else {
+            panic!("not the result of extensions/review: {result:?}");
+        };
         assert!(result.rejected && !result.approved, "{result:?}");
         assert_eq!(result.note.as_deref(), Some("Not this version."));
         assert!(result.said.contains("stays held"), "{}", result.said);
@@ -298,36 +324,92 @@ fn a_folder_changed_after_the_read_is_put_back_as_shown() {
     });
 }
 
-/// What is refused before anything is read, each with words: an unknown
-/// name, one that stands approved as it is, a project's extension, and a
-/// session with no front end that can sign a review.
+/// What is refused before anything is read, each with words, the first
+/// five on one world and core, its approvals open, where the user's `probe`
+/// is a hand-made folder the person never approved:
+/// - a session with no front end that can sign a review (held or not,
+///   nothing is put);
+/// - a client not the user's: a supervisor on the same session, and an
+///   observer, are refused for their role, before anything else is looked
+///   at;
+/// - an unknown name;
+/// - one that stands approved as it is, once approved (the last, since it
+///   pins it).
+///
+/// The approval between the last two is the folder's own review: a
+/// hand-made folder the person never approved is held as well, and
+/// reviewed the same way, put with no approved version and loaded at the
+/// yes.
+///
+/// And a project's extension, never the user's, on a world of its own.
 #[test]
 fn a_review_not_for_a_held_extension_of_the_users_is_refused() {
     let world = World::new("hand_edit_refused", [says("Done.")]);
     let core = reviewing(&world);
     let first = version("one", false);
+    write_by_hand(&world, &first);
     world.run(async {
+        // No front end that can sign.
+        let case = "no front end that can sign";
+        let unsigning = open_as(&world, &core, ClientInfo::user(), TrustResponse::default())
+            .await
+            .0;
+        let error = refused(&unsigning, NAME).await;
+        assert_eq!(error.code, code::REVIEW_REFUSED, "{case}: {error:?}");
+        assert!(
+            error.message.contains("can review and sign"),
+            "{case}: {error:?}"
+        );
+        unsigning.close().await;
+
+        // Not the user's client.
         let front = open(&world, &core).await;
+        let mut info = reviewer();
+        info.role = ClientRole::Supervisor;
+        let supervisor = front.join(info).await;
+        let error = refused(&supervisor, NAME).await;
+        assert_eq!(
+            error.code,
+            code::ROLE_NOT_ALLOWED,
+            "a supervisor: {error:?}"
+        );
+        let observer = front.join(ClientInfo::observer()).await;
+        let error = refused(&observer, NAME).await;
+        assert_eq!(error.code, code::ROLE_NOT_ALLOWED, "an observer: {error:?}");
+
+        // An unknown name.
+        let case = "an unknown name";
         let error = refused(&front, "nothing").await;
-        assert_eq!(error.code, code::REVIEW_REFUSED);
+        assert_eq!(error.code, code::REVIEW_REFUSED, "{case}: {error:?}");
         assert!(
             error
                 .message
                 .contains("no extension of yours named `nothing`"),
-            "{error:?}"
+            "{case}: {error:?}"
         );
 
-        let outcome = core
-            .approve_for_tests(&front.session, proposed(&world, &first))
-            .await;
-        assert_eq!(tools_loaded(&outcome), ["probe/one"]);
-        // Judged as the session finds it at its next turn.
+        // A folder never approved is reviewed, and loaded at the yes.
+        let (result, request) = reviewed(&front, NAME, |request| {
+            yes_by(crate::person(), &request.proposal)
+        })
+        .await;
+        assert!(request.changed_outside);
+        assert_eq!(request.approved, None);
+        let result = result.expect("the review is put");
+        assert!(result.approved, "{result:?}");
+        assert!(result.said.contains("`probe/one`"), "{}", result.said);
+        assert_eq!(standing(&world, &first), Standing::Approved);
+
+        // One that stands approved as it is, judged as the session finds it
+        // at its next turn.
+        let case = "one that stands approved";
         front.turn("anything").await;
+        front.seen.borrow_mut().clear();
         let error = refused(&front, NAME).await;
-        assert_eq!(error.code, code::REVIEW_REFUSED);
+        assert_eq!(error.code, code::REVIEW_REFUSED, "{case}: {error:?}");
         assert!(
             error.message.contains("stands approved as it is"),
-            "{error:?}"
+            "{case}: {error:?}"
         );
         front.close().await;
     });
@@ -349,20 +431,6 @@ fn a_review_not_for_a_held_extension_of_the_users_is_refused() {
         );
         front.close().await;
     });
-
-    // No front end that can sign: held or not, nothing is put.
-    let world = World::new("hand_edit_no_reviewer", []);
-    let core = reviewing(&world);
-    write_by_hand(&world, &first);
-    world.run(async {
-        let front = open_as(&world, &core, ClientInfo::user(), TrustResponse::default())
-            .await
-            .0;
-        let error = refused(&front, NAME).await;
-        assert_eq!(error.code, code::REVIEW_REFUSED);
-        assert!(error.message.contains("can review and sign"), "{error:?}");
-        front.close().await;
-    });
 }
 
 /// While the person's approvals are locked in a core whose front ends
@@ -380,80 +448,6 @@ fn while_locked_with_nothing_to_open_them_it_is_refused() {
         assert!(
             error.message.contains("approvals are not open"),
             "{error:?}"
-        );
-        front.close().await;
-    });
-}
-
-/// Only a `user` client may ask: a supervisor on the same session is
-/// refused for its role, before anything else is looked at.
-#[test]
-fn a_client_not_the_users_is_refused() {
-    let world = World::new("hand_edit_role", []);
-    let core = reviewing(&world);
-    write_by_hand(&world, &version("one", false));
-    world.run(async {
-        let front = open(&world, &core).await;
-        let mut info = reviewer();
-        info.role = ClientRole::Supervisor;
-        let supervisor = front.join(info).await;
-        let error = refused(&supervisor, NAME).await;
-        assert_eq!(error.code, code::ROLE_NOT_ALLOWED);
-        let observer = front.join(ClientInfo::observer()).await;
-        let error = refused(&observer, NAME).await;
-        assert_eq!(error.code, code::ROLE_NOT_ALLOWED);
-        front.close().await;
-    });
-}
-
-/// A hand-made folder the person never approved is held as well, and
-/// reviewed the same way: put with no approved version, and loaded at the
-/// yes.
-#[test]
-fn a_folder_never_approved_is_reviewed_and_loaded() {
-    let world = World::new("hand_edit_new", []);
-    let core = reviewing(&world);
-    let first = version("one", false);
-    write_by_hand(&world, &first);
-    world.run(async {
-        let front = open(&world, &core).await;
-        let (result, request) = reviewed(&front, NAME, |request| {
-            yes_by(crate::person(), &request.proposal)
-        })
-        .await;
-        assert!(request.changed_outside);
-        assert_eq!(request.approved, None);
-        let result = result.expect("the review is put");
-        assert!(result.approved, "{result:?}");
-        assert!(result.said.contains("`probe/one`"), "{}", result.said);
-        assert_eq!(standing(&world, &first), Standing::Approved);
-        front.close().await;
-    });
-}
-
-/// One review of an extension at a time in a session: asked for again
-/// while one is open, it is refused, and the open one is answered as ever.
-#[test]
-fn a_second_review_while_one_is_open_is_refused() {
-    let world = World::new("hand_edit_one", [says("Done.")]);
-    let core = reviewing(&world);
-    let (first, second) = (version("one", true), version("two", true));
-    world.run(async {
-        let front = open(&world, &core).await;
-        held(&world, &core, &front, &first, &second).await;
-        let (result, again) = both(front.op(asked(&front, NAME)), async {
-            let (id, _) = review(&front, 0).await;
-            let again = front.op(asked(&front, NAME)).await;
-            answer(&front, &id, ExtensionReviewResponse::default()).expect("the answer is taken");
-            again
-        })
-        .await;
-        let error = again.expect_err("a second review is refused");
-        assert_eq!(error.code, code::REVIEW_REFUSED);
-        assert!(error.message.contains("Another review"), "{error:?}");
-        assert!(
-            matches!(result, Ok(OpResult::ExtensionsReview(ref result)) if result.rejected),
-            "{result:?}"
         );
         front.close().await;
     });

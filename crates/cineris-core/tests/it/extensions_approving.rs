@@ -550,33 +550,6 @@ fn a_held_extension_approved_again_keeps_its_gate_across_the_switch() {
     world.run(front.close());
 }
 
-/// `cineris ext add` keeps the approved copy of what it pinned, as a
-/// proposal's approval does.
-#[test]
-fn ext_add_keeps_the_approved_copy_of_what_it_pinned() {
-    let world = World::new("approving_ext_add", []);
-    let core = world.core();
-    let snapshot = version("one", false);
-    let source = world.dir.join("source").join(NAME);
-    for path in snapshot.paths() {
-        let at = source.join(path);
-        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-        std::fs::write(at, snapshot.file(path).unwrap()).unwrap();
-    }
-    let project = core.project(&world.workspace).unwrap();
-    let to_add = core.extension_to_add(&project, &source).unwrap();
-    world
-        .run(core.add_extension(to_add, crate::person_key()))
-        .unwrap();
-    let copy = state(&world)
-        .approved_copies_dir()
-        .join(snapshot.hash().to_hex());
-    assert_eq!(
-        std::fs::read(&copy).unwrap(),
-        ApprovedCopy::encode(&snapshot)
-    );
-}
-
 /// `snapshot`'s files at `source`, in place of what was there: the folder
 /// `cineris ext add` is given.
 fn put_source(source: &std::path::Path, snapshot: &Snapshot) {
@@ -611,6 +584,10 @@ fn texts(snapshot: &Snapshot) -> Vec<(String, String)> {
 /// they were. Once the approvals are open with that key, the change is
 /// read against the approved version's kept copy, and added (step 29's
 /// design, section 5; the third pull request's full review).
+///
+/// That copy is the one the first `cineris ext add`, with the approvals
+/// open, kept of what it pinned, as a proposal's approval does: checked
+/// first, as its bytes.
 #[test]
 fn a_locked_ext_add_of_a_change_is_refused_until_shown_against_the_approved_version() {
     let world = World::new("approving_ext_add_locked", []);
@@ -625,6 +602,14 @@ fn a_locked_ext_add_of_a_change_is_refused_until_shown_against_the_approved_vers
         .run(open.add_extension(to_add, crate::person_key()))
         .unwrap();
     drop(open);
+    let copy = state(&world)
+        .approved_copies_dir()
+        .join(first.hash().to_hex());
+    assert_eq!(
+        std::fs::read(&copy).unwrap(),
+        ApprovedCopy::encode(&first),
+        "`ext add` kept no approved copy of what it pinned"
+    );
 
     put_source(&source, &second);
     let locked = world.closed_core();
