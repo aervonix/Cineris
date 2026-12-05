@@ -221,12 +221,21 @@ fn asked_with(
     (app, link)
 }
 
-/// The inline dialog at `at` once its answers are due: its live rows, and
-/// the time they were drawn.
+/// The rows of the review in front made for `width` on their thread, and
+/// taken: what a frame at that width asks for, and the loop takes once
+/// they come.
+fn laid_out(app: &mut App, width: usize) {
+    app.ask_review_rows(width);
+    assert!(app.wait_for_rows(BOUND));
+}
+
+/// The inline dialog at `at` once its answers are due, laid out at the
+/// window's width: its live rows, and the time they were drawn.
 fn inline(app: &mut App, at: Instant) -> (Instant, String) {
     if app.viewing() {
         press(app, plain(KeyCode::Esc), at);
     }
+    laid_out(app, app.width.max(1));
     let (mut said, _, _) = app.frame(at);
     app.drawn(at);
     let at = at + Duration::from_secs(5);
@@ -238,12 +247,13 @@ fn inline(app: &mut App, at: Instant) -> (Instant, String) {
 }
 
 /// Reads the review whole in a viewer tall enough for every row, at
-/// `width`, and goes back to the dialog.
+/// `width`, once laid out at it, and goes back to the dialog.
 fn read_whole(app: &mut App, width: usize, at: Instant) -> String {
     if !app.viewing() {
         press(app, Key::with(KeyCode::Char('o'), Mods::CTRL), at);
     }
     assert!(app.viewing());
+    laid_out(app, width);
     let shown = text(&app.viewer_frame(2_000, width, at));
     press(app, plain(KeyCode::Esc), at);
     assert!(!app.viewing());
@@ -582,6 +592,7 @@ fn the_review_at_a_narrow_and_a_wide_width() {
     let reviews = FakeReviews::new(Ok(a_change()));
     let (mut app, _link) = asked(&reviews, Some(ApprovalsState::Locked), now);
     app.resize(59, 20);
+    laid_out(&mut app, 59);
     let viewer = app.viewer_frame(20, 59, now);
     crate::testing::assert_snapshot("app-review-viewer-narrow", &crate::testing::markup(&viewer));
     let (at, _) = inline(&mut app, now);
@@ -628,34 +639,134 @@ fn rejected_40() -> [(RequestId, ServerResponse); 1] {
     )]
 }
 
-/// A review's rows are made once for a width: the viewer's frames and the
-/// dialog's, a note's keys included, draw from them; a new width makes
-/// them again, once (the review of step 29's third part measured a frame
-/// at a proposal's cap at 57 ms in the viewer and 93 ms inline).
+/// How many calls made the rows of `app`'s review after it was shown.
+fn laid_out_calls(app: &App) -> usize {
+    app.reviews.as_ref().map_or(0, |here| here.laid_out)
+}
+
+/// How many times this thread, the interface's in a test, made a review's
+/// sections.
+fn sections_made_here() -> usize {
+    crate::view::dialog::SECTIONS_MADE.with(std::cell::Cell::get)
+}
+
+/// The inline dialog's live rows in a frame at `at`.
+fn live_at(app: &mut App, at: Instant) -> String {
+    let (_, live, _) = app.frame(at);
+    app.drawn(at);
+    text(&live)
+}
+
+const LAYING_OUT: &str = "Laying the review out at this width";
+
+/// A review's rows are made on a thread, never at a frame (the review of
+/// step 29's third part measured them at a proposal's cap at 35 to 62 ms):
+/// the call that words the review makes them for the width at the time,
+/// and the frames at that width, a note's keys included, draw from them.
+/// A new width asks one call for them, however many frames are drawn and
+/// however often the width changes while it is out; until they come, the
+/// dialog says they are being made and approving is not offered.
 #[test]
-fn a_reviews_rows_are_made_once_for_each_width() {
+fn a_reviews_rows_are_made_off_the_interfaces_thread_once_for_each_width() {
     let now = Instant::now();
     let reviews = FakeReviews::new(Ok(shown(200, 0)));
     let (mut app, _link) = asked(&reviews, Some(ApprovalsState::Locked), now);
-    let made = |app: &App| app.dialogs.front().map_or(0, |dialog| dialog.rows_made);
-    for _ in 0..3 {
-        let _ = app.viewer_frame(20, 99, now);
-    }
-    assert_eq!(made(&app), 1, "the viewer's frames");
-    let (at, _) = inline(&mut app, now);
-    let inline_made = made(&app);
-    assert!(inline_made <= 2, "{inline_made}");
+    let viewer = text(&app.viewer_frame(2_000, 99, now));
+    assert!(
+        viewer.contains("local x200 = 200"),
+        "the first frame: {viewer}"
+    );
+    press(&mut app, plain(KeyCode::Esc), now);
+    let (at, shown) = inline(&mut app, now);
+    assert!(shown.contains("Approve and sign"), "{shown}");
     press(&mut app, plain(KeyCode::Char('e')), at);
     for character in "a note, key by key".chars() {
         press(&mut app, plain(KeyCode::Char(character)), at);
-        let _ = app.frame(at);
-        app.drawn(at);
+        let live = live_at(&mut app, at);
+        assert!(!live.contains(LAYING_OUT), "{live}");
     }
-    assert_eq!(made(&app), inline_made, "a note's keys");
-    app.resize(60, 40);
-    let _ = app.frame(at);
-    app.drawn(at);
-    assert_eq!(made(&app), inline_made + 1, "a new width");
+    assert_eq!(laid_out_calls(&app), 0, "the width it was worded at");
+
+    let (mut app, _link) = asked(&reviews, Some(ApprovalsState::Locked), now);
+    read_whole(&mut app, 99, now);
+    let (at, _) = inline(&mut app, now);
+    app.resize(59, 40);
+    for _ in 0..3 {
+        let live = live_at(&mut app, at);
+        assert!(live.contains(LAYING_OUT), "{live}");
+        assert!(!live.contains("Approve and sign"), "{live}");
+    }
+    assert_eq!(laid_out_calls(&app), 1, "one call, however many frames");
+    assert!(app.wait_for_rows(BOUND));
+    let live = live_at(&mut app, at);
+    assert!(!live.contains(LAYING_OUT), "{live}");
+    assert!(live.contains("What it may do"), "{live}");
+
+    // The width changes again while a call is out: none more until it
+    // answers, for a width no longer the window's, and then one.
+    app.resize(69, 40);
+    let _ = live_at(&mut app, at);
+    app.resize(79, 40);
+    let _ = live_at(&mut app, at);
+    assert_eq!(laid_out_calls(&app), 2, "none while one is out");
+    assert!(app.wait_for_rows(BOUND));
+    let live = live_at(&mut app, at);
+    assert!(live.contains(LAYING_OUT), "made for the old width: {live}");
+    assert_eq!(laid_out_calls(&app), 3);
+    assert!(app.wait_for_rows(BOUND));
+    let live = live_at(&mut app, at);
+    assert!(!live.contains(LAYING_OUT), "{live}");
+    assert_eq!(sections_made_here(), 0, "none on the interface's thread");
+}
+
+/// Rows made with a look that has changed since are not kept, and the
+/// next frame asks for them again with the new one. While they are made
+/// again, approving is not offered, though the review was read whole at
+/// the width; once they come, it is, as the look changes only how the
+/// rows are drawn.
+#[test]
+fn rows_made_with_an_old_look_are_made_again_and_approving_waits_for_them() {
+    let now = Instant::now();
+    let reviews = FakeReviews::new(Ok(shown(200, 0)));
+    let (mut app, _link) = asked(&reviews, Some(ApprovalsState::Locked), now);
+    read_whole(&mut app, 99, now);
+    let (at, shown) = inline(&mut app, now);
+    assert!(shown.contains("Approve and sign"), "{shown}");
+    app.set_caps(&crate::testkit::caps());
+    let live = live_at(&mut app, at);
+    assert!(live.contains(LAYING_OUT), "{live}");
+    assert!(!live.contains("Approve and sign"), "{live}");
+    // The look changes again while they are made: what comes is not kept.
+    app.set_caps(&crate::testkit::caps());
+    assert!(app.wait_for_rows(BOUND));
+    let live = live_at(&mut app, at);
+    assert!(live.contains(LAYING_OUT), "made with the old look: {live}");
+    assert_eq!(laid_out_calls(&app), 2);
+    assert!(app.wait_for_rows(BOUND));
+    let live = live_at(&mut app, at);
+    assert!(!live.contains(LAYING_OUT), "{live}");
+    assert!(live.contains("Approve and sign"), "{live}");
+}
+
+/// The viewer shows a review whose rows are being made as the line that
+/// says so, and that line is not the review read whole: approving waits
+/// until the rows that came have been on screen.
+#[test]
+fn a_review_shown_while_its_rows_are_made_is_not_read_whole() {
+    let now = Instant::now();
+    let reviews = FakeReviews::new(Ok(shown(200, 0)));
+    let (mut app, _link) = asked(&reviews, Some(ApprovalsState::Locked), now);
+    assert!(app.viewing());
+    app.resize(59, 40);
+    let viewer = text(&app.viewer_frame(2_000, 59, now));
+    assert!(viewer.contains(LAYING_OUT), "{viewer}");
+    assert_eq!(laid_out_calls(&app), 1, "the viewer's frame asks for them");
+    assert!(app.wait_for_rows(BOUND));
+    let (at, shown) = inline(&mut app, now);
+    assert!(!shown.contains("Approve and sign"), "{shown}");
+    read_whole(&mut app, 59, at);
+    let (_, shown) = inline(&mut app, at);
+    assert!(shown.contains("Approve and sign"), "{shown}");
 }
 
 /// While the yes is being signed, neither approving nor a rejection with a
@@ -677,13 +788,13 @@ fn while_signing(late: Option<&str>) {
     }
     let (mut app, link) = asked(&reviews, Some(ApprovalsState::Locked), now);
     let (at, _) = inline(&mut app, now);
-    let made = app.dialogs.front().map(|dialog| dialog.rows_made);
+    let made = laid_out_calls(&app);
     press(&mut app, plain(KeyCode::Char('y')), at);
     let (at, _) = type_password(&mut app, PASSWORD, at);
     // The signature waits on the channel, not yet taken.
     let (at, shown) = inline(&mut app, at + Duration::from_secs(2));
     assert_eq!(
-        app.dialogs.front().map(|dialog| dialog.rows_made),
+        laid_out_calls(&app),
         made,
         "signing makes only the head again"
     );
@@ -785,6 +896,19 @@ fn a_call_with_no_thread_rejects_and_says_why() {
     assert_eq!(link.take_answers(), failed_40(unmade));
     let (_, shown) = inline(&mut app, at);
     assert!(shown.contains("not signed: no thread"), "{shown}");
+
+    // Its rows for a new width: it ends as the program's failure.
+    let (mut app, link) = asked(&reviews, Some(ApprovalsState::Locked), now);
+    app.reviews.as_mut().unwrap().no_thread = true;
+    app.resize(59, 40);
+    let _ = app.viewer_frame(40, 59, now);
+    assert_eq!(link.take_answers(), failed_40(unmade));
+    app.resize(99, 40);
+    let (_, shown) = inline(&mut app, now);
+    assert!(
+        shown.contains("extension `words` could not be laid out for review"),
+        "{shown}"
+    );
 }
 
 /// A signing whose review has gone is not made: the password is dropped.
@@ -903,4 +1027,134 @@ fn a_blank_note_rejects_with_none() {
     }
     press(&mut app, plain(KeyCode::Enter), at);
     assert_eq!(link.take_answers(), rejected_40());
+}
+
+/// What the fake shows at a proposal's cap: a new extension whose one file
+/// holds the 256 KiB a proposal's files may hold in all, in lines of 44
+/// bytes, and the same file as a diff, every line added (the shape the
+/// review of step 29's third part measured).
+fn at_the_cap() -> ShownReview {
+    let lines: Vec<String> = (1..=256 * 1024 / 44)
+        .map(|n| format!("local value_{n:06} = {n:06} -- a line, here"))
+        .collect();
+    let mut diff = vec![format!("@@ -0,0 +1,{} @@", lines.len())];
+    diff.extend(lines.iter().map(|line| format!("+{line}")));
+    let mut review = shown(0, 0);
+    review.sections = vec![
+        ShownSection {
+            title: "What it may do".to_owned(),
+            kind: ShownKind::Words,
+            lines: vec!["It runs `bash`.".to_owned()],
+            unseen: 0,
+        },
+        ShownSection {
+            title: "main.lua, as it changes".to_owned(),
+            kind: ShownKind::Diff,
+            lines: diff,
+            unseen: 0,
+        },
+        ShownSection {
+            title: "main.lua".to_owned(),
+            kind: ShownKind::File,
+            lines,
+            unseen: 0,
+        },
+    ];
+    review
+}
+
+/// The times of a review's frames at a proposal's cap, its rows made on
+/// the review's thread: the first frame, which opens it in the viewer and
+/// finds its rows made by the call that worded it; a frame for each key
+/// that scrolls the viewer, and for each key of a note at the dialog; the
+/// frame right after a resize, which asks for the rows at the new width
+/// and says they are being made; and the first frame after they came. The
+/// time the thread took to make them is reported apart: no frame waits
+/// for it. In a release build, each frame is held within one frame at 60
+/// frames a second (16.7 ms), so that none is a visible pause, and the
+/// keys' frames within the key's budget, 2 ms at the 99th percentile
+/// (`docs/performance-budgets.md`). Made by the interface's thread, as it
+/// was before, the rows cost 35 to 62 ms. A measurement:
+///
+/// ```text
+/// cargo test --release -p cineris-tui --lib perf_a_reviews_frames_at_the_cap -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a measurement: see its documentation"]
+fn perf_a_reviews_frames_at_the_cap() {
+    let ms = |started: Instant| started.elapsed().as_secs_f64() * 1000.0;
+    let at = |times: &mut Vec<f64>, share: usize| {
+        times.sort_by(f64::total_cmp);
+        times[(times.len() * share / 100).min(times.len() - 1)]
+    };
+    let now = Instant::now();
+    let reviews = FakeReviews::new(Ok(at_the_cap()));
+    let (mut app, _link) = asked(&reviews, Some(ApprovalsState::Locked), now);
+    assert!(app.viewing());
+    let started = Instant::now();
+    let _ = app.viewer_frame(40, 99, now);
+    let first = ms(started);
+    let mut scrolls = Vec::new();
+    for _ in 0..200 {
+        let started = Instant::now();
+        press(&mut app, plain(KeyCode::PageDown), now);
+        let _ = app.viewer_frame(40, 99, now);
+        scrolls.push(ms(started));
+    }
+    press(&mut app, plain(KeyCode::Esc), now);
+    let (at_due, _) = inline(&mut app, now);
+    press(&mut app, plain(KeyCode::Char('e')), at_due);
+    let mut notes = Vec::new();
+    for character in "a note, key by key, ".repeat(10).chars() {
+        let started = Instant::now();
+        press(&mut app, plain(KeyCode::Char(character)), at_due);
+        let _ = app.frame(at_due);
+        notes.push(ms(started));
+        app.drawn(at_due);
+    }
+    app.resize(119, 50);
+    let started = Instant::now();
+    let live = live_at(&mut app, at_due);
+    let resized = ms(started);
+    assert!(live.contains(LAYING_OUT), "{live}");
+    let started = Instant::now();
+    assert!(app.wait_for_rows(BOUND));
+    let made = ms(started);
+    let started = Instant::now();
+    let live = live_at(&mut app, at_due);
+    let after = ms(started);
+    assert!(!live.contains(LAYING_OUT), "{live}");
+    assert_eq!(sections_made_here(), 0, "none on the interface's thread");
+
+    let (scroll_p99, note_p99) = (at(&mut scrolls, 99), at(&mut notes, 99));
+    println!(
+        "a review at the cap: first frame {first:.3} ms; a scroll's frame p99 {scroll_p99:.3} \
+         ms; a note key's frame p99 {note_p99:.3} ms; the frame after a resize {resized:.3} \
+         ms; the rows made on their thread {made:.1} ms; the first frame after they came \
+         {after:.3} ms"
+    );
+    cineris_testkit::numbers::report("review_cap.first_frame", first, "ms");
+    cineris_testkit::numbers::report("review_cap.scroll_frame_p99", scroll_p99, "ms");
+    cineris_testkit::numbers::report("review_cap.note_key_frame_p99", note_p99, "ms");
+    cineris_testkit::numbers::report("review_cap.resize_frame", resized, "ms");
+    cineris_testkit::numbers::report("review_cap.rows_on_their_thread", made, "ms");
+    cineris_testkit::numbers::report("review_cap.frame_after_rows", after, "ms");
+    if cfg!(debug_assertions) {
+        return;
+    }
+    for (what, took) in [
+        ("the first frame", first),
+        ("the frame after a resize", resized),
+        ("the first frame after the rows came", after),
+    ] {
+        assert!(took < 16.7, "{what} took {took:.3} ms: a visible pause");
+    }
+    assert!(
+        scroll_p99 < 2.0,
+        "a scroll's frame at the 99th: {scroll_p99:.3} ms"
+    );
+    assert!(
+        note_p99 < 2.0,
+        "a note key's frame at the 99th: {note_p99:.3} ms"
+    );
 }

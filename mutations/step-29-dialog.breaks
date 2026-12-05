@@ -7,8 +7,8 @@
 [break] approving-is-offered-before-the-review-was-seen-whole
 rule: Approving is offered only once every row of the review has been on screen.
 file: crates/cineris-tui/src/app/dialog.rs
-find: if !*signing && cannot_sign.is_none() && (!clipped || self.seen_whole) {
-replace: if !*signing && cannot_sign.is_none() {
+find: if !*signing && cannot_sign.is_none() && self.rows_made_for(width) && (!clipped || self.seen_whole) {
+replace: if !*signing && cannot_sign.is_none() && self.rows_made_for(width) {
 caught-by:
     cineris-tui app::state::review::tests::approving_waits_for_every_row_seen_and_again_after_a_width_change
     cineris-tui app::state::review::tests::the_review_at_a_narrow_and_a_wide_width
@@ -32,8 +32,8 @@ caught-by:
 [break] approving-is-offered-with-nothing-to-sign-with
 rule: With no approvals given, approving is not offered, and the review says why.
 file: crates/cineris-tui/src/app/dialog.rs
-find: if !*signing && cannot_sign.is_none() && (!clipped || self.seen_whole) {
-replace: if !*signing && (!clipped || self.seen_whole) {
+find: if !*signing && cannot_sign.is_none() && self.rows_made_for(width) && (!clipped || self.seen_whole) {
+replace: if !*signing && self.rows_made_for(width) && (!clipped || self.seen_whole) {
 caught-by:
     cineris-tui app::state::review::tests::with_no_approvals_approving_is_not_offered_and_it_says_why
 
@@ -164,14 +164,86 @@ replace: drop(&status.problems);
 caught-by:
     cineris-tui app::tests::commands::extensions_lists_each_with_its_standing
 
-[break] a-reviews-rows-are-made-at-every-frame
-rule: A review's rows are made once for each width, not at every frame (a frame at a proposal's cap is within the 2 ms budget).
+[break] a-reviews-rows-are-made-at-the-frame
+rule: A review's rows are made on a thread, never at a frame: at a proposal's cap they take tens of milliseconds, and until they come the dialog says they are being made.
 file: crates/cineris-tui/src/app/dialog.rs
-in: prepare
-find: .is_some_and(|(made, _)| *made == width)
-replace: .is_some_and(|(made, _)| *made == width && false)
+in: rows_at
+find: std::sync::Arc::new(dialog::review_laying_out(width, look))
+replace: dialog::review_sections(shown, width, look)
 caught-by:
-    cineris-tui app::state::review::tests::a_reviews_rows_are_made_once_for_each_width
+    cineris-tui app::state::review::tests::a_reviews_rows_are_made_off_the_interfaces_thread_once_for_each_width
+
+[break] a-reviews-rows-are-asked-again-while-a-call-makes-them
+rule: One call at a time makes a review's rows, however many frames are drawn and however often the width changes while it is out.
+file: crates/cineris-tui/src/app/dialog.rs
+in: rows_wanted
+find: if self.rows_asked || self.rows_made_for(width) {
+replace: if self.rows_made_for(width) {
+caught-by:
+    cineris-tui app::state::review::tests::a_reviews_rows_are_made_off_the_interfaces_thread_once_for_each_width
+
+[break] the-frame-does-not-ask-for-a-reviews-rows
+rule: A frame asks for the rows of the review in front at its width.
+file: crates/cineris-tui/src/app/state.rs
+in: prepare
+find: self.ask_review_rows(width);
+replace:
+caught-by:
+    cineris-tui app::state::review::tests::a_reviews_rows_are_made_off_the_interfaces_thread_once_for_each_width
+
+[break] the-viewer-does-not-ask-for-a-reviews-rows
+rule: The viewer's frame asks for the rows of the review it shows at its width.
+file: crates/cineris-tui/src/app/state/viewer.rs
+in: App::viewer_frame
+find: self.ask_review_rows(width);
+replace:
+caught-by:
+    cineris-tui app::state::review::tests::a_review_shown_while_its_rows_are_made_is_not_read_whole
+
+[break] rows-made-with-an-old-look-are-kept
+rule: Rows a call made with a look that has changed since are not kept.
+file: crates/cineris-tui/src/app/state/review.rs
+in: review_answer
+find: dialog.rows_came(made.width, (made.looks == looks).then_some(made.rows));
+replace: dialog.rows_came(made.width, Some(made.rows));
+caught-by:
+    cineris-tui app::state::review::tests::rows_made_with_an_old_look_are_made_again_and_approving_waits_for_them
+
+[break] a-change-of-look-is-not-counted
+rule: Each change of the look is counted, so that rows made with an older one are known.
+file: crates/cineris-tui/src/app/state.rs
+in: look_changed
+find: self.looks = self.looks.wrapping_add(1);
+replace:
+caught-by:
+    cineris-tui app::state::review::tests::rows_made_with_an_old_look_are_made_again_and_approving_waits_for_them
+
+[break] approving-is-offered-while-the-rows-are-made
+rule: While a review's rows for the width are being made, approving is not offered, though it was read whole before.
+file: crates/cineris-tui/src/app/dialog.rs
+in: Dialog::answers
+find: && self.rows_made_for(width)
+replace:
+caught-by:
+    cineris-tui app::state::review::tests::rows_made_with_an_old_look_are_made_again_and_approving_waits_for_them
+
+[break] the-line-that-says-the-rows-are-made-is-read-whole
+rule: The viewer showing the line that says a review's rows are being made is not the review read whole.
+file: crates/cineris-tui/src/app/state/viewer.rs
+in: App::viewer_frame
+find: && dialog.rows_made_for(width)
+replace:
+caught-by:
+    cineris-tui app::state::review::tests::a_review_shown_while_its_rows_are_made_is_not_read_whole
+
+[break] a-failed-layout-is-left-unanswered
+rule: A review whose rows could not be made is answered as the program's failure, and said.
+file: crates/cineris-tui/src/app/state/review.rs
+in: review_answer
+find: self.review_answered(&id, failure(&why));
+replace: drop(why);
+caught-by:
+    cineris-tui app::state::review::tests::a_call_with_no_thread_rejects_and_says_why
 
 [break] a-note-is-offered-while-signing
 rule: While the yes is signed, a rejection with a note is not offered: the signature would overtake it.
@@ -184,8 +256,8 @@ caught-by:
 [break] approving-is-offered-again-while-signing
 rule: While the yes is signed, approving is not offered again.
 file: crates/cineris-tui/src/app/dialog.rs
-find: if !*signing && cannot_sign.is_none() && (!clipped || self.seen_whole) {
-replace: if cannot_sign.is_none() && (!clipped || self.seen_whole) {
+find: if !*signing && cannot_sign.is_none() && self.rows_made_for(width) && (!clipped || self.seen_whole) {
+replace: if cannot_sign.is_none() && self.rows_made_for(width) && (!clipped || self.seen_whole) {
 caught-by:
     cineris-tui app::state::review::tests::while_signing_only_the_plain_rejection_is_offered
 
@@ -215,7 +287,7 @@ caught-by:
     cineris-tui app::state::review::tests::a_review_withdrawn_at_its_password_closes_the_password
 
 [break] a-call-with-no-thread-is-left-unanswered
-rule: A call no thread can be made for is answered: a show rejected, a signing failed, each said.
+rule: A call no thread can be made for is answered: a show rejected, a layout or a signing failed, each said.
 file: crates/cineris-tui/src/app/state/review.rs
 find: self.review_answer(unmade.because(format!("no thread could be made for it ({error})")));
 replace: drop((unmade, error));
