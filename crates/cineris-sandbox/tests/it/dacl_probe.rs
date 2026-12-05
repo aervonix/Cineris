@@ -2703,6 +2703,9 @@ fn routeb_cost(r: &mut Report, inputs: RouteBInputs) {
     let mut failures: Vec<String> = Vec::new();
     let begun = Instant::now();
     for _ in 0..STARTS {
+        if begun.elapsed() > Duration::from_secs(20) {
+            break;
+        }
         let (child, route) = route_b(
             inputs,
             "dup",
@@ -2732,6 +2735,7 @@ fn routeb_cost(r: &mut Report, inputs: RouteBInputs) {
     for (name, times) in names.iter().zip(steps.iter_mut()) {
         r.say(&format!("b6.{name}_us"), spread(times));
     }
+    r.say("b6.route_b_starts", totals.len());
     r.say("b6.route_b_total_us", spread(&mut totals));
     r.say(
         "b6.route_b_wall_s",
@@ -2749,6 +2753,9 @@ fn routeb_cost(r: &mut Report, inputs: RouteBInputs) {
     let mut plain_failures = 0;
     let begun = Instant::now();
     for _ in 0..STARTS {
+        if begun.elapsed() > Duration::from_secs(20) {
+            break;
+        }
         let started = Instant::now();
         let child = piped("cmd", &["/c", "exit", "0"]).spawn();
         plain.push(started.elapsed());
@@ -2760,6 +2767,7 @@ fn routeb_cost(r: &mut Report, inputs: RouteBInputs) {
         }
     }
     r.say("b6.plain_failures", plain_failures);
+    r.say("b6.plain_starts", plain.len());
     r.say("b6.plain_spawn_us", spread(&mut plain));
     r.say(
         "b6.plain_wall_s",
