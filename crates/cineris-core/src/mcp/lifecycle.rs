@@ -74,6 +74,20 @@ pub(crate) const MOST_WAIT: Duration = Duration::from_secs(60);
 /// The least time between two listings of one server's tools.
 pub(crate) const LISTING_PACE: Duration = Duration::from_secs(1);
 
+/// A local server's start, on the blocking pool, its checks passed and the
+/// starts in flight counted, just before its process is started
+/// ([`cineris_base::hook::point`]). Nothing without the `test-hooks`
+/// feature.
+pub const BEFORE_THE_SPAWN: &str =
+    "mcp: a server's start has passed its checks, and its process is not started yet";
+
+/// The session's close has set every server gone, and has not yet waited
+/// for the starts in flight or ended any process. An awaited point
+/// ([`cineris_base::hook::await_point!`]). Nothing without the
+/// `test-hooks` feature.
+pub const SHUTDOWN_PHASE_SET: &str =
+    "mcp: the session's close has set every server gone, and waits for nothing yet";
+
 /// The wait before a server that failed `failures` times in a row is
 /// started again: 1, 2, 4 … 60 s.
 pub(crate) fn backoff(failures: u32) -> Duration {
@@ -265,11 +279,17 @@ pub(crate) struct Server {
     /// start that is no longer its own registers nothing.
     registering: Mutex<()>,
     /// Its last process, which a probe after a failed start waits to end.
+    /// Set under `registering`, as the process starts.
     last: Mutex<Option<Arc<dyn ServerProcess>>>,
+    /// The process of the start it left the workspace from, which the
+    /// start in a folder of its own waits to end first (the review 30
+    /// fixes): the two never run at once.
+    predecessor: Mutex<Option<Arc<dyn ServerProcess>>>,
     /// Starts with a kept era that ran out of time, in a row.
     timeouts: AtomicU32,
-    /// What a remote start races, cancelled when it leaves: a start cut
-    /// short opens no link and sends no listing.
+    /// What a start races, local or remote, cancelled when it leaves: a
+    /// start cut short opens no link, sends no listing, and its process is
+    /// ended (a local start's, since the review 30 fixes).
     stop: Mutex<CancelToken>,
 }
 
@@ -299,8 +319,15 @@ struct Shared {
     /// The status of each configured server that is not started.
     others: Mutex<Vec<ComponentStatus>>,
     /// Every process the session started that may not have ended: its end
-    /// waits for each, whatever let it go.
+    /// ends and waits for each, whatever let it go. A process joins it as
+    /// it starts, under its server's `registering`.
     processes: Mutex<Vec<Arc<dyn ServerProcess>>>,
+    /// The local starts between their count and their process's joining
+    /// `processes` (or their refusal): the session's end, once it has set
+    /// every server gone, waits for none to be left, so that a process
+    /// started by a start that passed its checks just before is ended and
+    /// waited for too (the review 30 fixes).
+    starting: tokio::sync::watch::Sender<usize>,
     /// Every remote client a start connected: its end ends each that is
     /// still held, started or not.
     remotes: Mutex<Vec<std::sync::Weak<dyn Live>>>,
@@ -324,6 +351,33 @@ impl ServerProcess for Kept {
     fn shutdown(&self, grace: Duration) -> BoxFuture<'_, ()> {
         self.0.shutdown(grace)
     }
+}
+
+/// One local start counted in [`Shared::starting`] while it lives.
+struct Counted<'a>(&'a tokio::sync::watch::Sender<usize>);
+
+impl<'a> Counted<'a> {
+    fn new(starting: &'a tokio::sync::watch::Sender<usize>) -> Self {
+        starting.send_modify(|count| *count += 1);
+        Self(starting)
+    }
+}
+
+impl Drop for Counted<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|count| *count = count.saturating_sub(1));
+    }
+}
+
+/// Ends `process` in a task of its own, with its grace, which the
+/// session's end waits for: a process its start let go of before its client
+/// had it.
+fn retire(shared: &Shared, process: Arc<dyn ServerProcess>) {
+    let grace = shared.parts.client.shutdown_grace;
+    let ended = tokio::spawn(async move { process.shutdown(grace).await });
+    let mut closing = shared.closing.lock().unwrap_or_else(PoisonError::into_inner);
+    closing.retain(|closed| !closed.is_finished());
+    closing.push(ended);
 }
 
 /// Whether `process` has ended, asked without waiting.
@@ -540,6 +594,7 @@ impl Servers {
                 servers: Mutex::new(servers),
                 others: Mutex::new(planned.others),
                 processes: Mutex::new(Vec::new()),
+                starting: tokio::sync::watch::channel(0).0,
                 remotes: Mutex::new(Vec::new()),
                 closing: Mutex::new(Vec::new()),
             }
@@ -653,9 +708,12 @@ impl Servers {
     }
 
     /// Ends every server, together: its input closed, its grace, then the
-    /// staged kill; then waits, within the time the staged kill takes, for
-    /// every process another task is ending (a start cut short, a server
-    /// that left or stopped). Nothing of a server outlives it.
+    /// staged kill; then, within the time the staged kill takes, waits for
+    /// every local start in flight to have started its process or given up,
+    /// ends every process still running (a start cut short, one that passed
+    /// its checks as the close began), and waits for each, and for every
+    /// process another task is ending (a server that left or stopped).
+    /// Nothing of a server outlives it.
     pub(crate) async fn shutdown(&self) {
         self.shared.parts.cancel.cancel();
         let clients: Vec<Arc<dyn Live>> = self
@@ -685,23 +743,31 @@ impl Servers {
                 clients.push(remote);
             }
         }
+        cineris_base::hook::await_point!(SHUTDOWN_PHASE_SET);
+        let shared = &self.shared;
+        let grace = shared.parts.client.shutdown_grace;
         crate::core::together(clients.iter().map(|client| client.shutdown())).await;
-        let closing = std::mem::take(
-            &mut *self
-                .shared
-                .closing
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
-        let processes: Vec<Arc<dyn ServerProcess>> = std::mem::take(
-            &mut *self
-                .shared
-                .processes
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
         let ended = async {
+            // Every start counted before every server was set gone has
+            // started its process, which is in the list now, or given up.
+            let mut starting = shared.starting.subscribe();
+            drop(starting.wait_for(|count| *count == 0).await);
+            let processes: Vec<Arc<dyn ServerProcess>> = std::mem::take(
+                &mut *shared
+                    .processes
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+            let closing = std::mem::take(
+                &mut *shared
+                    .closing
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
             crate::core::together(processes.iter().map(|process| async move {
+                if !has_ended(process.as_ref()) {
+                    process.shutdown(grace).await;
+                }
                 let _ = process.exited().await;
             }))
             .await;
@@ -897,6 +963,7 @@ impl Server {
             stale: AtomicBool::new(false),
             registering: Mutex::new(()),
             last: Mutex::new(None),
+            predecessor: Mutex::new(None),
             timeouts: AtomicU32::new(0),
             stop: Mutex::new(CancelToken::new()),
         })
@@ -939,6 +1006,10 @@ impl Server {
         let held = Arc::clone(shared);
         let cancel = CancelToken::new();
         let started = cineris_tools::run_blocking(&cancel, move |_| {
+            // Counted before the checks: the session's end sets every
+            // server gone, then waits for the count to come down, so a start
+            // either sees it gone or has its process ended and waited for.
+            let _counted = Counted::new(&held.starting);
             let _registering = me
                 .registering
                 .lock()
@@ -948,28 +1019,32 @@ impl Server {
                     "it no longer stands as it was started".to_owned(),
                 ));
             }
-            held.parts.spawner.spawn(&me.definition)
+            cineris_base::hook::point(BEFORE_THE_SPAWN);
+            let pipes = held.parts.spawner.spawn(&me.definition)?;
+            // Kept as it starts, under the lock: a start cut short before
+            // its pipes reach it leaves a process its leaving or the
+            // session's end still finds and ends.
+            let process: Arc<dyn ServerProcess> = Arc::from(pipes.process);
+            {
+                let mut processes = held
+                    .processes
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                processes.retain(|kept| !has_ended(kept.as_ref()));
+                processes.push(Arc::clone(&process));
+            }
+            *me.last.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&process));
+            Ok(ServerPipes {
+                input: pipes.input,
+                output: pipes.output,
+                process: Box::new(Kept(process)),
+            })
         })
         .await;
-        let pipes = match started {
-            Ok(started) => started?,
-            Err(_) => return Err(SpawnError::Failed("its start was abandoned".to_owned())),
-        };
-        let process: Arc<dyn ServerProcess> = Arc::from(pipes.process);
-        {
-            let mut processes = shared
-                .processes
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            processes.retain(|kept| !has_ended(kept.as_ref()));
-            processes.push(Arc::clone(&process));
+        match started {
+            Ok(started) => started,
+            Err(_) => Err(SpawnError::Failed("its start was abandoned".to_owned())),
         }
-        *self.last.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&process));
-        Ok(ServerPipes {
-            input: pipes.input,
-            output: pipes.output,
-            process: Box::new(Kept(process)),
-        })
     }
 
     /// Starts it in a task of its own, unless it is starting, running, gone
@@ -1009,6 +1084,23 @@ impl Server {
         let definition = &self.definition;
         let limit = definition.start_timeout;
         let mut deadline = std::pin::pin!(shared.parts.timer.sleep(limit));
+        // Started again in a folder of its own after it left the workspace:
+        // the process that ran there has ended first, within this start's
+        // limit.
+        let predecessor = self
+            .predecessor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(predecessor) = predecessor
+            && let Either::Right(()) = either(predecessor.exited(), deadline.as_mut()).await
+        {
+            return Err(ClientError::TimedOut {
+                what: "start",
+                limit,
+            }
+            .to_string());
+        }
         let pipes = self
             .spawn(shared, attempt)
             .await
@@ -1380,8 +1472,26 @@ impl Server {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .cancel();
+            let last = self
+                .last
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+                .filter(|last| !has_ended(last.as_ref()));
             if let Phase::Ready(client) = before {
                 shared.close(client);
+            } else if let Some(last) = &last {
+                // A start in flight: its process is ended now, whether its
+                // start, cut short, still holds it or never had it.
+                retire(shared, Arc::clone(last));
+            }
+            // The start in a folder of its own comes after this process
+            // has ended.
+            if again {
+                *self
+                    .predecessor
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = last;
             }
             if let Some(registry) = shared.parts.registry.upgrade() {
                 unregister(&registry, &self.definition.name);
@@ -1575,13 +1685,11 @@ async fn start(server: Arc<Server>, attempt: u64, again: bool) {
             return;
         }
     }
-    let cancel = if matches!(server.definition.launch, Launch::Remote { .. }) {
-        let cancel = shared.parts.cancel.child();
-        *server.stop.lock().unwrap_or_else(PoisonError::into_inner) = cancel.clone();
-        cancel
-    } else {
-        shared.parts.cancel.clone()
-    };
+    // Every start, local or remote, races a token its leaving cancels (a
+    // local one too since the review 30 fixes, which found a local start
+    // left running after its server was said to have stopped).
+    let cancel = shared.parts.cancel.child();
+    *server.stop.lock().unwrap_or_else(PoisonError::into_inner) = cancel.clone();
     let Some(connected) = cancel.race(server.connect(&shared, attempt)).await else {
         return;
     };

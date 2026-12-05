@@ -65,18 +65,6 @@ pub const DEFAULT_REMOVED: &[&str] = child_env::KNOWN_KEYS;
 /// back would be widening what a command the engine allowed can do.
 pub const ANALYSIS_REMOVED: &[&str] = &["CDPATH", "OLDPWD", "RIPGREP_CONFIG_PATH"];
 
-/// How git counts the settings given in its environment.
-const GIT_CONFIG_COUNT: &str = "GIT_CONFIG_COUNT";
-/// The name of the `n`th setting is in `GIT_CONFIG_KEY_<n>`.
-const GIT_CONFIG_KEY: &str = "GIT_CONFIG_KEY_";
-/// The value of the `n`th setting is in `GIT_CONFIG_VALUE_<n>`.
-const GIT_CONFIG_VALUE: &str = "GIT_CONFIG_VALUE_";
-
-/// Git's older way of being given settings through the environment: one
-/// text of quoted `name=value` pairs, which `git -c` fills for the
-/// programs git starts. Git reads it after the counted settings, so a
-/// setting here wins over one there.
-const GIT_CONFIG_PARAMETERS: &str = "GIT_CONFIG_PARAMETERS";
 /// The directory a shell believes it is in.
 const PWD: &str = "PWD";
 
@@ -92,15 +80,6 @@ const FIXED: &[(&str, &str)] = &[
     ("NO_COLOR", "1"),
     // A terminal with no abilities: nothing draws progress bars for it.
     ("TERM", "dumb"),
-    // Git fails with a message where it would have asked for a password.
-    ("GIT_TERMINAL_PROMPT", "0"),
-    // Git never fetches a missing object of a partial clone on its own: a
-    // lazy fetch starts the clone's transport, a program the repository's
-    // configuration can name, from a command the analysis took to only
-    // read (`git log`, `git show`). As the harness's own git is told
-    // (`cineris_base::git::GIT_ENV`). A git before 2.45 does not know the
-    // variable and ignores it.
-    ("GIT_NO_LAZY_FETCH", "1"),
 ];
 
 /// The environment for a command: `inherited`, less [`DEFAULT_REMOVED`],
@@ -143,7 +122,14 @@ fn assemble(
             .iter()
             .map(|(name, value)| (OsString::from(name), OsString::from(value))),
     );
-    no_fsmonitor(&mut env, windows);
+    // Git fails with a message where it would have asked for a password,
+    // never fetches a missing object of a partial clone on its own (a lazy
+    // fetch starts the clone's transport, a program the repository's
+    // configuration can name, from a command the analysis took to only
+    // read: `git log`, `git show`), and starts no file-system monitor: the
+    // git safeguards every process the harness starts is given, from one
+    // list (`cineris_base::git::child_safeguards`).
+    cineris_base::git::child_safeguards(&mut env, windows);
     if windows {
         child_env::no_current_directory(&mut env);
     }
@@ -169,43 +155,6 @@ pub(crate) fn path_replaced<'a>(
     windows: bool,
 ) -> bool {
     assemble(inherited.into_iter().cloned(), removed, windows).1
-}
-
-/// Adds `core.fsmonitor=false` to the settings git reads from its
-/// environment, as the last of them: git takes the last value of a setting
-/// it is given twice, and settings from the environment win over every
-/// configuration file.
-fn no_fsmonitor(env: &mut Vec<(OsString, OsString)>, windows: bool) {
-    let is = |name: &OsString, wanted: &str| child_env::is_named(name, wanted, windows);
-    // What the user's environment counts. A count git itself would refuse
-    // (not a number) counts nothing: the command then runs with ours alone,
-    // where it would have failed.
-    let count = env
-        .iter()
-        .find(|(name, _)| is(name, GIT_CONFIG_COUNT))
-        .and_then(|(_, value)| value.to_str()?.trim().parse::<u32>().ok())
-        .unwrap_or(0);
-    let key = format!("{GIT_CONFIG_KEY}{count}");
-    let value = format!("{GIT_CONFIG_VALUE}{count}");
-    // A leftover pair at our number, beyond the count, is not a setting
-    // git reads; it must not be passed beside ours under the same name.
-    env.retain(|(name, _)| !is(name, GIT_CONFIG_COUNT) && !is(name, &key) && !is(name, &value));
-    let (setting, off) = cineris_base::git::NO_FSMONITOR;
-    env.push((
-        OsString::from(GIT_CONFIG_COUNT),
-        OsString::from(count.saturating_add(1).to_string()),
-    ));
-    env.push((OsString::from(key), OsString::from(setting)));
-    env.push((OsString::from(value), OsString::from(off)));
-    // Git reads `GIT_CONFIG_PARAMETERS` after the counted settings, so a
-    // monitor named there (the harness was started under `git -c …`) would
-    // win over ours. Ours goes at its end too. An empty one is left alone:
-    // git reads it as no settings.
-    for (name, parameters) in env.iter_mut() {
-        if is(name, GIT_CONFIG_PARAMETERS) && !parameters.is_empty() {
-            parameters.push(format!(" '{setting}={off}'"));
-        }
-    }
 }
 
 /// `env` for a command that starts in `cwd`: `PWD` names that directory,

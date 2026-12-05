@@ -171,6 +171,8 @@ struct Script {
     initialize_error: Option<i64>,
     /// What a process's shutdown waits for before it ends it.
     shutdown_gate: Option<Gate>,
+    /// Its process runs on when its input closes, until the staged kill.
+    ignores_closed_input: bool,
     /// Whether its first process exits on `initialize`.
     exits_on_first_initialize: bool,
     /// Whether a modern server refuses `initialize` with `-32022` and then
@@ -279,6 +281,7 @@ impl FakeServer {
             initialize_gate: None,
             initialize_error: None,
             shutdown_gate: None,
+            ignores_closed_input: false,
             exits_on_first_initialize: false,
             refuses_initialize_and_exits: false,
             ack_gate: None,
@@ -450,6 +453,14 @@ impl FakeServer {
     #[must_use]
     pub fn shutdown_gate(self, gate: &Gate) -> Self {
         self.script(|script| script.shutdown_gate = Some(gate.clone()));
+        self
+    }
+
+    /// That its process runs on when its input closes, as a server that
+    /// ignores the end of its input does, until its staged kill.
+    #[must_use]
+    pub fn ignores_closed_input(self) -> Self {
+        self.script(|script| script.ignores_closed_input = true);
         self
     }
 
@@ -710,13 +721,17 @@ impl ServerProcess for FakeProcess {
     fn shutdown(&self, grace: Duration) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             lock(&self.server.shared.shutdowns).push(grace);
-            let gate = lock(&self.server.shared.script).shutdown_gate.clone();
+            let (gate, ignores) = {
+                let script = lock(&self.server.shared.script);
+                (script.shutdown_gate.clone(), script.ignores_closed_input)
+            };
             if let Some(gate) = gate {
                 // A process slow to end.
                 gate.opened().await;
             }
-            if self.process.input.upgrade().is_some() {
-                // Its input is still open: the staged kill.
+            if ignores || self.process.input.upgrade().is_some() {
+                // Its input is still open, or it runs on without it: the
+                // staged kill.
                 self.process.exit("ended by the staged kill");
                 return;
             }
@@ -745,6 +760,11 @@ async fn serve(server: FakeServer, process: Arc<Process>, mut input: mpsc::Recei
         })
         .await;
         let Some(line) = line else {
+            if lock(&server.shared.script).ignores_closed_input {
+                // It runs on, until the staged kill.
+                exit.await;
+                return;
+            }
             // Its input closed: it exits, as a server should. One that
             // exited already may still be handing on its last line.
             if !process.has_exited() {

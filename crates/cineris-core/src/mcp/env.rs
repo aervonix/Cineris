@@ -18,8 +18,12 @@
 //!    temporary folder as `TMPDIR` (`TEMP` and `TMP` on Windows); on
 //!    Windows `ComSpec` as the system's own `cmd.exe`, `PATHEXT` at its
 //!    default, and `NoDefaultCurrentDirectoryInExePath`, so that `cmd.exe`
-//!    never runs a program from the folder it runs in. An entry may not
-//!    name one of these.
+//!    never runs a program from the folder it runs in; and the git
+//!    safeguards a command is given (`cineris_base::git::child_safeguards`:
+//!    `GIT_TERMINAL_PROMPT=0`, `GIT_NO_LAZY_FETCH=1`, and `core.fsmonitor`
+//!    off through `GIT_CONFIG_COUNT`, numbered after an entry's own counted
+//!    settings). An entry may not name one of these, nor
+//!    `GIT_CONFIG_PARAMETERS`.
 //! 4. **`PATH` keeps its absolute folders only,** with the workspace and
 //!    the write roots taken out, whether it came from the base or from an
 //!    entry: a program a server finds by its bare name is never one a
@@ -153,8 +157,18 @@ fn harness_own(name: &str) -> bool {
         .is_some_and(|start| start.eq_ignore_ascii_case("CINERIS_"))
 }
 
-/// The variables the harness sets itself, which no entry may name.
+/// The variables the harness sets itself, which no entry may name: the
+/// temporary folder's, on Windows `cmd.exe`'s, and the git safeguards'
+/// ([`cineris_base::git::CHILD_GIT_ENV`], and `GIT_CONFIG_PARAMETERS`, which
+/// an entry has no need of: its settings go in the counted
+/// `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`,
+/// which are kept, with the harness's after them).
 fn set_by_the_harness(windows: bool) -> &'static [&'static str] {
+    const GIT: [&str; 3] = [
+        cineris_base::git::CHILD_GIT_ENV[0].0,
+        cineris_base::git::CHILD_GIT_ENV[1].0,
+        cineris_base::git::GIT_CONFIG_PARAMETERS,
+    ];
     if windows {
         &[
             "TEMP",
@@ -163,9 +177,12 @@ fn set_by_the_harness(windows: bool) -> &'static [&'static str] {
             "ComSpec",
             "PATHEXT",
             child_env::NO_CURRENT_DIRECTORY,
+            GIT[0],
+            GIT[1],
+            GIT[2],
         ]
     } else {
-        &["TMPDIR"]
+        &["TMPDIR", GIT[0], GIT[1], GIT[2]]
     }
 }
 
@@ -303,6 +320,14 @@ pub fn server_env(entries: &[EnvEntry], parts: &EnvParts<'_>) -> Result<ServerEn
         }
     }
 
+    // The git safeguards a command is given, from the same list: a git the
+    // server starts in a repository it is pointed at never runs that
+    // repository's file-system monitor, never fetches on its own and never
+    // asks for a password (the review 30 fixes). Last, so that no entry
+    // undoes them; an entry's own counted git settings stay in force, before
+    // the harness's.
+    cineris_base::git::child_safeguards(&mut vars, windows);
+
     // `PATH`: absolute folders only, none in the workspace or a write root.
     child_env::one_absolute_path(&mut vars, windows);
     child_env::keep_out_of(&mut vars, parts.avoid, windows);
@@ -393,7 +418,20 @@ mod tests {
         let made = server_env(&[], &parts(&inherited, &[])).unwrap();
         assert_eq!(
             names(&made),
-            ["HOME", "LANG", "LC_ALL", "PATH", "TMPDIR", "TZ", "USER"]
+            [
+                "GIT_CONFIG_COUNT",
+                "GIT_CONFIG_KEY_0",
+                "GIT_CONFIG_VALUE_0",
+                "GIT_NO_LAZY_FETCH",
+                "GIT_TERMINAL_PROMPT",
+                "HOME",
+                "LANG",
+                "LC_ALL",
+                "PATH",
+                "TMPDIR",
+                "TZ",
+                "USER"
+            ]
         );
         assert_eq!(value(&made, "TMPDIR"), Some(OsStr::new("/state/mcp/1/tmp")));
         assert_eq!(
@@ -467,7 +505,18 @@ mod tests {
             ),
         )
         .unwrap();
-        assert_eq!(names(&made), ["PATH", "TMPDIR"]);
+        assert_eq!(
+            names(&made),
+            [
+                "GIT_CONFIG_COUNT",
+                "GIT_CONFIG_KEY_0",
+                "GIT_CONFIG_VALUE_0",
+                "GIT_NO_LAZY_FETCH",
+                "GIT_TERMINAL_PROMPT",
+                "PATH",
+                "TMPDIR"
+            ]
+        );
     }
 
     /// A name that cannot be a variable's, one of the harness's own, or one
@@ -499,6 +548,105 @@ mod tests {
         let refused =
             server_env(&[entry("X", literal("a\0b"))], &parts(&inherited, &[])).unwrap_err();
         assert!(matches!(refused, SpawnError::Refused(why) if why.contains("NUL")));
+    }
+
+    /// A server is given the git safeguards a command is given, from the
+    /// same list (`cineris_base::git::child_safeguards`): git never asks,
+    /// never fetches on its own, and runs no file-system monitor, its
+    /// setting the last of the counted ones (the review 30 fixes, finding 1).
+    #[test]
+    fn a_server_is_given_the_git_safeguards() {
+        let inherited = inherited();
+        let made = server_env(&[], &parts(&inherited, &[])).unwrap();
+        assert_eq!(value(&made, "GIT_TERMINAL_PROMPT"), Some(OsStr::new("0")));
+        assert_eq!(value(&made, "GIT_NO_LAZY_FETCH"), Some(OsStr::new("1")));
+        assert_eq!(value(&made, "GIT_CONFIG_COUNT"), Some(OsStr::new("1")));
+        assert_eq!(
+            value(&made, "GIT_CONFIG_KEY_0"),
+            Some(OsStr::new("core.fsmonitor"))
+        );
+        assert_eq!(value(&made, "GIT_CONFIG_VALUE_0"), Some(OsStr::new("false")));
+        // Nothing of the harness's own git settings comes from its
+        // environment: the base takes no `GIT_` variable.
+        let git_set = env(&[
+            ("PATH", "/bin"),
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "core.fsmonitor"),
+            ("GIT_CONFIG_VALUE_0", "/x/watch"),
+            ("GIT_NO_LAZY_FETCH", "0"),
+        ]);
+        let made = server_env(&[], &parts(&git_set, &[])).unwrap();
+        assert_eq!(value(&made, "GIT_CONFIG_COUNT"), Some(OsStr::new("1")));
+        assert_eq!(value(&made, "GIT_CONFIG_VALUE_0"), Some(OsStr::new("false")));
+        assert_eq!(value(&made, "GIT_NO_LAZY_FETCH"), Some(OsStr::new("1")));
+    }
+
+    /// An entry that names one of the git safeguards' own variables, or
+    /// `GIT_CONFIG_PARAMETERS`, refuses the start, in any case on Windows:
+    /// no entry undoes them. An entry's own counted settings are kept, the
+    /// harness's numbered after them, so it wins over theirs: even one that
+    /// names a monitor of its own.
+    #[test]
+    fn an_entry_keeps_its_git_settings_and_cannot_undo_the_safeguards() {
+        let inherited = inherited();
+        for (name, windows) in [
+            ("GIT_TERMINAL_PROMPT", false),
+            ("GIT_NO_LAZY_FETCH", false),
+            ("GIT_CONFIG_PARAMETERS", false),
+            ("git_no_lazy_fetch", true),
+            ("Git_Config_Parameters", true),
+        ] {
+            let refused = server_env(
+                &[entry(name, literal("1"))],
+                &EnvParts {
+                    windows,
+                    ..parts(&inherited, &[])
+                },
+            )
+            .unwrap_err();
+            assert!(
+                matches!(&refused, SpawnError::Refused(why) if why.contains("set by the harness")),
+                "{name}: {refused:?}"
+            );
+        }
+        let made = server_env(
+            &[
+                entry("GIT_CONFIG_COUNT", literal("2")),
+                entry("GIT_CONFIG_KEY_0", literal("user.name")),
+                entry("GIT_CONFIG_VALUE_0", literal("Dev")),
+                entry("GIT_CONFIG_KEY_1", literal("core.fsmonitor")),
+                entry("GIT_CONFIG_VALUE_1", literal("/x/watch")),
+                // Beyond the count: not a setting git reads, and not passed
+                // beside the harness's under the same name.
+                entry("GIT_CONFIG_KEY_2", literal("core.pager")),
+            ],
+            &parts(&inherited, &[]),
+        )
+        .unwrap();
+        assert_eq!(value(&made, "GIT_CONFIG_COUNT"), Some(OsStr::new("3")));
+        assert_eq!(value(&made, "GIT_CONFIG_KEY_0"), Some(OsStr::new("user.name")));
+        assert_eq!(value(&made, "GIT_CONFIG_VALUE_0"), Some(OsStr::new("Dev")));
+        assert_eq!(value(&made, "GIT_CONFIG_VALUE_1"), Some(OsStr::new("/x/watch")));
+        assert_eq!(
+            value(&made, "GIT_CONFIG_KEY_2"),
+            Some(OsStr::new("core.fsmonitor"))
+        );
+        assert_eq!(value(&made, "GIT_CONFIG_VALUE_2"), Some(OsStr::new("false")));
+        assert_eq!(
+            made.vars
+                .iter()
+                .filter(|(name, _)| name == "GIT_CONFIG_KEY_2")
+                .count(),
+            1
+        );
+        // A count that is not a number counts nothing: the harness's alone.
+        let made = server_env(
+            &[entry("GIT_CONFIG_COUNT", literal("many"))],
+            &parts(&inherited, &[]),
+        )
+        .unwrap();
+        assert_eq!(value(&made, "GIT_CONFIG_COUNT"), Some(OsStr::new("1")));
+        assert_eq!(value(&made, "GIT_CONFIG_VALUE_0"), Some(OsStr::new("false")));
     }
 
     /// `PATH` keeps its absolute folders, and none inside the workspace or
@@ -578,6 +726,11 @@ mod tests {
             [
                 "APPDATA",
                 "ComSpec",
+                "GIT_CONFIG_COUNT",
+                "GIT_CONFIG_KEY_0",
+                "GIT_CONFIG_VALUE_0",
+                "GIT_NO_LAZY_FETCH",
+                "GIT_TERMINAL_PROMPT",
                 "NoDefaultCurrentDirectoryInExePath",
                 "PATHEXT",
                 "Path",

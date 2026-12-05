@@ -174,6 +174,9 @@ async fn send(pipes: &ServerPipes, line: &str) {
 ///   at its end says `eof` and exits with 0.
 /// - `env`: says `env` and its whole environment as one JSON object, then
 ///   reads its input to its end and exits.
+/// - `git REPOSITORY`: runs `git -C REPOSITORY status --porcelain` with its
+///   own environment, says `git ran`, then reads its input to its end and
+///   exits: a git-capable server asked about a repository by path.
 /// - `flood BYTES`: says `ready`, writes a line of that many bytes, then
 ///   reads its input to its end and exits.
 /// - `ignore`: starts a child that runs until it is killed, says `child
@@ -227,6 +230,16 @@ pub(crate) fn serve_and_exit(arguments: &[OsString]) -> ! {
                 })
                 .collect();
             say(&format!("env {}", Value::Object(env)));
+            to_end();
+        }
+        "git" => {
+            let _ = std::process::Command::new("git")
+                .args(["-C", arg, "status", "--porcelain"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            say("git ran");
             to_end();
         }
         "flood" => {
@@ -426,6 +439,17 @@ fn sys_a_server_is_given_exactly_its_list() {
         })
         .collect();
     expected.extend(["DOCS_TOKEN", "MODE"].map(str::to_owned));
+    // The git safeguards a command is given (the review 30 fixes).
+    expected.extend(
+        [
+            "GIT_TERMINAL_PROMPT",
+            "GIT_NO_LAZY_FETCH",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_KEY_0",
+            "GIT_CONFIG_VALUE_0",
+        ]
+        .map(str::to_owned),
+    );
     if cfg!(windows) {
         expected.extend(
             [
@@ -475,6 +499,61 @@ fn sys_a_server_is_given_exactly_its_list() {
             "{source}: {refused:?}"
         );
     }
+}
+
+/// A user's git-capable server, in a project that is not trusted and so
+/// started in its own empty folder, asked by path to look at the workspace's
+/// repository: the repository's own `core.fsmonitor` program never runs, as
+/// it never runs for a command's git, because a server is given the same
+/// git safeguards (the review 30 fixes, finding 1). A bare git with the
+/// plain environment runs it here, or the test proves nothing and is
+/// skipped.
+#[test]
+fn sys_a_server_never_runs_a_repositorys_own_fsmonitor() {
+    let place = Place::new("fsmonitor");
+    place.scratch.git_init("work");
+    place.scratch.file("work/readme", "hello\n");
+    place.scratch.git_commit_all("work", "first");
+    let marker = place.scratch.join("outside").join("fsmonitor-ran");
+    let monitor = place.scratch.join("work").join(".git").join("own-monitor");
+    // Git runs the monitor through its shell, on Windows Git for Windows'
+    // own: forward slashes there.
+    let forward = |path: &Path| path.display().to_string().replace('\\', "/");
+    std::fs::write(
+        &monitor,
+        format!("#!/bin/sh\necho ran >> '{}'\nexit 1\n", forward(&marker)),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&monitor, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let workspace = place.workspace();
+    cineris_testkit::scratch::git(&workspace, &["config", "core.fsmonitor", &forward(&monitor)]);
+    let repository = place.scratch.join("work").display().to_string();
+    let _ = std::process::Command::new("git")
+        .args(["-C", &repository, "status", "--porcelain"])
+        .env_clear()
+        .envs(base_env())
+        .output();
+    if !marker.exists() {
+        return cineris_testkit::skip("this git runs no `core.fsmonitor` program for `git status`");
+    }
+    std::fs::remove_file(&marker).unwrap();
+
+    let (program, args) = this_server("git", &[&repository]);
+    let mut pipes = place
+        .spawner(false)
+        .spawn(&local(program, args, Vec::new()))
+        .expect("the server starts");
+    let ran = runtime().block_on(async { said(&mut pipes.output).await });
+    assert_eq!(ran.as_deref(), Some("git ran"));
+    drop(pipes);
+    assert!(
+        !marker.exists(),
+        "a server's git ran the repository's own core.fsmonitor program"
+    );
 }
 
 /// A program named by a path inside the workspace is never started, nor
