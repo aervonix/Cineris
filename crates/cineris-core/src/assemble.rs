@@ -783,8 +783,9 @@ pub const NOT_SET_UP: &str = "To approve them, run `cineris config approve` in y
 /// password, `serve --stdio`): no approval of the file can be checked, so
 /// none of its widenings is used, approved or not (the owner's call B4 ii).
 pub const NOT_OPEN: &str = "They apply in a run where your approvals are open, at a terminal \
-     with their password. A run with no terminal can be given what it needs on its own command \
-     line (`--allow`, `-c`).";
+     with their password, or in every run once an administrator has installed your approvals' \
+     anchor where it holds (`cineris approvals setup` offers it). A run with no terminal can \
+     otherwise be given what it needs on its own command line (`--allow`, `-c`).";
 
 /// Commits the person's signed yes to `question` ([`user_config_question`]),
 /// with the key their approvals are open with. Blocks.

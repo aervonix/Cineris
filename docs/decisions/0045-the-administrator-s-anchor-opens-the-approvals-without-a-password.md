@@ -1,6 +1,6 @@
 # 0045: The administrator's anchor opens the approvals without a password
 
-- **Status:** Accepted in part. C1 to C3 and C5 were settled by the maintainers on 2026-12-05, with the revisions of the design's independent reads. **C4, and its exception to the review's finding 10, wait for the owner:** they are built as recommended, in commits of their own named "C4 is the owner's: …", so that the other answer is dropping them.
+- **Status:** Accepted. C1 to C3 and C5 were settled by the maintainers on 2026-12-05, with the revisions of the design's independent reads. **C4, and its exception to the review's finding 10, were the owner's: yes, on 2026-12-05,** as built, in commits of their own named "C4 is the owner's: …". The owner also answered that a Linux user who can use `sudo` is not refused: the `sudo` password typed in a shell the model's code can change stays a stated residual.
 - **Date:** 2026-12-05
 
 ## Context
@@ -39,6 +39,6 @@ Under [decision 0043](0043-an-approval-counts-only-when-signed-with-a-key-the-pe
 
 ## Revisit when
 
-- The owner answers C4 the other way: drop the two "C4 is the owner's" commits.
+- A Linux user who can use `sudo` is to be refused, as Windows refuses an administrator: the owner answered no on 2026-12-05, and the residual is stated instead.
 - A way is found for the user's programs to write the anchors' folder where the holding says it holds.
 - The secure desktop's prompt on Windows holds ([steps/signed-approvals/parts/secure-prompt.md](../steps/signed-approvals/parts/secure-prompt.md)), which changes what a prompt at the open costs.
