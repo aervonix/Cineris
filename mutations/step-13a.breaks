@@ -984,7 +984,7 @@ find: openai_chat::providers::builtin(name).map(|builtin| (builtin.info, builtin
 replace: openai_chat::providers::builtin(name).map(|builtin| (builtin.info, None))
 caught-by:
     cineris-core::it provider::a_provider_with_a_key_variable_and_no_key_is_refused_before_anything_is_sent
-    cineris-core::it shell::sys_a_command_is_given_the_environment_the_command_analysis_relies_on
+    cineris-core provider::tests::every_built_in_providers_key_variable_is_withheld
 
 [break] keyless-provider-refused
 rule: A provider with no key variable is asked without a key.
@@ -1007,7 +1007,7 @@ caught-by:
     cineris-core::it provider::a_provider_with_a_key_variable_and_no_key_is_refused_before_anything_is_sent
 
 [break] only-anthropics-variable-removed
-rule: Every built-in provider's key variable is removed from what a shell command is given.
+rule: Every built-in provider's key variable is on the session's own list of what its commands are not given. Since the harness's own processes' fixes the static list of known keys (`cineris_base::child_env::KNOWN_KEYS`, broken by `harness-process-fixes`) withholds the same names from every command, so a command's environment no longer shows this break: the session's list is held by a test of its own.
 file: crates/cineris-core/src/provider.rs
 find:
     let mut variables: Vec<String> = builtin_names()
@@ -1015,7 +1015,7 @@ find:
         .collect();
 replace: let mut variables: Vec<String> = vec![ANTHROPIC_KEY_ENV.to_owned()];
 caught-by:
-    cineris-core::it shell::sys_a_command_is_given_the_environment_the_command_analysis_relies_on
+    cineris-core provider::tests::every_built_in_providers_key_variable_is_withheld
 
 [break] an-answer-never-stops
 rule: With `fail_on_denial` an answer may be to stop the turn, so the loop holds a later call with side effects behind an open question.
