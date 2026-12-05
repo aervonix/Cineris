@@ -17,19 +17,54 @@ use serde_json::json;
 use crate::args;
 use crate::blocking::run_blocking;
 use crate::context::{PlanCx, ReadGate, RunCx};
-use crate::contract::{BoxFuture, Effect, Json, Plan, Tool, ToolOutput, ToolSpec};
+use crate::contract::{
+    BoxFuture, Effect, Json, Plan, Tool, ToolOutput, ToolSpec, schema_from_text,
+};
 use crate::output::{OutputLimits, count};
 use crate::result::{ToolError, ToolResult};
 use crate::walk::{self, EntryKind, GlobFilter, Skipped, WalkSpec};
 
 /// How many entries are returned unless the call says otherwise.
 const DEFAULT_RESULTS: u64 = 200;
-/// The most entries a call may ask for.
-const MAX_RESULTS: u64 = 5000;
 
 /// What the header and the closing notes may take of the output limits.
 const RESERVED_LINES: usize = 8;
 const RESERVED_BYTES: usize = 1536;
+
+/// The tool's argument schema ([`schema_from_text`]). The most entries a
+/// call may ask for (5000) is its `maximum`, which the check of a call's
+/// arguments keeps to.
+const SCHEMA: &str = r#"{
+    "type": "object",
+    "properties": {
+        "path": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The directory. Defaults to the workspace root."
+        },
+        "glob": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Only entries that match, for example **/*.rs."
+        },
+        "depth": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "How many levels down to go. 1 without a glob; no limit with one."
+        },
+        "max_results": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5000,
+            "description": "The most entries to return. 200 unless given."
+        },
+        "include_ignored": {
+            "type": "boolean",
+            "description": "Also list hidden files and files that ignore files leave out."
+        }
+    },
+    "additionalProperties": false
+}"#;
 
 /// The `list` tool.
 #[derive(Debug)]
@@ -51,37 +86,7 @@ impl ListTool {
                  back one per line, sorted, ready to pass to other tools, and a directory ends \
                  with `/`. Files that ignore files (.gitignore, .ignore) leave out, and hidden \
                  files, are not listed unless `include_ignored` is set.",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "path": {
-                            "type": "string",
-                            "minLength": 1,
-                            "description": "The directory. Defaults to the workspace root."
-                        },
-                        "glob": {
-                            "type": "string",
-                            "minLength": 1,
-                            "description": "Only entries that match, for example **/*.rs."
-                        },
-                        "depth": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "description": "How many levels down to go. 1 without a glob; no limit with one."
-                        },
-                        "max_results": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "maximum": MAX_RESULTS,
-                            "description": "The most entries to return. 200 unless given."
-                        },
-                        "include_ignored": {
-                            "type": "boolean",
-                            "description": "Also list hidden files and files that ignore files leave out."
-                        }
-                    },
-                    "additionalProperties": false
-                }),
+                schema_from_text(SCHEMA),
             ),
         }
     }
@@ -341,4 +346,21 @@ fn list(
         "entries": total,
         "shown": listed,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The schema read from its text is the one the model was sent when
+    /// `json!` built it, value and bytes (`fixtures/schemas/list.json`,
+    /// captured from that code).
+    #[test]
+    fn the_schema_is_the_one_captured() {
+        let schema = crate::contract::schema_from_text(SCHEMA);
+        crate::contract::assert_schema_is_captured(
+            &schema,
+            include_str!("../fixtures/schemas/list.json"),
+        );
+    }
 }

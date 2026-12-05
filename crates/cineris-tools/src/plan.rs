@@ -53,7 +53,7 @@ use serde_json::json;
 
 use crate::args;
 use crate::context::{PlanCx, RunCx};
-use crate::contract::{BoxFuture, Json, Plan, Tool, ToolOutput, ToolSpec};
+use crate::contract::{BoxFuture, Json, Plan, Tool, ToolOutput, ToolSpec, schema_from_text};
 use crate::result::{ToolError, ToolResult};
 
 /// The most items a plan holds.
@@ -452,6 +452,42 @@ fn summary(plan: &SessionPlan) -> String {
     format!("{items} ({})", counts.join(", "))
 }
 
+/// The tool's argument schema ([`schema_from_text`]).
+const SCHEMA: &str = r#"{
+    "type": "object",
+    "properties": {
+        "items": {
+            "type": "array",
+            "maxItems": 100,
+            "description": "The full list, in order.",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 40,
+                        "description": "A short name for the item, the same in every call."
+                    },
+                    "text": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "The task, in one line."
+                    },
+                    "status": {
+                        "type": "string",
+                        "enum": ["pending", "active", "done", "skipped"]
+                    }
+                },
+                "required": ["id", "text", "status"],
+                "additionalProperties": false
+            }
+        }
+    },
+    "required": ["items"],
+    "additionalProperties": false
+}"#;
+
 /// The `plan` tool.
 #[derive(Debug)]
 pub struct PlanTool {
@@ -473,40 +509,7 @@ impl PlanTool {
                  `done` when it is finished. The user may reorder, reword, skip, add or remove \
                  items; you are told when they do, and if they did since you last saw the \
                  plan, your call replaces nothing and returns the current plan to work from.",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "items": {
-                            "type": "array",
-                            "maxItems": MAX_PLAN_ITEMS,
-                            "description": "The full list, in order.",
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "id": {
-                                        "type": "string",
-                                        "minLength": 1,
-                                        "maxLength": MAX_ID,
-                                        "description": "A short name for the item, the same in every call."
-                                    },
-                                    "text": {
-                                        "type": "string",
-                                        "minLength": 1,
-                                        "description": "The task, in one line."
-                                    },
-                                    "status": {
-                                        "type": "string",
-                                        "enum": ["pending", "active", "done", "skipped"]
-                                    }
-                                },
-                                "required": ["id", "text", "status"],
-                                "additionalProperties": false
-                            }
-                        }
-                    },
-                    "required": ["items"],
-                    "additionalProperties": false
-                }),
+                schema_from_text(SCHEMA),
             ),
             board,
         }
@@ -632,5 +635,28 @@ impl Tool for PlanTool {
                 }
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The schema read from its text is the one the model was sent when
+    /// `json!` built it, value and bytes (`fixtures/schemas/plan.json`,
+    /// captured from that code).
+    #[test]
+    fn the_schema_is_the_one_captured() {
+        let schema = crate::contract::schema_from_text(SCHEMA);
+        crate::contract::assert_schema_is_captured(
+            &schema,
+            include_str!("../fixtures/schemas/plan.json"),
+        );
+        // The limits the text names are the ones the tool keeps to.
+        assert_eq!(schema["properties"]["items"]["maxItems"], MAX_PLAN_ITEMS);
+        assert_eq!(
+            schema["properties"]["items"]["items"]["properties"]["id"]["maxLength"],
+            MAX_ID
+        );
     }
 }

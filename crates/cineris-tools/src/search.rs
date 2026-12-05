@@ -32,7 +32,9 @@ use serde_json::json;
 use crate::args;
 use crate::blocking::run_blocking;
 use crate::context::{PlanCx, ReadGate, RunCx};
-use crate::contract::{BoxFuture, Effect, Json, Plan, Tool, ToolOutput, ToolSpec};
+use crate::contract::{
+    BoxFuture, Effect, Json, Plan, Tool, ToolOutput, ToolSpec, schema_from_text,
+};
 use crate::output::{OutputLimits, count};
 use crate::read::one_source;
 use crate::result::{ToolError, ToolResult};
@@ -41,14 +43,61 @@ use crate::walk::{self, EntryKind, GlobFilter, Skipped, WalkSpec};
 
 /// How many matches are returned unless the call says otherwise.
 const DEFAULT_RESULTS: u64 = 100;
-/// The most matches a call may ask for.
-const MAX_RESULTS: u64 = 2000;
-/// The most lines of context around a match.
-const MAX_CONTEXT: u64 = 5;
 
 /// What the header and the closing notes may take of the output limits.
 const RESERVED_LINES: usize = 8;
 const RESERVED_BYTES: usize = 1536;
+
+/// The tool's argument schema ([`schema_from_text`]). The most lines of
+/// context (5) and the most matches a call may ask for (2000) are its
+/// `maximum`s, which the check of a call's arguments keeps to.
+const SCHEMA: &str = r#"{
+    "type": "object",
+    "properties": {
+        "pattern": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The regular expression. It is matched within a line."
+        },
+        "path": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A directory or a file. Defaults to the workspace root."
+        },
+        "artifact": {
+            "type": "string",
+            "minLength": 1,
+            "description": "An artifact id from the notice of a cut result, in place of `path`."
+        },
+        "glob": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Only files that match, for example *.rs."
+        },
+        "ignore_case": {
+            "type": "boolean",
+            "description": "Match letters whatever their case."
+        },
+        "context": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 5,
+            "description": "Lines to show before and after each match. 0 unless given."
+        },
+        "mode": {
+            "enum": ["lines", "files", "count"],
+            "description": "lines: the matching lines (the default). files: the names of files with a match. count: matching lines per file."
+        },
+        "max_results": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2000,
+            "description": "The most matches (or files) to return. 100 unless given."
+        }
+    },
+    "required": ["pattern"],
+    "additionalProperties": false
+}"#;
 
 /// The `search` tool.
 #[derive(Debug)]
@@ -75,53 +124,7 @@ impl SearchTool {
                  files (.gitignore, .ignore) leave out, hidden files and binary files are not \
                  searched. To search the stored full output of an earlier call, give its id as \
                  `artifact` in place of `path`.",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "pattern": {
-                            "type": "string",
-                            "minLength": 1,
-                            "description": "The regular expression. It is matched within a line."
-                        },
-                        "path": {
-                            "type": "string",
-                            "minLength": 1,
-                            "description": "A directory or a file. Defaults to the workspace root."
-                        },
-                        "artifact": {
-                            "type": "string",
-                            "minLength": 1,
-                            "description": "An artifact id from the notice of a cut result, in place of `path`."
-                        },
-                        "glob": {
-                            "type": "string",
-                            "minLength": 1,
-                            "description": "Only files that match, for example *.rs."
-                        },
-                        "ignore_case": {
-                            "type": "boolean",
-                            "description": "Match letters whatever their case."
-                        },
-                        "context": {
-                            "type": "integer",
-                            "minimum": 0,
-                            "maximum": MAX_CONTEXT,
-                            "description": "Lines to show before and after each match. 0 unless given."
-                        },
-                        "mode": {
-                            "enum": ["lines", "files", "count"],
-                            "description": "lines: the matching lines (the default). files: the names of files with a match. count: matching lines per file."
-                        },
-                        "max_results": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "maximum": MAX_RESULTS,
-                            "description": "The most matches (or files) to return. 100 unless given."
-                        }
-                    },
-                    "required": ["pattern"],
-                    "additionalProperties": false
-                }),
+                schema_from_text(SCHEMA),
             ),
             threads: 0,
         }
@@ -822,6 +825,18 @@ fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The schema read from its text is the one the model was sent when
+    /// `json!` built it, value and bytes (`fixtures/schemas/search.json`,
+    /// captured from that code).
+    #[test]
+    fn the_schema_is_the_one_captured() {
+        let schema = crate::contract::schema_from_text(SCHEMA);
+        crate::contract::assert_schema_is_captured(
+            &schema,
+            include_str!("../fixtures/schemas/search.json"),
+        );
+    }
 
     fn hits(matches: usize) -> FileHits {
         FileHits {

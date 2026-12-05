@@ -21,7 +21,7 @@ use crate::change::{self, Env, Found, Target, payload_diff};
 use crate::checkpoint::Editing;
 use crate::context::{PlanCx, RunCx};
 use crate::contract::{
-    BoxFuture, ConcurrencyClass, Json, Plan, Preview, Tool, ToolOutput, ToolSpec,
+    BoxFuture, ConcurrencyClass, Json, Plan, Preview, Tool, ToolOutput, ToolSpec, schema_from_text,
 };
 use crate::diff;
 use crate::matching::{self, Edit, Failure, Replacement};
@@ -30,15 +30,52 @@ use crate::result::{ToolError, ToolResult};
 use crate::textfile::{BOM, Text};
 use crate::write::{plan_change, run_change};
 
-/// The most edits one call may hold.
-const MAX_EDITS: usize = 100;
-
-/// The largest `count` an edit may give. It bounds how many replacements
-/// one call can make, with [`MAX_EDITS`].
-const MAX_COUNT: usize = 10_000;
-
 /// How many places a result lists by line before it says "and more".
 const MAX_PLACES_LISTED: usize = 20;
+
+/// The tool's argument schema ([`schema_from_text`]). The most edits one
+/// call may hold (100) and the largest `count` an edit may give (10,000),
+/// which together bound how many replacements one call can make, are its
+/// `maxItems` and `maximum`, which the check of a call's arguments keeps to.
+const SCHEMA: &str = r#"{
+    "type": "object",
+    "properties": {
+        "path": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The file: relative to the workspace, absolute, or starting with ~."
+        },
+        "edits": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "old": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "The text to replace, exactly as it is in the file."
+                    },
+                    "new": {
+                        "type": "string",
+                        "description": "The text to put in its place. Empty to remove `old`."
+                    },
+                    "count": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 10000,
+                        "description": "How many times `old` must occur. Default 1."
+                    }
+                },
+                "required": ["old", "new"],
+                "additionalProperties": false
+            }
+        }
+    },
+    "required": ["path", "edits"],
+    "additionalProperties": false
+}"#;
 
 /// The `edit` tool.
 #[derive(Debug)]
@@ -65,45 +102,7 @@ impl EditTool {
                  match that ignores trailing white space and a uniform difference in \
                  indentation is tried, and the result says so. On failure the result shows \
                  the closest text and how it differs.",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "path": {
-                            "type": "string",
-                            "minLength": 1,
-                            "description": "The file: relative to the workspace, absolute, or starting with ~."
-                        },
-                        "edits": {
-                            "type": "array",
-                            "minItems": 1,
-                            "maxItems": MAX_EDITS,
-                            "items": {
-                                "type": "object",
-                                "properties": {
-                                    "old": {
-                                        "type": "string",
-                                        "minLength": 1,
-                                        "description": "The text to replace, exactly as it is in the file."
-                                    },
-                                    "new": {
-                                        "type": "string",
-                                        "description": "The text to put in its place. Empty to remove `old`."
-                                    },
-                                    "count": {
-                                        "type": "integer",
-                                        "minimum": 1,
-                                        "maximum": MAX_COUNT,
-                                        "description": "How many times `old` must occur. Default 1."
-                                    }
-                                },
-                                "required": ["old", "new"],
-                                "additionalProperties": false
-                            }
-                        }
-                    },
-                    "required": ["path", "edits"],
-                    "additionalProperties": false
-                }),
+                schema_from_text(SCHEMA),
             )
             .concurrency(ConcurrencyClass::Keyed),
             editing,
@@ -509,6 +508,18 @@ fn joined(items: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The schema read from its text is the one the model was sent when
+    /// `json!` built it, value and bytes (`fixtures/schemas/edit.json`,
+    /// captured from that code).
+    #[test]
+    fn the_schema_is_the_one_captured() {
+        let schema = crate::contract::schema_from_text(SCHEMA);
+        crate::contract::assert_schema_is_captured(
+            &schema,
+            include_str!("../fixtures/schemas/edit.json"),
+        );
+    }
 
     #[test]
     fn places_and_counts_read_as_a_sentence() {

@@ -31,13 +31,12 @@ use serde_json::json;
 use crate::args;
 use crate::blocking::run_blocking;
 use crate::context::{Outliner, PlanCx, ReadGate, RunCx};
-use crate::contract::{BoxFuture, Effect, Json, Plan, Tool, ToolOutput, ToolSpec};
+use crate::contract::{
+    BoxFuture, Effect, Json, Plan, Tool, ToolOutput, ToolSpec, schema_from_text,
+};
 use crate::output::{OutputLimits, count};
 use crate::result::{ToolError, ToolResult};
 use crate::walk::{self, EntryKind, WalkSpec};
-
-/// How deep a directory's outline may go.
-const MAX_DEPTH: u64 = 8;
 
 /// How many of a directory's files are kept in path order while the walk
 /// runs: more than any result can show.
@@ -69,6 +68,28 @@ impl PartialOrd for InOrder {
 const RESERVED_LINES: usize = 8;
 const RESERVED_BYTES: usize = 1536;
 
+/// The tool's argument schema ([`schema_from_text`]). How deep a
+/// directory's outline may go (8) is its `maximum`, which the check of a
+/// call's arguments keeps to.
+const SCHEMA: &str = r#"{
+    "type": "object",
+    "properties": {
+        "path": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A file or a directory in the workspace."
+        },
+        "depth": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8,
+            "description": "For a directory: how many levels down to go. 1, its own files, unless given."
+        }
+    },
+    "required": ["path"],
+    "additionalProperties": false
+}"#;
+
 /// The `outline` tool.
 #[derive(Debug)]
 pub struct OutlineTool {
@@ -88,24 +109,7 @@ impl OutlineTool {
                  down to `depth`. Outlines are approximate: they are found by reading lines, \
                  not by parsing. Use it to find where something is, then `read` with `offset` \
                  for the lines you need.",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "path": {
-                            "type": "string",
-                            "minLength": 1,
-                            "description": "A file or a directory in the workspace."
-                        },
-                        "depth": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "maximum": MAX_DEPTH,
-                            "description": "For a directory: how many levels down to go. 1, its own files, unless given."
-                        }
-                    },
-                    "required": ["path"],
-                    "additionalProperties": false
-                }),
+                schema_from_text(SCHEMA),
             ),
         }
     }
@@ -433,4 +437,21 @@ fn outline_directory(
 fn file_outline(path: &AbsPath, outliner: &dyn Outliner) -> Option<String> {
     let outlined = outliner.describe(path).ok()?;
     (outlined.definitions > 0).then_some(outlined.text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The schema read from its text is the one the model was sent when
+    /// `json!` built it, value and bytes (`fixtures/schemas/outline.json`,
+    /// captured from that code).
+    #[test]
+    fn the_schema_is_the_one_captured() {
+        let schema = crate::contract::schema_from_text(SCHEMA);
+        crate::contract::assert_schema_is_captured(
+            &schema,
+            include_str!("../fixtures/schemas/outline.json"),
+        );
+    }
 }

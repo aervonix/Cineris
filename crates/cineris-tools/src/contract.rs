@@ -152,6 +152,37 @@ impl ToolSpec {
     }
 }
 
+/// A built-in tool's argument schema, read from its JSON text.
+///
+/// The built-in tools write their schemas as text and not with `json!`,
+/// which builds the value with code of its own for each schema (from about
+/// 2 to 10 KiB of the shipped binary each), where text is read by the
+/// reader the binary has already. Each tool's text is a literal, which a test of the
+/// tool reads in full against the schema the model was sent before the
+/// change (`fixtures/schemas/`): never the default.
+pub(crate) fn schema_from_text(text: &str) -> Json {
+    serde_json::from_str(text).unwrap_or_default()
+}
+
+/// That `schema`, a built-in tool's, is the value captured in `captured`,
+/// and serialises to its bytes: the definition the model is given, in the
+/// prefix a provider caches, is the same byte for byte. The text was
+/// captured from the schema as `json!` built it, with `serde_json`'s
+/// writer, which writes an object's keys in the order the value holds
+/// them, as the request builders do.
+#[cfg(test)]
+#[track_caller]
+pub(crate) fn assert_schema_is_captured(schema: &Json, captured: &str) {
+    let captured = captured.strip_suffix('\n').unwrap_or(captured);
+    let value: Json = serde_json::from_str(captured).expect("the capture is JSON");
+    assert_eq!(schema, &value, "the schema is the value captured");
+    assert_eq!(
+        serde_json::to_string(schema).expect("a schema serialises"),
+        captured,
+        "the schema is the bytes captured"
+    );
+}
+
 /// How a tool's calls are scheduled
 /// (`docs/architecture/03-agent-loop.md`, "Tool rounds").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

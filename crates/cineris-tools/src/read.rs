@@ -26,7 +26,9 @@ use serde_json::json;
 use crate::args;
 use crate::blocking::run_blocking;
 use crate::context::{ImageSupport, Outliner, PlanCx, RunCx};
-use crate::contract::{BoxFuture, Effect, Json, Plan, Tool, ToolOutput, ToolSpec};
+use crate::contract::{
+    BoxFuture, Effect, Json, Plan, Tool, ToolOutput, ToolSpec, schema_from_text,
+};
 use crate::detect::{self, Kind};
 use crate::diff;
 use crate::files::{FileSnapshot, FileTable, LineRanges, Shown};
@@ -47,6 +49,38 @@ const CHUNK_BYTES: usize = 64 * 1024;
 
 /// How many names of a directory are looked through for close matches.
 const MAX_NAMES: usize = 10_000;
+
+/// The tool's argument schema ([`schema_from_text`]).
+const SCHEMA: &str = r#"{
+    "type": "object",
+    "properties": {
+        "path": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The file: relative to the workspace, absolute, or starting with ~."
+        },
+        "artifact": {
+            "type": "string",
+            "minLength": 1,
+            "description": "An artifact id from the notice of a cut result, in place of `path`."
+        },
+        "offset": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The first line to return, counted from 1."
+        },
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "How many lines to return."
+        },
+        "fresh": {
+            "type": "boolean",
+            "description": "Return the content even if you have already read it."
+        }
+    },
+    "additionalProperties": false
+}"#;
 
 /// The `read` tool.
 #[derive(Debug)]
@@ -70,36 +104,7 @@ impl ReadTool {
                  or a diff if little has; `fresh: true` returns the content regardless. To read \
                  the stored full output of an earlier call, give its id as `artifact` in place \
                  of `path`.",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "path": {
-                            "type": "string",
-                            "minLength": 1,
-                            "description": "The file: relative to the workspace, absolute, or starting with ~."
-                        },
-                        "artifact": {
-                            "type": "string",
-                            "minLength": 1,
-                            "description": "An artifact id from the notice of a cut result, in place of `path`."
-                        },
-                        "offset": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "description": "The first line to return, counted from 1."
-                        },
-                        "limit": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "description": "How many lines to return."
-                        },
-                        "fresh": {
-                            "type": "boolean",
-                            "description": "Return the content even if you have already read it."
-                        }
-                    },
-                    "additionalProperties": false
-                }),
+                schema_from_text(SCHEMA),
             ),
         }
     }
@@ -1085,6 +1090,18 @@ fn edit_distance(first: &str, second: &str, limit: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The schema read from its text is the one the model was sent when
+    /// `json!` built it, value and bytes (`fixtures/schemas/read.json`,
+    /// captured from that code).
+    #[test]
+    fn the_schema_is_the_one_captured() {
+        let schema = crate::contract::schema_from_text(SCHEMA);
+        crate::contract::assert_schema_is_captured(
+            &schema,
+            include_str!("../fixtures/schemas/read.json"),
+        );
+    }
 
     /// An image is read from the handle that was opened and checked: all of
     /// it, from the start, and no more than it held when it was opened.
