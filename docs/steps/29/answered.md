@@ -438,3 +438,119 @@ An independent reviewer read the first draft against the pages, the code on `mai
 | 12, low-medium | 4 MiB proposals make reading every row impractical, and a resize starts the reading again | Proposals capped at 64 files and 256 KiB; the resize rule stated (sections 1 and 3) |
 | 13, low | The snapshot's rules should be one round trip; Windows short names | Defined as a round trip with a property test; `~` is outside the ASCII names (section 1) |
 | 14, low | `/extend`'s exemption as prompt text; `extensions/review`'s role; pruning against every pin; `Snapshot::read` follows a link at its own name; `read-only`; the reading of "ask for the same review" | Each settled in the note (sections 1, 2, 5, 6 and 8) |
+
+## What step 29 built
+
+Four pull requests, each with its part records; the close is [parts/close.md](parts/close.md).
+
+- **#145, the checks** ([parts/checks.md](parts/checks.md)):
+  - A proposal's rules and their round trip.
+  - The checks as a library: a strict manifest and lint, every module parsed, one evaluation, and up to 32 tests against a stub host that asks the manifest first.
+  - The core checks the child's report again.
+  - The broad capabilities, the approved copy's format and `Entry::hash`.
+  - The bare child, `cineris_sandbox::bare` and `cineris __ext-check`. On Linux it sheds to an allow-list seccomp filter. On Windows it drops to low integrity, in a job with every limit of the user interface. The checks run in it, and so does `cineris ext add`'s evaluation.
+- **#156, the tool and the approval** ([parts/tool-and-approval.md](parts/tool-and-approval.md)):
+  - `propose_extension`, its refusals before any check, `extension/review` and `ClientCapabilities.reviews`.
+  - A signed yes goes through `SessionApprove` in order: the approved copy and the cache entry, then the pin, then the folder, then the session settled at once. So the new tool is callable in the same turn.
+  - A reload leaves no moment without a gate. The person's key is read at each look, and only the signed registration is loaded.
+- **#164, the dialog** ([parts/dialog.md](parts/dialog.md)):
+  - The review in the application's viewer: flags first, then every file whole, each character that acts unseen escaped and counted, and diffs for a change.
+  - The yes is the password, signed in one call (`Reviews::sign`).
+  - The locked approvals' path through `Core::propose_review`.
+  - `/extend <request>`.
+  - The real binary's terminal tests.
+- **The fourth pull request** ([parts/hand-edits.md](parts/hand-edits.md), [parts/source.md](parts/source.md), [parts/close.md](parts/close.md)):
+  - **A hand edit's review,** from `/extensions` through `extensions/review`: the same review as a proposal's, marked `changed_outside`. A yes given while a turn runs is loaded when a turn next starts with none running. The review ends when its reviewers have gone.
+  - **`propose_extension`'s `source` read** of an extension's approved copy. It is asked of the person unless it is the version the model proposed and the person approved in this session, or the extension a person's `/extend <name>` named for that turn.
+  - **`ext add`'s diff** against the approved version, and a locked `ext add` of a change shown again with its diff.
+  - **Two size cuts,** −36,288 bytes on Linux.
+  - **The close:** the pages, the step's ten break lists put together into one, and this report.
+
+## The done criteria
+
+From the build plan ([build-plan.md](../../build-plan.md), "Step 29: Extensions II: self-written extensions", "Done when"). Every break named here is in [mutations/step-29.breaks](../../../mutations/step-29.breaks).
+
+| Criterion | Evidence | Met |
+|---|---|---|
+| Scripted end to end: the agent proposes, the checks run, the user approves, and the new tool is callable in the same session | **Tests, in `cineris-core::it`:**<br>• `proposing::a_signed_proposal_is_written_pinned_and_called_in_the_same_turn`: the scripted model proposes, and the checks pass and the review is put. Nothing is on disk before the yes. The signed yes writes the folder as shown and pins it by the person's key at the hash shown. The model calls `probe/t` through `tool_call` in the same turn.<br>• `proposing::a_signed_yes_hands_the_approval_exactly_what_was_shown`<br>• `extensions_approving::an_approved_proposal_is_written_pinned_and_callable_at_once`<br>**At a terminal:** `cineris-cli::system review::sys_an_extension_the_model_wrote_is_approved_with_the_password`.<br>**Breaks:** `the-approval-is-handed-another-snapshot`, `no-settle-at-once` | Met |
+| Without the declared tool list changing | **Tests:**<br>• the same end-to-end test: each of the turn's three requests declares the same tools as the first, with the same names, descriptions and schemas, and none of the extension's. The new tool is reached through `tool_call`.<br>• `extensions_approving::approvals_opened_mid_session_load_a_pinned_extension_at_the_next_turn_with_no_gap`: every request's `tools` and `system` equal the first's while an extension loads mid-session.<br>**Break:** `the-prompt-changes-mid-epoch` | Met |
+| Nothing written or loaded before approval | **Tests, in `cineris-core::it`:**<br>• `proposing::nothing_is_written_or_loaded_before_a_signed_yes`: after a rejection, and after an interrupt at the review, nothing has changed: both roots of extensions, the stores, the cache, the approved copies and the registry's sources. A late yes is refused `request_not_open`.<br>• `proposing::a_failed_answer_is_not_the_persons_no`<br>• `proposing::while_the_approvals_are_locked_it_is_refused_before_any_check`<br>• `extensions_approving::a_refused_commit_writes_no_folder_and_leaves_the_approved_version_as_it_was`<br>**At a terminal:** `cineris-cli::system review::sys_an_extension_the_model_wrote_is_rejected_with_a_note_it_is_told`.<br>**Breaks:** `an-interrupt-does-not-withdraw-the-review`, `the-folder-is-written-before-the-commit`, `a-refused-commit-is-gone-on-with` | Met |
+| A broad capability is flagged | **Tests:**<br>• `cineris-ext broad::tests`: `a_program_that_runs_other_code_is_broad`, `this_machine_or_its_network_is_broad`, `this_machine_in_another_form_is_broad`, `reading_the_whole_workspace_is_broad` and `a_hook_on_everything_is_broad`.<br>• `cineris-cli review::tests::the_flags_come_first_in_the_password_lines`<br>• `cineris-tui app::state::review::tests::the_flags_come_first_and_a_files_unseen_characters_are_counted`<br>**Breaks:** `a-shell-is-not-a-broad-program`, `a-private-address-is-not-broad`, `a-hook-on-every-tool-call-is-not-broad`, `every-file-with-a-dot-is-not-the-whole-workspace`, `localhost-with-the-roots-dot-is-not-local`, `the-flags-are-not-drawn-first` | Met |
+| A hand edit disables the extension until reviewed | **Tests, in `cineris-core::it`:**<br>• `hand_edits::a_hand_edit_is_reviewed_approved_and_loaded_with_its_gates_never_absent`: the extension is held, its gate failing, and its notice names `/extensions` and `cineris ext add`. It is reviewed against the approved copy, marked `changed_outside`. The signed yes pins it and loads it, with the gate held throughout.<br>• `hand_edits::a_rejection_leaves_it_held`<br>• `hand_edits::a_yes_while_a_turn_runs_loads_at_the_next_turns_start`<br>• `hand_edits::a_folder_changed_after_the_read_is_put_back_as_shown`<br>• `extensions_reload::an_extension_approved_and_changed_in_a_session_is_loaded_and_withdrawn_at_the_next_turns`: step 28's hot-reload.<br>• `extensions_approving::a_held_extension_approved_again_keeps_its_gate_across_the_switch`<br>**Breaks:** `a-hand-edits-review-is-not-marked`, `the-held-notice-does-not-say-it-is-held-until-reviewed`, `a-folder-changed-after-the-read-is-left-as-it-is`, `a-held-gate-goes-before-its-hooks-come`, `a-hand-edits-settle-lets-turns-start` | Met |
+| A proposal with a syntax error comes back to the agent with the reason | **Tests:**<br>• `cineris-core::it proposing::a_proposal_that_fails_its_checks_comes_back_to_the_model_with_the_reason`: the tool's result is an error saying the proposal did not pass its checks, so the person was not asked. It names `main.js` and its line. No review is put, and nothing on disk changes.<br>• `cineris-core ext::checks::tests::a_syntax_error_and_a_failing_test_are_failed_checks`<br>• `cineris-ext::it checks::a_syntax_error_a_throw_and_a_refused_registration_are_said`: the file, line and column, and the parser's message. A module no import reaches is parsed too.<br>• `cineris-cli::system ext_check::sys_ext_check_runs_a_proposal_in_a_child_that_has_shed`: the same, in the real shed child.<br>**Break:** `a-module-no-import-reaches-is-not-parsed` | Met |
+| A proposal with a failing test comes back to the agent with the reason | **Tests:**<br>• the same test, `proposing::a_proposal_that_fails_its_checks_comes_back_to_the_model_with_the_reason`: a test expecting 2 fails, and the result says what it got.<br>• `cineris-ext::it checks::the_words_for_the_model_are_visible_and_bounded`: a failing test's words read `failed: <name>` with its error, escaped and cut.<br>• `cineris-ext::it checks::a_test_that_loops_for_ever_is_stopped_at_five_seconds`<br>• `sys_ext_check_runs_a_proposal_in_a_child_that_has_shed`: a failing test is reported from the shed child | Met |
+
+## What must not change
+
+**The script runtime's host functions,** and they did not: `cineris-ext`'s `host.rs` and the engine's prelude are as step 28 left them. The engine itself gained four things:
+- an observer of host calls and their answers, which the checks record;
+- a shorter evaluation limit, for the checks alone;
+- the wait for a stopping runtime, keyed by the extension's identity as well as its hash (section 5);
+- the parse context and the report of a limit that stops a module.
+
+None of these changes what a script can call, or what any call does.
+
+## The budgets
+
+| Budget | What step 29 measured | Where | Against it |
+|---|---|---|---|
+| **Start-up** | Nothing of the step runs before a headless request or the first frame. The checks' child starts once for each proposal, never at start-up. #164 measured start-up against `main` on one runner: within noise on Windows and for a headless run on Linux. Three of Linux's headless breakdowns were 0.09 to 0.17 ms slower, read as the larger binary | [parts/dialog.md](parts/dialog.md) | Within |
+| **The application's first frame** | Within noise on both systems, about 2.9 ms on Linux and 10 to 16 ms on Windows on both sides | [parts/dialog.md](parts/dialog.md) | Within |
+| **A frame of the review** (one frame at 60 a second) | At the proposal's cap, the first frame is 5.6 ms on Linux and 4.5 ms on Windows. Every other frame is under 0.2 ms at the 99th percentile. The rows are made on the review's own thread, as the maintainers settled | [parts/dialog.md](parts/dialog.md) | Within |
+| **The request prefix** | `propose_extension`'s definition is 2,079 bytes (about 693 tokens), against the 400 tokens estimated. It is kept, as the maintainers settled (call 13). It sits only in the prefix of sessions that declare the tool, and does not change there | [parts/tool-and-approval.md](parts/tool-and-approval.md) | Over the estimate, settled |
+| **The binary:** 20 MiB on Linux musl, 25 MiB on Windows | At the close the step's three open pull requests, together against `main` (`6c04fe4`), make the Linux `dist` build (`x86_64-unknown-linux-musl`) 20,315,480 bytes (19.37 MiB). That is +442,400 bytes (432.0 KiB), with 656,040 bytes (640.7 KiB) left. The crates that grew most: `cineris_core` +122.4 KiB, the standard library +41.7 KiB, `cineris` +40.9 KiB. With #145's +304 KiB, the step added about 736 KiB on Linux, below section 9's raised estimate of 0.8 to 1.0 MB. Windows: at the rebased head on `a121a16` (`try` 47524697256), 24,975,360 bytes (23.82 MiB), +629,760 bytes (615.0 KiB), with 1,239,040 bytes (1.18 MiB) left. With #145's +417 KiB, the step added about 1,032 KiB on Windows, within section 9's raised estimate of 1.0 to 1.2 MB | [ci.md](ci.md) | Within, and within the step's estimate |
+| **Windows' tiers:** 25, 40 and 90 s | **Tier 2 is a conflict with its budget** (rule 11). The step's three open pull requests together, against `main`, both trees on one runner at 8 ms a process start (`try --final` 47519649104, the median of five rounds):<br>• tier 1: 23.8 s, +0.7 s<br>• tier 2: 64.2 s, +4.2 s<br>• tier 3: 116.7 s, +1.0 s<br>Of tier 2's +4.2 s, `cineris-core` is +4.28 s: the step's integration tests of proposing, approving, hand edits and the `source` read, about 0.1 s each on Windows. `main`'s tier 2 is already at 150% on this runner, the line where CI fails ([the-windows-integration-tier-is-over-its-budget-on-main](../../outstanding/the-windows-integration-tier-is-over-its-budget-on-main.md)). The step adds about a tenth of the budget to it. Tier 3 is over on `main` as well on runners this slow ([main-windows-tiers-over-budget-on-slow-runners](../../outstanding/main-windows-tiers-over-budget-on-slow-runners.md)). Each pull request's share is in [ci.md](ci.md) | [ci.md](ci.md) | Tier 2: a conflict, recorded with the maintainers (rule 11). Tiers 1 and 3: under their line of failure |
+| **Linux's tiers:** 20, 40 and 60 s | In the same run, on Linux 22.04, a slow runner (5 ms a process start, which reads about 1.8 times a usual runner): 101%, 97% and 101% of the budgets, the first and third as warnings | [ci.md](ci.md) | Under the line of failure |
+
+## What later steps inherit
+
+- **Nothing of the model's is written or loaded before the person's signed yes.** The order of a yes is the approved copy and the cache entry, then the pin, then the folder, then the session ([12-extensions.md](../../architecture/12-extensions.md)). A later change to approving keeps that order: a refused commit writes no folder.
+- **The checks run the model's code in a bare child with no host.** It is held by seccomp on Linux, and on Windows by its integrity and its job alone, until step 49 ([the-checks-child-on-windows-is-held-by-its-integrity-and-its-job-alone](../../outstanding/the-checks-child-on-windows-is-held-by-its-integrity-and-its-job-alone.md)).
+- **A review is put only to a `user` client that declared `reviews`, and only a person answers it.** Approvals being open is not a person being present. A supervisor never approves an extension, and `/extend <name>`'s mark comes only from a `user` client ([06-permissions-and-sandbox.md](../../architecture/06-permissions-and-sandbox.md)).
+- **The `source` read is asked of the person** unless it is the version the model proposed and the person approved in this session, kept by its hash, or the extension a person's `/extend <name>` named for that turn ([06-permissions-and-sandbox.md](../../architecture/06-permissions-and-sandbox.md), "A read of an extension's approved files").
+- **A hand edit's yes settles the session only when no turn runs.** Until then the session keeps what it had. A turn queued behind a running one does not look again ([12-extensions.md](../../architecture/12-extensions.md)).
+- **Script hooks are kept by an extension's name alone** ([script-hooks-keyed-by-an-extensions-name-alone](../../outstanding/script-hooks-keyed-by-an-extensions-name-alone.md), step 32).
+- **The protocol gained:**
+  - `extension/review` and `extensions/review`;
+  - `ClientCapabilities.reviews`;
+  - the review's `changed_outside`, `failed` and diff fields;
+  - the error code `review_refused`.
+  
+  The golden transcript covers each ([11-rpc-protocol.md](../../architecture/11-rpc-protocol.md)).
+- **The binary:** 19.37 MiB on Linux, with 640.7 KiB left, and 23.82 MiB on Windows, with 1.18 MiB left. The reserves are [the-binary-near-its-size-budget](../../outstanding/the-binary-near-its-size-budget.md)'s (step 34).
+
+## The open items the step leaves
+
+The items in [outstanding/](../../outstanding/README.md) whose text names step 29, each with the owner its file names.
+
+- **Step 32 (hardening pass):**
+  - [a-changed-extension-that-holds-a-gate-is-told-twice](../../outstanding/a-changed-extension-that-holds-a-gate-is-told-twice.md): a user's extension changed by hand that holds a gate is told about twice as a session finds it.
+  - [script-hooks-keyed-by-an-extensions-name-alone](../../outstanding/script-hooks-keyed-by-an-extensions-name-alone.md): script hooks are kept by name, not by source and name.
+- **Step 34:** [the-binary-near-its-size-budget](../../outstanding/the-binary-near-its-size-budget.md).
+- **Step 49:** [the-checks-child-on-windows-is-held-by-its-integrity-and-its-job-alone](../../outstanding/the-checks-child-on-windows-is-held-by-its-integrity-and-its-job-alone.md).
+- **The maintainers:**
+  - [approving-a-self-written-extension-for-a-project](../../outstanding/approving-a-self-written-extension-for-a-project.md): "Approve for this project" (call 6).
+  - [the-trust-question-shows-no-diff-of-a-projects-changed-extension](../../outstanding/the-trust-question-shows-no-diff-of-a-projects-changed-extension.md).
+  - [the-built-in-tools-schemas-are-built-with-code](../../outstanding/the-built-in-tools-schemas-are-built-with-code.md): about 40 KiB, for a small-fix session.
+  - [the-found-pipelines-project-trust-read-is-never-reached](../../outstanding/the-found-pipelines-project-trust-read-is-never-reached.md): for a small-fix session.
+- **The signed approvals step's third pull request:** [approvals-signed-with-a-key-that-needs-a-person](../../outstanding/approvals-signed-with-a-key-that-needs-a-person.md), which names step 29's merge in its table and is not this step's to settle.
+
+## The close's runs
+
+All of these ran on hosted runners at `ef69e3a`, before the rebase onto `main` at `a121a16` (#169, which changed `xtask` and the break lists only), unless a line says otherwise.
+
+- **`mutate step-29`, the whole list of 254 breaks,** shared out among eight runners on each system (47519660843):
+  - **Linux:** 247 of its 248 breaks did what the list expects.
+  - **Windows:** 233 of its 234.
+  - **Left to the other system:** the 6 breaks of Windows-only code and the 20 of Linux-only code.
+  - **The one exception on both,** `moved-does-not-ask-again`, did not build, since the fourth pull request's ask ends with a result of its own. Its `replace` was corrected (`a1ce68d`), and run alone locally it is caught by three tests, the one its list names among them.
+
+  So every break is caught on the system that builds its code, and none is expected to survive.
+- **Stress,** every test passing every time on both systems:
+  - the core's tests of proposing, approving, hand edits, the `source` read, asking and verify: 300 rounds of 123 tests on Windows and 133 on Linux (47519628943);
+  - the program's review and `ext` tests: 20 rounds of 35 (47519639125);
+  - `cineris-tui`: 150 rounds of 900 to 906 tests, at `81e7767` (47511735659). The review's fixes after that changed nothing in the crate.
+- **`try --final`** (47519649104): nothing failed. Its sizes and tiers are in "The budgets" above.
+- **`cargo xtask ci`,** locally at `ef69e3a`: everything that blocks passed. Tier 3 warned over its budget during a stall of the machine's disk.
+- **After the rebase onto `a121a16`:** `cargo xtask check` and every test pass locally. That includes #169's check that each break names what it needs: two of the bare child's breaks carry its `needs: landlock>=3`.
+- **The pull request's own CI:** [ci.md](ci.md).

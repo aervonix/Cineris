@@ -7,6 +7,11 @@ Windows' tier 2 is the tier nearest its budget (40 s), so each of the step's pul
 | Pull request | Run, and the runner's start of a process | Tier 2, the PR | Tier 2, `main` | Change | Of it, the step's own tests |
 |---|---|---|---|---|---|
 | #145, the checks | `try --final` 47251850114, 8 ms | 57.8 s | 57.9 s | −0.1 s | none moved by more than the runner's noise: the checks' engine tests run in process, and the tests that start the child are system tests |
+| #156, the tool and the approval | both trees on one runner, 6.0 ms ([parts/tool-and-approval.md](parts/tool-and-approval.md)) | 45.7 s | 45.8 s | −0.1 s | its 38 new integration tests, nothing measurable |
+| #164, the dialog, with #156 beneath it | both trees on one runner, 6.0 ms ([parts/dialog.md](parts/dialog.md)) | 49.4 s | 47.2 s | +2.2 s | `cineris-core` +1.94 s, mostly #156's tests of proposing |
+| The fourth, with #156 and #164 beneath it | `try --final` 47519649104, 8 ms | 64.2 s | 60.0 s | +4.2 s | `cineris-core` +4.28 s: the tests of proposing, approving, hand edits and the `source` read, about 0.1 s each |
+
+A pull request measured with others beneath it counts theirs too. The runs' runners and `main`s differ, so compare the change, not the seconds. Tier 2 is a conflict with its budget, recorded with a recommendation in [parts/close.md](parts/close.md), "A conflict with a budget".
 
 ## The first pull request: the checks
 
