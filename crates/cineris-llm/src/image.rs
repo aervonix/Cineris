@@ -204,6 +204,75 @@ mod tests {
         assert!(encoded.ends_with("+fr7/P3+/w=="));
     }
 
+    #[derive(Debug)]
+    struct Stored;
+
+    impl ImageSource for Stored {
+        fn load<'a>(
+            &'a self,
+            _artifact: &'a ArtifactId,
+        ) -> BoxFuture<'a, Result<Vec<u8>, ImageError>> {
+            Box::pin(async { Ok(b"png".to_vec()) })
+        }
+    }
+
+    fn image(data: Option<&str>, artifact: Option<&str>) -> Part {
+        Part::Image(cineris_protocol::message::ImagePart {
+            media_type: "image/png".to_owned(),
+            data: data.map(str::to_owned),
+            artifact: artifact.map(ArtifactId::new),
+        })
+    }
+
+    /// A request's messages are the context's own list, shared (since the
+    /// reasoning-once step). The loader copies them only when it has an
+    /// image to load into them: a request with none, or with every image
+    /// loaded already, keeps the list it was given, and the context's list
+    /// never holds what was loaded for one request.
+    #[test]
+    fn the_messages_are_copied_only_to_load_an_image_into_them() {
+        let entry = crate::catalog::Catalog::builtin()
+            .unwrap()
+            .models()
+            .iter()
+            .find(|model| model.info.input.contains(&Modality::Image))
+            .expect("a built-in model takes images");
+        let mut request = ModelRequest::new(
+            std::sync::Arc::clone(entry),
+            cineris_protocol::model::ModelRole::Main,
+        );
+        let message = |parts| cineris_protocol::Message {
+            parts,
+            ..cineris_testkit::fixtures::user("Look.")
+        };
+        let held = std::sync::Arc::new(vec![
+            message(vec![Part::text("Look."), image(Some("cG5n"), None)]),
+            cineris_testkit::fixtures::user("And?"),
+        ]);
+        request.messages = std::sync::Arc::clone(&held);
+        let cancel = CancelToken::new();
+        let inlined =
+            cineris_testkit::block_on(inline_images(&mut request, Some(&Stored), &cancel));
+        assert!(matches!(inlined, Inlined::Done));
+        assert!(
+            std::sync::Arc::ptr_eq(&request.messages, &held),
+            "nothing to load: not copied"
+        );
+
+        let held = std::sync::Arc::new(vec![message(vec![image(None, Some("a_1"))])]);
+        request.messages = std::sync::Arc::clone(&held);
+        let inlined =
+            cineris_testkit::block_on(inline_images(&mut request, Some(&Stored), &cancel));
+        assert!(matches!(inlined, Inlined::Done));
+        assert!(!std::sync::Arc::ptr_eq(&request.messages, &held));
+        assert_eq!(request.messages[0].parts[0], image(Some("cG5n"), None));
+        assert_eq!(
+            held[0].parts[0],
+            image(None, Some("a_1")),
+            "the context's list is as it was"
+        );
+    }
+
     #[test]
     fn an_image_that_cannot_be_loaded_is_the_harness_s_failure() {
         let error = ImageError::new("the artifact is gone");

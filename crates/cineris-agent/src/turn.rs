@@ -1376,6 +1376,11 @@ impl Session {
                     }));
                 }
                 ModelEvent::Error(error) => {
+                    // An error is the stream's last word. The stream holds
+                    // the request, which shares the history's list of
+                    // messages: dropped first, what was shown is added to
+                    // the list where it is, not to a copy of it.
+                    drop(stream);
                     return self.failed(turn, &model, live, round, error, prep).await;
                 }
                 content => {
