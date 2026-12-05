@@ -856,7 +856,8 @@ mod tests {
         std::fs::write(&file, text).unwrap();
         let env = cineris_config::Env::empty(cineris_config::Platform::CURRENT)
             .with("CINERIS_CONFIG", file.to_str().unwrap());
-        let mut options = cineris_config::LoadOptions::new(env);
+        let mut options =
+            cineris_config::LoadOptions::new(env, cineris_config::UserPinState::FileAsIs);
         options.dirs.managed_config = Some(dir.join("managed.toml"));
         let loaded = cineris_config::load(&options).unwrap();
         let _ = std::fs::remove_dir_all(&dir);

@@ -404,7 +404,10 @@ pub(crate) fn config(command: ConfigCommand, name: &'static str) -> Done {
     result((|| match command {
         ConfigCommand::Defaults => {
             // The defaults alone: no file of the user's or the machine's.
-            let mut options = LoadOptions::new(Env::empty(Platform::CURRENT));
+            let mut options = LoadOptions::new(
+                Env::empty(Platform::CURRENT),
+                cineris_config::UserPinState::NoPin,
+            );
             options.dirs.managed_config = None;
             let loaded = cineris_config::load(&options).map_err(|failure| {
                 context.say(&failure.render(&context.env));
@@ -493,12 +496,14 @@ pub(crate) fn project(command: ProjectCommand, name: &'static str) -> Done {
             ProjectCommand::List { .. } | ProjectCommand::Path => false,
         };
         let (core, mut taken) = if may_grant {
-            let loaded = cineris_config::load(&LoadOptions::new(context.env.clone())).map_err(
-                |failure| {
-                    context.say(&failure.render(&context.env));
-                    exit::USAGE
-                },
-            )?;
+            let loaded = cineris_config::load(&LoadOptions::new(
+                context.env.clone(),
+                cineris_config::UserPinState::NoPin,
+            ))
+            .map_err(|failure| {
+                context.say(&failure.render(&context.env));
+                exit::USAGE
+            })?;
             let taken = crate::approvals::Taken::take(crate::interactive::overrides(
                 &loaded.settings.terminal,
             ));
@@ -767,11 +772,14 @@ pub(crate) fn permissions(command: PermissionsCommand, name: &'static str) -> Do
         }
         // The configuration first, for the `[terminal]` settings the
         // password's prompt honours; the core is given it.
-        let loaded =
-            cineris_config::load(&LoadOptions::new(context.env.clone())).map_err(|failure| {
-                context.say(&failure.render(&context.env));
-                exit::USAGE
-            })?;
+        let loaded = cineris_config::load(&LoadOptions::new(
+            context.env.clone(),
+            cineris_config::UserPinState::NoPin,
+        ))
+        .map_err(|failure| {
+            context.say(&failure.render(&context.env));
+            exit::USAGE
+        })?;
         // `trust` asks for the approvals' password: at a terminal, the
         // terminal is taken before the core starts, so that a password typed
         // early is not echoed.
@@ -1495,11 +1503,14 @@ fn named_not_shown(
 /// core is then given rather than reading it again. Anything said before
 /// the key is read is said once the terminal is put back.
 fn login_at_terminal(context: &Context, provider: &str) -> Result<Done, Done> {
-    let loaded =
-        cineris_config::load(&LoadOptions::new(context.env.clone())).map_err(|failure| {
-            context.say(&failure.render(&context.env));
-            exit::USAGE
-        })?;
+    let loaded = cineris_config::load(&LoadOptions::new(
+        context.env.clone(),
+        cineris_config::UserPinState::NoPin,
+    ))
+    .map_err(|failure| {
+        context.say(&failure.render(&context.env));
+        exit::USAGE
+    })?;
     let overrides = crate::interactive::overrides(&loaded.settings.terminal);
     let terminal = cineris_tui::secret::KeyTerminal::enter(overrides);
     let core = match context.start_core(&Common::default(), Some(loaded)) {

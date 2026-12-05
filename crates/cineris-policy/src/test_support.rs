@@ -73,6 +73,7 @@ impl TestParts {
     /// | `budget`, `limits` | their defaults |
     /// | `home` | none |
     /// | `trusted`, `repository_trusted` | `true` |
+    /// | `user_allows` | none: the user's own rules are not judged |
     /// | `protected` | nothing |
     /// | `shell` | POSIX, whatever the workspace's path style |
     /// | `locate` | [`Lexical`], with the home directory the parts end with |
@@ -96,6 +97,7 @@ impl TestParts {
                 home: None,
                 trusted: true,
                 repository_trusted: true,
+                user_allows: None,
                 protected: Protected::none(),
                 shell: ShellSyntax::Posix,
                 locate: Arc::clone(&placeholder),

@@ -151,6 +151,7 @@ impl PointHooks {
             }
         }
         on.extend(failing(&hooks.refused, &hooks.held));
+        on.extend(waiting(&hooks.waiting));
         Self {
             on,
             #[cfg(feature = "scripts")]
@@ -213,6 +214,62 @@ fn failing(refused: &[Refused], held: &[super::without_engine::Held]) -> Vec<OnE
         });
     }
     on
+}
+
+/// Each of the user's gates that waits for the person's yes, on its event
+/// in its place ([`Waiting`]): on `tool.before`, on the tools it names
+/// (every tool, where it names none, or its list cannot be read); on
+/// `prompt.submit`, on every prompt. Held whatever the project's trust.
+fn waiting(gates: &[cineris_config::UserGate]) -> Vec<OnEvent> {
+    gates
+        .iter()
+        .filter_map(|gate| {
+            let event = match gate.event {
+                cineris_config::schema::HookEventName::ToolBefore => LoopEvent::ToolBefore,
+                cineris_config::schema::HookEventName::PromptSubmit => LoopEvent::PromptSubmit,
+                _ => return None,
+            };
+            let filter = Filter::new(gate.tools.clone())
+                .ok()
+                .filter(|filter| !filter.is_every());
+            let run: Arc<dyn Hook> = Arc::new(Waiting::new(&gate.name, event));
+            Some(OnEvent {
+                event,
+                project: false,
+                filter,
+                while_unread: Some(Arc::clone(&run)),
+                while_uncounted: Some(Arc::clone(&run)),
+                run,
+            })
+        })
+        .collect()
+}
+
+/// What the session is told, once, of one of the user's gates that waits.
+pub(crate) fn waiting_told(gate: &cineris_config::UserGate) -> String {
+    let name = in_code(&gate.name);
+    match gate.event {
+        cineris_config::schema::HookEventName::PromptSubmit => format!(
+            "Your hook `{name}` decides prompts and waits for your yes to your configuration, so \
+             its code does not run: each prompt is given back once, to be sent again without it. \
+             Approve it with your approvals' password, when the session asks."
+        ),
+        _ if gate.tools.is_empty() => format!(
+            "Your hook `{name}` decides tool calls and waits for your yes to your configuration, \
+             so its code does not run: every tool call asks you meanwhile. Approve it with your \
+             approvals' password, when the session asks."
+        ),
+        _ => format!(
+            "Your hook `{name}` decides calls of {} and waits for your yes to your \
+             configuration, so its code does not run: those calls ask you meanwhile. Approve it \
+             with your approvals' password, when the session asks.",
+            gate.tools
+                .iter()
+                .map(|tool| format!("`{}`", in_code(tool)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
 }
 
 /// The hooks of `on` that are on `event` for `target`: what `wants` and
@@ -496,6 +553,88 @@ impl Hook for Failing {
 
     fn run<'a>(&'a self, _input: &'a HookInput) -> BoxFuture<'a, Heard> {
         Box::pin(std::future::ready(Heard::Failed(self.why.clone())))
+    }
+}
+
+/// One of the user's gates that the pin of their file lacks (the signed
+/// approvals' third pull request; `docs/architecture/06-permissions-and-
+/// sandbox.md`, "The user's own grants"): its code does not run, and what it
+/// gates waits for the person in its place.
+///
+/// - On `tool.before` it answers `ask`, as if the hook had said so: the
+///   call is put to the person, with why; where nobody can answer (a
+///   headless run) the call is refused, naming the hook.
+/// - On `prompt.submit` it refuses a prompt the first time it is sent,
+///   naming the hook, and lets the same prompt through when it is sent
+///   again: the person's sending it again is their sending it without the
+///   hook. A headless run sends its prompt once, so it is refused.
+pub(crate) struct Waiting {
+    name: String,
+    event: LoopEvent,
+    /// The prompt last given back, as its text: sent again, it passes.
+    given_back: std::sync::Mutex<Option<String>>,
+}
+
+impl Waiting {
+    fn new(name: &str, event: LoopEvent) -> Self {
+        Self {
+            name: name.to_owned(),
+            event,
+            given_back: std::sync::Mutex::new(None),
+        }
+    }
+}
+
+impl Hook for Waiting {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn observes(&self) -> bool {
+        false
+    }
+
+    fn timeout(&self) -> Option<Duration> {
+        None
+    }
+
+    fn run<'a>(&'a self, input: &'a HookInput) -> BoxFuture<'a, Heard> {
+        let name = in_code(&self.name);
+        let heard = if self.event == LoopEvent::ToolBefore {
+            Heard::Answer(serde_json::json!({
+                "decision": "ask",
+                "reason": format!(
+                    "Your hook `{name}` decides this call, and waits for your yes to your \
+                     configuration: until then it does not run, and the call is yours to decide"
+                ),
+            }))
+        } else {
+            let prompt = input
+                .to_json()
+                .get("prompt")
+                .map(ToString::to_string)
+                .unwrap_or_default();
+            let mut given_back = self
+                .given_back
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if given_back.as_deref() == Some(prompt.as_str()) {
+                *given_back = None;
+                Heard::Nothing
+            } else {
+                *given_back = Some(prompt);
+                Heard::Answer(serde_json::json!({
+                    "decision": "deny",
+                    "reason": format!(
+                        "Your hook `{name}` decides prompts, and waits for your yes to your \
+                         configuration: it did not run. Send the prompt again to send it \
+                         without the hook, or approve your configuration with your approvals' \
+                         password"
+                    ),
+                }))
+            }
+        };
+        Box::pin(std::future::ready(heard))
     }
 }
 

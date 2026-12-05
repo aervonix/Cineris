@@ -255,7 +255,7 @@ caught-by:
 rule: A yes to a trust question is taken only over a proposal of the trust of the project it was asked for: never another project's, nor the user's pins.
 file: crates/cineris-core/src/clients.rs
 in: trust_answer_problem
-find: if !of_the_project {
-replace: if false && !of_the_project {
+find: if !fits {
+replace: if false && !fits {
 caught-by:
     cineris-core clients::tests::a_trust_yes_is_taken_only_over_the_asking_projects_trust
