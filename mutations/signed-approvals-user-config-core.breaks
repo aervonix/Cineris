@@ -201,6 +201,26 @@ replace: .filter(|_| false)
 caught-by:
     cineris-core::it user_config::the_question_lists_another_profiles_widening
 
+[break] a-client-outside-the-process-is-sent-the-files-question-at-the-open
+rule: A client outside the core's process is never sent the question about the user's own file, whose proposal carries the file's literal header values.
+file: crates/cineris-core/src/core.rs
+packages: cineris-core
+in: user_config_for
+find: if !self.inner.options.clients_in_process
+replace: if false
+caught-by:
+    cineris-core::it user_config::a_client_outside_the_process_is_never_sent_the_files_question
+
+[break] a-client-outside-the-process-is-sent-the-files-question-at-a-look
+rule: At a look, a session of a server's is told where to approve the user's file, and no client is asked.
+file: crates/cineris-core/src/reload.rs
+packages: cineris-core
+in: ask_at_look
+find: if !core.inner.options.clients_in_process {
+replace: if false {
+caught-by:
+    cineris-core::it user_config::a_client_outside_the_process_is_never_sent_the_files_question
+
 [break] the-tui-is-pinned
 rule: The interface's own settings are free in the user's file; its key bindings stay pinned.
 file: crates/cineris-config/src/user_pin.rs

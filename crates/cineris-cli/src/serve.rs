@@ -134,6 +134,11 @@ pub(crate) fn run(serve: Serve, name: &'static str) -> u8 {
     // A socket's sessions outlive their clients, for another to open: a
     // server on standard I/O has one client, whose end is the server's.
     options.keep_sessions = serve.socket.is_some();
+    // Every client of a server is outside its process: none is sent the
+    // question about the user's own file, whose proposal carries the
+    // file's literal header values (the review of the signed approvals'
+    // third pull request, finding 5).
+    options.clients_in_process = false;
     // Only the server's own command line or configuration may let a client
     // have a session at `unrestricted`: the core refuses one otherwise, on
     // what its configuration comes to.
