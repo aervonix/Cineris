@@ -215,7 +215,61 @@ impl Machine {
             _scratch: scratch,
         };
         machine.user_config(extra);
+        machine.keep_the_shells_version();
         machine
+    }
+
+    /// Keeps a version of PowerShell 7 in the machine's shell cache
+    /// (`shells.json` in the state directory), as a run before this one
+    /// would have, so that the binary never starts the shell on the side to
+    /// ask it. The user's file names no shell, the shell being a key the
+    /// person signs (the signed approvals' third pull request), and on
+    /// Windows the product's own pick is PowerShell 7, whose version a
+    /// session asks on a miss and waits for at its end: about 0.13 s a test
+    /// on a hosted runner (`docs/outstanding/a-sessions-end-waits-for-the-shells-version.md`).
+    /// The cache is never an authority: a key that does not match the
+    /// shell the binary finds is a miss, which costs that time and nothing
+    /// else. The version is words for the model; no test reads it but the
+    /// cache's own, which takes the file away first. Nothing elsewhere:
+    /// `bash` is asked on Linux in about a millisecond.
+    fn keep_the_shells_version(&self) {
+        if !cfg!(windows) {
+            return;
+        }
+        let Some(found) = std::env::var_os("PATH").and_then(|path| {
+            std::env::split_paths(&path)
+                .map(|dir| dir.join("pwsh.exe"))
+                .find(|program| program.is_absolute() && program.is_file())
+        }) else {
+            return;
+        };
+        // Keyed as the cache keys it: the file that runs, written as the
+        // system writes a path, its size and its time in nanoseconds.
+        let real = fs::canonicalize(&found).unwrap_or(found);
+        let program = cineris_base::AbsPath::from_os(&real)
+            .map_or(real, |path| PathBuf::from(path.to_native_string()));
+        let Ok(metadata) = fs::metadata(&program) else {
+            return;
+        };
+        let Some(modified) = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        else {
+            return;
+        };
+        let state = self.dirs().state.unwrap();
+        fs::create_dir_all(&state).unwrap();
+        let shells = json!({
+            "shape": 1,
+            "shells": [{
+                "program": program.to_str(),
+                "size": metadata.len(),
+                "modified": modified.as_nanos().to_string(),
+                "version": "7.0.0",
+            }],
+        });
+        fs::write(state.join("shells.json"), shells.to_string()).unwrap();
     }
 
     /// The variables the binary is given beside the inherited ones.
