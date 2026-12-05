@@ -1,0 +1,86 @@
+# The review 30 fixes step's first part: a local MCP server's process, its
+# environment and its end (docs/architecture/13-mcp.md;
+# docs/steps/review-30-fixes/parts/pr1-process.md). Each rule broken one at
+# a time.
+
+# ------------------------------------------------------ the git safeguards
+
+[break] a-server-is-not-given-the-git-safeguards
+rule: A local server's environment carries the git safeguards a command's does: no prompt, no lazy fetch, core.fsmonitor off.
+file: crates/cineris-core/src/mcp/env.rs
+in: server_env
+find: cineris_base::git::child_safeguards(&mut vars, windows);
+replace: let _ = windows;
+caught-by:
+    cineris-core mcp::env::tests::a_server_is_given_the_git_safeguards
+    cineris-core::it mcp_servers::sys_a_server_never_runs_a_repositorys_own_fsmonitor
+
+[break] the-fsmonitor-setting-takes-the-users-number
+rule: The harness's core.fsmonitor setting is numbered after the entry's own counted settings, so that it wins and keeps them.
+file: crates/cineris-base/src/git.rs
+in: child_safeguards
+find: count.saturating_add(1).to_string()
+replace: count.to_string()
+packages: cineris-base, cineris-tools, cineris-core
+caught-by:
+    cineris-core mcp::env::tests::an_entry_keeps_its_git_settings_and_cannot_undo_the_safeguards
+
+# ------------------------------------------------- a start its server leaves
+
+[break] a-local-start-races-no-token-of-its-own
+rule: Every start, local or remote, races the token its server's leaving cancels.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+find: *server.stop.lock().unwrap_or_else(PoisonError::into_inner) = cancel.clone();
+replace: if matches!(server.definition.launch, Launch::Remote { .. }) { *server.stop.lock().unwrap_or_else(PoisonError::into_inner) = cancel.clone(); }
+caught-by:
+    cineris-core::it mcp_lifecycle::a_local_start_cut_short_by_its_leaving_sends_nothing_more
+
+[break] a-start-in-flight-keeps-its-process-as-it-leaves
+rule: A server that leaves while it starts has its process ended at once.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Server::leave
+find: retire(shared, Arc::clone(last));
+replace: drop(Arc::clone(last));
+caught-by:
+    cineris-core::it mcp_lifecycle::a_local_server_that_leaves_while_it_starts_is_ended
+
+[break] a-server-leaving-the-workspace-starts-beside-its-old-process
+rule: A server that leaves the workspace starts in a folder of its own only once the process that ran there has ended.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Server::leave
+find: if again {
+occurrence: 2
+replace: if again && false {
+caught-by:
+    cineris-core::it mcp_lifecycle::a_server_leaving_the_workspace_starts_apart_only_once_its_process_has_ended
+
+# ------------------------------------------------------ the session's close
+
+[break] the-close-waits-for-no-start-in-flight
+rule: The session's close waits for every start that passed its checks before the servers were set gone.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Servers::shutdown
+find: drop(starting.wait_for(|count| *count == 0).await);
+replace: let _ = &starting;
+caught-by:
+    cineris-core::it mcp_lifecycle::a_start_in_flight_as_the_session_closes_is_ended_before_the_close_returns
+
+[break] the-close-ends-no-process-left-running
+rule: The session's close ends every process still running, not only those of a ready server.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Servers::shutdown
+find: if !has_ended(process.as_ref()) {
+replace: if false {
+caught-by:
+    cineris-core::it mcp_lifecycle::a_start_in_flight_as_the_session_closes_is_ended_before_the_close_returns
+
+# ------------------------------------------------------ a project's start limit
+
+[break] a-projects-server-waits-longer-than-the-session
+rule: A project's server's start waits no longer than the session's `[mcp] start_timeout_ms`.
+file: crates/cineris-core/src/mcp/definitions.rs
+in: definition
+find: own.min(start_default)
+replace: own
+caught-by:
+    cineris-core mcp::definitions::tests::the_users_and_a_projects_servers_become_definitions

@@ -186,9 +186,18 @@ fn definition(
         },
         tools: entry.tools.clone(),
         deny_tools: entry.deny_tools.clone(),
-        start_timeout: entry
-            .start_timeout_ms
-            .map_or(start_default, Duration::from_millis),
+        // A project's server waits no longer than the session's own limit,
+        // which a project may lower and not raise (the review 30 fixes).
+        start_timeout: {
+            let own = entry
+                .start_timeout_ms
+                .map_or(start_default, Duration::from_millis);
+            if origin.is_project() {
+                own.min(start_default)
+            } else {
+                own
+            }
+        },
         call_timeout: Duration::from_millis(entry.timeout_ms),
     }
 }
@@ -269,6 +278,7 @@ mod tests {
                     [providers.openrouter]\nheaders = { X-Team = { env = \"TEAM_TOKEN\" } }\n";
         let project = "[mcp.servers.docs]\ncommand = \"not-yours\"\n\
                        [mcp.servers.lint]\ncommand = \"lint-mcp\"\n\
+                       start_timeout_ms = 600000\n\
                        [mcp.servers.remote]\nurl = \"https://r.example.com/mcp\"\n\
                        headers = { Authorization = { env = \"HUB_TOKEN\" } }\n";
         for (test, trust) in [
@@ -331,6 +341,8 @@ mod tests {
             assert!(!tracker.enabled);
             assert_eq!(tracker.start_timeout, Duration::from_secs(5));
             assert_eq!(tracker.call_timeout, Duration::from_secs(30));
+            // A project's server is held to the session's start limit.
+            assert_eq!(made.servers[2].start_timeout, Duration::from_secs(20));
 
             let refused: Vec<(&str, Origin)> = made
                 .refused

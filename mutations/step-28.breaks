@@ -852,11 +852,11 @@ caught-by:
     cineris-core programs::tests::a_scripts_line_quotes_each_item_inside_an_outer_pair
 
 [break] shim-path-not-checked
-rule: The script's path is refused, as an argument is, when it holds a character cmd.exe cannot carry.
+rule: The script's path is refused when it holds a character cmd.exe cannot carry inside its quotes, or `&` (since the review 30 fixes, which took the rest of the arguments' list off the path).
 file: crates/cineris-core/src/programs.rs
 in: batch_line
-find: REFUSED.iter().find(|(refused, _)| item.contains(*refused))
-replace: REFUSED.iter().find(|(refused, _)| index > 0 && item.contains(*refused))
+find: (index > 0 || SCRIPT_PATH_REFUSED.contains(refused))
+replace: index > 0
 caught-by:
     cineris-core programs::tests::each_character_cmd_cannot_carry_is_refused_with_its_name
 

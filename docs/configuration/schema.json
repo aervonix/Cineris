@@ -753,7 +753,7 @@
                 "x-cineris-trust": "kept apart: a project's own are read on their own, never merged with yours, each waiting for trust and its approval"
               },
               "start_timeout_ms": {
-                "description": "How long its start may take, in milliseconds, in place of `mcp.start_timeout_ms`.",
+                "description": "How long its start may take, in milliseconds, in place of `mcp.start_timeout_ms`. A project's server is held to `mcp.start_timeout_ms`: its own may lower the wait, not raise it.",
                 "maximum": 600000,
                 "minimum": 100,
                 "type": "integer",

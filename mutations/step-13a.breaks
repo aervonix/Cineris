@@ -154,8 +154,8 @@ caught-by:
 [break] fsmonitor-not-turned-off
 rule: Git's file-system monitor is turned off in every shell command's environment.
 file: crates/cineris-tools/src/shell/env.rs
-find: no_fsmonitor(&mut env, windows);
-replace:
+find: cineris_base::git::child_safeguards(&mut env, windows);
+replace: let _ = windows;
 packages: cineris-core, cineris-tools
 caught-by:
     cineris-core::it shell::sys_a_command_is_given_the_environment_the_command_analysis_relies_on
@@ -163,7 +163,8 @@ caught-by:
 
 [break] fsmonitor-at-the-users-first-number
 rule: The monitor setting is added after the settings the user's environment already counts for git.
-file: crates/cineris-tools/src/shell/env.rs
+file: crates/cineris-base/src/git.rs
+in: child_safeguards
 find:
         .unwrap_or(0);
     let key = format!("{GIT_CONFIG_KEY}{count}");
@@ -171,7 +172,7 @@ replace:
         .unwrap_or(0)
         .min(0);
     let key = format!("{GIT_CONFIG_KEY}{count}");
-packages: cineris-core, cineris-tools
+packages: cineris-base, cineris-core, cineris-tools
 caught-by:
     cineris-core::it shell::sys_a_command_is_given_the_environment_the_command_analysis_relies_on
     cineris-tools shell::env::tests::a_count_git_would_refuse_counts_nothing
@@ -829,9 +830,11 @@ expect: survives
 
 [break] fsmonitor-in-gits-older-parameters
 rule: The monitor is turned off at the end of `GIT_CONFIG_PARAMETERS` too, which git reads after the counted settings.
-file: crates/cineris-tools/src/shell/env.rs
+file: crates/cineris-base/src/git.rs
+in: child_safeguards
 find: parameters.push(format!(" '{setting}={off}'"));
 replace: parameters.push("");
+packages: cineris-base, cineris-tools
 caught-by:
     cineris-tools shell::env::tests::the_monitor_is_turned_off_in_gits_older_parameters_too
 
