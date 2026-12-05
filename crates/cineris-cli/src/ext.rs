@@ -335,9 +335,8 @@ pub(crate) fn ext(command: ExtCommand, name: &'static str) -> Done {
             #[cfg(feature = "scripts")]
             ExtCommand::Add { path, hash } => {
                 let home = Env::from_process().home();
-                let mut to_add = core
-                    .extension_to_add(&project, &expanded(&path, home.as_deref()))
-                    .map_err(fail)?;
+                let source = expanded(&path, home.as_deref());
+                let mut to_add = core.extension_to_add(&project, &source).map_err(fail)?;
                 // Evaluated before the question, so that what it registers
                 // is shown with the rest (the early review's M2): one that
                 // cannot be is not asked about.
@@ -356,22 +355,45 @@ pub(crate) fn ext(command: ExtCommand, name: &'static str) -> Done {
                 }
                 // The password is the yes: the pin is signed with the key it
                 // makes (the signed approvals step).
-                let shown = to_add.hash.to_string();
-                let key = signed(
-                    name,
-                    &core,
-                    taken.as_mut(),
-                    &ToSign {
-                        given: hash.as_deref(),
-                        shown: Some(&shown),
-                        lines: &add_signed(&to_add),
-                        not_done: &format!(
-                            "`{}` was not added, and nothing was written or pinned",
-                            in_code(&to_add.name)
-                        ),
-                        command: &format!("ext add {path}"),
-                    },
-                )?;
+                let ask = |to_add: &ToAdd, taken: Option<&mut crate::approvals::Taken>| {
+                    let shown = to_add.hash.to_string();
+                    signed(
+                        name,
+                        &core,
+                        taken,
+                        &ToSign {
+                            given: hash.as_deref(),
+                            shown: Some(&shown),
+                            lines: &add_signed(to_add),
+                            not_done: &format!(
+                                "`{}` was not added, and nothing was written or pinned",
+                                in_code(&to_add.name)
+                            ),
+                            command: &format!("ext add {path}"),
+                        },
+                    )
+                };
+                let mut key = ask(&to_add, taken.as_mut())?;
+                // Read while the approvals were locked, a change of a
+                // version they approve was shown with no diff: the key opens
+                // them, the change is read and shown again against that
+                // version, and the password is asked once more, the first
+                // key let go first. Once only: a second refusal is said.
+                if let Err(refused) = core.approved_version_shown(&to_add, &key) {
+                    if !asks_again(&refused) {
+                        return Err(fail(refused));
+                    }
+                    to_add = read_again(&core, &project, &source, to_add, key).map_err(fail)?;
+                    if !to_add.evaluated {
+                        runtime
+                            .block_on(core.evaluate_extension(&mut to_add))
+                            .map_err(fail)?;
+                    }
+                    out(&format!("\n{SHOWN_AGAIN}\n\n"));
+                    out(&to_add_text(&to_add));
+                    out(&diff_text(&to_add));
+                    key = ask(&to_add, taken.as_mut())?;
+                }
                 // The key goes when this arm ends, once it has signed.
                 let added = runtime.block_on(core.add_extension(to_add, &key));
                 out(&added_text(&added.map_err(fail)?));
@@ -382,6 +404,48 @@ pub(crate) fn ext(command: ExtCommand, name: &'static str) -> Done {
     match run() {
         Ok(code) | Err(code) => code,
     }
+}
+
+/// What `ext add` says before it shows a change again, now against the
+/// version the person approved, which their password opened.
+#[cfg(feature = "scripts")]
+pub(crate) const SHOWN_AGAIN: &str = "Your approvals are open now, and this changes a version you \
+     approved, which was not known before your password: here is the change again, against \
+     that version. Type your password once more to approve it.";
+
+/// Whether `ext add` reads the extension again and asks once more on
+/// `refused`: a change of an approved version that was not shown against it
+/// ([`cineris_core::APPROVED_VERSION_NOT_SHOWN`]).
+#[cfg(feature = "scripts")]
+fn asks_again(refused: &OpError) -> bool {
+    refused.code == cineris_core::APPROVED_VERSION_NOT_SHOWN
+}
+
+/// `earlier`, read again from `source` with the approvals opened with
+/// `key`, which goes here, before the password is asked again, so that the version their pins approve is found and the change
+/// is diffed against it; `earlier`'s evaluation is kept when the folder
+/// still holds the same snapshot.
+#[cfg(feature = "scripts")]
+fn read_again(
+    core: &cineris_core::Core,
+    project: &Project,
+    source: &Path,
+    earlier: ToAdd,
+    key: cineris_core::signed::PersonKey,
+) -> Result<ToAdd, OpError> {
+    core.open_approvals(&key).map_err(|refusal| {
+        Box::new(cineris_protocol::ErrorData::new(
+            ErrorKind::Usage,
+            "key_refused",
+            format!(
+                "`{}` was not added, and nothing was written or pinned: {refusal}",
+                in_code(&earlier.name)
+            ),
+        ))
+    })?;
+    let mut again = core.extension_to_add(project, source)?;
+    again.evaluated_as(earlier);
+    Ok(again)
 }
 
 /// What `ext add` says in a build without the script engine (decision

@@ -80,8 +80,8 @@ pub use crate::core::{
 };
 pub use crate::events::{EventQueue, Outgoing, QUEUE_CAPACITY};
 pub use crate::ext::manage::{
-    Added, ApprovedBefore, DisableOutcome, ExtensionListed, ExtensionStanding, ExtensionsListing,
-    Gates, Registered, Removal, Removed, ToAdd,
+    APPROVED_VERSION_NOT_SHOWN, Added, ApprovedBefore, DisableOutcome, ExtensionListed,
+    ExtensionStanding, ExtensionsListing, Gates, Registered, Removal, Removed, ToAdd,
 };
 pub use crate::knowledge::{AFTER_THE_RULES, ProjectPreview, SignedEntries};
 pub use crate::manage::{
