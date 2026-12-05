@@ -80,6 +80,15 @@ pub(crate) fn superseded(entries: &[Entry]) -> (Vec<&Entry>, Vec<&Entry>) {
     })
 }
 
+/// The entries with each listed once: the pages are asked for by number,
+/// and an entry saved between two of them moves every later one down a
+/// place, so the last of a page comes again as the first of the next.
+pub(crate) fn distinct(mut entries: Vec<Entry>) -> Vec<Entry> {
+    let mut seen = std::collections::BTreeSet::new();
+    entries.retain(|entry| seen.insert(entry.id));
+    entries
+}
+
 /// The entries of one page of `GET …/actions/caches`.
 pub(crate) fn parse(json: &str) -> Result<Vec<Entry>> {
     let value: Value =
@@ -191,6 +200,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
             break;
         }
     }
+    let entries = distinct(entries);
     let (kept, gone) = superseded(&entries);
     if delete {
         for entry in &gone {
@@ -209,7 +219,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, group, parse, report, superseded};
+    use super::{Entry, distinct, group, parse, report, superseded};
 
     fn entry(id: u64, key: &str, created: &str) -> Entry {
         Entry {
@@ -322,6 +332,21 @@ mod tests {
             done.ends_with("1 kept, 300 MB; 1 deleted, 200 MB.\n"),
             "{done}"
         );
+    }
+
+    #[test]
+    fn an_entry_two_pages_both_gave_is_kept_or_deleted_once() {
+        // The newest of its group, listed again at the top of the next page.
+        let listed = vec![
+            entry(9, "workspace-build-Windows-t-s-ccc", "2026-12-05T09:01:00Z"),
+            entry(8, "workspace-build-Windows-t-s-bbb", "2026-12-05T08:48:00Z"),
+            entry(9, "workspace-build-Windows-t-s-ccc", "2026-12-05T09:01:00Z"),
+            entry(8, "workspace-build-Windows-t-s-bbb", "2026-12-05T08:48:00Z"),
+        ];
+        let entries = distinct(listed);
+        let (kept, gone) = superseded(&entries);
+        let ids = |list: &[&Entry]| list.iter().map(|entry| entry.id).collect::<Vec<_>>();
+        assert_eq!((ids(&kept), ids(&gone)), (vec![9], vec![8]));
     }
 
     #[test]
