@@ -385,8 +385,8 @@ caught-by:
 rule: `cineris setup skill-folders` loads the configuration in force after its write and says when it holds the value otherwise (the profile selected, a managed lock).
 file: crates/cineris-cli/src/setup.rs
 in: command
-find: if let Some(otherwise) = otherwise_in_force(value, skill_folders_here(env)) {
-replace: if let Some(otherwise) = None::<String> {
+find: let Some(otherwise) = otherwise_in_force(value, in_force)
+replace: let Some(otherwise) = None::<String>
 caught-by:
     cineris-cli::system commands::sys_setup_skill_folders_off_says_when_the_profile_keeps_them_read
 

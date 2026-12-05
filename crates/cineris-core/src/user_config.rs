@@ -124,7 +124,18 @@ pub(crate) struct Question {
     pub(crate) resources: Vec<TrustResource>,
     /// What a yes writes, worked out against the store as it is.
     pub(crate) proposal: UserConfigProposal,
+    /// Each change, by what a person compares: its name, its value, and
+    /// whether it was removed ([`Core::approve_user_config`]).
+    ///
+    /// [`Core::approve_user_config`]: crate::core::Core::approve_user_config
+    pub(crate) entries: Vec<Entry>,
 }
+
+/// One change that waits, as compared between what was shown and what a
+/// yes signs: its name, its value, and whether the file removed it. The
+/// line it is on is left out, so that a writer of the file that moves the
+/// lines below (`cineris ext disable`) is compared on what it changed.
+pub(crate) type Entry = (String, String, bool);
 
 /// What a person who can sign is asked about the user's own file, when it
 /// widens past the verified pin: `None` when nothing of it waits, when the
@@ -142,19 +153,59 @@ pub(crate) fn look(
     state: Option<&StateDir>,
     loaded: &Loaded,
 ) -> Option<Question> {
+    let verifier = inner.person.verifier()?;
+    let state = state?;
+    let (resources, entries) = listing(inner, options, loaded)?;
+    let store = UserConfigStore::new(state.user_config_file(), Arc::clone(&inner.options.clock));
+    let proposal = store
+        .propose(&loaded.user_pin.canonical(), &verifier)
+        .ok()??;
+    Some(Question {
+        file: file_of(inner, loaded),
+        resources,
+        proposal,
+        entries,
+    })
+}
+
+/// The user's file, as a person reads it.
+fn file_of(inner: &Inner, loaded: &Loaded) -> String {
+    let home = inner.options.env.home();
+    loaded
+        .files
+        .iter()
+        .find(|(layer, _, _)| *layer == LayerKind::User)
+        .map_or_else(
+            || "your configuration file".to_owned(),
+            |(_, path, _)| shown(path, home.as_deref()),
+        )
+}
+
+/// What of the user's own file waits, as [`look`] lists it, each change
+/// with what is compared of it; `None` when nothing waits, or when the
+/// file changed between the loads of its profiles.
+pub(crate) fn listing(
+    inner: &Inner,
+    options: &LoadOptions,
+    loaded: &Loaded,
+) -> Option<(Vec<TrustResource>, Vec<Entry>)> {
     if !loaded.withheld.iter().any(Withheld::is_users) {
         return None;
     }
-    let verifier = inner.person.verifier()?;
-    let state = state?;
     let pinned = matches!(options.user_pin, UserPinState::Verified(_));
     let home = inner.options.env.home();
-    let mut resources: Vec<TrustResource> = loaded
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut resources: Vec<TrustResource> = Vec::new();
+    for withheld in loaded
         .withheld
         .iter()
         .filter(|withheld| withheld.is_users())
-        .map(|withheld| resource(withheld, loaded.profile.as_deref(), pinned, home.as_deref()))
-        .collect();
+    {
+        let (resource, entry) =
+            resource(withheld, loaded.profile.as_deref(), pinned, home.as_deref());
+        resources.push(resource);
+        entries.push(entry);
+    }
     for name in loaded
         .profiles
         .iter()
@@ -168,33 +219,17 @@ pub(crate) fn look(
         if other.user_pin != loaded.user_pin {
             return None;
         }
-        resources.extend(
-            other
-                .withheld
-                .iter()
-                .filter(|withheld| {
-                    withheld.is_users() && withheld.origin.layer == LayerKind::Profile
-                })
-                .map(|withheld| resource(withheld, Some(name), pinned, home.as_deref())),
-        );
+        for withheld in other
+            .withheld
+            .iter()
+            .filter(|withheld| withheld.is_users() && withheld.origin.layer == LayerKind::Profile)
+        {
+            let (resource, entry) = resource(withheld, Some(name), pinned, home.as_deref());
+            resources.push(resource);
+            entries.push(entry);
+        }
     }
-    let store = UserConfigStore::new(state.user_config_file(), Arc::clone(&inner.options.clock));
-    let proposal = store
-        .propose(&loaded.user_pin.canonical(), &verifier)
-        .ok()??;
-    let file = loaded
-        .files
-        .iter()
-        .find(|(layer, _, _)| *layer == LayerKind::User)
-        .map_or_else(
-            || "your configuration file".to_owned(),
-            |(_, path, _)| shown(path, home.as_deref()),
-        );
-    Some(Question {
-        file,
-        resources,
-        proposal,
-    })
+    Some((resources, entries))
 }
 
 /// The question as a front end is put it: the trust question's request,
@@ -256,19 +291,22 @@ pub(crate) fn commit(
     }
 }
 
-/// One change of the user's file that waits, as the question lists it.
+/// One change of the user's file that waits, as the question lists it,
+/// and as it is compared.
 fn resource(
     withheld: &Withheld,
     profile: Option<&str>,
     pinned: bool,
     home: Option<&Path>,
-) -> TrustResource {
+) -> (TrustResource, Entry) {
     let in_profile = withheld.origin.layer == LayerKind::Profile;
     let name = match profile.filter(|_| in_profile) {
         Some(profile) => format!("profiles.{profile}.{}", withheld.key),
         None => withheld.key.to_string(),
     };
-    TrustResource {
+    let removed = matches!(withheld.awaits, Awaits::Yes { removed: true, .. });
+    let entry = (name.clone(), withheld.value.to_string(), removed);
+    let resource = TrustResource {
         kind: TrustResourceKind::UserSetting,
         detail: waits(withheld, &name, pinned, home),
         name,
@@ -281,7 +319,8 @@ fn resource(
                 }
             ),
         hash: None,
-    }
+    };
+    (resource, entry)
 }
 
 /// What one change of the user's own file that waits is said as: its key
@@ -323,4 +362,163 @@ fn shown(path: &Path, home: Option<&Path>) -> String {
         Some(rest) => format!("~/{}", rest.to_string_lossy().replace('\\', "/")),
         None => path.display().to_string(),
     }
+}
+
+/// The store's content read with no key, taken as if its signature
+/// checked: the pin a listing shows the file against before the person's
+/// password. It approves nothing: a yes is worked out again with the key
+/// ([`Core::approve_user_config`](crate::core::Core::approve_user_config)).
+pub(crate) fn unchecked_pin(inner: &Inner, state: Option<&StateDir>) -> UserPinState {
+    let Some(state) = state else {
+        return UserPinState::NoPin;
+    };
+    match UserConfigStore::new(state.user_config_file(), Arc::clone(&inner.options.clock))
+        .unchecked()
+    {
+        Ok(Some(unchecked)) => UserPin::from_canonical(&unchecked.content)
+            .map_or(UserPinState::NoPin, UserPinState::Verified),
+        _ => UserPinState::NoPin,
+    }
+}
+
+/// What of the user's own configuration file waits for the person's yes,
+/// as a front end outside a session lists it before the password (`cineris
+/// config approve`, `cineris ext disable`): each change, as the question
+/// lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserConfigWaiting {
+    /// The user's file, as a person reads it (`~/...`).
+    pub file: String,
+    /// Each change that waits: of kind `user_setting`, its key in `name`,
+    /// and in `detail` its value, what is in force meanwhile and where the
+    /// file sets it.
+    pub resources: Vec<TrustResource>,
+    /// Whether no approval of the file was kept before: the first, which a
+    /// person is asked once after the upgrade that pins the file.
+    pub first: bool,
+    /// What is compared at the yes.
+    entries: Vec<Entry>,
+}
+
+/// How a yes to the user's own file ended
+/// ([`Core::approve_user_config`](crate::core::Core::approve_user_config)).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UserConfigApproved {
+    /// Signed and kept, as this revision of the file's approval.
+    Approved {
+        /// The revision written.
+        revision: u64,
+    },
+    /// Nothing of the file waits now: nothing was signed.
+    Nothing,
+    /// What waits is not what was shown (the file or its approval changed
+    /// since, or the approval was not signed by this key): nothing was
+    /// signed.
+    Changed,
+}
+
+impl crate::core::Core {
+    /// What of the user's own configuration file waits for the person's
+    /// yes, for a session opening in `workspace`: read with no key when the
+    /// approvals are not open (the store's approval taken as if its
+    /// signature checked), what a front end shows before the password.
+    /// `None` when nothing waits. Approves nothing. Blocks.
+    ///
+    /// # Errors
+    ///
+    /// When the workspace cannot be one, or the configuration does not
+    /// load.
+    pub fn user_config_waiting(
+        &self,
+        workspace: &Path,
+    ) -> Result<Option<UserConfigWaiting>, crate::core::OpError> {
+        let wanted = crate::own_proposal::own_wanted(workspace);
+        let inner = &self.inner;
+        let (options, loaded) = crate::assemble::user_config_load(inner, &wanted, true)?;
+        let first = StateDir::from_dirs(&options.dirs).is_none_or(|state| {
+            matches!(
+                UserConfigStore::new(state.user_config_file(), Arc::clone(&inner.options.clock))
+                    .unchecked(),
+                Ok(None)
+            )
+        });
+        Ok(
+            listing(inner, &options, &loaded).map(|(resources, entries)| UserConfigWaiting {
+                file: file_of(inner, &loaded),
+                resources,
+                first,
+                entries,
+            }),
+        )
+    }
+
+    /// Signs the user's own configuration file as it is now with `key`,
+    /// and keeps it, when what waits of it is what was `shown` (nothing,
+    /// with `None`), but for
+    /// the keys named in `also` (what the front end itself wrote since it
+    /// listed them: `extensions.<name>.enabled` for `cineris ext disable`).
+    /// Opens this core's approvals with `key`. A store that moved meanwhile
+    /// is worked out again, three rounds at most. Blocks.
+    ///
+    /// # Errors
+    ///
+    /// When `key` may not sign, the workspace cannot be one, the
+    /// configuration does not load, or the store refused the yes.
+    pub fn approve_user_config(
+        &self,
+        workspace: &Path,
+        shown: Option<&UserConfigWaiting>,
+        also: &[String],
+        key: &cineris_policy::signed::PersonKey,
+    ) -> Result<UserConfigApproved, crate::core::OpError> {
+        self.own_key(key)?;
+        let wanted = crate::own_proposal::own_wanted(workspace);
+        let others = |entries: &[Entry]| {
+            sorted(
+                entries
+                    .iter()
+                    .filter(|(name, _, _)| !also.contains(name))
+                    .cloned()
+                    .collect(),
+            )
+        };
+        let before = others(shown.map_or(&[][..], |shown| &shown.entries));
+        for _ in 0..3 {
+            let Some(question) = crate::assemble::user_config_question(&self.inner, &wanted)?
+            else {
+                return Ok(UserConfigApproved::Nothing);
+            };
+            if others(&question.entries) != before {
+                return Ok(UserConfigApproved::Changed);
+            }
+            let signature = key.sign(question.proposal.statement());
+            match crate::assemble::answer_user_config(
+                &self.inner,
+                &wanted,
+                &question,
+                Some(&signature),
+            )? {
+                Committed::Applied => {
+                    return Ok(UserConfigApproved::Approved {
+                        revision: question.proposal.revision(),
+                    });
+                }
+                Committed::Moved => {}
+                Committed::Refused(why) => {
+                    return Err(crate::core::error(
+                        cineris_protocol::ErrorKind::Usage,
+                        "not_approved",
+                        why,
+                    ));
+                }
+            }
+        }
+        Ok(UserConfigApproved::Changed)
+    }
+}
+
+/// `entries`, in one order.
+fn sorted(mut entries: Vec<Entry>) -> Vec<Entry> {
+    entries.sort();
+    entries
 }

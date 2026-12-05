@@ -723,8 +723,13 @@ pub enum DisableOutcome {
         /// When the key takes effect, as it is declared.
         effect: Effect,
         /// Whether the configuration in force here turns it off: `false`
-        /// when a managed file holds it on.
+        /// when a managed file holds it on, or while it waits.
         in_force: bool,
+        /// Whether turning it off waits for the person's yes to their own
+        /// file (the signed approvals' third pull request: an extension
+        /// turned off where what was approved has it on stays on, its gates
+        /// held, until the person approves the file).
+        waits: bool,
     },
     /// It is a project's: a project's extension is kept out by its trust.
     Project,
@@ -1654,12 +1659,20 @@ impl Core {
             .find(|key| key.path == "extensions.*.enabled")
             .and_then(|key| key.effect)
             .unwrap_or(Effect::NextSession);
-        let in_force = self.configuration_here(project).is_ok_and(|loaded| {
+        let here = self.configuration_here(project);
+        let in_force = here.as_ref().is_ok_and(|loaded| {
             loaded
                 .settings
                 .extensions
                 .get(name)
                 .is_some_and(|entry| !entry.enabled)
+        });
+        let enabled = cineris_config::KeyPath::new(["extensions", name, "enabled"]);
+        let waits = here.as_ref().is_ok_and(|loaded| {
+            loaded
+                .withheld
+                .iter()
+                .any(|withheld| withheld.is_users() && withheld.key == enabled)
         });
         let (written, made) = match done {
             cineris_config::write::Disabled::Written { made } => (true, made),
@@ -1671,6 +1684,7 @@ impl Core {
             made,
             effect,
             in_force,
+            waits,
         })
     }
 
@@ -1689,7 +1703,10 @@ impl Core {
     ///
     /// When the configuration cannot be loaded.
     pub fn skill_folders_in_force(&self, project: &Project) -> Result<(bool, String), OpError> {
-        let loaded = self.configuration_here(project)?;
+        // With the approvals not open, the user's file is judged against
+        // what its store holds read with no key: what a session opened with
+        // them applies.
+        let loaded = self.configuration_shown(project)?;
         let from = loaded
             .origin(&cineris_config::KeyPath::new([
                 "permissions",

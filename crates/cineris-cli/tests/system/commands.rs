@@ -824,6 +824,10 @@ fn sys_setup_skill_folders_off_says_when_the_profile_keeps_them_read() {
         "profile = \"wide\"\n\n[permissions]\nread_skill_folders = false\n\n\
          [profiles.wide.permissions]\nread_skill_folders = true\n",
     );
+    // The profile it selects, approved (the signed approvals' third pull
+    // request): what applies is said as a session with the approvals open
+    // would apply it.
+    machine.approve_user_config();
     let off = machine.run(&["setup", "skill-folders", "off"]);
     off.expect_code(0);
     assert!(
@@ -840,6 +844,16 @@ fn sys_setup_skill_folders_off_says_when_the_profile_keeps_them_read() {
     on.expect_code(0);
     assert!(
         on.stdout.contains("read without asking") && !on.stdout.contains("But the configuration"),
+        "{}",
+        shown(&on)
+    );
+    // Turned on in the file itself, which widens: it waits for the
+    // person's approval, and the two places it is given are named. Setup
+    // asks no password.
+    assert!(
+        on.stdout.contains("wait for your approval")
+            && on.stdout.contains("permissions.read_skill_folders = true")
+            && on.stdout.contains("config approve"),
         "{}",
         shown(&on)
     );
@@ -986,10 +1000,7 @@ fn sys_a_harness_whose_mark_failed_holds_its_sessions_at_supervised_and_says_so(
 /// refused where nobody can be asked; and it says so on standard error and
 /// in its result's `capped`, with no open item.
 fn a_headless_run_whose_mark_failed_is_held_at_supervised_and_says_so() {
-    let mut machine = Machine::with_config(
-        "sys_mark_failed_headless",
-        "[permissions]\nmode = \"unrestricted\"\n",
-    );
+    let mut machine = Machine::with_config("sys_mark_failed_headless", "");
     machine.fail_the_mark();
     let outside = machine.home.join("outside.txt");
     machine.reply_tool(
@@ -998,7 +1009,14 @@ fn a_headless_run_whose_mark_failed_is_held_at_supervised_and_says_so() {
         &serde_json::json!({"path": outside.to_str().unwrap(), "content": "x\n"}),
     );
     machine.reply_text("Done.");
-    let run = machine.run(&["-p", "write it", "--output", "json"]);
+    let run = machine.run(&[
+        "-p",
+        "write it",
+        "--output",
+        "json",
+        "--permission-mode",
+        "unrestricted",
+    ]);
     let result = run.expect_code(0).json();
     assert!(!outside.exists(), "{result}");
     assert_eq!(result["capped"]["level"], "supervised", "{result}");

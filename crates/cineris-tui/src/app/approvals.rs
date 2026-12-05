@@ -478,7 +478,11 @@ impl Signing {
         let (summary, fallback) = match self {
             Self::Trust(request) => (
                 request.summary.clone(),
-                "This project's trust, as the question showed it.".to_owned(),
+                if crate::view::dialog::of_user_config(request) {
+                    "Your configuration file, as the question showed it.".to_owned()
+                } else {
+                    "This project's trust, as the question showed it.".to_owned()
+                },
             ),
             Self::Held { request, .. } => (
                 held_detail(request)

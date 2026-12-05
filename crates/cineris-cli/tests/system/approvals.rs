@@ -822,6 +822,90 @@ fn sys_ext_add_is_signed_with_the_password_at_a_terminal() {
     }
 }
 
+/// `cineris config approve` (the signed approvals' third pull request):
+/// with no terminal it lists what of the user's file waits, approves
+/// nothing and names the command; at a terminal it lists it, asks the
+/// password, `Esc` signing nothing, and signs the file as it is with the
+/// person's password, saying what now applies; then nothing waits, and it
+/// says so and asks nothing. The password is written nowhere.
+#[test]
+#[cfg_attr(
+    windows,
+    ignore = "drives the password prompt through ConPTY, a fifth to a third of a second on a Windows runner; its logic is tested in-process on every system: the nightly runs it on Windows"
+)]
+fn sys_config_approve_signs_the_users_own_file_at_a_terminal() {
+    let mut machine = Machine::new("approvals_config_approve");
+    machine.quick_dialogs();
+    machine.person();
+    machine.user_config("usage.refresh = [\"anthropic\"]\n");
+    let store = machine.key_file().with_file_name("user-config.toml");
+
+    let piped = machine.run(&["config", "approve"]);
+    piped.expect_code(2);
+    assert!(
+        piped.stdout.contains("usage.refresh")
+            && piped.stderr.contains("nothing was approved")
+            && piped
+                .stderr
+                .contains("config approve` in your own terminal"),
+        "{}",
+        shown(&piped)
+    );
+    assert!(!store.exists(), "{}", shown(&piped));
+
+    let mut session = machine.tui(&["config", "approve"]);
+    session.wait_for(LIMIT, "the prompt", |t| {
+        shows_ever(t, "usage.refresh") && shows_ever(t, "Type your approvals password")
+    });
+    session.wait_for(LIMIT, "the password's field", field_ready);
+    session.send_key("escape");
+    let left = ended(&mut session);
+    assert!(
+        left.screen
+            .contains("nothing of your configuration file was approved"),
+        "{}",
+        left.screen
+    );
+    assert!(!store.exists(), "{}", left.screen);
+
+    let mut session = machine.tui(&["config", "approve"]);
+    session.wait_for(LIMIT, "the prompt", |t| {
+        shows_ever(t, "Type your approvals password")
+    });
+    type_password(&mut session, PASSWORD);
+    let approved = ended(&mut session);
+    approved.expect_code(0);
+    assert!(
+        approved
+            .screen
+            .contains("Approved: your configuration file as it is now"),
+        "{}",
+        approved.screen
+    );
+    assert_eq!(
+        holds_any_of(&approved.raw, PASSWORD),
+        None,
+        "the password was written"
+    );
+    let signed = std::fs::read_to_string(&store).unwrap();
+    assert!(
+        signed.contains("signature") && signed.contains("usage"),
+        "{signed}"
+    );
+
+    let mut session = machine.tui(&["config", "approve"]);
+    let nothing = ended(&mut session);
+    nothing.expect_code(0);
+    assert!(
+        nothing
+            .screen
+            .contains("Nothing of your configuration file waits for your approval")
+            && !nothing.screen.contains("password"),
+        "{}",
+        nothing.screen
+    );
+}
+
 /// `approvals reset` warns that every approval asks again, chooses a new
 /// password twice, and says what it took the signature off. `status`
 /// before and after reads what carries a signature, and checks nothing.
@@ -944,8 +1028,10 @@ fn sys_a_headless_run_with_no_terminal_asks_nothing_and_says_why() {
     machine.reply_text("Piped.");
     let piped = machine.run(&["-p", "hi", "--output", "jsonl"]);
     piped.expect_code(0);
-    let said = "no terminal to ask your approvals' password at: your extensions and this \
-                project's trust are not used in this run";
+    // With what of the user's own file is not used either (the owner's
+    // call B4 ii, the signed approvals' third pull request).
+    let said = "no terminal to ask your approvals' password at: your extensions, this \
+                project's trust and what your own configuration widens";
     assert_eq!(piped.stderr.matches(said).count(), 1, "{}", shown(&piped));
     assert_eq!(crate::jsonl(&piped.stdout)[0]["model"], crate::MODEL);
 
@@ -1143,10 +1229,7 @@ fn sys_the_application_asks_no_password_while_a_debugger_is_attached() {
     ignore = "starts PowerShell and the binary inside a session's command, a third of a second on a Windows runner; Guard A's refusal is tested in-process on every system: the nightly runs it on Windows"
 )]
 fn sys_a_sessions_command_may_read_the_status_and_not_reset_the_password() {
-    let machine = Machine::with_config(
-        "approvals_guard_a",
-        "[permissions]\nmode = \"unrestricted\"\n",
-    );
+    let machine = Machine::with_config("approvals_guard_a", "");
     let binary = std::path::Path::new(crate::CINERIS).display().to_string();
     let line = |action: &str| {
         if cfg!(windows) {
@@ -1166,7 +1249,14 @@ fn sys_a_sessions_command_may_read_the_status_and_not_reset_the_password() {
         &serde_json::json!({"command": line("status"), "timeout_ms": 60_000}),
     );
     machine.reply_text("Done.");
-    let run = machine.run(&["-p", "look", "--output", "json"]);
+    let run = machine.run(&[
+        "-p",
+        "look",
+        "--output",
+        "json",
+        "--permission-mode",
+        "unrestricted",
+    ]);
     let requests = machine.server.requests();
     assert_eq!(requests.len(), 3, "{}", shown(&run));
     let told = |at: usize| String::from_utf8_lossy(&requests[at].body).into_owned();

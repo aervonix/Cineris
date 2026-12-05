@@ -722,6 +722,40 @@ pub(crate) fn user_config_question(
     ))
 }
 
+/// The options and the load a session opening as `wanted` would be put
+/// together with, for listing what of the user's own file waits; with
+/// `unchecked` and the approvals not open, the store's approval taken as
+/// if its signature checked (`user_config::unchecked_pin`): it approves
+/// nothing. Blocks.
+pub(crate) fn user_config_load(
+    inner: &Inner,
+    wanted: &Wanted,
+    unchecked: bool,
+) -> Result<(LoadOptions, Loaded), Box<ErrorData>> {
+    let mut place = place(inner, wanted)?;
+    if unchecked && inner.person.verifier().is_none() {
+        place.load.user_pin = crate::user_config::unchecked_pin(inner, place.state.as_ref());
+    }
+    let loaded = cineris_config::load(&place.load).map_err(|failure| {
+        Box::new(ErrorData::new(
+            ErrorKind::Config,
+            "invalid_configuration",
+            failure.render(&inner.options.env),
+        ))
+    })?;
+    Ok((place.load, loaded))
+}
+
+/// What a session's open says when no approvals are set up and the user's
+/// own file has settings that wait (the design note's "no approvals set
+/// up"; the signed approvals' third pull request).
+pub const NOT_SET_UP: &str = "Your configuration file's allow rules, a level above the \
+     default, its sandbox, its shell, its checks, its hooks, its data folder, its profile and its \
+     other settings that are not preferences wait until you set up your approvals' password: run \
+     `cineris approvals setup` at a terminal. Its deny and ask rules, a lower level and its \
+     protected paths apply now, and a hook of yours that decides tools or prompts makes them ask. \
+     Your providers are used as the file says.";
+
 /// Commits the person's signed yes to `question` ([`user_config_question`]),
 /// with the key their approvals are open with. Blocks.
 pub(crate) fn answer_user_config(
@@ -2981,22 +3015,53 @@ pub(crate) fn assemble(
     for diagnostic in &loaded.diagnostics {
         told.push(diagnostic.render(env));
     }
-    if !loaded.withheld.is_empty() {
+    // The project's settings wait for its trust; the user's own file's for
+    // the person's yes (the signed approvals' third pull request), and are
+    // said apart, with where they can be approved.
+    let (users, projects): (Vec<&cineris_config::Withheld>, Vec<_>) = loaded
+        .withheld
+        .iter()
+        .partition(|withheld| withheld.is_users());
+    let named = |withheld: &[&cineris_config::Withheld]| {
+        withheld
+            .iter()
+            .map(|withheld| format!("`{}`", cineris_base::in_code(&withheld.key.to_string())))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let is_are = |count: usize| if count == 1 { "is" } else { "are" };
+    if !projects.is_empty() {
         told.push(format!(
             "This project is not trusted, so {} of its settings {} not applied: {}.",
-            loaded.withheld.len(),
-            if loaded.withheld.len() == 1 {
-                "is"
-            } else {
-                "are"
-            },
-            loaded
-                .withheld
-                .iter()
-                .map(|withheld| format!("`{}`", cineris_base::in_code(&withheld.key.to_string())))
-                .collect::<Vec<_>>()
-                .join(", ")
+            projects.len(),
+            is_are(projects.len()),
+            named(&projects)
         ));
+    }
+    if !users.is_empty() {
+        // With no approvals set up nothing of the file can be approved yet:
+        // what waits, and the one command that sets them up, are said
+        // (the design note's text, "no approvals set up").
+        let set_up = state.as_ref().is_some_and(|state| {
+            matches!(
+                cineris_policy::signed::KeyFile::read(
+                    &state.root().join(cineris_policy::signed::KEY_FILE)
+                ),
+                Ok(Some(_))
+            )
+        });
+        told.push(if set_up {
+            format!(
+                "{} of your own configuration file's settings {} not approved, so what you \
+                 approved before, or the default, applies in their place: {}. Approve them in \
+                 the application, or with `cineris config approve` in your own terminal.",
+                users.len(),
+                is_are(users.len()),
+                named(&users)
+            )
+        } else {
+            format!("{NOT_SET_UP} Waiting now: {}.", named(&users))
+        });
     }
     let loaded = Arc::new(loaded);
     let settings = &loaded.settings;

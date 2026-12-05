@@ -109,6 +109,13 @@ pub(crate) const KEY_CHANGED: &str = "your approvals' key has changed since this
      read your files with it (the password was reset in another terminal): nothing was signed. \
      Start `cineris attach` again to sign with the new one.";
 
+/// What `attach` says of the question about the user's own configuration
+/// file, which it does not sign (the signed approvals' third pull request):
+/// where the person can approve it instead.
+pub(crate) const USER_CONFIG_ELSEWHERE: &str = "`cineris attach` does not approve your own \
+     configuration file: approve it in the application (`cineris`) or with `cineris config \
+     approve` in your own terminal. Until then, what you approved before applies.";
+
 /// What `attach` says when its own files ask no trust question.
 pub(crate) const NOT_ASKED_HERE: &str = "your own files, as this terminal reads them, ask no \
      trust for this project: nothing was asked. Answer in your own terminal.";
@@ -304,6 +311,11 @@ impl app::Approvals for AttachApprovals {
     }
 
     fn list(&self, request: &TrustRequest) -> Result<Vec<TrustResource>, Refused> {
+        // The user's own file is not signed here: said, with where it is,
+        // before anything is read or asked.
+        if matches!(request.proposal, Some(ApprovalProposal::UserConfig { .. })) {
+            return Err(Refused::Failed(USER_CONFIG_ELSEWHERE.to_owned()));
+        }
         let core = self.core()?;
         let own = core
             .own_trust_resources(&self.workspace)
@@ -831,8 +843,8 @@ pub(crate) fn summary_of(proposal: &ApprovalProposal, added: &[Rule]) -> Vec<Str
         // refused before anything is shown, `known`): said, not listed.
         ApprovalProposal::UserConfig { revision, .. } => {
             lines.push(format!(
-                "Your own configuration, as revision {revision} of its approval: `cineris \
-                 attach` does not sign it. Answer in your own terminal."
+                "Your own configuration, as revision {revision} of its approval. \
+                 {USER_CONFIG_ELSEWHERE}"
             ));
             return lines;
         }

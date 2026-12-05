@@ -92,11 +92,23 @@ pub(crate) fn command(command: crate::args::SetupCommand, name: &'static str) ->
     match set_skill_folders(&file, value, &env) {
         Ok(mut said) => {
             // What sessions here will do, loaded after the write: a managed
-            // file or the profile selected may hold it otherwise.
-            if let Some(otherwise) = otherwise_in_force(value, skill_folders_here(env)) {
+            // file or the profile selected may hold it otherwise, and what
+            // the file widens waits for the person's approval (the signed
+            // approvals' third pull request), which is said with where it
+            // is given.
+            let (in_force, waits) = match here(env) {
+                Ok((core, project)) => (
+                    core.skill_folders_in_force(&project)
+                        .map_err(|failure| failure.message),
+                    waits_said(&core, &project, name),
+                ),
+                Err(why) => (Err(why), String::new()),
+            };
+            if let Some(otherwise) = otherwise_in_force(value, in_force) {
                 said.push_str(&otherwise);
                 said.push('\n');
             }
+            said.push_str(&waits);
             crate::print_out(&crate::visible(&said));
             crate::exit::COMPLETED
         }
@@ -146,11 +158,10 @@ fn set_skill_folders(file: &Path, value: bool, env: &Env) -> Result<String, Stri
     Ok(said)
 }
 
-/// Whether the configuration in force in the working directory's project
-/// reads the user's own skill folders without asking, and where that comes
-/// from ([`Core::skill_folders_in_force`]); a sentence when it cannot be
-/// loaded.
-fn skill_folders_here(env: Env) -> Result<(bool, String), String> {
+/// A core, and the working directory's project, to say what applies there
+/// after a write ([`Core::skill_folders_in_force`], [`waits_said`]); a
+/// sentence when it cannot be had.
+fn here(env: Env) -> Result<(Core, cineris_core::Project), String> {
     let core = Core::start(cineris_core::CoreOptions::new(
         env,
         std::sync::Arc::new(cineris_core::TokioTimer),
@@ -160,8 +171,16 @@ fn skill_folders_here(env: Env) -> Result<(bool, String), String> {
     let project = core
         .project(&here.root)
         .map_err(|failure| failure.message)?;
-    core.skill_folders_in_force(&project)
-        .map_err(|failure| failure.message)
+    Ok((core, project))
+}
+
+/// What of the user's own file waits for the person's approval after a
+/// write of setup's, and the two commands that give it: empty when nothing
+/// waits. Setup sets up no approvals and asks no password.
+fn waits_said(core: &Core, project: &cineris_core::Project, name: &str) -> String {
+    let waiting = core.user_config_waiting(&project.root).ok().flatten();
+    let set_up = matches!(core.approval_key(), Ok(Some(_)));
+    crate::user_config::waits_text(waiting.as_ref(), set_up, name)
 }
 
 /// What is said after `permissions.read_skill_folders = written` was written
@@ -305,13 +324,21 @@ impl Setup for ProgramSetup {
     }
 
     fn in_force_otherwise(&self, chosen: &Chosen) -> Vec<String> {
-        let in_force = self
-            .core
-            .project(&self.workspace)
+        let project = self.core.project(&self.workspace);
+        // What of the file waits for the person's approval (the signed
+        // approvals' third pull request) is said first, with the two
+        // commands that give it; then what a lock or a profile keeps.
+        let waits = project
+            .as_ref()
+            .map(|project| waits_said(&self.core, project, "cineris"))
+            .unwrap_or_default();
+        let in_force = project
             .and_then(|project| self.core.skill_folders_in_force(&project))
             .map_err(|failure| failure.message);
-        otherwise_in_force(chosen.read_skill_folders, in_force)
+        (!waits.is_empty())
+            .then(|| waits.trim_end().to_owned())
             .into_iter()
+            .chain(otherwise_in_force(chosen.read_skill_folders, in_force))
             .collect()
     }
 }
@@ -599,7 +626,14 @@ mod tests {
         let chosen = Chosen::default();
         assert!(!chosen.read_skill_folders, "no is the default");
         setup.write_config(&chosen).expect("written");
-        assert_eq!(setup.in_force_otherwise(&chosen), Vec::<String>::new());
+        // What the first run wrote waits for an approval that is not set up
+        // (the signed approvals' third pull request), and says so; nothing
+        // keeps the reads on.
+        let said = setup.in_force_otherwise(&chosen);
+        let [waits] = said.as_slice() else {
+            panic!("one sentence: {said:?}");
+        };
+        assert!(waits.contains("cineris approvals setup"), "{waits}");
         std::fs::create_dir_all(managed.parent().unwrap()).unwrap();
         std::fs::write(
             &managed,
@@ -608,8 +642,8 @@ mod tests {
         )
         .unwrap();
         let said = setup.in_force_otherwise(&chosen);
-        let [said] = said.as_slice() else {
-            panic!("one sentence: {said:?}");
+        let [_, said] = said.as_slice() else {
+            panic!("what waits, then the lock: {said:?}");
         };
         assert!(
             said.contains("still reads your own skill folders without asking")

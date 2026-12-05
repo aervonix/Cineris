@@ -558,6 +558,60 @@ fn trust_up(at: Instant) -> (App, Scripted) {
     (app, link)
 }
 
+/// The question about the user's own configuration file (the signed
+/// approvals' third pull request) offers only a yes and not now: the
+/// trust question's third answer, never or keep, is neither drawn nor
+/// taken, and not now goes on as approved.
+#[test]
+fn the_users_own_file_is_answered_yes_or_not_now_and_never_never() {
+    use cineris_protocol::methods::{ApprovalProposal, TrustResourceKind as Kind};
+    let now = Instant::now();
+    let (mut app, link) = app(now);
+    let _ = app.frame(now);
+    app.drawn(now);
+    link.take_sent();
+    let ServerRequest::Trust(mut request) = trust_request(vec![resource(
+        Kind::UserSetting,
+        "permissions.mode",
+        "`permissions.mode = \"unrestricted\"`: approved `\"supervised\"`",
+        false,
+    )]) else {
+        unreachable!()
+    };
+    request.proposal = Some(ApprovalProposal::UserConfig {
+        revision: 2,
+        content: "[permissions]\nmode = \"unrestricted\"\n".to_owned(),
+    });
+    request.summary = vec!["Signs your configuration file as it is now.".to_owned()];
+    ask(&mut app, &link, 9, ServerRequest::Trust(request), now);
+    let ready = wake(&mut app).expect("the answers' frame");
+    let (_, live, _) = app.frame(ready);
+    let shown = text(&live).join("\n");
+    assert!(
+        shown.contains("Approve them") && shown.contains("Not now"),
+        "{shown}"
+    );
+    assert!(
+        !shown.contains("Never") && !shown.contains("Keep trusting"),
+        "{shown}"
+    );
+    press(&mut app, "x", ready + GRACE);
+    assert!(
+        responses(&link).is_empty(),
+        "never answered the user's file"
+    );
+    // A key the dialog does not take counts as typing: not now once the
+    // answers are drawn again.
+    let again = wake(&mut app).unwrap_or(ready + GRACE);
+    press(&mut app, "n", again + GRACE);
+    assert_eq!(
+        responses(&link),
+        [ServerResponse::Trust(
+            cineris_protocol::methods::TrustResponse::default()
+        )]
+    );
+}
+
 /// The responses given so far, taken.
 fn responses(link: &Scripted) -> Vec<ServerResponse> {
     std::mem::take(&mut link.script().answers)
