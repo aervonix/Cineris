@@ -189,35 +189,19 @@ jobs:
     # build caches, and a main run must be able to build from cold.
     timeout-minutes: ${{ github.event_name == 'pull_request' && 5 || 12 }}
     env:
-      # The build of the workspace's own crates, which this job caches
-      # beside rust-cache's third-party crates (docs/testing-and-ci.md, "The
-      # workspace's own build, cached"): every file cargo made for a
-      # `cineris-*` crate or xtask, by its package's name (`.fingerprint`,
-      # `build`) or its target's (`deps`: the libraries and test binaries,
-      # `it` and `system` among them), in the `ci` profile the tests build in
-      # and the `dev` one `cargo run --package xtask` builds xtask in, with
-      # the workspace crates xtask depends on (`cineris-protocol`). A file
-      # these miss is not cached, and is built again: a miss costs time, never
-      # a stale build.
+      # The build this job caches beside rust-cache: every file cargo made
+      # in the `ci` profile the tests build in and the `dev` one `cargo run
+      # --package xtask` builds xtask in, the third-party crates' included
+      # (docs/testing-and-ci.md, "The workspace's own build, cached"). The
+      # third-party crates are here as well as in rust-cache's entry because
+      # rust-cache, when its key is not matched whole (a pull request that
+      # changes a manifest or Cargo.lock), deletes every restored file built
+      # more than a week before; this entry is saved on every push to main,
+      # so a pull request rebuilds only the crates whose version or features
+      # it changes.
       WORKSPACE_BUILD: |
-        target/ci/.fingerprint/cineris-*
-        target/ci/.fingerprint/xtask-*
-        target/ci/build/cineris-*
-        target/ci/deps/cineris*
-        target/ci/deps/libcineris*
-        target/ci/deps/xtask*
-        target/ci/deps/it-*
-        target/ci/deps/system-*
-        target/ci/examples
-        target/ci/cineris*
-        target/ci/xtask*
-        target/debug/.fingerprint/cineris-*
-        target/debug/.fingerprint/xtask-*
-        target/debug/build/cineris-*
-        target/debug/deps/cineris*
-        target/debug/deps/libcineris*
-        target/debug/deps/xtask*
-        target/debug/xtask*
+        target/ci
+        target/debug
     steps:
       # Two commits deep, for .github/actions/changes; dating the files
       # against a restored build fetches the one commit it needs.
