@@ -2479,6 +2479,8 @@ export interface TrustRequest {
   summary?: Array<string>;
   /** The project is trusted already, and the question is about what is new in it: its rules changed (each resource marked `changed`), git, now that it is a repository, or (since step 28) an extension new in it or changed since it was approved (`changed`). `never` is not an answer to it; `keep` is (since the follow-ups of step 23), which of an extension is kept by the core for its run alone. */
   trusted?: boolean;
+  /** No approval of the person's own configuration file verifies (since the second review of the signed approvals' third pull request): its store is missing, unsigned, another key's or unreadable, so the question cannot tell a first approval from one that was lost, and what a lost one kept, its `deny` rules among them, no longer applies. Set only on a question whose proposal is of the unit `user_config`. It changes the question's words only, never which answers are offered. */
+  unverified?: boolean;
   /** The project's workspace root; for a question about the person's own configuration, that file, as a person reads it. */
   workspace: string;
 }

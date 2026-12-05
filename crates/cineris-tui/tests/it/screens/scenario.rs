@@ -652,6 +652,7 @@ fn trust_question() -> TrustRequest {
         trusted: false,
         proposal: None,
         summary: Vec::new(),
+        unverified: false,
         workspace: "~/src/parser".to_owned(),
         resources: vec![
             resource(

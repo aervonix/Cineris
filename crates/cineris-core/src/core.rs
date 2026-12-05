@@ -1357,6 +1357,7 @@ impl Core {
             trusted: question.trusted,
             proposal,
             summary,
+            unverified: false,
         };
         let (id, answer) = self.inner.clients.ask_trust(
             &session,

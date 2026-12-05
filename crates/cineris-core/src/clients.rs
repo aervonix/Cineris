@@ -1267,6 +1267,7 @@ mod tests {
                 trusted: false,
                 proposal: Some(proposal.clone()),
                 summary: Vec::new(),
+                unverified: false,
             });
             let (id, answer) = clients.ask_trust(
                 &session,
