@@ -25,7 +25,7 @@
 use std::collections::HashSet;
 use std::ffi::c_void;
 use std::fmt::Write as _;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt as _;
 use std::process::{Command, Stdio};
@@ -680,7 +680,18 @@ fn harness(r: &mut Report, part: &str) {
         Some(made)
     };
 
-    if part == "base" {
+    if part.starts_with("routeb") {
+        harness_routeb(
+            r,
+            &dir,
+            &exe,
+            me,
+            token,
+            original.1,
+            &original_attributes,
+            part,
+        );
+    } else if part == "base" {
         harness_base(
             r,
             &dir,
@@ -1349,6 +1360,9 @@ fn child(r: &mut Report, event: &str, semaphore: &str) {
             first == Some(this)
         ),
     );
+    if let Some(first) = first {
+        r.say("own_first_thread_by_id", thread_line(first));
+    }
     if let Some(first) = first.filter(|first| *first != this) {
         let handle = unsafe { T::OpenThread(READ_CONTROL, 0, first) };
         if handle.is_null() {
@@ -2123,4 +2137,752 @@ fn sys_dacl_probe_elevated_more() {
 #[test]
 fn sys_dacl_probe_elevated_workers() {
     probe("elevated", WORKERS_ALL);
+}
+
+/// Route (B): what each step of a start through std's `Command`, with the
+/// starting thread impersonating a token with the original default list,
+/// gives, and how long each step took.
+struct RouteB {
+    notes: Vec<(String, String)>,
+    /// Steps 1, 2, 3 (the spawn), 4, 5, 6 and 7.
+    times: [Duration; 7],
+}
+
+/// A token, the original default list and the process's list a plain
+/// start gives, for route (B).
+#[derive(Clone, Copy)]
+struct RouteBInputs {
+    token: F::HANDLE,
+    original: *mut S::ACL,
+    attributes: *const S::SECURITY_ATTRIBUTES,
+    process_list: *mut S::ACL,
+}
+
+unsafe impl Send for RouteBInputs {}
+unsafe impl Sync for RouteBInputs {}
+
+fn said(ok: i32) -> String {
+    if ok == 0 { error() } else { "ok".to_owned() }
+}
+
+/// The impersonation token of step 1: a duplicate of `token` with the
+/// original default list (`dup`), or that duplicate restricted with
+/// nothing taken away (`restricted`).
+fn route_b_token(
+    inputs: RouteBInputs,
+    variant: &str,
+    notes: &mut Vec<(String, String)>,
+) -> Option<OwnedHandle> {
+    let mut made: F::HANDLE = ptr::null_mut();
+    if unsafe {
+        S::DuplicateTokenEx(
+            inputs.token,
+            S::TOKEN_IMPERSONATE | S::TOKEN_QUERY | S::TOKEN_ADJUST_DEFAULT | S::TOKEN_DUPLICATE,
+            inputs.attributes,
+            S::SecurityImpersonation,
+            S::TokenImpersonation,
+            &raw mut made,
+        )
+    } == 0
+    {
+        notes.push(("1.duplicate".into(), error()));
+        return None;
+    }
+    let mut made = unsafe { OwnedHandle::from_raw_handle(made) };
+    if variant == "restricted" {
+        let mut restricted: F::HANDLE = ptr::null_mut();
+        if unsafe {
+            S::CreateRestrictedToken(
+                made.as_raw_handle(),
+                0,
+                0,
+                ptr::null(),
+                0,
+                ptr::null(),
+                0,
+                ptr::null(),
+                &raw mut restricted,
+            )
+        } == 0
+        {
+            notes.push(("1.restricted".into(), error()));
+            return None;
+        }
+        made = unsafe { OwnedHandle::from_raw_handle(restricted) };
+    }
+    if let Err(error) = set_default_list(made.as_raw_handle(), inputs.original) {
+        notes.push(("1.set_default".into(), error));
+        return None;
+    }
+    Some(made)
+}
+
+/// Starts `command` by route (B), with `CREATE_SUSPENDED`, and resumes it.
+fn route_b(
+    inputs: RouteBInputs,
+    variant: &str,
+    command: &mut Command,
+    detail: bool,
+) -> (Result<std::process::Child, String>, RouteB) {
+    let mut notes = Vec::new();
+    let mut times = [Duration::ZERO; 7];
+    let started = Instant::now();
+    let Some(impersonation) = route_b_token(inputs, variant, &mut notes) else {
+        return (Err("step 1 refused".into()), RouteB { notes, times });
+    };
+    times[0] = started.elapsed();
+    let started = Instant::now();
+    let set = unsafe { T::SetThreadToken(ptr::null(), impersonation.as_raw_handle()) };
+    times[1] = started.elapsed();
+    if set == 0 {
+        notes.push(("2.set_thread_token".into(), error()));
+        return (Err("step 2 refused".into()), RouteB { notes, times });
+    }
+    let started = Instant::now();
+    let spawned = command.creation_flags(CREATE_SUSPENDED).spawn();
+    times[2] = started.elapsed();
+    let started = Instant::now();
+    let reverted = unsafe { S::RevertToSelf() };
+    times[3] = started.elapsed();
+    if reverted == 0 {
+        notes.push(("4.revert".into(), error()));
+    }
+    let child = match spawned {
+        Ok(child) => child,
+        Err(error) => {
+            notes.push((
+                "3.spawn".into(),
+                format!("{error} (os {:?})", error.raw_os_error()),
+            ));
+            return (Err("step 3 refused".into()), RouteB { notes, times });
+        }
+    };
+    let process = child.as_raw_handle();
+    let pid = child.id();
+    if detail {
+        notes.push(("3.spawn".into(), "ok".into()));
+        let mut token: F::HANDLE = ptr::null_mut();
+        if unsafe { T::OpenProcessToken(process, READ_CONTROL, &raw mut token) } == 0 {
+            notes.push(("3.child_token_object".into(), error()));
+        } else {
+            notes.push((
+                "3.child_token_object".into(),
+                object_text(token, OWNER_DACL_LABEL),
+            ));
+            unsafe { F::CloseHandle(token) };
+        }
+        notes.push((
+            "3.child_process_object".into(),
+            object_text(process, OWNER_DACL_LABEL),
+        ));
+        notes.push(("3.open_child_as_user".into(), open_process_line(pid)));
+    }
+    let started = Instant::now();
+    let mut token: F::HANDLE = ptr::null_mut();
+    let opened = unsafe {
+        T::OpenProcessToken(
+            process,
+            S::TOKEN_ADJUST_DEFAULT | S::TOKEN_QUERY,
+            &raw mut token,
+        )
+    };
+    let fixed = if opened == 0 {
+        Err(format!("open {}", error()))
+    } else {
+        let before = if detail {
+            default_list_text(token)
+        } else {
+            String::new()
+        };
+        let set = set_default_list(token, inputs.original);
+        let after = if detail {
+            default_list_text(token)
+        } else {
+            String::new()
+        };
+        unsafe { F::CloseHandle(token) };
+        set.map(|()| (before, after))
+    };
+    times[4] = started.elapsed();
+    match fixed {
+        Ok((before, after)) => {
+            if detail {
+                notes.push(("5.child_default_before".into(), before));
+                notes.push(("5.child_default_after".into(), after));
+            }
+        }
+        Err(error) => notes.push(("5.fix_child_default".into(), error)),
+    }
+    let started = Instant::now();
+    let set = unsafe {
+        A::SetSecurityInfo(
+            process,
+            A::SE_KERNEL_OBJECT,
+            S::DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            inputs.process_list,
+            ptr::null(),
+        )
+    };
+    times[5] = started.elapsed();
+    if set != 0 {
+        notes.push(("6.set_security_info".into(), format!("err={set}")));
+    }
+    if detail {
+        notes.push((
+            "6.child_process_object".into(),
+            object_text(process, OWNER_DACL_LABEL),
+        ));
+        notes.push(("6.open_child_as_user".into(), open_process_line(pid)));
+        match threads_of(pid).first() {
+            Some(tid) => {
+                let handle = unsafe { T::OpenThread(READ_CONTROL, 0, *tid) };
+                if handle.is_null() {
+                    notes.push((
+                        "6.first_thread_object".into(),
+                        format!("OpenThread(READ_CONTROL) {}", error()),
+                    ));
+                } else {
+                    notes.push((
+                        "6.first_thread_object".into(),
+                        object_text(handle, OWNER_DACL_LABEL),
+                    ));
+                    unsafe { F::CloseHandle(handle) };
+                }
+                notes.push(("6.first_thread_as_user".into(), thread_line(*tid)));
+            }
+            None => notes.push(("6.first_thread_object".into(), "no thread listed".into())),
+        }
+    }
+    let started = Instant::now();
+    let resumed = unsafe { NtResumeProcess(process) };
+    times[6] = started.elapsed();
+    if resumed < 0 {
+        notes.push(("7.resume".into(), status(resumed)));
+    }
+    (Ok(child), RouteB { notes, times })
+}
+
+/// What `OpenThread` gets of a thread for each right.
+fn thread_line(tid: u32) -> String {
+    let rights = [
+        ("set_context", T::THREAD_SET_CONTEXT),
+        ("suspend_resume", T::THREAD_SUSPEND_RESUME),
+        ("query_information", T::THREAD_QUERY_INFORMATION),
+        ("query_limited", T::THREAD_QUERY_LIMITED_INFORMATION),
+        ("synchronize", SYNCHRONIZE),
+    ];
+    let mut said = Vec::new();
+    for (name, right) in rights {
+        let handle = unsafe { T::OpenThread(right, 0, tid) };
+        if handle.is_null() {
+            said.push(format!("{name}=denied({})", error()));
+        } else {
+            said.push(format!("{name}=open"));
+            unsafe { F::CloseHandle(handle) };
+        }
+    }
+    said.join(" ")
+}
+
+fn piped(program: &str, arguments: &[&str]) -> Command {
+    let mut command = Command::new(program);
+    command
+        .args(arguments)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+fn short(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let text = text.trim();
+    let cut: String = text.chars().take(160).collect();
+    format!("{cut:?}")
+}
+
+/// Closes a child's input, waits up to `limit`, and says how it ended and
+/// what it wrote.
+fn finish(mut child: std::process::Child, limit: Duration) -> String {
+    drop(child.stdin.take());
+    let waited = unsafe { T::WaitForSingleObject(child.as_raw_handle(), limit.as_millis() as u32) };
+    if waited == F::WAIT_TIMEOUT {
+        let _ = child.kill();
+        return format!("hung past {}s (killed)", limit.as_secs());
+    }
+    match child.wait_with_output() {
+        Ok(output) => format!(
+            "status={:?} stdout={} stderr={}",
+            output.status.code(),
+            short(&output.stdout),
+            short(&output.stderr)
+        ),
+        Err(error) => format!("wait failed: {error}"),
+    }
+}
+
+fn say_notes(r: &mut Report, key: &str, notes: &[(String, String)]) {
+    for (name, value) in notes {
+        r.say(&format!("{key}.{name}"), value);
+    }
+}
+
+fn harness_routeb(
+    r: &mut Report,
+    dir: &std::path::Path,
+    exe: &str,
+    me: u32,
+    token: F::HANDLE,
+    original: *mut S::ACL,
+    original_attributes: &S::SECURITY_ATTRIBUTES,
+    part: &str,
+) {
+    // The list a plain start gives a process today: the original default
+    // list, its generic rights as a process's.
+    let shaped = list_text(original)
+        .replace(";;GA;;;", ";;0x1fffff;;;")
+        .replace(";;GXGR;;;", ";;0x121411;;;")
+        .replace(";;GRGX;;;", ";;0x121411;;;");
+    r.say("b.process_list", &shaped);
+    let process_list = match descriptor_from(&shaped).and_then(list_of) {
+        Ok(list) => list,
+        Err(error) => {
+            r.say("b.process_list_built", error);
+            return;
+        }
+    };
+    let inputs = RouteBInputs {
+        token,
+        original,
+        attributes: ptr::from_ref(original_attributes),
+        process_list,
+    };
+    match part {
+        "routeb" => routeb_facts(r, dir, exe, me, inputs),
+        "routeb_cost" => routeb_cost(r, inputs),
+        _ => routeb_concurrent(r, inputs),
+    }
+}
+
+fn routeb_facts(r: &mut Report, dir: &std::path::Path, exe: &str, me: u32, inputs: RouteBInputs) {
+    // B1: pipes made while impersonating.
+    match route_b_token(inputs, "dup", &mut Vec::new()) {
+        Some(impersonation) => {
+            let set = unsafe { T::SetThreadToken(ptr::null(), impersonation.as_raw_handle()) };
+            r.say("b1.set_thread_token", said(set));
+            for (key, value) in pipes() {
+                r.say(&format!("b1.while_impersonating.{key}"), value);
+            }
+            r.say("b1.revert", said(unsafe { S::RevertToSelf() }));
+        }
+        None => r.say("b1.token", "not made"),
+    }
+    for (key, value) in pipes() {
+        r.say(&format!("b1.after_revert.{key}"), value);
+    }
+    let (child, route) = route_b(
+        inputs,
+        "dup",
+        &mut piped("cmd", &["/c", "echo", "hi"]),
+        true,
+    );
+    say_notes(r, "b1.route_b_cmd_echo", &route.notes);
+    r.say(
+        "b1.route_b_cmd_echo.output",
+        match child {
+            Ok(child) => finish(child, CHILD_LIMIT),
+            Err(error) => error,
+        },
+    );
+
+    // B2 and B8: CHILD's reports after route (B), both variants.
+    for variant in ["dup", "restricted"] {
+        let key = format!("b2.{variant}");
+        let mut notes = Vec::new();
+        let drained: Arc<std::sync::Mutex<String>> = Arc::default();
+        observe_child(r, &key, dir, me, |arguments| {
+            let mut command = Command::new(exe);
+            command
+                .args(arguments)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let (child, route) = route_b(inputs, variant, &mut command, true);
+            notes = route.notes;
+            let mut child = child?;
+            for mut stream in [
+                Box::new(child.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>,
+                Box::new(child.stderr.take().unwrap()),
+            ] {
+                let drained = Arc::clone(&drained);
+                std::thread::spawn(move || {
+                    let mut text = String::new();
+                    let _ = stream.read_to_string(&mut text);
+                    drained.lock().unwrap().push_str(&text);
+                });
+            }
+            drop(child.stdin.take());
+            let pid = child.id();
+            Ok((
+                unsafe { OwnedHandle::from_raw_handle(child.into_raw_handle()) },
+                pid,
+            ))
+        });
+        say_notes(r, &key, &notes);
+        let text = drained.lock().unwrap().clone();
+        r.say(&format!("{key}.child_piped_output"), short(text.as_bytes()));
+    }
+
+    // B3: bash, which forks, with its output piped, and a grandchild.
+    if std::path::Path::new(BASH).exists() {
+        let script = "x=$(echo hi | cat); echo \"$x\"; sh -c 'echo grand'";
+        let (child, route) = route_b(inputs, "dup", &mut piped(BASH, &["-c", script]), false);
+        say_notes(r, "b3.bash", &route.notes);
+        r.say(
+            "b3.bash.output",
+            match child {
+                Ok(child) => finish(child, CHILD_LIMIT),
+                Err(error) => error,
+            },
+        );
+    } else {
+        r.say("b3.bash", "not installed");
+    }
+
+    // B4: .NET programs and a cmd pipeline.
+    let programs: [(&str, &str, &[&str]); 4] = [
+        (
+            "powershell",
+            r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[Console]::Out.Write('ps-ok'); exit 0",
+            ],
+        ),
+        (
+            "pwsh",
+            r"C:\Program Files\PowerShell\7\pwsh.exe",
+            &[
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "[Console]::Out.Write('pwsh-ok'); exit 0",
+            ],
+        ),
+        ("cmd_pipeline", "cmd", &["/c", "echo hi| findstr hi | sort"]),
+        (
+            "dotnet",
+            r"C:\Program Files\dotnet\dotnet.exe",
+            &["--version"],
+        ),
+    ];
+    for (name, program, arguments) in programs {
+        if program.contains('\\') && !std::path::Path::new(program).exists() {
+            r.say(&format!("b4.{name}"), "not installed");
+            continue;
+        }
+        let (child, route) = route_b(inputs, "dup", &mut piped(program, arguments), false);
+        say_notes(r, &format!("b4.{name}"), &route.notes);
+        r.say(
+            &format!("b4.{name}.output"),
+            match child {
+                Ok(child) => finish(child, Duration::from_secs(20)),
+                Err(error) => error,
+            },
+        );
+    }
+
+    // B5: app execution aliases.
+    let apps = std::env::var("LOCALAPPDATA")
+        .map(|local| std::path::Path::new(&local).join(r"Microsoft\WindowsApps"))
+        .ok();
+    for name in ["winget.exe", "python.exe"] {
+        let Some(path) = apps.as_ref().map(|apps| apps.join(name)) else {
+            r.say("b5", "no LOCALAPPDATA");
+            break;
+        };
+        if std::fs::symlink_metadata(&path).is_err() {
+            r.say(&format!("b5.{name}"), "no alias");
+            continue;
+        }
+        let path = path.to_string_lossy().into_owned();
+        let (child, route) = route_b(inputs, "dup", &mut piped(&path, &["--version"]), false);
+        say_notes(r, &format!("b5.{name}"), &route.notes);
+        r.say(
+            &format!("b5.{name}.route_b"),
+            match child {
+                Ok(child) => finish(child, CHILD_LIMIT),
+                Err(error) => error,
+            },
+        );
+        r.say(
+            &format!("b5.{name}.plain"),
+            match piped(&path, &["--version"]).spawn() {
+                Ok(child) => finish(child, CHILD_LIMIT),
+                Err(error) => format!("spawn failed: {error}"),
+            },
+        );
+    }
+}
+
+fn spread(times: &mut [Duration]) -> String {
+    times.sort();
+    let at = |q: usize| times[(times.len() - 1) * q / 100].as_secs_f64() * 1e6;
+    format!("median={:.1} p95={:.1} max={:.1}", at(50), at(95), at(100))
+}
+
+/// B6: each step's cost over 200 starts, against a plain spawn.
+fn routeb_cost(r: &mut Report, inputs: RouteBInputs) {
+    const STARTS: usize = 200;
+    let mut steps: Vec<Vec<Duration>> = vec![Vec::new(); 7];
+    let mut totals = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
+    let begun = Instant::now();
+    for _ in 0..STARTS {
+        let (child, route) = route_b(
+            inputs,
+            "dup",
+            &mut piped("cmd", &["/c", "exit", "0"]),
+            false,
+        );
+        for (at, time) in route.times.iter().enumerate() {
+            steps[at].push(*time);
+        }
+        totals.push(route.times.iter().sum());
+        if !route.notes.is_empty() {
+            failures.push(format!("{:?}", route.notes));
+        }
+        if let Ok(child) = child {
+            let _ = finish(child, CHILD_LIMIT);
+        }
+    }
+    let names = [
+        "1.duplicate",
+        "2.impersonate",
+        "3.spawn",
+        "4.revert",
+        "5.child_default",
+        "6.set_security_info",
+        "7.resume",
+    ];
+    for (name, times) in names.iter().zip(steps.iter_mut()) {
+        r.say(&format!("b6.{name}_us"), spread(times));
+    }
+    r.say("b6.route_b_total_us", spread(&mut totals));
+    r.say(
+        "b6.route_b_wall_s",
+        format!("{:.1}", begun.elapsed().as_secs_f64()),
+    );
+    r.say(
+        "b6.failures",
+        format!("{} {:?}", failures.len(), failures.first()),
+    );
+    let mut plain = Vec::new();
+    let begun = Instant::now();
+    for _ in 0..STARTS {
+        let started = Instant::now();
+        let child = piped("cmd", &["/c", "exit", "0"]).spawn();
+        plain.push(started.elapsed());
+        if let Ok(child) = child {
+            let _ = finish(child, CHILD_LIMIT);
+        }
+    }
+    r.say("b6.plain_spawn_us", spread(&mut plain));
+    r.say(
+        "b6.plain_wall_s",
+        format!("{:.1}", begun.elapsed().as_secs_f64()),
+    );
+}
+
+/// B7: two threads starting by route (B) at once, while the harness makes
+/// threads and grows its pool.
+fn routeb_concurrent(r: &mut Report, inputs: RouteBInputs) {
+    const EACH: usize = 15;
+    let stop = Arc::new(AtomicBool::new(false));
+    let starters: Vec<_> = (0..2)
+        .map(|which| {
+            std::thread::spawn(move || {
+                let mut said = Vec::new();
+                for round in 0..EACH {
+                    let mut command = piped("cmd", &["/c", "echo", "hi"]);
+                    let (child, route) = route_b(inputs, "dup", &mut command, false);
+                    let child_default = match child.as_ref() {
+                        Ok(child) => {
+                            let mut token: F::HANDLE = ptr::null_mut();
+                            if unsafe {
+                                T::OpenProcessToken(
+                                    child.as_raw_handle(),
+                                    S::TOKEN_QUERY,
+                                    &raw mut token,
+                                )
+                            } == 0
+                            {
+                                format!("unreadable {}", error())
+                            } else {
+                                let text = default_list_text(token);
+                                unsafe { F::CloseHandle(token) };
+                                text
+                            }
+                        }
+                        Err(error) => error.clone(),
+                    };
+                    let output = match child {
+                        Ok(child) => finish(child, CHILD_LIMIT),
+                        Err(error) => error,
+                    };
+                    said.push((which, round, child_default, output, route.notes));
+                }
+                said
+            })
+        })
+        .collect();
+    // Meanwhile: threads made by this thread, and pool workers.
+    let mut made = Vec::new();
+    let mut verdicts = Vec::new();
+    for _ in 0..10 {
+        let stop = Arc::clone(&stop);
+        let (told, id) = std::sync::mpsc::channel();
+        made.push(std::thread::spawn(move || {
+            told.send(unsafe { T::GetCurrentThreadId() }).unwrap();
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::park_timeout(Duration::from_millis(20));
+            }
+        }));
+        verdicts.push(set_context_verdict(id.recv().unwrap()));
+    }
+    let pool: &'static (std::sync::Mutex<Vec<u32>>, std::sync::atomic::AtomicUsize) =
+        Box::leak(Box::new((
+            std::sync::Mutex::new(Vec::new()),
+            std::sync::atomic::AtomicUsize::new(0),
+        )));
+    unsafe extern "system" fn pooled(_instance: T::PTP_CALLBACK_INSTANCE, context: *mut c_void) {
+        let pool = unsafe {
+            &*context.cast::<(std::sync::Mutex<Vec<u32>>, std::sync::atomic::AtomicUsize)>()
+        };
+        pool.0
+            .lock()
+            .unwrap()
+            .push(unsafe { T::GetCurrentThreadId() });
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(150) {
+            std::hint::spin_loop();
+        }
+        pool.1.fetch_add(1, Ordering::SeqCst);
+    }
+    let mut submitted = 0;
+    for _ in 0..8 {
+        if unsafe {
+            T::TrySubmitThreadpoolCallback(
+                Some(pooled),
+                ptr::from_ref(pool).cast_mut().cast(),
+                ptr::null(),
+            )
+        } != 0
+        {
+            submitted += 1;
+        }
+    }
+    let waited = Instant::now();
+    while pool.1.load(Ordering::SeqCst) < submitted && waited.elapsed() < Duration::from_secs(5) {
+        std::thread::park_timeout(Duration::from_millis(10));
+    }
+    let mut pool_ids = pool.0.lock().unwrap().clone();
+    pool_ids.sort_unstable();
+    pool_ids.dedup();
+    let pool_verdicts: Vec<String> = pool_ids
+        .iter()
+        .map(|id| format!("{id}:{}", set_context_verdict(*id)))
+        .collect();
+    let mut results = Vec::new();
+    for starter in starters {
+        results.extend(starter.join().unwrap());
+    }
+    stop.store(true, Ordering::Relaxed);
+    for thread in made {
+        let _ = thread.join();
+    }
+    let original = list_text(inputs.original);
+    let defaults_original = results.iter().filter(|entry| entry.2 == original).count();
+    let outputs_hi = results
+        .iter()
+        .filter(|entry| entry.3.contains("stdout=\"hi\""))
+        .count();
+    let failed = results.iter().filter(|entry| !entry.4.is_empty()).count();
+    r.say(
+        "b7.starts",
+        format!(
+            "total={} child_default_original={defaults_original} output_hi={outputs_hi} with_failed_step={failed}",
+            results.len()
+        ),
+    );
+    for entry in results.iter().filter(|entry| {
+        entry.2 != original || !entry.3.contains("stdout=\"hi\"") || !entry.4.is_empty()
+    }) {
+        r.say(
+            "b7.odd",
+            format!(
+                "thread={} round={} default={} output={} notes={:?}",
+                entry.0, entry.1, entry.2, entry.3, entry.4
+            ),
+        );
+    }
+    let threads_open = verdicts.iter().filter(|verdict| *verdict == "open").count();
+    r.say(
+        "b7.threads_made_meanwhile",
+        format!(
+            "made={} open={threads_open} [{}]",
+            verdicts.len(),
+            verdicts.join(" ")
+        ),
+    );
+    r.say(
+        "b7.pool",
+        format!(
+            "submitted={submitted} threads={} open={} [{}]",
+            pool_ids.len(),
+            pool_verdicts
+                .iter()
+                .filter(|verdict| verdict.ends_with(":open"))
+                .count(),
+            pool_verdicts.join(" ")
+        ),
+    );
+}
+
+const ROUTEB: &[(&str, &str)] = &[(HARNESS, "routeb")];
+const ROUTEB_COST: &[(&str, &str)] = &[(HARNESS, "routeb_cost")];
+const ROUTEB_CONCURRENT: &[(&str, &str)] = &[(HARNESS, "routeb_concurrent")];
+
+#[test]
+fn sys_dacl_probe_medium_routeb() {
+    probe("medium", ROUTEB);
+}
+
+#[test]
+fn sys_dacl_probe_medium_routeb_cost() {
+    probe("medium", ROUTEB_COST);
+}
+
+#[test]
+fn sys_dacl_probe_medium_routeb_concurrent() {
+    probe("medium", ROUTEB_CONCURRENT);
+}
+
+#[test]
+fn sys_dacl_probe_elevated_routeb() {
+    probe("elevated", ROUTEB);
+}
+
+#[test]
+fn sys_dacl_probe_elevated_routeb_cost() {
+    probe("elevated", ROUTEB_COST);
+}
+
+#[test]
+fn sys_dacl_probe_elevated_routeb_concurrent() {
+    probe("elevated", ROUTEB_CONCURRENT);
 }
