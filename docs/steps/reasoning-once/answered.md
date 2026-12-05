@@ -112,3 +112,27 @@ An escaper that handled every byte of a word it had flagged, in place of finding
 - **A version 1 log with reasoning is read, resumed and replayed:** `cineris-session`'s `store::a_reasoning_is_logged_whole_and_resumed_held_once` (the line has `v` 1, the text and the whole block; read back, the part holds its text once and gives the block back), and the Anthropic test above, which sends the logged form.
 - **A secret in a reasoning's text sends the message to disk as its neutral projection:** `cineris-core`'s `redact::tests::a_secret_in_the_text_a_reasoning_block_holds_counts`.
 - **A request shares the context's messages and keeps what it was given:** `cineris-agent`'s `context::tests::a_request_shares_the_context_messages_and_keeps_what_it_was_given`.
+- **A turn adds to the context's messages without copying them,** a response that failed after it showed text included: `cineris-agent`'s `context::a_turn_adds_to_the_context_messages_without_copying_them`, with a client that holds each request for as long as its response's stream, as the real one does. The image loader copies a request's messages only to load an image into them: `cineris-llm`'s `image::tests::the_messages_are_copied_only_to_load_an_image_into_them`.
+
+## The breaks
+
+`mutations/reasoning-once.breaks`, 18 breaks, each run with `cargo xtask mutate`: **all 18 caught** by the tests the list names, and by others besides. They break the frame (a block rebuilt without its text, a block always held whole, a text cut once where the block holds it twice, a hole one byte out, a part read from the log held whole), the log's form (a part written with its frame in place of its block), the escaper (a backslash, a quote and a control character missed in a word of eight bytes), the block as a request sends it (with the white space before or after it, or when it is not one object), both request writers (no reasoning replayed), the secret check (a reasoning's block not looked at), and the shared messages (a request given a copy, a failed response added to a copy, the image loader copying every time).
+
+## The review
+
+An independent review read the frame and the secret check as soon as they were built, and the whole change before it was pushed. Neither found a defect in what is sent, written or checked. Both ran property checks of their own, which passed: rebuilt blocks against the blocks, and the escaper and the frame against `main`'s escaper and `main`'s handling of a stored block, 20,000 cases each. What they raised, and what came of it:
+
+| Raised | Done |
+|---|---|
+| A change to the escaper that still wrote valid JSON (a line feed as `\u000a`) would have passed every test, and changed every request's bytes | `the_shared_escaper_writes_the_bytes_every_body_has_been_written_in` holds its exact bytes, each byte at each place in a word of eight; the first review's randomised check of rebuilt blocks is `a_reasoning_block_is_rebuilt_exactly_whatever_it_holds` |
+| A response that failed after it showed text was added to the history while its stream, and the request in it, was alive: a copy of the whole list, once for each such failure | The stream is dropped first (`turn.rs`, `respond`); `a_turn_adds_to_the_context_messages_without_copying_them` and its break |
+| No test held that a turn does not copy the list, since the test rigs' scripted provider keeps every request | The same test, with a client that keeps each request only while its stream lives |
+| The image loader's early return had no test and no break | `the_messages_are_copied_only_to_load_an_image_into_them` and its break |
+| No break for the block's leading white space, the escaper's control characters or its quotes | Three breaks, caught |
+| A neutral reasoning part copied its text | It shares it (`redact.rs`, `neutral_part`) |
+
+## Left open
+
+- [a-reply-text-or-a-tool-call-held-twice-in-the-session](../../outstanding/a-reply-text-or-a-tool-call-held-twice-in-the-session.md): a reply's text and a tool call's arguments are still held twice, 0.5 MB over the 200 turns.
+- [the-openai-chat-writer-copies-each-stored-block](../../outstanding/the-openai-chat-writer-copies-each-stored-block.md): the `openai-chat` writer rebuilds each reasoning's block as a string of its own before it lays it into the message.
+- The cost of writing a replayed reasoning's escapes again at every request, on text dense in them, is accepted (above), not open.
