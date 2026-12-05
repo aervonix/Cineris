@@ -2034,7 +2034,7 @@ caught-by:
 rule: A store that moved under a signed yes is proposed and asked again, afresh.
 file: crates/cineris-core/src/ext/propose.rs
 find: asked.push(format!("their pins changed under their yes: {why}"));
-replace: return ToolResult::error(why);
+replace: return not(false, why);
 caught-by:
     cineris-core::it proposing::pins_that_moved_under_a_yes_ask_again
 
