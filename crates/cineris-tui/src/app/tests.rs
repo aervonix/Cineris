@@ -2119,6 +2119,7 @@ fn trust_request(resources: Vec<cineris_protocol::methods::TrustResource>) -> Se
         summary: Vec::new(),
         workspace: "~/src/app".to_owned(),
         resources,
+        unverified: false,
     })
 }
 

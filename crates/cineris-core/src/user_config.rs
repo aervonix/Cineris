@@ -141,6 +141,10 @@ pub(crate) struct Question {
     ///
     /// [`Core::approve_user_config`]: crate::core::Core::approve_user_config
     pub(crate) entries: Vec<Entry>,
+    /// No approval of the file verifies: the pin is the defaults whole
+    /// ([`UserPinState::AwaitingYes`]), so the question cannot tell a first
+    /// approval from a lost one.
+    pub(crate) unverified: bool,
 }
 
 /// One change that waits, as compared between what was shown and what a
@@ -197,6 +201,7 @@ pub(crate) fn look(
         resources,
         proposal,
         entries,
+        unverified: matches!(options.user_pin, UserPinState::AwaitingYes),
     }))
 }
 
@@ -307,6 +312,7 @@ pub(crate) fn request(session: &SessionId, question: &Question) -> TrustRequest 
             "Each change takes effect when its setting does: at once, or at your next session."
                 .to_owned(),
         ],
+        unverified: question.unverified,
     }
 }
 
@@ -469,6 +475,11 @@ pub struct UserConfigWaiting {
     /// Whether no approval of the file was kept before: the first, which a
     /// person is asked once after the upgrade that pins the file.
     pub first: bool,
+    /// Whether no approval of the file verifies where a key is set up (the
+    /// store missing, unsigned or unreadable; [`UserPinState::AwaitingYes`]):
+    /// a front end cannot tell a first approval from a lost one, and says
+    /// so in place of [`first`](Self::first)'s words.
+    pub unverified: bool,
     /// What is compared at the yes.
     entries: Vec<Entry>,
 }
@@ -517,6 +528,7 @@ impl crate::core::Core {
                 file: file_of(inner, &loaded),
                 resources,
                 first: first(inner),
+                unverified: matches!(options.user_pin, UserPinState::AwaitingYes),
                 entries,
             }),
         )
@@ -563,6 +575,7 @@ impl crate::core::Core {
                     file: question.file.clone(),
                     resources: question.resources.clone(),
                     first: first(&self.inner),
+                    unverified: question.unverified,
                     entries: question.entries,
                 })));
             }

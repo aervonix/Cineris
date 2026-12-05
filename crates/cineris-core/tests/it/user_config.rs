@@ -147,6 +147,7 @@ fn an_open_with_a_widened_file_waits_and_a_yes_applies_it() {
         assert_eq!(questions.len(), 1, "{asked:?}");
         let question = questions[0];
         assert!(!question.trusted);
+        assert!(!question.unverified, "the signed approval verifies");
         assert!(question.workspace.ends_with("config.toml"), "{question:?}");
         assert_eq!(question.resources.len(), 1, "{question:?}");
         let resource = &question.resources[0];
@@ -584,6 +585,10 @@ fn with_the_approvals_open_a_store_that_does_not_check_holds_a_providers_destina
             state.unwrap();
             let questions = about_the_file(&asked);
             assert_eq!(questions.len(), 1, "{case}: {asked:?}");
+            assert!(
+                questions[0].unverified,
+                "{case}: no approval verifies, and the question says one may be lost"
+            );
             assert!(
                 questions[0]
                     .resources

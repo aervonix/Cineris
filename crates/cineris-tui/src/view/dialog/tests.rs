@@ -537,6 +537,7 @@ fn every_field_of_the_trust_question_escapes_what_acts_unseen() {
                 hash: None,
             },
         ],
+        unverified: false,
     };
     let view = TrustView {
         answers: answers(),
@@ -577,6 +578,7 @@ fn the_users_own_file_is_asked_about_as_the_design_reads() {
             changed: true,
             hash: None,
         }],
+        unverified: false,
     };
     let view = TrustView {
         answers: answers(),
@@ -602,6 +604,23 @@ fn the_users_own_file_is_asked_about_as_the_design_reads() {
         .take(40)
         .collect();
     assert!(first.contains(&opening), "{first}");
+    // No approval verifies though a key is set up: a lost one cannot be
+    // told from a first, and the heading says both, at any revision.
+    for revision in [1, 3] {
+        let mut lost = request(revision);
+        lost.unverified = true;
+        let rows = text(&trust(&lost, &view, 120, &look())).join("\n");
+        assert!(
+            rows.contains("No approval of your configuration file could be verified")
+                && rows.contains("that approval is gone"),
+            "{rows}"
+        );
+        assert!(!rows.contains(&opening), "{rows}");
+        assert!(
+            !rows.contains("Your configuration file has changes"),
+            "{rows}"
+        );
+    }
 }
 
 /// Each line of a resource's detail is a row of its own: an extension's
@@ -625,6 +644,7 @@ fn each_line_of_a_trust_resources_detail_begins_a_row() {
             changed: false,
             hash: None,
         }],
+        unverified: false,
     };
     let view = TrustView {
         answers: answers(),
@@ -792,6 +812,7 @@ fn a_keep_of_servers_and_hooks_is_for_this_run() {
             resources: kinds.into_iter().map(resource).collect(),
             proposal: None,
             summary: Vec::new(),
+            unverified: false,
         };
         let said = trust_answers_said(&request, true);
         assert!(
@@ -809,6 +830,7 @@ fn a_keep_of_servers_and_hooks_is_for_this_run() {
         ],
         proposal: None,
         summary: Vec::new(),
+        unverified: false,
     };
     let said = trust_answers_said(&mixed, true);
     assert!(

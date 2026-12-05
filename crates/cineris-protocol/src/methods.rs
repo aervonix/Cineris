@@ -1709,6 +1709,16 @@ pub struct TrustRequest {
     /// they sign.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub summary: Vec<String>,
+    /// No approval of the person's own configuration file verifies (since
+    /// the second review of the signed approvals' third pull request): its
+    /// store is missing, unsigned, another key's or unreadable, so the
+    /// question cannot tell a first approval from one that was lost, and
+    /// what a lost one kept, its `deny` rules among them, no longer
+    /// applies. Set only on a question whose proposal is of the unit
+    /// `user_config`. It changes the question's words only, never which
+    /// answers are offered.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unverified: bool,
 }
 
 /// A unit of a store of approvals as a yes would write it, which the

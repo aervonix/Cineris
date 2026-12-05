@@ -315,6 +315,7 @@ fn proposing(summary: &[&str]) -> ServerRequest {
             held: Vec::new(),
         }),
         summary: summary.iter().map(|line| (*line).to_owned()).collect(),
+        unverified: false,
     })
 }
 
