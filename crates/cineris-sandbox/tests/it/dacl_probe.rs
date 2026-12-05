@@ -2330,6 +2330,66 @@ fn route_b(
         notes.push(("6.set_security_info".into(), format!("err={set}")));
     }
     if detail {
+        // Why step 6 may be refused: the access the creator's handle holds,
+        // and the nearest variants.
+        let mut basic = [0_u32; 14];
+        let asked = unsafe {
+            windows_sys::Wdk::Foundation::NtQueryObject(
+                process,
+                windows_sys::Wdk::Foundation::ObjectBasicInformation,
+                basic.as_mut_ptr().cast(),
+                size_of_val(&basic) as u32,
+                ptr::null_mut(),
+            )
+        };
+        notes.push((
+            "6.creator_handle_granted_access".into(),
+            if asked < 0 {
+                status(asked)
+            } else {
+                format!("{:#x}", basic[1])
+            },
+        ));
+        let set = descriptor_from(&list_text(inputs.process_list)).and_then(|descriptor| {
+            checked(unsafe {
+                S::SetKernelObjectSecurity(process, S::DACL_SECURITY_INFORMATION, descriptor)
+            })
+        });
+        notes.push((
+            "6.variant_set_kernel_object_security".into(),
+            format!("{set:?}"),
+        ));
+        let mut duplicate: F::HANDLE = ptr::null_mut();
+        let duplicated = unsafe {
+            F::DuplicateHandle(
+                T::GetCurrentProcess(),
+                process,
+                T::GetCurrentProcess(),
+                &raw mut duplicate,
+                0x0004_0000,
+                0,
+                0,
+            )
+        };
+        notes.push((
+            "6.variant_duplicate_handle_write_dac".into(),
+            said(duplicated),
+        ));
+        if duplicated != 0 {
+            unsafe { F::CloseHandle(duplicate) };
+        }
+        let opened = unsafe { T::OpenProcess(0x0004_0000, 0, pid) };
+        notes.push((
+            "6.variant_open_process_write_dac".into(),
+            if opened.is_null() {
+                error()
+            } else {
+                "ok".into()
+            },
+        ));
+        if !opened.is_null() {
+            unsafe { F::CloseHandle(opened) };
+        }
         notes.push((
             "6.child_process_object".into(),
             object_text(process, OWNER_DACL_LABEL),
@@ -2681,16 +2741,25 @@ fn routeb_cost(r: &mut Report, inputs: RouteBInputs) {
         "b6.failures",
         format!("{} {:?}", failures.len(), failures.first()),
     );
+    // A plain spawn as today: with the original default list back for the
+    // measurement, since under the closed one a piped spawn is refused.
+    let reopened = set_default_list(inputs.token, inputs.original);
+    r.say("b6.plain_with_original_list", format!("{reopened:?}"));
     let mut plain = Vec::new();
+    let mut plain_failures = 0;
     let begun = Instant::now();
     for _ in 0..STARTS {
         let started = Instant::now();
         let child = piped("cmd", &["/c", "exit", "0"]).spawn();
         plain.push(started.elapsed());
-        if let Ok(child) = child {
-            let _ = finish(child, CHILD_LIMIT);
+        match child {
+            Ok(child) => {
+                let _ = finish(child, CHILD_LIMIT);
+            }
+            Err(_) => plain_failures += 1,
         }
     }
+    r.say("b6.plain_failures", plain_failures);
     r.say("b6.plain_spawn_us", spread(&mut plain));
     r.say(
         "b6.plain_wall_s",
