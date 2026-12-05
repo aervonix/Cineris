@@ -441,6 +441,12 @@ pub struct WslFacts {
     pub distro_name_set: bool,
     /// Whether `WSL_INTEROP` is set.
     pub interop_set: bool,
+    /// Whether `/proc/sys/fs/binfmt_misc/WSLInterop` exists.
+    pub binfmt_interop: bool,
+    /// Whether `/proc/sys/fs/binfmt_misc/WSLInterop-late` exists.
+    pub binfmt_interop_late: bool,
+    /// Whether `/run/WSL` exists.
+    pub run_wsl: bool,
 }
 
 /// What tells which groups the user has: those the process holds, and
@@ -553,14 +559,19 @@ pub fn root_refusal(status: Option<&str>) -> Option<String> {
 }
 
 /// Why WSL refuses the anchor: it is WSL, told by `osrelease` naming
-/// Microsoft, or by `WSL_DISTRO_NAME` or `WSL_INTEROP` being set. Not on
-/// WSL: `None`. Whether Windows interop is on does not matter: through the
+/// Microsoft, by `WSL_DISTRO_NAME` or `WSL_INTEROP` being set, or by one of
+/// its marks existing (`WSLInterop` or `WSLInterop-late` in `binfmt_misc`,
+/// or `/run/WSL`), so that a custom kernel run with a cleared environment
+/// is told too. Not on WSL: `None`. Whether Windows interop is on does not matter: through the
 /// Windows drives, code here can arrange for Windows to run
 /// `wsl.exe -u root` at the next log-on.
 #[must_use]
 pub fn wsl_refusal(facts: &WslFacts) -> Option<String> {
     let on_wsl = facts.distro_name_set
         || facts.interop_set
+        || facts.binfmt_interop
+        || facts.binfmt_interop_late
+        || facts.run_wsl
         || facts
             .osrelease
             .as_deref()
@@ -739,6 +750,9 @@ impl LinuxFacts {
     #[must_use]
     pub fn read() -> Self {
         let read = |path: &str| std::fs::read_to_string(path);
+        // Whether a mark exists, never what it holds; a mark that cannot be
+        // looked at is taken as there.
+        let marked = |path: &str| std::fs::exists(path).unwrap_or(true);
         let status = read("/proc/self/status").ok();
         let euid = status.as_deref().and_then(effective_uid);
         let user = euid.and_then(|euid| {
@@ -752,6 +766,9 @@ impl LinuxFacts {
                 osrelease: read("/proc/sys/kernel/osrelease").ok(),
                 distro_name_set: std::env::var_os("WSL_DISTRO_NAME").is_some(),
                 interop_set: std::env::var_os("WSL_INTEROP").is_some(),
+                binfmt_interop: marked("/proc/sys/fs/binfmt_misc/WSLInterop"),
+                binfmt_interop_late: marked("/proc/sys/fs/binfmt_misc/WSLInterop-late"),
+                run_wsl: marked("/run/WSL"),
             },
             groups: GroupFacts {
                 held: status.as_deref().and_then(held_groups),
@@ -1008,6 +1025,9 @@ mod tests {
             osrelease: Some(osrelease.to_owned()),
             distro_name_set: distro,
             interop_set: interop,
+            binfmt_interop: false,
+            binfmt_interop_late: false,
+            run_wsl: false,
         }
     }
 
@@ -1039,6 +1059,26 @@ mod tests {
         let mut unread = wsl(PLAIN, false, false);
         unread.osrelease = None;
         assert_eq!(wsl_refusal(&unread), None);
+    }
+
+    /// A WSL 2 with a custom kernel, run from a systemd unit or with a
+    /// cleared environment, says nothing by its release or its variables:
+    /// each of its marks alone tells it. With none of them, a plain kernel
+    /// and no variables, the anchor holds.
+    #[test]
+    fn wsl_is_told_by_each_of_its_marks_alone() {
+        let none = wsl(PLAIN, false, false);
+        assert_eq!(wsl_refusal(&none), None);
+        for mark in ["WSLInterop", "WSLInterop-late", "/run/WSL"] {
+            let mut facts = none.clone();
+            match mark {
+                "WSLInterop" => facts.binfmt_interop = true,
+                "WSLInterop-late" => facts.binfmt_interop_late = true,
+                _ => facts.run_wsl = true,
+            }
+            let said = wsl_refusal(&facts).unwrap_or_else(|| panic!("{mark}: held"));
+            assert!(said.contains("under WSL"), "{mark}: {said}");
+        }
     }
 
     // ------------------------------------------------- root and capabilities

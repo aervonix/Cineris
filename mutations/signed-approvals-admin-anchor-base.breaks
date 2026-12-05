@@ -95,6 +95,15 @@ caught-by:
     cineris-policy signed::anchor::tests::wsl_is_refused_whatever_its_interop_by_its_release_or_either_variable
     cineris-policy signed::anchor::tests::the_place_holds_only_when_every_fact_allows_it
 
+[break] wsl-mark-dropped
+rule: WSL is told by its marks too (`WSLInterop` and `WSLInterop-late` in `binfmt_misc`, and `/run/WSL`), so that a WSL 2 with a custom kernel and a cleared environment still refuses the anchor.
+file: crates/cineris-policy/src/signed/anchor.rs
+in: wsl_refusal
+find: || facts.run_wsl
+replace: || false
+caught-by:
+    cineris-policy signed::anchor::tests::wsl_is_told_by_each_of_its_marks_alone
+
 [break] uac-linked-token-test-put-back
 rule: On Windows only a standard user, not elevated, holds the anchor; the first draft's test for a token linked to an elevated one passes an administrator with UAC turned off.
 file: crates/cineris-policy/src/signed/anchor.rs
