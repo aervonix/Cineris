@@ -94,7 +94,7 @@ on:
         required: false
         default: ""
       capture:
-        description: "yes: nextest keeps a passing test's output, as it does in CI. no: it is shown in the log (--no-capture, the tests one at a time), for test or stress, not with against."
+        description: "yes: nextest captures a passing test's output and shows none of it, as it does in CI. no: it is shown in the log (--no-capture, the tests one at a time), for test or stress, not with against."
         type: choice
         options: ["yes", "no"]
         default: "yes"

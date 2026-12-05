@@ -495,7 +495,7 @@ impl Inputs {
                     "no" => inputs.show_output = true,
                     other => {
                         return Err(format!(
-                            "`--capture {other}`: yes (nextest keeps a passing test's output) \
+                            "`--capture {other}`: yes (nextest captures a passing test's output and shows none of it) \
                              or no (it is shown, the tests one at a time)"
                         ));
                     }

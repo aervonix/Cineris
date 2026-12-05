@@ -817,13 +817,28 @@ fn outputs_text(test: &str, found: &[(String, junit::Output)]) -> String {
             output.name,
             if output.failed { "failed" } else { "passed" }
         );
-        if output.stdout.is_empty() && output.stderr.is_empty() {
+        if output.stdout.is_empty() && output.stderr.is_empty() && output.tries.is_empty() {
             text.push_str(
                 "  (none kept: a report keeps a test's output only when it failed; a run \
                  with `-f capture=no` puts it in the log, for `ci-log RUN --grep`)\n",
             );
         }
-        for (stream, said) in [("stdout", &output.stdout), ("stderr", &output.stderr)] {
+        let streams = output
+            .tries
+            .iter()
+            .enumerate()
+            .flat_map(|(index, each)| {
+                let what = format!("failed try {} ({})", index + 1, each.element);
+                [
+                    (format!("{what}: stdout"), &each.stdout),
+                    (format!("{what}: stderr"), &each.stderr),
+                ]
+            })
+            .chain([
+                ("stdout".to_owned(), &output.stdout),
+                ("stderr".to_owned(), &output.stderr),
+            ]);
+        for (stream, said) in streams {
             if said.is_empty() {
                 continue;
             }
@@ -1379,12 +1394,33 @@ mod tests {
                         failed: false,
                         stdout: "x".to_owned(),
                         stderr: String::new(),
+                        tries: Vec::new(),
                     },
                 )
             })
             .collect();
         let text = outputs_text("t", &found);
         assert_eq!(text.matches("Output of").count(), 10, "{text}");
+        // A pass on the retry shows its failed try's output, named so.
+        let flaky = junit::Output {
+            binary: "b".to_owned(),
+            name: "timing_sensitive::t".to_owned(),
+            repeat: None,
+            failed: false,
+            stdout: String::new(),
+            stderr: String::new(),
+            tries: vec![junit::Try {
+                element: "flakyFailure".to_owned(),
+                stdout: "FIRST".to_owned(),
+                stderr: String::new(),
+            }],
+        };
+        let shown = outputs_text("t", &[("the tests".to_owned(), flaky)]);
+        assert!(
+            shown.contains("(passed), in the tests:\n  --- failed try 1 (flakyFailure): stdout ---\n  | FIRST\n"),
+            "{shown}"
+        );
+        assert!(!shown.contains("none kept"), "{shown}");
         assert!(text.contains("Output of b t0 (passed, repeat 3)"), "{text}");
         assert!(text.contains("2 more test(s) match `t`"), "{text}");
     }

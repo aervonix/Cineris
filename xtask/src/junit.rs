@@ -209,12 +209,26 @@ pub(crate) struct Output {
     pub(crate) failed: bool,
     pub(crate) stdout: String,
     pub(crate) stderr: String,
+    /// Each try that failed before the case's own end, in order, with what
+    /// it printed: a test that passed on its retry keeps its failed try's
+    /// output here, and none of its own.
+    pub(crate) tries: Vec<Try>,
+}
+
+/// A failed try of a test that was tried again: its element
+/// (`flakyFailure`, `rerunFailure`, …) and what it printed.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Try {
+    pub(crate) element: String,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
 }
 
 /// The cases of a report whose name contains `part`, in its order, each
-/// with what it printed: its `<system-out>` and `<system-err>`, empty when
-/// the report kept none (nextest keeps a passing test's only when the run
-/// was told to, as CI's profile is).
+/// with what it printed: its own `<system-out>` and `<system-err>`, and
+/// those of each failed try apart. nextest keeps a test's output when the
+/// test, or a try of it, failed, and a passing test's only where a profile
+/// sets `store-success-output`, which none of this repository's does.
 pub(crate) fn outputs(xml: &str, part: &str) -> Vec<Output> {
     let mut found = Vec::new();
     for suite in xml.split("<testsuite ").skip(1) {
@@ -259,6 +273,7 @@ pub(crate) fn outputs(xml: &str, part: &str) -> Vec<Output> {
                 failed: has("failure") || has("error"),
                 stdout: text_of("system-out"),
                 stderr: text_of("system-err"),
+                tries: tries_of(children),
             });
         }
     }
@@ -268,9 +283,47 @@ pub(crate) fn outputs(xml: &str, part: &str) -> Vec<Output> {
 /// A case's children without the elements of its failed tries
 /// (`<flakyFailure>`, `<flakyError>`, `<rerunFailure>`, `<rerunError>`),
 /// which hold each try's own output.
+/// The element names of a case's failed tries.
+const TRIES: [&str; 4] = ["flakyFailure", "flakyError", "rerunFailure", "rerunError"];
+
+/// Each failed try's element in a case's children, in their order, with
+/// its own output.
+fn tries_of(children: &str) -> Vec<Try> {
+    let mut found: Vec<(usize, Try)> = Vec::new();
+    for element in TRIES {
+        let open = format!("<{element}");
+        let close = format!("</{element}>");
+        let mut from = 0;
+        while let Some(at) = children[from..].find(&open) {
+            let start = from + at;
+            let end = children[start..]
+                .find(&close)
+                .map_or(children.len(), |at| start + at + close.len());
+            let inner = &children[start..end];
+            let text_of = |child: &str| {
+                inner
+                    .find(&format!("<{child}>"))
+                    .map(|at| child_text(&inner[at..], child).1)
+                    .unwrap_or_default()
+            };
+            found.push((
+                start,
+                Try {
+                    element: element.to_owned(),
+                    stdout: text_of("system-out"),
+                    stderr: text_of("system-err"),
+                },
+            ));
+            from = end.max(start + open.len());
+        }
+    }
+    found.sort_by_key(|(at, _)| *at);
+    found.into_iter().map(|(_, each)| each).collect()
+}
+
 fn without_tries(children: &str) -> String {
     let mut own = children.to_owned();
-    for element in ["flakyFailure", "flakyError", "rerunFailure", "rerunError"] {
+    for element in TRIES {
         let open = format!("<{element}");
         let close = format!("</{element}>");
         while let Some(start) = own.find(&open) {
@@ -919,10 +972,12 @@ lost the race</stackTrace><system-out>running 1 test</system-out><system-err>noi
 
     #[test]
     fn a_tests_output_is_its_own_and_not_that_of_a_try_that_failed_before() {
+        // A pass on the retry, as nextest writes it with no
+        // `store-success-output`: the failed try's output, and none of the
+        // case's own.
         let xml = r#"<testsuites><testsuite name="b" tests="2">
             <testcase name="timing_sensitive::t" classname="b" time="0.2">
-                <flakyFailure message="first try"><stackTrace/><system-out>FIRST TRY OUT</system-out><system-err>FIRST TRY ERR</system-err></flakyFailure>
-                <system-out>SECOND TRY OUT</system-out>
+                <flakyFailure timestamp="x" time="0.1" type="test failure"><stackTrace>panicked</stackTrace><system-out>FIRST TRY OUT</system-out><system-err>FIRST TRY ERR</system-err></flakyFailure>
             </testcase>
             <testcase name="timing_sensitive::u" classname="b" time="0.2">
                 <rerunFailure message="first"><system-out>RERUN OUT</system-out></rerunFailure>
@@ -933,10 +988,23 @@ lost the race</stackTrace><system-out>running 1 test</system-out><system-err>noi
         let found = super::outputs(xml, "timing_sensitive::");
         assert_eq!(found.len(), 2);
         assert!(!found[0].failed);
-        assert_eq!(found[0].stdout, "SECOND TRY OUT");
-        assert_eq!(found[0].stderr, "");
+        assert_eq!(
+            (found[0].stdout.as_str(), found[0].stderr.as_str()),
+            ("", "")
+        );
+        assert_eq!(
+            found[0].tries,
+            [super::Try {
+                element: "flakyFailure".to_owned(),
+                stdout: "FIRST TRY OUT".to_owned(),
+                stderr: "FIRST TRY ERR".to_owned(),
+            }]
+        );
         assert!(found[1].failed);
         assert_eq!(found[1].stdout, "");
         assert_eq!(found[1].stderr, "LAST ERR");
+        assert_eq!(found[1].tries.len(), 1);
+        assert_eq!(found[1].tries[0].element, "rerunFailure");
+        assert_eq!(found[1].tries[0].stdout, "RERUN OUT");
     }
 }
