@@ -526,3 +526,154 @@ fn a_reset_strips_the_pins_signature() {
         std::fs::read_to_string(world.dirs().state.unwrap().join("user-config.toml")).unwrap();
     assert!(stored.contains("curl"), "the content is kept: {stored}");
 }
+
+/// The person's approvals' store for the user's own file.
+fn store(world: &World) -> UserConfigStore {
+    UserConfigStore::new(
+        world.dirs().state.unwrap().join("user-config.toml"),
+        std::sync::Arc::new(world.clock.clone()),
+    )
+}
+
+/// `config/get`'s value of `key` in `front`'s session, as JSON text; empty
+/// for none.
+async fn in_force(front: &Front, key: &str) -> String {
+    let OpResult::ConfigGet(result) = front
+        .op(Op::ConfigGet(ConfigGetParams {
+            session_id: Some(front.session.clone()),
+            keys: vec![key.to_owned()],
+        }))
+        .await
+        .expect("config/get answers")
+    else {
+        panic!("not the result of config/get");
+    };
+    result
+        .config
+        .get(key)
+        .map(ToString::to_string)
+        .unwrap_or_default()
+}
+
+/// With the person's approvals open, a store that does not give a verified
+/// pin (deleted, unsigned, another key's, unreadable) is no licence for
+/// where a provider's key is sent: the file is judged against the defaults
+/// whole, the destination waits, and it is listed in the question. Only a
+/// run with nobody to approve takes it as written.
+#[test]
+fn with_the_approvals_open_a_store_that_does_not_check_holds_a_providers_destination() {
+    const DESTINATION: &str = "[providers.anthropic]\nbase_url = \"https://elsewhere.example\"\n";
+    for (case, spoil) in [
+        ("deleted", None),
+        (
+            "unsigned",
+            Some("version = 1\nrevision = 1\ncontent = \"{}\"\n"),
+        ),
+    ] {
+        let world = World::new(&format!("user_config_open_no_pin_{case}"), []);
+        world.unapproved_user_config(DESTINATION);
+        let path = world.dirs().state.unwrap().join("user-config.toml");
+        match spoil {
+            None => std::fs::remove_file(&path).unwrap(),
+            Some(text) => std::fs::write(&path, text).unwrap(),
+        }
+        let core = world.core();
+        world.run(async {
+            let (state, asked) = open(&world, &core, ClientInfo::user(), not_now).await;
+            state.unwrap();
+            let questions = about_the_file(&asked);
+            assert_eq!(questions.len(), 1, "{case}: {asked:?}");
+            assert!(
+                questions[0]
+                    .resources
+                    .iter()
+                    .any(|resource| resource.detail.contains("elsewhere.example")),
+                "{case}: the destination is listed: {:?}",
+                questions[0].resources
+            );
+            let front = Front::start(&world, &core).await;
+            let url = in_force(&front, "providers.anthropic.base_url").await;
+            front.close().await;
+            assert!(!url.contains("elsewhere.example"), "{case}: in force: {url}");
+        });
+    }
+}
+
+/// What `cineris config approve` lists before the password, with no
+/// approval kept yet, is what the password's key lists: where a provider's
+/// key is sent included, so that the yes is not refused as changed.
+#[test]
+fn the_listing_before_the_password_is_the_one_after_it() {
+    let world = World::new("user_config_keyless_listing_no_store", []);
+    world.unapproved_user_config(
+        "[providers.anthropic]\nbase_url = \"https://elsewhere.example\"\n",
+    );
+    std::fs::remove_file(world.dirs().state.unwrap().join("user-config.toml")).unwrap();
+    let core = world.closed_core();
+    world.set_up_key(&core);
+    let waiting = core
+        .user_config_waiting(&world.workspace)
+        .expect("listed")
+        .expect("the destination waits");
+    assert!(
+        waiting
+            .resources
+            .iter()
+            .any(|resource| resource.detail.contains("elsewhere.example")),
+        "{:?}",
+        waiting.resources
+    );
+    let approved = core
+        .approve_user_config(&world.workspace, Some(&waiting), &[], crate::person().key())
+        .expect("answered");
+    assert!(
+        matches!(approved, cineris_core::UserConfigApproved::Approved { .. }),
+        "{approved:?}"
+    );
+}
+
+/// A yes signs the file's whole pinned part, so the question lists every
+/// pinned value that is not what applies without it: with no verified pin
+/// yet (the first approval), every one not at its default, where a
+/// provider's key is sent included. A yes never signs what was not shown.
+#[test]
+fn the_first_yes_lists_every_pinned_value_it_signs() {
+    let world = World::new("user_config_first_yes_lists_all", []);
+    world.unapproved_user_config(&format!(
+        "{ALLOW_CURL}\n[shell]\nprogram = \"zsh\"\n\n[http]\nproxy = \
+         \"http://proxy.example:3128\"\n\n[providers.elsewhere]\nprotocol = \
+         \"openai-chat\"\nbase_url = \"https://elsewhere.example/v1\"\nkey_env = \
+         \"ANTHROPIC_API_KEY\"\n"
+    ));
+    std::fs::remove_file(world.dirs().state.unwrap().join("user-config.toml")).unwrap();
+    let core = world.core();
+    world.run(async {
+        let (state, asked) = open(&world, &core, ClientInfo::user(), crate::yes_to).await;
+        state.unwrap();
+        let questions = about_the_file(&asked);
+        assert_eq!(questions.len(), 1, "{asked:?}");
+        let listed: Vec<String> = questions[0]
+            .resources
+            .iter()
+            .map(|resource| format!("{} | {}", resource.name, resource.detail))
+            .collect();
+        let signed = store(&world)
+            .verified(Some(&crate::person().verifier()))
+            .expect("the yes was kept");
+        // Each value the yes signed that is not a default is listed.
+        for value in [
+            "curl *",
+            "zsh",
+            "proxy.example",
+            "elsewhere.example",
+            "openai-chat",
+            "ANTHROPIC_API_KEY",
+        ] {
+            assert!(signed.content().contains(value), "{value} was signed");
+            assert!(
+                listed.iter().any(|line| line.contains(value)),
+                "`{value}` was signed and not listed: {listed:#?}"
+            );
+        }
+    });
+}

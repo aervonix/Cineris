@@ -361,11 +361,12 @@ pub struct CoreOptions {
     #[cfg(feature = "mcp")]
     pub mcp: crate::mcp::Given,
     /// How the user's own configuration file is judged where there is no
-    /// verified pin of it: no approval signed, the approvals not set up or
-    /// not open, or a store that does not check
-    /// (`docs/architecture/06-permissions-and-sandbox.md`, "The user's own
-    /// grants"). [`UserFileWithoutPin::Defaults`] unless a front end
-    /// chooses otherwise; only a headless run with no terminal may.
+    /// verified pin of it and nobody to approve: the approvals not set up
+    /// or not open (`docs/architecture/06-permissions-and-sandbox.md`, "The
+    /// user's own grants"). Where they are open, a missing or foreign store
+    /// is judged against the defaults whole, whatever this says.
+    /// [`UserFileWithoutPin::Defaults`] unless a front end chooses
+    /// otherwise; only a headless run with no terminal may.
     pub user_file_without_pin: UserFileWithoutPin,
 }
 

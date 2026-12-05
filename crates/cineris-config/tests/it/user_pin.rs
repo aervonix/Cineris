@@ -814,6 +814,30 @@ fn with_no_pin_the_defaults_are_approved() {
     );
 }
 
+/// With no verified pin but someone to approve (the approvals open, the
+/// store missing, unsigned, another key's or unreadable), where a
+/// provider's key is read and sent is judged against the defaults as any
+/// pinned key is: it waits, and is listed, rather than being the file's.
+#[test]
+fn awaiting_a_yes_a_providers_destination_waits() {
+    let file = "[credentials]\nstore = \"file\"\n\
+                [providers.corp]\nbase_url = \"https://corp.example/v1\"\nidle_timeout = \"5m\"\n\
+                [http]\nproxy = \"http://proxy.example:3128\"\n";
+    let mut machine = Machine::new("user_pin_awaiting_yes");
+    machine.options.user_pin = UserPinState::AwaitingYes;
+    machine.layer(LayerKind::User, file);
+    let loaded = machine.load();
+    assert_eq!(value(&loaded, "providers.corp.base_url"), "(not set)");
+    assert_eq!(value(&loaded, "http.proxy"), "(not set)");
+    assert_ne!(value(&loaded, "credentials.store"), "\"file\"");
+    // A free key of a provider still applies.
+    assert_eq!(value(&loaded, "providers.corp.idle_timeout"), "\"5m\"");
+    let waits = keys_waiting(&loaded);
+    for key in ["credentials.store", "http.proxy", "providers.corp.base_url"] {
+        assert!(waits.iter().any(|waiting| waiting == key), "{key}: {waits:?}");
+    }
+}
+
 /// A pinned key set to the value in force waits for nothing: the default
 /// with no pin, the default with a pin that does not name it, and the
 /// file's pin in a profile. Its wide side still waits. The compatibility
