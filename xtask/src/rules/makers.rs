@@ -84,7 +84,9 @@ const KEPT: [Kept; 2] = [
 ];
 
 /// A free function that makes a kept type, and the one function that may
-/// call it.
+/// call it: for `anchor_from_text`, the private `read` that `Anchor::read`
+/// calls with where the anchor holds (a seam its tests use; it takes a
+/// path, never bytes).
 struct Only {
     name: &'static str,
     crate_src: &'static str,
@@ -97,7 +99,7 @@ const CALLED_ONLY_BY: [Only; 1] = [Only {
     name: "anchor_from_text",
     crate_src: POLICY,
     file: "crates/cineris-policy/src/signed/anchor.rs",
-    caller: ("Anchor", "read"),
+    caller: ("", "read"),
 }];
 
 /// Traits whose implementation for a kept type would be a way to build one
@@ -603,8 +605,7 @@ pub struct Anchor {
 
 impl Anchor {
     pub fn read(path: &Path) -> Result<Option<Self>, AnchorError> {
-        let bytes = admin_file::read(path)?;
-        anchor_from_text(&bytes).map(Some).map_err(AnchorError::from)
+        read(path, &holds_here())
     }
 
     pub fn is_made_by(&self, key: &PersonKey) -> bool {
@@ -617,6 +618,14 @@ impl fmt::Debug for Anchor {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, \"Anchor({})\", self.fingerprint())
     }
+}
+
+fn read(path: &Path, holding: &Holding) -> Result<Option<Anchor>, AnchorError> {
+    if let Some(reason) = &holding.refusal {
+        return Err(AnchorError::DoesNotHold { reason: reason.clone() });
+    }
+    let bytes = admin_file::read_below(root_of(path), path)?;
+    anchor_from_text(&bytes).map(Some).map_err(AnchorError::from)
 }
 
 fn anchor_from_text(bytes: &[u8]) -> Result<Anchor, String> {
@@ -776,6 +785,13 @@ mod tests {
             "impl Holding {\n    pub fn read(bytes: &[u8]) -> Result<Anchor, String> {\n        anchor_from_text(bytes)\n    }\n}\n",
         );
         one_saying(&found, "names `anchor_from_text` in `Holding::read`");
+        // `Anchor::read` itself goes through the private `read`, which
+        // first asks where the anchor holds: a direct call would skip that.
+        let found = with(
+            ANCHOR,
+            "impl Anchor {\n    pub fn read_now(bytes: &[u8]) -> Result<Anchor, String> {\n        anchor_from_text(bytes)\n    }\n}\n",
+        );
+        one_saying(&found, "names `anchor_from_text` in `Anchor::read_now`");
     }
 
     #[test]
