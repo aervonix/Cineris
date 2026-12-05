@@ -1,6 +1,6 @@
 # 0044: The user's own configuration applies only as the person signed it, key by key
 
-- **Status:** Accepted by the maintainers on 2026-12-05, in the signed approvals step, on the owner's answer of 2026-11-27 that the user's configuration is pinned whole. Two calls wait for the owner, and each is built so that the other answer is one commit: the first open after the upgrade, and a headless run with no terminal.
+- **Status:** Accepted by the maintainers on 2026-12-05, in the signed approvals step, on the owner's answer of 2026-11-27 that the user's configuration is pinned whole. The owner answered its two calls yes on 2026-12-05. The first open after the upgrade asks once, for every widening, and says plainly what is held and how to approve it. A headless run with no terminal uses no widening of the file.
 - **Date:** 2026-12-05
 
 ## Context
@@ -55,11 +55,11 @@ A narrowing applies with no password.
 
 - **A user with no approvals set up** loses every widening in their file until they set them up: a wider level, `allow` rules, a hook, another shell program.
 - **A run with nobody to approve** (a headless run with no terminal, Esc at the password, `serve --stdio`, or no approvals set up) reads the file's providers and catalog entries as they are. A command with the user's rights can point a provider at a host of its own, and the key goes there. Esc and a headless run with no terminal are the residual for a person who has set up approvals; a headless run at a terminal asks for the password whenever the file waits and a key is set up, as the application does.
+- **A headless run with no terminal** uses no widening of the file, approved or not: no approval can be checked without the person's key. It names what it left out, and a script or CI states what it needs on its own command line (`--allow`, `-c`).
 - **`attach` does not sign the file** in the third pull request, and an item says so.
 - **A rollback** of the store to an older signed version, as for every store of decision 0043.
 
 ## Revisit when
 
-- The owner answers either of the two calls that wait for them.
 - A configuration key needs a class that depends on its value in a way the three classes cannot say.
 - `attach` gains its own signing of the file.
