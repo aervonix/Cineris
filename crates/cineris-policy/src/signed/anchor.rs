@@ -819,18 +819,30 @@ mod tests {
     /// A file of the user's at the anchor's place fails the check and is
     /// not used, whatever it holds; nothing there is no anchor on Linux,
     /// and on Windows is refused by the folder of the user's above it.
+    /// What an administrator makes is an administrator's: run as root, or
+    /// on Windows as an administrator (as a hosted runner is), the test's
+    /// own folder and file pass the check, and only the reading of a file
+    /// that is no anchor's is asked of them here; the refusals themselves
+    /// are tested from their facts on every system.
     #[test]
     fn an_anchor_the_user_could_change_is_refused() {
         let scratch = Scratch::new();
         std::fs::create_dir_all(&scratch.0).unwrap();
         let file = scratch.0.join("1000.pub");
+        #[cfg(windows)]
+        let administrator = cineris_base::admin_file::windows_token()
+            .is_ok_and(|token| token.elevated || token.administrators_enabled);
         #[cfg(unix)]
         assert!(matches!(read(&file, &holds()), Ok(None)));
         #[cfg(windows)]
-        assert!(matches!(
-            read(&file, &holds()),
-            Err(AnchorError::NotAdministrators { .. })
-        ));
+        if administrator {
+            assert!(matches!(read(&file, &holds()), Ok(None)));
+        } else {
+            assert!(matches!(
+                read(&file, &holds()),
+                Err(AnchorError::NotAdministrators { .. })
+            ));
+        }
         let person = key(b"correct horse battery", 1);
         std::fs::write(&file, anchor_text(&person.verifier(), &at())).unwrap();
         let owned_by_root = {
@@ -838,13 +850,14 @@ mod tests {
             {
                 std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&file).unwrap()) == 0
             }
-            #[cfg(not(unix))]
+            #[cfg(windows)]
             {
-                false
+                administrator
             }
         };
         // Run as root, every file the test makes is root's, under the
-        // sticky temporary folder: only a user's file is asked to fail.
+        // sticky temporary folder; run as an administrator on Windows, it is
+        // the administrators': only a user's file is asked to fail.
         if !owned_by_root {
             match read(&file, &holds()) {
                 Err(AnchorError::NotAdministrators { path, why }) => {
