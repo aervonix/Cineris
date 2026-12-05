@@ -625,8 +625,8 @@ caught-by:
 rule: A size job whose build step was skipped is "not built: the binary did not change", told without its log.
 file: xtask/src/runs/sizes.rs
 in: before_log
-find: (_, Some("skipped")) => Some(State::NotBuilt),
-replace: (_, Some("skipped")) => None,
+find: (Some("success"), Some("skipped")) => Some(State::NotBuilt),
+replace: (Some("success"), Some("skipped")) => None,
 caught-by:
     runs::sizes::tests::a_size_job_is_measured_not_built_not_run_yet_or_missing_with_why
 
@@ -661,8 +661,8 @@ caught-by:
 rule: A size over its budget is marked so in the table.
 file: xtask/src/runs/sizes.rs
 in: table
-find: let over = if mebibytes > size.budget {
-replace: let over = if mebibytes > size.budget * 2.0 {
+find: let mut over = if mebibytes > size.budget {
+replace: let mut over = if mebibytes > size.budget * 2.0 {
 caught-by:
     runs::sizes::tests::the_table_has_a_row_an_os_with_the_size_the_change_and_the_budget_or_why_not
 
@@ -701,3 +701,39 @@ find: body: table.to_owned()
 replace: body: String::new()
 caught-by:
     records::tests::the_sizes_table_is_written_as_a_section_of_its_own
+
+[break] sizes-failed-early-read-as-not-built
+rule: A size job whose build was skipped because a step before it failed is not read as "the binary did not change".
+file: xtask/src/runs/sizes.rs
+in: before_log
+find: (Some("success"), Some("skipped")) => Some(State::NotBuilt),
+replace: (_, Some("skipped")) => Some(State::NotBuilt),
+caught-by:
+    runs::sizes::tests::a_size_job_that_failed_is_never_read_as_not_built_or_as_a_pass
+
+[break] sizes-failed-after-measuring-read-as-a-pass
+rule: A size job that printed its size and then failed is marked as failed.
+file: xtask/src/runs/sizes.rs
+in: from_log
+find: .filter(|ended| ended != "success")
+replace: .filter(|_| false)
+caught-by:
+    runs::sizes::tests::a_size_job_that_failed_is_never_read_as_not_built_or_as_a_pass
+
+[break] output-shows-a-failed-tries-output
+rule: --output shows a retried test's own output, not that of a try that failed before it.
+file: xtask/src/junit.rs
+in: outputs
+find: let own = without_tries(children);
+replace: let own = children.to_owned();
+caught-by:
+    junit::tests::a_tests_output_is_its_own_and_not_that_of_a_try_that_failed_before
+
+[break] ci-log-a-running-run-said-ended
+rule: ci-log on a run still going says a job may yet fail.
+file: xtask/src/ci_log.rs
+in: none_failed_note
+find: if running == 0 {
+replace: if true {
+caught-by:
+    ci_log::tests::with_no_job_named_and_none_failed_every_job_that_ran_is_read_and_said_so

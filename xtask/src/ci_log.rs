@@ -193,7 +193,7 @@ pub(crate) fn choose<'a>(jobs: &'a [Job], choice: &Choice) -> Result<Vec<&'a Job
     if chosen.is_empty() {
         return Err(match choice {
             Choice::Failed => format!(
-                "no job of the run failed, and none has ended; its jobs are\n{}\nname one with --job, or take every \
+                "no job of the run failed, and none ran to its end (each was skipped, or is still running); its jobs are\n{}\nname one with --job, or take every \
                  job with --all",
                 listing(jobs)
             ),
@@ -381,7 +381,15 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
 /// read is never taken for a failure's.
 fn none_failed_note(jobs: &[Job], choice: &Choice, chosen: usize) -> Option<String> {
     (matches!(choice, Choice::Failed) && !jobs.iter().any(Job::failed)).then(|| {
-        format!("No job of the run failed: the log of each of the {chosen} job(s) that ran.")
+        let running = jobs.iter().filter(|job| job.conclusion.is_none()).count();
+        if running == 0 {
+            format!("No job of the run failed: the log of each of the {chosen} job(s) that ran.")
+        } else {
+            format!(
+                "No job of the run has failed so far, and {running} is still running: the log of \
+                 each of the {chosen} job(s) that ended."
+            )
+        }
     })
 }
 
@@ -592,7 +600,10 @@ mod tests {
         );
         assert_eq!(
             none_failed_note(&passed, &Choice::Failed, ids.len()).as_deref(),
-            Some("No job of the run failed: the log of each of the 3 job(s) that ran.")
+            Some(
+                "No job of the run has failed so far, and 1 is still running: the log of each \
+                 of the 3 job(s) that ended."
+            )
         );
         // A run with a failed job reads only that, with no note; a job
         // named, or --all, has no note either.
@@ -607,6 +618,20 @@ mod tests {
             .collect();
         assert_eq!(ids, [2]);
         assert_eq!(none_failed_note(&failed, &Choice::Failed, 1), None);
+        // A run still going says that a job may yet fail.
+        assert_eq!(
+            none_failed_note(&passed[..4], &Choice::Failed, 3).as_deref(),
+            Some("No job of the run failed: the log of each of the 3 job(s) that ran.")
+        );
+        let mut skipped_all = passed.clone();
+        for job in &mut skipped_all {
+            job.conclusion = Some("skipped".to_owned());
+        }
+        let error = choose(&skipped_all, &Choice::Failed).unwrap_err();
+        assert!(
+            error.contains("none ran to its end (each was skipped"),
+            "{error}"
+        );
         assert_eq!(none_failed_note(&passed, &Choice::All, 5), None);
     }
 

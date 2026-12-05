@@ -239,10 +239,12 @@ pub(crate) fn outputs(xml: &str, part: &str) -> Vec<Output> {
                 let after_tag = &element[tag.len()..];
                 after_tag.split("</testcase>").next().unwrap_or(after_tag)
             };
+            // A test tried again keeps each failed try's output inside
+            // that try's own element: only the case's own is its output.
+            let own = without_tries(children);
             let text_of = |child: &str| {
-                children
-                    .find(&format!("<{child}>"))
-                    .map(|at| child_text(&children[at..], child).1)
+                own.find(&format!("<{child}>"))
+                    .map(|at| child_text(&own[at..], child).1)
                     .unwrap_or_default()
             };
             let has = |child: &str| {
@@ -261,6 +263,26 @@ pub(crate) fn outputs(xml: &str, part: &str) -> Vec<Output> {
         }
     }
     found
+}
+
+/// A case's children without the elements of its failed tries
+/// (`<flakyFailure>`, `<flakyError>`, `<rerunFailure>`, `<rerunError>`),
+/// which hold each try's own output.
+fn without_tries(children: &str) -> String {
+    let mut own = children.to_owned();
+    for element in ["flakyFailure", "flakyError", "rerunFailure", "rerunError"] {
+        let open = format!("<{element}");
+        let close = format!("</{element}>");
+        while let Some(start) = own.find(&open) {
+            let end = own[start..]
+                .find(&close)
+                .map(|at| start + at + close.len())
+                .or_else(|| own[start..].find("/>").map(|at| start + at + 2))
+                .unwrap_or(own.len());
+            own.replace_range(start..end, "");
+        }
+    }
+    own
 }
 
 /// The failures of a report, in its order: every case with a `<failure>`,
@@ -893,5 +915,28 @@ lost the race</stackTrace><system-out>running 1 test</system-out><system-err>noi
         // A start that is not a time is none.
         let odd = system.replace("<testsuite ", "<testsuite cineris-start=\"-1\" ");
         assert_eq!(parse(&odd)[0].start, None);
+    }
+
+    #[test]
+    fn a_tests_output_is_its_own_and_not_that_of_a_try_that_failed_before() {
+        let xml = r#"<testsuites><testsuite name="b" tests="2">
+            <testcase name="timing_sensitive::t" classname="b" time="0.2">
+                <flakyFailure message="first try"><stackTrace/><system-out>FIRST TRY OUT</system-out><system-err>FIRST TRY ERR</system-err></flakyFailure>
+                <system-out>SECOND TRY OUT</system-out>
+            </testcase>
+            <testcase name="timing_sensitive::u" classname="b" time="0.2">
+                <rerunFailure message="first"><system-out>RERUN OUT</system-out></rerunFailure>
+                <failure message="again">panicked</failure>
+                <system-err>LAST ERR</system-err>
+            </testcase>
+        </testsuite></testsuites>"#;
+        let found = super::outputs(xml, "timing_sensitive::");
+        assert_eq!(found.len(), 2);
+        assert!(!found[0].failed);
+        assert_eq!(found[0].stdout, "SECOND TRY OUT");
+        assert_eq!(found[0].stderr, "");
+        assert!(found[1].failed);
+        assert_eq!(found[1].stdout, "");
+        assert_eq!(found[1].stderr, "LAST ERR");
     }
 }

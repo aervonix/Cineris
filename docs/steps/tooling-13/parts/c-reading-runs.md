@@ -24,4 +24,11 @@ Item 3 of the step. One sentence a line.
 
 ## The review
 
-(Written when the review is in.)
+An independent reviewer read the whole diff before the first push, and showed each finding with a test that failed. What it found, and what was done:
+
+- **A size job that failed before its build read as "not built: the binary did not change":** a failed toolchain install skips the build step as a pull request that changes nothing does. Only a job that passed with its build skipped is "not built" now; one that failed or was cancelled says how it ended, tested with both.
+- **A size job that printed its size and then failed read as a plain row:** `size --check` prints the size and then fails on what it finds in the binary (a home folder's path, a test hook). The row now says how the job ended, tested.
+- **The docs said `--output` shows a passing test's output from a `test` run's report:** no profile of this repository sets nextest's `store-success-output`, so a report keeps the output of a test that failed and no other. The usage, the docs and the hint printed for a test with none kept now say so, and point to `-f capture=no` and `ci-log RUN --grep` for a passing test's output.
+- **A test that passed on its retry showed its failed try's output as its own:** a retried case keeps each try's output inside that try's element. Only the case's own is read now, tested with a flaky and a rerun failure.
+- **`ci-log` on a run still going said "no job of the run failed"** where a job may yet fail: it now says none has failed so far and how many still run. The refusal of a run with no job ended no longer says "none has ended" of jobs that were skipped.
+- **Seen and left as it is:** the pair tables hold every round to the one start both sides share, where the table of rounds holds each round to its own, so a round of about 4,000 unit tests can read some seconds apart in the two (26.4 s and 22.5 s); the pair table's heading says which start it uses.
