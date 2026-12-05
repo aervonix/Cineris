@@ -1,0 +1,105 @@
+# Signed approvals, fourth pull request, first part: the administrator's
+# anchor's check, its type and where it holds
+# (docs/steps/signed-approvals/parts/admin-anchor-base.md). The session
+# merges this list into the step's.
+
+[break] admin-file-read-unchecked
+rule: An administrator's file is read only when the check finds that no one but an administrator can change it.
+file: crates/cineris-base/src/admin_file.rs
+in: read
+find: match check(path) {
+replace: match Verdict::Administrators {
+packages: cineris-base,cineris-policy
+caught-by:
+    cineris-base admin_file::tests::on_linux_a_file_of_the_users_is_refused_and_one_of_roots_passes
+    cineris-policy signed::anchor::tests::an_anchor_the_user_could_change_is_refused
+
+[break] anchor-read-unchecked
+rule: The anchor is read only through the administrator's check: a file of the user's at its place is refused, and nothing there is no anchor.
+file: crates/cineris-policy/src/signed/anchor.rs
+in: Anchor::read
+find: let bytes = match admin_file::read(path) {
+replace: let bytes = match std::fs::read(path).map_err(|source| AdminFileError::Unreadable { path: String::new(), source }) {
+caught-by:
+    cineris-policy signed::anchor::tests::an_anchor_the_user_could_change_is_refused
+
+[break] namespace-not-checked
+rule: The anchor does not hold in a user namespace, where a file of the namespace's root passes as an administrator's.
+file: crates/cineris-policy/src/signed/anchor.rs
+in: holding
+find: namespace_refusal(linux.uid_map.as_deref())
+replace: None::<String>
+caught-by:
+    cineris-policy signed::anchor::tests::the_place_holds_only_when_every_fact_allows_it
+
+[break] initial-map-not-required
+rule: Only the initial user map, one line of 0, 0 and 4294967295, is outside a user namespace.
+file: crates/cineris-policy/src/signed/anchor.rs
+in: namespace_refusal
+find: numbers == [Some(0), Some(0), Some(4_294_967_295)]
+replace: !numbers.is_empty()
+caught-by:
+    cineris-policy signed::anchor::tests::only_the_initial_user_map_holds
+
+[break] one-interop-name-dropped
+rule: Under WSL, interop enabled under either of its names, `WSLInterop` or `WSLInterop-late`, refuses the anchor.
+file: crates/cineris-policy/src/signed/anchor.rs
+in: wsl_refusal
+find: INTEROP_NAMES.iter().zip(facts.interop)
+replace: INTEROP_NAMES.iter().zip(facts.interop).take(1)
+caught-by:
+    cineris-policy signed::anchor::tests::wsl_refuses_interop_on_under_either_name_or_unknown
+
+[break] interop-unknown-taken-as-off
+rule: Under WSL, an interop state that cannot be read refuses the anchor.
+file: crates/cineris-policy/src/signed/anchor.rs
+in: wsl_refusal
+find: Interop::Missing | Interop::Unknown => Some(
+replace: Interop::Unknown => None, Interop::Missing => Some(
+caught-by:
+    cineris-policy signed::anchor::tests::wsl_refuses_interop_on_under_either_name_or_unknown
+
+[break] uac-linked-token-test-put-back
+rule: On Windows only a standard user, not elevated, holds the anchor; the first draft's test for a token linked to an elevated one passes an administrator with UAC turned off.
+file: crates/cineris-policy/src/signed/anchor.rs
+in: token_refusal
+find: let standard = token.elevation_type == ElevationType::Default && !token.elevated && !token.administrators_enabled && !token.administrators_deny_only;
+replace: let standard = token.elevation_type != ElevationType::Limited;
+caught-by:
+    cineris-policy signed::anchor::tests::on_windows_only_a_standard_user_not_elevated_holds
+
+[break] privileges-not-asked
+rule: On Windows an account that holds a privilege that writes past an access list does not hold the anchor, enabled or not.
+file: crates/cineris-policy/src/signed/anchor.rs
+in: token_refusal
+find: token.privileges.first()
+replace: token.privileges.get(9)
+caught-by:
+    cineris-policy signed::anchor::tests::on_windows_only_a_standard_user_not_elevated_holds
+
+[break] one-group-dropped
+rule: A Linux user holding or listed in `disk`, as in each of the groups that give root with no password, does not hold the anchor.
+file: crates/cineris-policy/src/signed/anchor.rs
+in: ROOT_GROUPS
+in-string: disk
+replace: disc
+caught-by:
+    cineris-policy signed::anchor::tests::a_group_that_gives_root_refuses_held_or_listed
+
+[break] listed-group-not-asked
+rule: A group the user is listed in and does not hold now still refuses the anchor: a new login would hold it.
+file: crates/cineris-policy/src/signed/anchor.rs
+in: group_refusal
+find: members.split(',').any(|member| member.trim() == user)
+replace: false
+caught-by:
+    cineris-policy signed::anchor::tests::a_group_that_gives_root_refuses_held_or_listed
+
+[break] another-verifier-constructor
+rule: Nothing makes a Verifier but a typed password's key and the administrator's anchor (the review's finding 10, and its one exception).
+file: crates/cineris-policy/src/signed.rs
+in: Verifier::fingerprint
+find: to_hex(&self.0[..8])
+replace: to_hex(&Self(self.0).0[..8])
+caught-by:
+    cineris-policy signed::anchor::tests::nothing_else_makes_an_anchor_or_a_verifier
