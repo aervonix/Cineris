@@ -697,6 +697,88 @@ fn a_reset_sets_aside_a_store_it_cannot_read() {
     assert!(report.left.is_empty(), "{:?}", report.left);
 }
 
+/// Before the password, an approval that carries no signature is not taken
+/// as the pin: the file is listed against the defaults, as the key will
+/// list it, so the allow rule an unsigned store "approves" is shown as
+/// waiting and the yes is not refused as changed.
+#[test]
+fn the_listing_before_the_password_takes_only_a_signed_approval() {
+    let world = World::new("user_config_keyless_unsigned", []);
+    world.user_config(ALLOW_CURL);
+    let path = world.dirs().state.unwrap().join("user-config.toml");
+    let unsigned: String = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.starts_with("signature"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    std::fs::write(&path, unsigned).unwrap();
+    let core = world.closed_core();
+    world.set_up_key(&core);
+    let waiting = core
+        .user_config_waiting(&world.workspace)
+        .expect("listed")
+        .expect("the allow rule waits");
+    assert!(
+        waiting
+            .resources
+            .iter()
+            .any(|resource| resource.detail.contains("curl")),
+        "{:?}",
+        waiting.resources
+    );
+    let approved = core
+        .approve_user_config(&world.workspace, Some(&waiting), &[], crate::person().key())
+        .expect("answered");
+    assert!(
+        matches!(approved, cineris_core::UserConfigApproved::Approved { .. }),
+        "{approved:?}"
+    );
+}
+
+/// When what waits, listed with the key, is not what was shown before the
+/// password, nothing is signed, and the listing as it is now is given back
+/// for the person to be asked once more; a yes to that one is kept.
+#[test]
+fn a_listing_that_changed_since_it_was_shown_is_given_back_to_ask_again() {
+    let world = World::new("user_config_listing_differs", []);
+    world.unapproved_user_config(ALLOW_CURL);
+    let core = world.closed_core();
+    world.set_up_key(&core);
+    let shown = core
+        .user_config_waiting(&world.workspace)
+        .expect("listed")
+        .expect("the allow rule waits");
+    let path = world.dirs().state.unwrap().join("user-config.toml");
+    let before = std::fs::read_to_string(&path).unwrap();
+    world.unapproved_user_config(&format!("{ALLOW_CURL}\n[shell]\nprogram = \"zsh\"\n"));
+    let approved = core
+        .approve_user_config(&world.workspace, Some(&shown), &[], crate::person().key())
+        .expect("answered");
+    let cineris_core::UserConfigApproved::Differs(now) = approved else {
+        panic!("not given back: {approved:?}");
+    };
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        before,
+        "nothing was signed"
+    );
+    assert!(
+        now.resources
+            .iter()
+            .any(|resource| resource.detail.contains("zsh")),
+        "{:?}",
+        now.resources
+    );
+    let approved = core
+        .approve_user_config(&world.workspace, Some(&now), &[], crate::person().key())
+        .expect("answered");
+    assert!(
+        matches!(approved, cineris_core::UserConfigApproved::Approved { .. }),
+        "{approved:?}"
+    );
+}
+
 /// What `cineris config approve` lists before the password, with no
 /// approval kept yet, is what the password's key lists: where a provider's
 /// key is sent included, so that the yes is not refused as changed.
