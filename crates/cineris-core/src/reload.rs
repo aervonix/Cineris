@@ -459,6 +459,7 @@ pub(crate) async fn at_turn_start(core: &Core, live: &Arc<Live>) {
     if let Err(failure) = reload_session(core, live, &asked).await.map(|_| ()) {
         tracing::warn!(error = %failure.message, "the configuration could not be looked at");
     }
+    cineris_base::lap::lap("at_turn_start: reload_session");
     // The session's MCP servers are looked at whether or not a file
     // changed: an approval taken away by `cineris mcp remove` is in
     // `pins.toml`, which no reload watches.

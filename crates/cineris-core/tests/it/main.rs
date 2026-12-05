@@ -385,6 +385,7 @@ impl World {
         // above the workspace.
         let scratch = cineris_testkit::Scratch::outside("cineris-core-it", test);
         let dir = scratch.path().to_path_buf();
+        cineris_base::lap::lap("world: scratch");
         // Printed by the test kit, which the test runner shows if the test
         // fails.
         let seed = cineris_testkit::seed::for_this_test();
@@ -392,6 +393,7 @@ impl World {
         let workspace = dir.join("work").join("app");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::create_dir_all(&workspace).unwrap();
+        cineris_base::lap::lap("world: seed and folders");
         let home_variable = match Platform::CURRENT {
             Platform::Unix => "HOME",
             Platform::Windows => "USERPROFILE",
@@ -413,7 +415,9 @@ impl World {
             timer,
             env,
         };
+        cineris_base::lap::lap("world: runtime and fields");
         world.user_config("");
+        cineris_base::lap::lap("world: user config");
         world
     }
 

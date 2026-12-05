@@ -708,7 +708,9 @@ pub(crate) fn look(
     wanted: &Wanted,
     listing: bool,
 ) -> Result<(Trust, Option<TrustQuestion>), Box<ErrorData>> {
+    cineris_base::lap::lap("look: start");
     let place = place(inner, wanted)?;
+    cineris_base::lap::lap("look: placed");
     let mut trust = trust(
         inner,
         place.state.as_ref(),
@@ -716,6 +718,7 @@ pub(crate) fn look(
         &place.load,
         listing,
     )?;
+    cineris_base::lap::lap("look: trust() done");
     if inner.options.trust_project {
         return Ok((trust, None));
     }
@@ -763,6 +766,7 @@ pub(crate) fn look(
     let rules_new = !trust.rules && !trust.rules_declined;
     let quiet = trust.standing != TrustStanding::Untrusted && !rules_new && !trust.git_new;
     let (found, watched) = crate::ext::found::in_project(&place.resolver, &inner.options.clock);
+    cineris_base::lap::lap("look: found in project");
     let trusted_load = |profile: Option<&str>| {
         let mut options = place.load.clone();
         options.trust = cineris_config::ProjectTrust::Trusted;
@@ -805,6 +809,7 @@ pub(crate) fn look(
             peeked = Some(load);
             confined
         };
+    cineris_base::lap::lap("look: hooks, servers, confined");
     let pinned_extensions = !stored.pinned_of(&TrustResourceKind::Extension).is_empty();
     let users = (!found.found.is_empty() || pinned_extensions).then(|| {
         crate::ext::found::UserNames::listed(&place.resolver, place.load.dirs.config.as_deref())
@@ -835,6 +840,7 @@ pub(crate) fn look(
         }
         _ => crate::ext::found::Asked::default(),
     };
+    cineris_base::lap::lap("look: users' extensions");
     let hooks = crate::ext::hooks::asked(&configured_hooks, &stored, confined);
     #[cfg(feature = "mcp")]
     let servers = crate::mcp::trust::asked(&servers, &stored, confined);
@@ -852,6 +858,7 @@ pub(crate) fn look(
     {
         return Ok((trust, None));
     }
+    cineris_base::lap::lap("look: asked");
     let trusted = stored.is_trusted();
     // What the question lists: everything for a project not trusted; for
     // one trusted, what is new.
@@ -866,6 +873,7 @@ pub(crate) fn look(
         None => trusted_load(None)?,
     };
     let rules = pinned_rules(&peek, &|profile| trusted_load(Some(profile)))?;
+    cineris_base::lap::lap("look: pinned rules");
     let rules_pin = Definition::of_project_rules(&rules);
     let mut resources = Vec::new();
     if git_shown {
@@ -954,6 +962,7 @@ pub(crate) fn look(
         .collect();
         resources.splice(0..0, warnings);
     }
+    cineris_base::lap::lap("look: resources and settings");
     if resources.is_empty() {
         return Ok((trust, None));
     }
@@ -1542,6 +1551,7 @@ fn trust(
     };
     // What was read, for the trust question to be shaped by: none when the
     // store was not read whole.
+    cineris_base::lap::lap("trust: store read");
     let read = (problem.is_none() && state.is_some()).then(|| stored.clone());
     if !stored.is_trusted() {
         // A project the user said never to trust is not asked about: the
@@ -1567,6 +1577,7 @@ fn trust(
             TrustStanding::Untrusted
         };
         let (loaded, watched) = made(load(false)?);
+        cineris_base::lap::lap("trust: loaded untrusted");
         return Ok(Trust {
             rules: false,
             repository: false,
@@ -1754,6 +1765,7 @@ fn engine_parts(
     // computes for its own project, and with the person's key read live at
     // each look of the engine, never kept, so that they count from the
     // moment the person opens their approvals.
+    cineris_base::lap::lap("parts: rules");
     let project_key = root.project_key();
     let store = state
         .and_then(|state| state.approvals_file(&project_key))
@@ -1796,6 +1808,7 @@ fn engine_parts(
         None => Vec::new(),
     };
 
+    cineris_base::lap::lap("parts: approvals read");
     let mut protected = Protected::none();
     let dirs = &loaded.dirs;
     if let Some(config) = dirs.config.as_deref().and_then(resolve_dir) {
@@ -1838,6 +1851,7 @@ fn engine_parts(
     // A `sandbox.write` entry that holds the harness's own files is left
     // out of the grant, and the user is told which (the third security
     // fix).
+    cineris_base::lap::lap("parts: protected resolved");
     for entry in left_out_writes(inner, loaded, &root, state) {
         notices.push(left_out_notice(inner, &entry, &root));
     }
@@ -3716,7 +3730,9 @@ pub(crate) fn assemble(
     #[cfg(not(feature = "scripts"))]
     let extensions = Some(without_engine);
     cineris_base::lap::lap("asm: command hooks, mcp, extensions");
-    let mut toolbox = Toolbox::read_only(Arc::clone(&registry))
+    let mut toolbox = Toolbox::read_only(Arc::clone(&registry));
+    cineris_base::lap::lap("tools: read_only");
+    toolbox = toolbox
         .with(WriteTool::new(editing.clone()))
         .with(EditTool::new(editing))
         .with(PlanTool::new(Arc::clone(&board)))
@@ -3726,6 +3742,7 @@ pub(crate) fn assemble(
             // proposed is kept for the session and no longer.
             None => Arc::new(MemoryProposals::new()),
         }));
+    cineris_base::lap::lap("tools: write, edit, plan, remember");
     // The session's shell, which the project's checks run through too.
     let mut checks_shell: Option<Arc<RecordingShell>> = None;
     let repository = Arc::new(std::sync::atomic::AtomicBool::new(repository_trusted));
@@ -3744,6 +3761,7 @@ pub(crate) fn assemble(
             repository_trusted,
             start: start.clone(),
         };
+        cineris_base::lap::lap("tools: shell config");
         let mut tool = ShellTool::new(shell, config)
             .with_runner(runner(inner))
             .with_live(Arc::clone(&shell_live));
@@ -3761,6 +3779,7 @@ pub(crate) fn assemble(
             }),
             lines: settings.verify.commands.clone(),
         }));
+        cineris_base::lap::lap("tools: shell tool");
         let recording = Arc::new(RecordingShell::new(
             tool,
             rounds.clone(),
