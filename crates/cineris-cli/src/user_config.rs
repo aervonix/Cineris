@@ -15,7 +15,9 @@
 //!   `cineris setup`'s answers, which set up no approvals.
 
 use cineris_core::{Core, UserConfigApproved, UserConfigWaiting};
-use cineris_tui::view::dialog::{USER_CONFIG_AFTER, USER_CONFIG_ASKS, USER_CONFIG_FIRST};
+use cineris_tui::view::dialog::{
+    USER_CONFIG_AFTER, USER_CONFIG_ASKS, USER_CONFIG_FIRST, USER_CONFIG_UNVERIFIED,
+};
 
 use crate::exit;
 
@@ -30,13 +32,16 @@ fn out(text: &str) {
     crate::print_out(&crate::visible(text));
 }
 
-/// The list of what waits, as the question shows it: the heading (the
-/// first question's, after the upgrade, or the question's own), each
+/// The list of what waits, as the question shows it: the heading (where a
+/// key is set up and no approval verifies, that one may have been lost;
+/// the first question's, after the upgrade; or the question's own), each
 /// change on a line of its own, and what narrows.
 pub(crate) fn question_text(waiting: &UserConfigWaiting) -> String {
     let mut text = format!(
         "{}\n",
-        if waiting.first {
+        if waiting.unverified {
+            USER_CONFIG_UNVERIFIED
+        } else if waiting.first {
             USER_CONFIG_FIRST
         } else {
             USER_CONFIG_ASKS

@@ -494,6 +494,15 @@ pub const USER_CONFIG_FIRST: &str = "This version asks you to approve, once, wha
      turned off, and the rest that was not a preference. Until you do, they wait, and a hook \
      that blocks tools makes them ask instead.";
 
+/// What the question about the user's own file says above its list where
+/// no approval of it verifies though a key is set up (the request's
+/// `unverified`; the second review of the signed approvals' third pull
+/// request): it cannot tell a first approval from a lost one, and says
+/// both.
+pub const USER_CONFIG_UNVERIFIED: &str = "No approval of your configuration file could be \
+     verified. If you approved it before, that approval is gone, and what it kept, its deny \
+     rules among them, no longer applies.";
+
 /// What the question about the user's own file says below its list.
 pub const USER_CONFIG_AFTER: &str = "Changes that narrow already apply. Approve these with your \
      approvals' password, or go on as approved.";
@@ -632,7 +641,9 @@ pub fn trust(request: &TrustRequest, view: &TrustView, width: usize, look: &Look
         width,
     ));
     lines.extend(indented(
-        if users && first_user_config(request) {
+        if users && request.unverified {
+            USER_CONFIG_UNVERIFIED
+        } else if users && first_user_config(request) {
             USER_CONFIG_FIRST
         } else if users {
             USER_CONFIG_ASKS

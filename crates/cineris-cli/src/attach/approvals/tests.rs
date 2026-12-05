@@ -205,6 +205,7 @@ fn trust_request(proposal: ApprovalProposal) -> TrustRequest {
         trusted: false,
         proposal: Some(proposal),
         summary: vec!["harmless words of the server's".to_owned()],
+        unverified: false,
     }
 }
 

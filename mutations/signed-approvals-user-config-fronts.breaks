@@ -101,3 +101,23 @@ find: matches!(core.approval_key(), Ok(Some(_)))
 replace: false && matches!(core.approval_key(), Ok(Some(_)))
 caught-by:
     cineris-cli::bin/cineris approvals::tests::a_run_at_a_terminal_asks_when_the_users_file_waits_and_a_key_is_set_up
+
+[break] the-dialog-passes-a-lost-approval-off-as-a-first
+rule: Where no approval of the user's file verifies, the application's question says that one may have been lost, at any revision, in place of the first question's words.
+file: crates/cineris-tui/src/view/dialog.rs
+packages: cineris-tui
+in: trust
+find: if users && request.unverified {
+replace: if false && users && request.unverified {
+caught-by:
+    cineris-tui view::dialog::tests::the_users_own_file_is_asked_about_as_the_design_reads
+
+[break] config-approve-passes-a-lost-approval-off-as-a-first
+rule: Where a key is set up and no approval of the user's file verifies, `cineris config approve` says that one may have been lost; with no key set up, it keeps the first question's words.
+file: crates/cineris-cli/src/user_config.rs
+packages: cineris-cli
+in: question_text
+find: if waiting.unverified {
+replace: if false && waiting.unverified {
+caught-by:
+    cineris-cli::bin/cineris approvals::tests::config_approve_says_an_approval_may_be_lost_only_where_a_key_is_set_up
