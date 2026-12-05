@@ -685,7 +685,7 @@ fn file_link(target: &std::path::Path, link: &std::path::Path) -> bool {
     match made {
         Ok(()) => true,
         Err(error) if std::env::var_os("GITHUB_ACTIONS").is_none() => {
-            println!("skipped: cannot make a link here ({error})");
+            cineris_testkit::skip(format_args!("skipped: cannot make a link here ({error})"));
             false
         }
         Err(error) => panic!("the CI runner cannot make a link: {error}"),

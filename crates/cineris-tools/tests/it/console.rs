@@ -173,7 +173,7 @@ fn sys_the_harnesss_git_does_not_share_its_console() {
     own_console();
     let Some(git) = cineris_base::program::git() else {
         assert!(std::env::var_os("CI").is_none(), "CI has git");
-        return;
+        return cineris_testkit::skip("no git here: nothing to test");
     };
     let dir = std::env::temp_dir();
     // Forward slashes, which git's `sh` reads as Windows' own.

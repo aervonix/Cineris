@@ -397,6 +397,39 @@ nextest stops a test at its tier's limit and says only that it timed out. Since 
 
 **Widening a race on purpose.** `CINERIS_TESTKIT_PAUSE_MS=<n>` makes the scripted server pause `n` milliseconds before each write and before opening each gate of its script. A race between what the server writes and what the test does next, which a loaded machine loses once in a thousand runs, then loses every time, so that a fix can be shown to hold under the same widening. It is read once per process, is off unless set, and nothing in the product reads it. A test in the nightly run checks that four writes take at least four pauses.
 
+### A test that cannot run here
+
+A test that needs something a machine may lack (an enforcing sandbox, a user namespace, a second user, PowerShell 7, a file system that takes links) returns early without it, and nextest counts it as passed. Since the thirteenth tooling step it returns through the test kit, so that the skip is counted (`cineris_testkit::skip`):
+
+```rust
+if landlock < 6 {
+    return cineris_testkit::skip(format_args!("Landlock {landlock} does not scope signals"));
+}
+let Some(node) = node() else {
+    return cineris_testkit::skip("no Node.js here: nothing to run the client with");
+};
+```
+
+- **It prints the reason,** on a line of its own, as the test printed it before: `--no-capture` shows what it showed.
+- **It records the skip** when `CINERIS_TESTKIT_SKIPS` names a folder: one line, in a file of the test process's own (`<pid>.skips`), of the test's binary (`NEXTEST_BINARY_ID`), its name (`NEXTEST_TEST_NAME`, else the name libtest gives the test's thread) and the reason, separated by tabs. The binary and the name are the test as a break's `caught-by` names it.
+- **`cargo xtask test` and `cargo xtask ci` count them.** Each sets the variable to a fresh folder under `target/skips/`, and after the run prints how many tests skipped, each reason with how many tests gave it and up to three of their names, the rest counted:
+
+  ```text
+  29 tests skipped on this machine:
+    27 × the sandbox does not enforce here (Unsupported): nothing to test
+        cineris-sandbox::it confined::sys_a_child_of_the_command_is_confined_too
+        cineris-sandbox::it confined::sys_a_connection_to_a_port_is_refused
+        cineris-sandbox::it confined::sys_a_file_outside_the_roots_is_not_read
+        and 24 more
+    2 × no second user to run as here
+        …
+  ```
+
+  Nothing is printed when nothing skipped. `ci` prints it in a step of its own, `skipped tests`, after the tier budgets, and on the runners on the job's summary page too. It never changes the run's exit status: a test that must not skip on CI asserts so itself, before it skips (the sandbox's `enforcing()` fails on CI where the sandbox does not enforce, and stays so). `mutate`, `stress` and a plain `cargo nextest run` do not set the variable, and a skip there is printed only.
+- **A helper the test asks** whether it can run (the sandbox's tests' `enforcing()`, the core's `enforcing_here()`, a helper that makes a link or finds git) calls `skip` itself where it says no; the test that calls it keeps its `return`.
+- **The rule.** `cargo xtask rules` refuses a function named `sys_…` that skips the old way: a `println!(…);` or `eprintln!(…);` followed at once by `return`, or a `let … else { return }` whose expression calls no function of the crate that records a skip (one whose body calls `skip(`, or calls such a function). An early `return` that is not a skip (a test binary's role as a child, a test that is done) says so on its line or the line before, `// not a skip: WHY`. `cineris-base`'s tests are not read: the test kit depends on that crate, so they cannot call it, and they still print and return.
+- **Not yet:** `cargo xtask mutate` does not read the records. A break whose `caught-by` tests all skipped on the machine is still reported not caught there, rather than not judged.
+
 ### Where a test's time goes
 
 nextest says how long a test took. `CINERIS_TESTKIT_PROFILE=1` makes a test that uses the test kit say where the time went (`cineris_testkit::profile`, since the fourth tooling step):

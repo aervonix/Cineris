@@ -120,7 +120,7 @@ mod windows {
         if !output.status.success() {
             let said = String::from_utf8_lossy(&output.stdout).into_owned();
             assert!(!in_ci(), "the CI runner could not set an owner: {said}");
-            println!("skipped: cannot set an owner here ({said})");
+            cineris_testkit::skip(format_args!("skipped: cannot set an owner here ({said})"));
         }
         output.status.success()
     }

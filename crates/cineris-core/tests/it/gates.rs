@@ -201,7 +201,7 @@ fn sys_the_base_state_keeps_only_what_the_agent_could_read_unasked() {
         && git(&world.workspace, &["add", "."])
         && git(&world.workspace, &["commit", "-q", "-m", "first"]))
     {
-        return;
+        return cineris_testkit::skip("no git here: nothing to test");
     }
     // Untracked, after the commit: a file that looks like a secret, and
     // one that does not.

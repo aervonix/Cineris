@@ -815,7 +815,7 @@ mod tests {
         std::fs::write(&file, "").unwrap();
         if std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&file).unwrap()) == 0 {
             // Run as root, every file the test makes is root's.
-            return;
+            return cineris_testkit::skip("run as root, every file the test makes is root's");
         }
         match check(&file) {
             // Named by the first name on the way the user could change: a

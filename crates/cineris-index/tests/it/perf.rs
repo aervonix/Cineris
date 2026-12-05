@@ -342,8 +342,7 @@ fn perf_extraction_speed_per_language() {
 #[ignore = "a measurement, run by hand in a release build: see the module documentation"]
 fn perf_a_real_tree() {
     let Ok(path) = std::env::var("CINERIS_PERF_TREE") else {
-        println!("CINERIS_PERF_TREE is not set: no real tree measured");
-        return;
+        return cineris_testkit::skip("CINERIS_PERF_TREE is not set: no real tree measured");
     };
     let path = std::env::current_dir().unwrap().join(path);
     let root = PathResolver::new(&path, PathOptions::new())

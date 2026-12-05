@@ -856,7 +856,7 @@ fn git(dir: &Path, arguments: &[&str]) -> bool {
 fn sys_in_a_repository_git_is_listed() {
     let world = World::new("trusting_git", []);
     if !git(&world.workspace, &["init", "-q"]) {
-        return;
+        return cineris_testkit::skip("no git here: nothing to test");
     }
     let core = world.core();
     let (state, asked) = world.run(open(&world, &core, ClientInfo::user(), not_now()));

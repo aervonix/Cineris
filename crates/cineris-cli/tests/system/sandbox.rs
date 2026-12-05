@@ -23,6 +23,9 @@ fn enforcing() -> Option<u8> {
                 !cfg!(target_os = "linux") || std::env::var_os("CI").is_none(),
                 "CI must run the sandbox's tests on a kernel where it enforces: {other:?}"
             );
+            cineris_testkit::skip(format_args!(
+                "the sandbox does not enforce here ({other:?}): nothing to test"
+            ));
             None
         }
     }
@@ -119,8 +122,8 @@ fn sys_the_hidden_subcommand_confines_the_command_it_becomes() {
 #[test]
 #[ignore = "a measurement, run by hand in a release build: see its documentation"]
 fn perf_starting_a_command_through_the_launcher() {
+    // `enforcing` says why, as a skip.
     let Some(landlock) = enforcing() else {
-        println!("the sandbox does not enforce here: nothing to measure");
         return;
     };
     let runs: usize = std::env::var("CINERIS_PERF_RUNS")

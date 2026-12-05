@@ -330,7 +330,9 @@ fn a_write_that_fails_leaves_no_trace_in_the_round_whatever_happens_to_the_file_
     if fs::OpenOptions::new().write(true).open(&path).is_ok() {
         // Running as a user that file permissions do not stop.
         assert!(std::env::var_os("CI").is_none(), "skipped in CI");
-        return;
+        return cineris_testkit::skip(
+            "this user is not stopped by file permissions: nothing to test",
+        );
     }
 
     let turn = world.begin_turn();

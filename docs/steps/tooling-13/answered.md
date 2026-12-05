@@ -14,7 +14,8 @@ This step is not a numbered step of the build plan. CI verification sets the pac
 - **Part A, a `mutate` run shared out** ([parts/a-sharded-mutate.md](parts/a-sharded-mutate.md)): merged.
 - **Part B, a start-up A/B on one runner** ([parts/b-startup-ab.md](parts/b-startup-ab.md)): merged.
 - **Part C, reading runs without a local machine** ([parts/c-reading-runs.md](parts/c-reading-runs.md)): merged.
-- **Part D, what `try` checks before it sends a run** ([parts/d-try-checks.md](parts/d-try-checks.md)): built and reviewed; its pull request is next.
-- **Part E, a scratch test on the runners** ([parts/e-scratch-on-runners.md](parts/e-scratch-on-runners.md)): built; its review and pull request are next.
-- **Part F, what a break needs** ([parts/f-needs.md](parts/f-needs.md)): its first half (A), `needs:` and the probes, built; its review and pull request are next. Counting the system tests that skip at run time (B) is a later pull request.
-- **Then, as time allows:** what a test cannot meet here (part F's second half), what `size` measured, and the scratch branch and worktree commands.
+- **Part D, what `try` checks before it sends a run** ([parts/d-try-checks.md](parts/d-try-checks.md)): merged.
+- **Part E, a scratch test on the runners** ([parts/e-scratch-on-runners.md](parts/e-scratch-on-runners.md)): merged.
+- **Part F, what a break needs** ([parts/f-needs.md](parts/f-needs.md)): its first half, `needs:` and the probes, merged. Counting the tests that skip at run time is part G.
+- **Part G, counted skips** ([parts/g-counted-skips.md](parts/g-counted-skips.md)): built; its review and pull request are next. `mutate` reading the skip records is left to a follow-up.
+- **Then, as time allows:** what `size` measured, and the scratch branch and worktree commands.

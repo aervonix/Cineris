@@ -742,7 +742,7 @@ mod tests {
             && link(&Path::new("..").join("gitinfo"), &ws.join(".git/info"))
             && link(scratch.path(), &alias);
         if !made {
-            return;
+            return cineris_testkit::skip("cannot make a link here: nothing to test");
         }
         let paths = PathResolver::new(&ws, PathOptions::new()).unwrap();
         let refused = |target: &str, protect: &PathSet| {

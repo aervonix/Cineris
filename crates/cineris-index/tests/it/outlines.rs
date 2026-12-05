@@ -153,7 +153,9 @@ fn check_peak(language: Option<Language>, file: &str, text: &str) {
         if cfg!(target_os = "linux") {
             panic!("Linux says its peak resident memory");
         }
-        return;
+        return cineris_testkit::skip(
+            "this system does not say its peak resident memory: nothing to measure",
+        );
     };
     let outline = extract(language, file, text);
     let after = super::resident_kib("VmHWM:").expect("the figure again");

@@ -284,6 +284,9 @@ pub(crate) fn enforcing_here() -> bool {
         enforcing || std::env::var_os("CI").is_none(),
         "CI must run the sandbox's tests on a kernel where it enforces"
     );
+    if !enforcing {
+        cineris_testkit::skip("the sandbox does not enforce here: nothing to test");
+    }
     enforcing
 }
 

@@ -34,8 +34,7 @@ fn a_managed_file_the_user_owns_is_not_used() {
     machine.layer(LayerKind::Managed, MANAGED);
     let file = machine.file(LayerKind::Managed);
     if std::fs::metadata(&file).unwrap().uid() == 0 {
-        println!("skipped: run as root, every file the test makes is root's");
-        return;
+        return cineris_testkit::skip("skipped: run as root, every file the test makes is root's");
     }
     assert_eq!(value(&machine.load(), "permissions.mode"), "\"read-only\"");
 
@@ -110,7 +109,9 @@ mod windows {
                 !in_ci(),
                 "the CI runner could not run icacls {args:?}: {said}"
             );
-            println!("skipped: icacls {args:?} failed here ({said})");
+            cineris_testkit::skip(format_args!(
+                "skipped: icacls {args:?} failed here ({said})"
+            ));
         }
         output.status.success()
     }

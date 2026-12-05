@@ -279,7 +279,25 @@ pub(crate) fn test(arguments: &[String]) -> Result<()> {
     workspace::say_implied(&workspace::implied_features(&workspace::packages_named(
         arguments,
     )));
-    steps::cargo(&command)
+    // The tests that skipped here are counted and said after the run,
+    // whatever it did, and change nothing of its result.
+    let skips = crate::skips::Run::start(&workspace::root());
+    let ran = steps::cargo(&command);
+    if let Some(skips) = &skips {
+        skips.report();
+    }
+    ran
+}
+
+/// The step, last of a run of the job's tests, that says which tests
+/// skipped on this machine ([`crate::skips`]). It never fails.
+pub(crate) fn skips_step(skips: Option<crate::skips::Run>) -> Step {
+    Step::closure("skipped tests", move || {
+        if let Some(skips) = &skips {
+            skips.report();
+        }
+        Ok(())
+    })
 }
 
 /// The arguments of `cargo` for `cargo xtask test <arguments>`.
@@ -902,7 +920,10 @@ pub(crate) fn ci(arguments: &[String]) -> Result<()> {
         ["lint"] => check(&[]),
         ["test"] => {
             require_nextest()?;
-            steps::run("Tests", ci_test_steps())
+            let skips = crate::skips::Run::start(&workspace::root());
+            let mut all = ci_test_steps();
+            all.push(skips_step(skips));
+            steps::run("Tests", all)
         }
         ["test", "--archive", dir] => {
             require_nextest()?;
@@ -918,7 +939,10 @@ pub(crate) fn ci(arguments: &[String]) -> Result<()> {
                 tiers::Part::Tiers => "Tiers 1 and 2, from the tests' archive",
                 tiers::Part::System => "The system tests, from the tests' archive",
             };
-            steps::run(title, ci_part_steps(part, PathBuf::from(dir)))
+            let skips = crate::skips::Run::start(&workspace::root());
+            let mut all = ci_part_steps(part, PathBuf::from(dir));
+            all.push(skips_step(skips));
+            steps::run(title, all)
         }
         [] => {
             require_nextest()?;
@@ -926,7 +950,9 @@ pub(crate) fn ci(arguments: &[String]) -> Result<()> {
                 .iter()
                 .filter_map(|name| check_step(name))
                 .collect();
+            let skips = crate::skips::Run::start(&workspace::root());
             all.extend(ci_test_steps());
+            all.push(skips_step(skips));
             steps::run("Everything that blocks a pull request", all)
         }
         _ => Err(CI_USAGE.to_owned()),

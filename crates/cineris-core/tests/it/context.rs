@@ -34,13 +34,9 @@ fn link_file(target: &std::path::Path, link: &std::path::Path) -> bool {
     match made {
         Ok(()) => true,
         Err(error) if std::env::var_os("GITHUB_ACTIONS").is_none() => {
-            #[expect(
-                clippy::print_stdout,
-                reason = "a test that cannot run on this machine says so, where the runner shows it"
-            )]
-            {
-                println!("skipped: cannot make a link to a file here ({error})");
-            }
+            cineris_testkit::skip(format_args!(
+                "skipped: cannot make a link to a file here ({error})"
+            ));
             false
         }
         Err(error) => panic!("the CI runner cannot make a link to a file: {error}"),

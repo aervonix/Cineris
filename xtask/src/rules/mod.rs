@@ -21,6 +21,7 @@ mod links;
 mod pty_keys;
 mod public_words;
 mod rust_source;
+mod test_skips;
 mod workflows;
 mod worktree_include;
 
@@ -71,6 +72,7 @@ pub(crate) fn check_repository(root: &Path) -> Result<Vec<Violation>> {
     }
     violations.extend(rust_source::check(&sources));
     violations.extend(pty_keys::check(&sources));
+    violations.extend(test_skips::check(&sources));
     let page = fs::read_to_string(root.join(rust_source::STARTS_PAGE)).ok();
     violations.extend(rust_source::process_starts(&sources, page.as_deref()));
     violations.extend(check_docs(root, &files, &names)?);

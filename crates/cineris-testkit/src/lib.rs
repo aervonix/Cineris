@@ -30,6 +30,7 @@
 //! | [`numbers`] | [`numbers::report`]: a measurement's name, value and unit as one line, `perf: NAME VALUE UNIT`, which `cargo xtask perf-ab` reads to compare two trees' `perf_` tests. |
 //! | [`phases`] | [`Phases`]: where a `perf_` test's time went, by named phase, printed as a breakdown with each phase's time and share. Always on. |
 //! | [`profile`] | Where a test's time went, by phase and wait, with `CINERIS_TESTKIT_PROFILE=1`. Nothing when it is off. |
+//! | [`skip`](mod@skip) | [`skip()`](fn@skip): a test that cannot run on this machine says why and returns, and with `CINERIS_TESTKIT_SKIPS=<folder>` is recorded there, so that `cargo xtask test` and `ci` count the skips and say why. |
 //! | [`watch`] | What a test was doing when it ran out of time: its waits and its process tree, written to its standard error before nextest stops it. And `CINERIS_TESTKIT_PAUSE_MS`, which widens the scripted server's races on purpose. |
 //! | [`fixture`] | Recorded provider responses: [`Fixture`](fixture::Fixture), the files one is made of, and [`Scrubber`](fixture::Scrubber), which takes credentials and identifiers out of a recording and refuses one that holds the key. |
 //! | [`vterm`] | [`VTerm`]: a virtual terminal, and a [`Report`](vterm::Report) of what each frame did to it. For tests of the presenter, and to parse a program's output. |
@@ -80,6 +81,7 @@ pub mod schema;
 pub mod scratch;
 pub mod seed;
 pub mod server;
+pub mod skip;
 #[cfg(unix)]
 pub mod stalled;
 pub mod timer;
@@ -101,6 +103,7 @@ pub use protocol::TestProtocol;
 pub use provider::{Response, ScriptedProvider};
 pub use scratch::Scratch;
 pub use server::{ReceivedRequest, ServerReply, SseServer};
+pub use skip::skip;
 #[cfg(unix)]
 pub use stalled::{Stalled, stalled_file};
 pub use timer::FakeTimer;
