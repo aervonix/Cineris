@@ -76,7 +76,9 @@ fn tampered(change: impl FnOnce(&mut ApprovalProposal)) -> ApprovalProposal {
 fn pins(proposal: &mut ApprovalProposal) -> &mut Vec<ProposedPin> {
     match proposal {
         ApprovalProposal::Project { pins, .. } | ApprovalProposal::UserPins { pins, .. } => pins,
-        ApprovalProposal::StoredApprovals { .. } | ApprovalProposal::Knowledge { .. } => {
+        ApprovalProposal::StoredApprovals { .. }
+        | ApprovalProposal::Knowledge { .. }
+        | ApprovalProposal::UserConfig { .. } => {
             unreachable!("no pins")
         }
     }
@@ -85,7 +87,9 @@ fn pins(proposal: &mut ApprovalProposal) -> &mut Vec<ProposedPin> {
 fn held(proposal: &mut ApprovalProposal) -> &mut Vec<ProposedPin> {
     match proposal {
         ApprovalProposal::Project { held, .. } | ApprovalProposal::UserPins { held, .. } => held,
-        ApprovalProposal::StoredApprovals { .. } | ApprovalProposal::Knowledge { .. } => {
+        ApprovalProposal::StoredApprovals { .. }
+        | ApprovalProposal::Knowledge { .. }
+        | ApprovalProposal::UserConfig { .. } => {
             unreachable!("no pins")
         }
     }
@@ -862,14 +866,24 @@ fn an_always_allow_is_signed_only_when_built_the_same_here() {
     other_rules.adds[0].pattern = "cargo *".to_owned();
     differs("other rules added", other_rules);
 
-    let other_unit = always_request(entry());
-    for said in [
-        approvals
-            .review(Yes::Stored(&other_unit))
-            .map(|_| String::new()),
-        approvals.sign_yes(&password(PASSWORD), Yes::Stored(&other_unit)),
+    // Another unit, the user's own configuration among them, which `attach`
+    // does not sign in this pull request: refused before the password.
+    for other in [
+        entry(),
+        ApprovalProposal::UserConfig {
+            revision: 1,
+            content: "[permissions]\nmode = \"unrestricted\"\n".to_owned(),
+        },
     ] {
-        assert_eq!(said, Err(Refused::Failed(OTHER_UNIT.to_owned())));
+        let other_unit = always_request(other);
+        for said in [
+            approvals
+                .review(Yes::Stored(&other_unit))
+                .map(|_| String::new()),
+            approvals.sign_yes(&password(PASSWORD), Yes::Stored(&other_unit)),
+        ] {
+            assert_eq!(said, Err(Refused::Failed(OTHER_UNIT.to_owned())));
+        }
     }
 }
 
