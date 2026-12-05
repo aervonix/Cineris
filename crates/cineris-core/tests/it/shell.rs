@@ -168,6 +168,8 @@ fn sys_a_command_is_given_the_environment_the_command_analysis_relies_on() {
             ("EXTRA_REMOVED", "gone"),
             ("PREFIXED_ONE", "gone"),
             ("KEPT", "yes"),
+            // The user would let git fetch on its own.
+            ("GIT_NO_LAZY_FETCH", "0"),
         ]);
         env.retain(|(name, _)| !name.eq_ignore_ascii_case("PATH"));
         env.push(("PATH".into(), path.clone().into()));
@@ -215,6 +217,14 @@ fn sys_a_command_is_given_the_environment_the_command_analysis_relies_on() {
         assert_eq!(
             env.get("GIT_CONFIG_VALUE_1").map(String::as_str),
             Some("false")
+        );
+
+        // Git does not fetch a partial clone's missing object on its own,
+        // whatever the user's environment said.
+        assert_eq!(
+            env.get("GIT_NO_LAZY_FETCH").map(String::as_str),
+            Some("1"),
+            "{text}"
         );
 
         // No provider's key: the built-in one's, a configured one's, and

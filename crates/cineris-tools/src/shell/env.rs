@@ -11,6 +11,10 @@
 //!   unless a command asks for it, a terminal that can do nothing, and no
 //!   prompt from `git`. A command has no terminal: a tool that waits for a
 //!   key would wait until the time limit.
+//! - **Git does not fetch on its own.** `GIT_NO_LAZY_FETCH=1`: a partial
+//!   clone's missing object is not fetched through the program its
+//!   promisor remote names, as the harness's own git is told. A git before
+//!   2.45 ignores it.
 //! - **What the command analysis relies on is made true**
 //!   (`docs/architecture/06-permissions-and-sandbox.md`, "Command analysis
 //!   as built"). The permission engine reads a command line and decides
@@ -90,6 +94,13 @@ const FIXED: &[(&str, &str)] = &[
     ("TERM", "dumb"),
     // Git fails with a message where it would have asked for a password.
     ("GIT_TERMINAL_PROMPT", "0"),
+    // Git never fetches a missing object of a partial clone on its own: a
+    // lazy fetch starts the clone's transport, a program the repository's
+    // configuration can name, from a command the analysis took to only
+    // read (`git log`, `git show`). As the harness's own git is told
+    // (`cineris_base::git::GIT_ENV`). A git before 2.45 does not know the
+    // variable and ignores it.
+    ("GIT_NO_LAZY_FETCH", "1"),
 ];
 
 /// The environment for a command: `inherited`, less [`DEFAULT_REMOVED`],
@@ -609,6 +620,8 @@ mod tests {
                 ("PAGER", "less"),
                 ("NO_COLOR", ""),
                 ("term", "lower"),
+                // A caller that would let git fetch on its own does not.
+                ("GIT_NO_LAZY_FETCH", "0"),
             ]),
             &[],
             false,
@@ -618,6 +631,11 @@ mod tests {
         assert_eq!(get(&built, "GIT_PAGER"), ["cat"]);
         assert_eq!(get(&built, "NO_COLOR"), ["1"]);
         assert_eq!(get(&built, "GIT_TERMINAL_PROMPT"), ["0"]);
+        assert_eq!(get(&built, "GIT_NO_LAZY_FETCH"), ["1"]);
+        // Nor under another spelling on Windows, where it is the same name.
+        let lower = build(env(&[("git_no_lazy_fetch", "0")]), &[], true);
+        assert!(get(&lower, "git_no_lazy_fetch").is_empty());
+        assert_eq!(get(&lower, "GIT_NO_LAZY_FETCH"), ["1"]);
         // Another variable on Linux, and the same one on Windows, where
         // two spellings of one name must not both be passed.
         assert_eq!(get(&built, "term"), ["lower"]);

@@ -306,8 +306,15 @@ fn the_environment_the_directory_and_the_input(test: &str, shell: Shell) {
         ";"
     };
 
-    // Tools are told not to draw and not to ask.
-    let prints: Vec<String> = ["TERM", "NO_COLOR", "GIT_PAGER", "GIT_TERMINAL_PROMPT"]
+    // Tools are told not to draw and not to ask, and git not to fetch on
+    // its own.
+    let prints: Vec<String> = [
+        "TERM",
+        "NO_COLOR",
+        "GIT_PAGER",
+        "GIT_TERMINAL_PROMPT",
+        "GIT_NO_LAZY_FETCH",
+    ]
         .iter()
         .map(|name| print_variable(&shell, name))
         .collect();
@@ -343,7 +350,7 @@ fn the_environment_the_directory_and_the_input(test: &str, shell: Shell) {
             .unwrap_or_else(|| panic!("no `{marker}` line: {text}"))
     };
     let (listing, input) = (at("==listing"), at("==input"));
-    assert_eq!(shown[..listing], ["dumb", "1", "cat", "0"], "{text}");
+    assert_eq!(shown[..listing], ["dumb", "1", "cat", "0", "1"], "{text}");
     assert!(
         shown[listing + 1..input].contains(&"at-the-root.txt"),
         "{text}"
