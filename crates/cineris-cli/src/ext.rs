@@ -380,25 +380,19 @@ pub(crate) fn ext(command: ExtCommand, name: &'static str) -> Done {
                     if !asks_again(&refused) {
                         return Err(fail(refused));
                     }
-                    to_add = read_again(&core, &project, &source, to_add, key).map_err(fail)?;
-                    if !to_add.evaluated {
-                        runtime
-                            .block_on(core.evaluate_extension(&mut to_add))
-                            .map_err(fail)?;
+                    match after_the_key(&core, &project, &source, to_add, key, &runtime)
+                        .map_err(fail)?
+                    {
+                        ReadAgain::NothingToDo(said) => {
+                            out(&said);
+                            return Ok(exit::COMPLETED);
+                        }
+                        ReadAgain::AskAgain(again, shown) => {
+                            out(&shown);
+                            to_add = *again;
+                            key = ask(&to_add, taken.as_mut())?;
+                        }
                     }
-                    // Read again, it may be approved as it is already (the
-                    // folder changed meanwhile to the version approved):
-                    // nothing is asked then (the independent review of the
-                    // fourth pull request).
-                    if let Some(said) = nothing_to_do(&to_add) {
-                        out(&to_add_text(&to_add));
-                        out(&said);
-                        return Ok(exit::COMPLETED);
-                    }
-                    out(&format!("\n{SHOWN_AGAIN}\n\n"));
-                    out(&to_add_text(&to_add));
-                    out(&diff_text(&to_add));
-                    key = ask(&to_add, taken.as_mut())?;
                 }
                 // The key goes when this arm ends, once it has signed.
                 let added = runtime.block_on(core.add_extension(to_add, &key));
@@ -464,6 +458,50 @@ fn read_again(
     let mut again = core.extension_to_add(project, source)?;
     again.evaluated_as(earlier);
     Ok(again)
+}
+
+/// What `ext add` does with a change read again once the approvals are
+/// open: nothing, or ask once more.
+#[cfg(feature = "scripts")]
+#[derive(Debug)]
+enum ReadAgain {
+    /// Approved as it is already: what to print, and nothing is asked.
+    NothingToDo(String),
+    /// The change read again, and what to print before the password is
+    /// asked once more.
+    AskAgain(Box<ToAdd>, String),
+}
+
+/// `earlier`, read again with the approvals opened with `key` (which goes
+/// here) and evaluated where its folder changed: approved as it is already
+/// (the folder changed meanwhile to the version approved), nothing is asked
+/// (the independent review of the fourth pull request); otherwise the change
+/// is shown again, against the version approved.
+#[cfg(feature = "scripts")]
+fn after_the_key(
+    core: &cineris_core::Core,
+    project: &Project,
+    source: &Path,
+    earlier: ToAdd,
+    key: cineris_core::signed::PersonKey,
+    runtime: &tokio::runtime::Runtime,
+) -> Result<ReadAgain, OpError> {
+    let mut to_add = read_again(core, project, source, earlier, key)?;
+    if !to_add.evaluated {
+        runtime.block_on(core.evaluate_extension(&mut to_add))?;
+    }
+    if let Some(said) = nothing_to_do(&to_add) {
+        return Ok(ReadAgain::NothingToDo(format!(
+            "{}{said}",
+            to_add_text(&to_add)
+        )));
+    }
+    let shown = format!(
+        "\n{SHOWN_AGAIN}\n\n{}{}",
+        to_add_text(&to_add),
+        diff_text(&to_add)
+    );
+    Ok(ReadAgain::AskAgain(Box::new(to_add), shown))
 }
 
 /// What `ext add` says in a build without the script engine (decision

@@ -1017,7 +1017,13 @@ fn a_change_read_again_as_the_approved_version_is_nothing_to_do() {
     let refused = locked.approved_version_shown(&to_add, &key).unwrap_err();
     assert!(asks_again(&refused), "{refused:?}");
     World::extension(&source, "tracker", "find");
-    let again = read_again(&locked, &project, &source, to_add, key).unwrap();
-    let said = nothing_to_do(&again).expect("approved as it is");
-    assert!(said.contains("nothing to do"), "{said}");
+    // As the `Add` arm takes it after the key: nothing to do, and no
+    // password asked again.
+    match after_the_key(&locked, &project, &source, to_add, key, &runtime).unwrap() {
+        ReadAgain::NothingToDo(said) => {
+            assert!(said.contains("nothing to do"), "{said}");
+            assert!(!said.contains(SHOWN_AGAIN), "{said}");
+        }
+        ReadAgain::AskAgain(_, shown) => panic!("asked again: {shown}"),
+    }
 }

@@ -100,6 +100,15 @@ pub(crate) use super::without_engine::SessionView;
 #[cfg(feature = "scripts")]
 pub(crate) use pipeline::{Finding, SessionView, start, user_extensions_folder};
 
+/// What the person is told of a hand edit approved while a turn ran
+/// (step 29, the second round of the fourth pull request's review): true
+/// whether the session had the old version loaded (an edit made during the
+/// turn, which no look saw) or held it.
+#[cfg(feature = "scripts")]
+pub(crate) const AT_A_LATER_START: &str = "A turn was running, so this version is loaded when \
+     a turn next starts with none running. Until then the session keeps what it had: the \
+     version loaded before, or the extension held, its gates failing.";
+
 impl crate::Core {
     /// Ends the session `session`'s finding of its extensions where it
     /// stands, as the end of its work before it is done would (a panic in

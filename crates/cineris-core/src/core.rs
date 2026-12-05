@@ -2514,7 +2514,16 @@ impl Core {
                 if let Some(why) = live.verifier.why_none().await {
                     return Err(error(ErrorKind::Usage, code::NO_CHECKS, why.message()));
                 }
-                live.handle.verify()?;
+                // Begun under the lock a turn's start holds, as a prompt's
+                // turn is, and only for the moment the run is marked: a hand
+                // edit's yes settles the session only when no turn runs and
+                // none is starting, and a verify-only run is a turn to it
+                // (the second round of step 29's fourth pull request's
+                // review). The checks themselves run after it is let go.
+                {
+                    let _starting = live.turn_start.lock().await;
+                    live.handle.verify()?;
+                }
                 Ok(OpResult::VerifyRun(Empty {}))
             }
             Op::ModelsList(_) => Ok(OpResult::ModelsList(ModelsListResult {

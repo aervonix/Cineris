@@ -316,11 +316,9 @@ fn approved_said(code: &str, approved: &Approved) -> String {
     }];
     match &approved.loaded {
         // Approved while a turn ran: nothing is reloaded under it.
-        Err(_) if approved.at_next_turn => said.push(
-            "A turn was running, so it is loaded at the start of the session's next turn, and \
-             stays held until then, its gates failing."
-                .to_owned(),
-        ),
+        Err(_) if approved.at_next_turn => {
+            said.push(crate::ext::found::AT_A_LATER_START.to_owned());
+        }
         Ok(loaded) => {
             said.push("It is loaded in this session.".to_owned());
             if !loaded.tools.is_empty() {
