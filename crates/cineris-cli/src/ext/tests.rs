@@ -910,3 +910,38 @@ fn a_locked_ext_add_of_a_change_is_read_again_against_the_approved_version() {
     locked.approved_version_shown(&again, &key).unwrap();
     runtime.block_on(locked.add_extension(again, &key)).unwrap();
 }
+
+/// Read again once the approvals are open, a folder put back meanwhile to
+/// the version approved is approved as it is already: `ext add` says there
+/// is nothing to do, and asks no password again (the independent review of
+/// the fourth pull request).
+#[cfg(feature = "scripts")]
+#[test]
+fn a_change_read_again_as_the_approved_version_is_nothing_to_do() {
+    let home = crate::test_home::Home::new("ext_add_locked_back");
+    let key = home.put_key();
+    home.core.open_approvals(&key).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let source = home.dir.join("src/tracker");
+    World::extension(&source, "tracker", "find");
+    let project = home.core.project(&home.workspace).unwrap();
+    let to_add = home.core.extension_to_add(&project, &source).unwrap();
+    assert_eq!(nothing_to_do(&to_add), None);
+    runtime
+        .block_on(home.core.add_extension(to_add, &key))
+        .unwrap();
+
+    World::extension(&source, "tracker", "find_more");
+    let locked = home.another_core();
+    let project = locked.project(&home.workspace).unwrap();
+    let to_add = locked.extension_to_add(&project, &source).unwrap();
+    assert_eq!(nothing_to_do(&to_add), None);
+    let refused = locked.approved_version_shown(&to_add, &key).unwrap_err();
+    assert!(asks_again(&refused), "{refused:?}");
+    World::extension(&source, "tracker", "find");
+    let again = read_again(&locked, &project, &source, to_add, key).unwrap();
+    let said = nothing_to_do(&again).expect("approved as it is");
+    assert!(said.contains("nothing to do"), "{said}");
+}
