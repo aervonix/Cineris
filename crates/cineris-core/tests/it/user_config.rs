@@ -569,6 +569,7 @@ fn with_the_approvals_open_a_store_that_does_not_check_holds_a_providers_destina
             "unsigned",
             Some("version = 1\nrevision = 1\ncontent = \"{}\"\n"),
         ),
+        ("unreadable", Some("version = 2\n")),
     ] {
         let world = World::new(&format!("user_config_open_no_pin_{case}"), []);
         world.unapproved_user_config(DESTINATION);
@@ -597,6 +598,103 @@ fn with_the_approvals_open_a_store_that_does_not_check_holds_a_providers_destina
             assert!(!url.contains("elsewhere.example"), "{case}: in force: {url}");
         });
     }
+}
+
+/// A store that is not the person's never stops an approval: one unsigned
+/// at the last revision a file may hold, written by a command with the
+/// user's rights, is overwritten by the person's yes at the open, at a
+/// fresh revision, and the widening applies.
+#[test]
+fn a_forged_store_at_the_last_revision_is_overwritten_by_a_yes() {
+    let world = World::new("user_config_forged_last_revision", []);
+    world.unapproved_user_config(ALLOW_CURL);
+    std::fs::write(
+        world.dirs().state.unwrap().join("user-config.toml"),
+        "version = 1\nrevision = 9223372036854775807\ncontent = \"{}\"\n",
+    )
+    .unwrap();
+    let core = world.core();
+    world.run(async {
+        let (state, asked) = open(&world, &core, ClientInfo::user(), crate::yes_to).await;
+        state.unwrap();
+        assert_eq!(about_the_file(&asked).len(), 1, "{asked:?}");
+        let approved = store(&world)
+            .verified(Some(&crate::person().verifier()))
+            .expect("the yes was kept");
+        assert_eq!(approved.revision(), 1);
+        let front = Front::start(&world, &core).await;
+        assert!(rules(&front).await.contains("curl"));
+        front.close().await;
+    });
+}
+
+/// `config approve` (what `cineris config approve` and `cineris ext
+/// disable` call) over a store this build does not read: what was shown
+/// waiting is signed, and the store written anew. A store that cannot be
+/// opened at all is an error that names it and says what to do, never
+/// "nothing waits".
+#[test]
+fn config_approve_over_a_store_it_cannot_read_signs_a_new_one_or_says_why() {
+    let world = World::new("user_config_unreadable_store", []);
+    world.unapproved_user_config(ALLOW_CURL);
+    let path = world.dirs().state.unwrap().join("user-config.toml");
+    std::fs::write(&path, "version = 2\n").unwrap();
+    let core = world.closed_core();
+    world.set_up_key(&core);
+    let waiting = core
+        .user_config_waiting(&world.workspace)
+        .expect("listed")
+        .expect("the allow rule waits");
+    let approved = core
+        .approve_user_config(&world.workspace, Some(&waiting), &[], crate::person().key())
+        .expect("answered");
+    assert_eq!(
+        approved,
+        cineris_core::UserConfigApproved::Approved { revision: 1 }
+    );
+    assert!(verified(&world));
+
+    // A folder at the store's name cannot be opened: said, with the file.
+    world.unapproved_user_config(&format!("{ALLOW_CURL}{DENY_RM}\n[shell]\nprogram = \"zsh\"\n"));
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let waiting = core
+        .user_config_waiting(&world.workspace)
+        .expect("listed")
+        .expect("the file waits");
+    let failure = core
+        .approve_user_config(&world.workspace, Some(&waiting), &[], crate::person().key())
+        .expect_err("no yes can be kept");
+    assert_eq!(failure.code, "approval_unreadable");
+    assert!(
+        failure.message.contains("user-config.toml")
+            && failure.message.contains("move that file aside"),
+        "{}",
+        failure.message
+    );
+}
+
+/// A reset moves an approval of the user's own file it cannot read aside,
+/// as it does a lock: it pinned nothing, so nothing is lifted, and the next
+/// yes writes a new one.
+#[test]
+fn a_reset_sets_aside_a_store_it_cannot_read() {
+    let world = World::new("user_config_reset_unreadable", []);
+    world.unapproved_user_config(ALLOW_CURL);
+    let path = world.dirs().state.unwrap().join("user-config.toml");
+    std::fs::write(&path, "version = 2\n").unwrap();
+    let core = world.core();
+    let (_, report) = core
+        .reset_approvals_within(
+            b"a new password, chosen at a reset",
+            cineris_policy::test_support::Person::cost(),
+            std::time::Duration::ZERO,
+        )
+        .unwrap();
+    assert!(!path.exists(), "moved aside");
+    let said = report.user_config_set_aside.expect("said");
+    assert!(said.contains("moved aside"), "{said}");
+    assert!(report.left.is_empty(), "{:?}", report.left);
 }
 
 /// What `cineris config approve` lists before the password, with no

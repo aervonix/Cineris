@@ -182,12 +182,18 @@ fn a_reset_says_each_store_it_left_as_it_was() {
         stored: 3,
         learned: 3,
         user_config: true,
+        user_config_set_aside: Some(
+            "The approval of your own configuration could not be read, so it counted for \
+             nothing, and it was moved aside to `~/x`: your next yes writes a new one."
+                .to_owned(),
+        ),
         left: vec![
             "~/.local/state/cineris/trust.toml could not be read".to_owned(),
             "a\u{1b}[2Jb".to_owned(),
         ],
     };
     let said = reset_text("key 0123", &report);
+    assert!(said.contains("moved aside to `~/x`"), "{said}");
     assert!(
         said.contains("off 2 of your own pins, 1 projects' trust and 3 projects' stored"),
         "{said}"
@@ -209,10 +215,12 @@ fn a_reset_says_each_store_it_left_as_it_was() {
         stored: 0,
         learned: 0,
         user_config: false,
+        user_config_set_aside: None,
         left: Vec::new(),
     };
     let said = reset_text("key 0123", &none);
     assert!(!said.contains("Left as it was"));
+    assert!(!said.contains("moved aside"), "{said}");
     assert!(!said.contains("accepted commands"), "{said}");
 }
 

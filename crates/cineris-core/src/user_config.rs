@@ -151,22 +151,29 @@ pub(crate) type Entry = (String, String, bool);
 
 /// What a person who can sign is asked about the user's own file, when it
 /// widens past the verified pin: `None` when nothing of it waits, when the
-/// approvals are not open (nothing could be signed), or when a proposal
-/// cannot be worked out (no state directory; a store that cannot be read).
-/// `loaded` is a load with `options`, the pin as [`pin_state`] reads it now.
+/// approvals are not open (nothing could be signed), or when there is no
+/// state directory. `loaded` is a load with `options`, the pin as
+/// [`pin_state`] reads it now.
 ///
 /// A yes signs the whole file's pinned part, every profile it defines
 /// included, so the list is taken from a load of each profile it defines
 /// too: a yes never signs what was not shown. A file that changed between
 /// these loads asks nothing now; the next look does.
+///
+/// # Errors
+///
+/// When the store cannot be opened or read, so that no yes could be kept
+/// ([`said`] says it to a person). A store that reads and is not the
+/// person's is no error: a yes overwrites it.
 pub(crate) fn look(
     inner: &Inner,
     options: &LoadOptions,
     state: Option<&StateDir>,
     loaded: &Loaded,
-) -> Option<Question> {
-    let verifier = inner.person.verifier()?;
-    let state = state?;
+) -> Result<Option<Question>, UserConfigError> {
+    let (Some(verifier), Some(state)) = (inner.person.verifier(), state) else {
+        return Ok(None);
+    };
     // A yes signs the file's whole pinned part, so it is asked only over a
     // load that listed every pinned value not in force: one judged against
     // the verified pin, or against the defaults whole. A load that took
@@ -176,19 +183,44 @@ pub(crate) fn look(
         options.user_pin,
         UserPinState::Verified(_) | UserPinState::AwaitingYes
     ) {
-        return None;
+        return Ok(None);
     }
-    let (resources, entries) = listing(inner, options, loaded)?;
+    let Some((resources, entries)) = listing(inner, options, loaded) else {
+        return Ok(None);
+    };
     let store = UserConfigStore::new(state.user_config_file(), Arc::clone(&inner.options.clock));
-    let proposal = store
-        .propose(&loaded.user_pin.canonical(), &verifier)
-        .ok()??;
-    Some(Question {
+    let Some(proposal) = store.propose(&loaded.user_pin.canonical(), &verifier)? else {
+        return Ok(None);
+    };
+    Ok(Some(Question {
         file: file_of(inner, loaded),
         resources,
         proposal,
         entries,
-    })
+    }))
+}
+
+/// Why no yes to the user's file could be kept now, as a person reads it:
+/// the person's approvals are open and the store cannot be opened or read.
+/// `None` otherwise.
+pub(crate) fn store_unreadable(inner: &Inner, state: Option<&StateDir>) -> Option<String> {
+    inner.person.verifier()?;
+    match UserConfigStore::new(state?.user_config_file(), Arc::clone(&inner.options.clock))
+        .unchecked()
+    {
+        Err(failure @ UserConfigError::Read { .. }) => Some(said(&failure)),
+        _ => None,
+    }
+}
+
+/// A store error of [`look`] as a person reads it: the file, why, and what
+/// to do.
+pub(crate) fn said(error: &UserConfigError) -> String {
+    format!(
+        "{error}. Nothing of your configuration file can be approved until it can: move that \
+         file aside or give it back its permissions, then approve again (`cineris config \
+         approve`)."
+    )
 }
 
 /// The user's file, as a person reads it.
