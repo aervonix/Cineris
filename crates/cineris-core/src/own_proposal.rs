@@ -207,6 +207,33 @@ impl Core {
         }))
     }
 
+    /// Whether everything `proposal`, a ledger proposed for changing the
+    /// entries of `workspace`'s project with `changes` and `add`, keeps
+    /// beyond what the change grants is in the ledger as the person's key
+    /// `key` finds it, at the hash shown: for a front end that showed what
+    /// it keeps read with no key before the password
+    /// ([`Core::kept_by_project_proposal`]; `cineris attach`), to refuse
+    /// after it, signing nothing, an item their key never signed.
+    ///
+    /// # Errors
+    ///
+    /// Of kind `usage`: the key may not sign here (`key_refused`), the
+    /// change is refused, or an item is not signed by the key
+    /// (`not_verified`).
+    pub fn own_knowledge_keeps(
+        &self,
+        workspace: &Path,
+        (changes, add): (
+            &[cineris_protocol::project::EntryChange],
+            &[cineris_protocol::project::NewEntry],
+        ),
+        proposal: &ApprovalProposal,
+        key: &PersonKey,
+    ) -> Result<(), OpError> {
+        self.own_key(key)?;
+        crate::knowledge::kept_verified(self, workspace, (changes, add), proposal, key.verifier())
+    }
+
     /// What a yes to the held MCP tool `tool` (`server/tool`) would write,
     /// its definition as `shown`: pinned by the hash this core computes
     /// from `shown`, in the project's trust (`in_project`) or the user's

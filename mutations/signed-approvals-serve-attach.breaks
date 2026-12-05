@@ -278,14 +278,74 @@ caught-by:
     cineris-cli::bin/cineris attach::approvals::tests::a_grant_shows_every_entry_the_ledger_keeps_and_refuses_one_it_cannot_place
 
 [break] a-kept-entry-is-placed-at-any-hash
-rule: An entry a proposed ledger keeps is shown only at the hash this reading finds it at: one named at a hash this terminal cannot place is refused before the password (F1).
+rule: An entry a proposed ledger keeps is shown as running without asking only at the hash this reading finds it at: an acceptance whose text has changed since is shown as accepted at a text no longer in the files, never as running (F1; the maintainers' rule of 2026-12-04).
 file: crates/cineris-knowledge/src/project.rs
-in: kept
+in: Prepared::kept
 find: .find(|((id, hash), _)| *id == entry.id && *hash == entry.hash);
 replace: .find(|((id, _), _)| *id == entry.id);
 packages: cineris-knowledge,cineris-cli
 caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::an_acceptance_of_an_entry_edited_since_is_shown_as_stale_and_signed
+
+[break] a-stale-acceptance-is-refused
+rule: An acceptance the ledger in the person's files holds whose text is no longer there (edited or deleted since) is shown so, and the yes signed: what the person's key signed is never refused (the maintainers' rule of 2026-12-04, refining the owner's option B).
+file: crates/cineris-knowledge/src/project.rs
+in: Prepared::kept
+find: None => lines.push(format!("{}{STALE}", entry.id))
+replace: None => return Err(String::new())
+packages: cineris-knowledge,cineris-cli
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::an_acceptance_of_an_entry_edited_since_is_shown_as_stale_and_signed
+    cineris-cli::bin/cineris attach::approvals::tests::an_acceptance_of_an_entry_deleted_since_is_shown_as_stale_and_signed
+
+[break] a-stale-shared-decision-is-refused
+rule: A decision the ledger in the person's files holds of a shared entry a pull took away is shown so, in the shared form, and the yes signed (the maintainers' rule of 2026-12-04).
+file: crates/cineris-knowledge/src/project.rs
+in: Prepared::kept
+find: None => lines.push(shared_stale(&decision.hash))
+replace: None => return Err(String::new())
+packages: cineris-knowledge,cineris-cli
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::a_decision_of_a_shared_entry_a_pull_took_away_is_shown_as_stale_and_signed
+
+[break] an-item-the-files-ledger-does-not-hold-is-taken
+rule: An entry a proposed ledger keeps that the ledger in the person's files does not hold, and the change does not grant, is refused before the password: a server added it (the maintainers' rule of 2026-12-04).
+file: crates/cineris-knowledge/src/project.rs
+in: Prepared::holds
+find: Kept::Private(id, hex) => ledger.accepted.iter().any(
+replace: Kept::Private(id, hex) => true || ledger.accepted.iter().any(
+packages: cineris-knowledge,cineris-cli
+caught-by:
     cineris-cli::bin/cineris attach::approvals::tests::a_grant_shows_every_entry_the_ledger_keeps_and_refuses_one_it_cannot_place
+
+[break] a-decision-the-files-ledger-does-not-hold-is-taken
+rule: A shared entry's decision a proposed ledger keeps that the ledger in the person's files does not hold, and the change does not grant, is refused before the password (the maintainers' rule of 2026-12-04).
+file: crates/cineris-knowledge/src/project.rs
+in: Prepared::holds
+find: Kept::Shared(hex) => ledger.decisions.iter().any(
+replace: Kept::Shared(hex) => true || ledger.decisions.iter().any(
+packages: cineris-knowledge,cineris-cli
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::a_grant_shows_every_entry_the_ledger_keeps_and_refuses_one_it_cannot_place
+
+[break] an-unsigned-kept-item-is-taken-after-the-password
+rule: After the password, everything a grant's proposed ledger keeps is held to the ledger as the person's key finds it, at the hash shown: an item the files' ledger holds that the key never signed signs nothing, and `attach` says the password was typed but nothing was signed (the maintainers' rule of 2026-12-04).
+file: crates/cineris-knowledge/src/project.rs
+in: Prepared::unverified
+find: if !granted_private(&entry.id) && !signed {
+replace: if false {
+packages: cineris-knowledge,cineris-cli
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::an_item_planted_in_the_files_ledger_is_refused_after_the_password
+
+[break] attach-does-not-check-what-a-grant-keeps-with-the-key
+rule: `attach` holds what a grant keeps to the ledger as the person's key finds it, after the password and before it signs (the maintainers' rule of 2026-12-04).
+file: crates/cineris-cli/src/attach/approvals.rs
+in: sign_yes
+find: if let (Yes::Knowledge { change, .. }, ApprovalProposal::Knowledge { .. }) = (yes, theirs) {
+replace: if let (Yes::Knowledge { change, .. }, ApprovalProposal::Project { .. }) = (yes, theirs) {
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::an_item_planted_in_the_files_ledger_is_refused_after_the_password
 
 [break] a-granted-entry-is-taken-at-any-hash
 rule: An entry the change grants is taken from a proposed ledger only at the hash the change grants it at: another is refused before the password (F1).
@@ -333,3 +393,23 @@ find: return reviewed.clone();
 replace: return reviewed.iter().take(1).cloned().collect();
 caught-by:
     cineris-tui app::state::approvals::tests::a_grant_of_what_was_learned_in_a_front_end_that_builds_its_own_shows_and_signs_its_own
+
+[break] a-withdrawn-item-is-held
+rule: What the person withdrew since (`[[withdrawn]]`, read with no key) is taken out of the ledger in the files before the password: an item a server keeps that the person withdrew is refused there, never shown as running (the third review of the settled rule, L-a).
+file: crates/cineris-knowledge/src/project.rs
+in: Prepared::holds
+find: let withdrawn = |taken: &Withdrawal| withdrawals.contains(taken);
+replace: let withdrawn = |taken: &Withdrawal| withdrawals.is_empty() && withdrawals.contains(taken);
+packages: cineris-knowledge,cineris-cli
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::a_withdrawn_item_kept_by_the_proposal_is_refused_before_the_password
+
+[break] an-unsigned-decision-is-taken-after-the-password
+rule: After the password, a shared entry's decision a grant's proposed ledger keeps is held to the ledger as the person's key finds it: one planted in the files' ledger unsigned signs nothing (the third review of the settled rule, L-b).
+file: crates/cineris-knowledge/src/project.rs
+in: Prepared::unverified
+find: if !granted_shared(&decision.hash) && !signed {
+replace: if false {
+packages: cineris-knowledge,cineris-cli
+caught-by:
+    cineris-cli::bin/cineris attach::approvals::tests::an_item_planted_in_the_files_ledger_is_refused_after_the_password

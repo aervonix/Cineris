@@ -1649,6 +1649,30 @@ pub(crate) fn strip_ledgers(
 /// nothing. `None` when, judged with the key, it grants nothing: for a front
 /// end that builds what it signs on its own side (`cineris attach`;
 /// `crate::own_proposal`). Blocks.
+/// Whether everything `proposal` keeps beyond what the change grants is
+/// in the ledger as `verifier`, the person's key's, finds it, at the hash
+/// shown (`Prepared::unverified`): for a front end that showed what it
+/// keeps read with no key (`cineris attach`), to refuse after the password,
+/// signing nothing, an item the person's key never signed.
+pub(crate) fn kept_verified(
+    core: &Core,
+    workspace: &Path,
+    (changes, add): (
+        &[cineris_protocol::project::EntryChange],
+        &[cineris_protocol::project::NewEntry],
+    ),
+    proposal: &ApprovalProposal,
+    verifier: Verifier,
+) -> Result<(), OpError> {
+    let (project, key) = at(core, workspace)?;
+    screen(&project, &core.inner.providers.filter, None, changes, add)?;
+    let prepared = prepared(core, &project, &key, Some(verifier), (changes, add))?;
+    match prepared.unverified(proposal) {
+        None => Ok(()),
+        Some(why) => Err(error(ErrorKind::Usage, "not_verified", format!("{why}."))),
+    }
+}
+
 pub(crate) fn own_change(
     core: &Core,
     workspace: &Path,

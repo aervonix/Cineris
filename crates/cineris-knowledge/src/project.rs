@@ -1816,6 +1816,11 @@ pub struct Prepared {
     places: Places,
 }
 
+/// How [`Prepared::kept`] names, after the entry's id, an acceptance the
+/// ledger keeps of an entry whose text is no longer the one accepted.
+pub(crate) const STALE: &str = ": accepted at a text no longer in your files. It runs without asking \
+     only if the entry reads that text again.";
+
 /// Every entry a reading of the store can name, for [`Prepared::kept`].
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct Places {
@@ -1886,34 +1891,29 @@ impl Prepared {
     }
 
     /// What `proposal`, a ledger another program proposes for this
-    /// change, keeps running without asking beyond what the change itself
-    /// grants, a line each, as this reading names it: each accepted entry's
+    /// change, keeps beyond what the change itself grants, a line each, as
+    /// this reading of the person's files names it: each kept entry's
     /// command line, its folder and its purpose, and each of the shared
-    /// file's. A front end that does not build the proposal before the
-    /// password (`cineris attach`, whose key is made only by it) shows
-    /// these beside [`preview`](Self::preview), so that a ledger put back
-    /// from before a withdrawal is seen before it is signed again (the
-    /// review of `attach`'s grants, F1).
+    /// file's; one whose text is no longer in the files (edited, deleted,
+    /// or a shared entry a pull took away) as accepted at a text no longer
+    /// there, which grants nothing until the entry reads that text again. A
+    /// front end that builds the proposal only after the password (`cineris
+    /// attach`, whose key is made only by it) shows these beside
+    /// [`preview`](Self::preview), so that a ledger put back from before a
+    /// withdrawal is seen before it is signed again (the review of
+    /// `attach`'s grants, F1). Read with no key: what decides is the ledger
+    /// in the person's files as it stands ([`holds`](Self::holds)), checked
+    /// with the key after the password ([`unverified`](Self::unverified)).
     ///
     /// # Errors
     ///
-    /// When `proposal` is not a ledger of this project, or names an entry
-    /// this reading cannot place: an id or a hash that is not an entry's
-    /// here, or another hash than the change grants an entry at. A line
-    /// that cannot be named is not shown as nothing.
+    /// When `proposal` is not a ledger of this project, keeps what the
+    /// ledger in the person's files does not hold and the change does not
+    /// grant, or takes an entry the change grants at another hash than the
+    /// change grants it at. A line that cannot be named is not shown as
+    /// nothing.
     pub fn kept(&self, proposal: &ApprovalProposal) -> Result<Vec<String>, String> {
-        let ApprovalProposal::Knowledge {
-            key,
-            accepted,
-            decisions,
-            ..
-        } = proposal
-        else {
-            return Err("it is not a ledger of what was learned".to_owned());
-        };
-        if *key != self.key {
-            return Err(format!("it is the ledger of another project ({key})"));
-        }
+        let (accepted, decisions) = self.of_this_project(proposal)?;
         let mut lines = Vec::new();
         for entry in accepted {
             let granted = self.effects.iter().find_map(|effect| match effect {
@@ -1930,6 +1930,12 @@ impl Prepared {
                 }
                 None => {}
             }
+            if !self.holds(Kept::Private(&entry.id, &entry.hash)) {
+                return Err(format!(
+                    "it keeps {}, which the ledger in your files does not hold, or which you withdrew since",
+                    entry.id
+                ));
+            }
             let place = self
                 .places
                 .private
@@ -1937,14 +1943,9 @@ impl Prepared {
                 .find(|((id, hash), _)| *id == entry.id && *hash == entry.hash);
             match place {
                 Some((_, line)) => {
-                    lines.push(format!("{} still runs without asking: {line}", entry.id))
+                    lines.push(format!("{} still runs without asking: {line}", entry.id));
                 }
-                None => {
-                    return Err(format!(
-                        "it accepts {} at a text this terminal does not find in your files",
-                        entry.id
-                    ));
-                }
+                None => lines.push(format!("{}{STALE}", entry.id)),
             }
         }
         for decision in decisions {
@@ -1957,6 +1958,13 @@ impl Prepared {
             if granted {
                 continue;
             }
+            if !self.holds(Kept::Shared(&decision.hash)) {
+                return Err(
+                    "it keeps an entry of the repository's shared file that the ledger in your \
+                     files does not hold, or that you withdrew since"
+                        .to_owned(),
+                );
+            }
             let place = self
                 .places
                 .shared
@@ -1964,15 +1972,141 @@ impl Prepared {
                 .find(|(hash, _)| *hash == decision.hash);
             match place {
                 Some((_, line)) => lines.push(line.clone()),
-                None => {
-                    return Err(
-                        "it accepts an entry of the repository's shared file that this terminal \
-                         does not find in it"
-                            .to_owned(),
-                    );
-                }
+                None => lines.push(shared_stale(&decision.hash)),
             }
         }
         Ok(lines)
     }
+
+    /// What `proposal` keeps beyond what the change grants that the key did
+    /// not find accepted when this was worked out, said in a sentence, or
+    /// `None`: for a front end that showed [`kept`](Self::kept) before the
+    /// password, read with no key, to refuse after it, signing nothing, an
+    /// item the ledger in the files holds that the person's key never
+    /// signed (planted unsigned, signed by another key, or withdrawn since),
+    /// or one at another hash than was shown. This must be worked out with
+    /// the person's key.
+    #[must_use]
+    pub fn unverified(&self, proposal: &ApprovalProposal) -> Option<String> {
+        let Ok((accepted, decisions)) = self.of_this_project(proposal) else {
+            return Some("it is not this project's ledger".to_owned());
+        };
+        let granted_private = |id: &EntryId| {
+            self.effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Accept { id: named, .. } if named == id))
+        };
+        let granted_shared = |hex: &str| {
+            self.effects.iter().any(|effect| match effect {
+                Effect::AcceptShared { hash } | Effect::Leaves { to: hash, .. } => {
+                    hash.to_hex() == hex
+                }
+                Effect::Accept { .. } => false,
+            })
+        };
+        for entry in accepted {
+            let signed = self
+                .verified
+                .private()
+                .any(|(id, hash)| *id == entry.id && hash.to_hex() == entry.hash);
+            if !granted_private(&entry.id) && !signed {
+                return Some(format!(
+                    "it keeps {}, which your key did not sign as it was shown",
+                    entry.id
+                ));
+            }
+        }
+        for decision in decisions {
+            let signed = self
+                .verified
+                .shared()
+                .any(|hash| hash.to_hex() == decision.hash);
+            if !granted_shared(&decision.hash) && !signed {
+                return Some(
+                    "it keeps an entry of the repository's shared file that your key did not \
+                     sign"
+                        .to_owned(),
+                );
+            }
+        }
+        None
+    }
+
+    /// The accepted entries and decisions of `proposal`, when it is this
+    /// project's ledger.
+    fn of_this_project<'p>(
+        &self,
+        proposal: &'p ApprovalProposal,
+    ) -> Result<
+        (
+            &'p [cineris_protocol::methods::ProposedEntry],
+            &'p [cineris_protocol::methods::ProposedDecision],
+        ),
+        String,
+    > {
+        let ApprovalProposal::Knowledge {
+            key,
+            accepted,
+            decisions,
+            ..
+        } = proposal
+        else {
+            return Err("it is not a ledger of what was learned".to_owned());
+        };
+        if *key != self.key {
+            return Err(format!("it is the ledger of another project ({key})"));
+        }
+        Ok((accepted, decisions))
+    }
+
+    /// **The one criterion** of [`kept`](Self::kept), read with no key:
+    /// whether the ledger in the person's files holds `item`, so that it
+    /// may be shown, with a line saying so when its text is no longer in
+    /// the files; an item it does not hold, which a server added, is
+    /// refused. The person's own signed ledger decides (the maintainers'
+    /// rule of 2026-12-04, refining the owner's answer, option B): what
+    /// their key signed is never refused, and after the password
+    /// [`unverified`](Self::unverified) holds the item to the ledger as
+    /// the key finds it. What the person withdrew since (`[[withdrawn]]`,
+    /// read with no key as well) is taken out first, so that an item they
+    /// withdrew is refused before the password, never shown as running
+    /// (the third review of the settled rule, L-a).
+    fn holds(&self, item: Kept<'_>) -> bool {
+        let (Some(ledger), withdrawals) = (&self.base.0, &self.base.1) else {
+            return false;
+        };
+        let withdrawn = |taken: &Withdrawal| withdrawals.contains(taken);
+        match item {
+            Kept::Private(id, hex) => ledger.accepted.iter().any(|(named, hash)| {
+                named == id
+                    && hash.to_hex() == hex
+                    && !withdrawn(&Withdrawal::Private {
+                        id: id.clone(),
+                        hash: *hash,
+                    })
+            }),
+            Kept::Shared(hex) => ledger.decisions.iter().any(|hash| {
+                hash.to_hex() == hex && !withdrawn(&Withdrawal::Shared { hash: *hash })
+            }),
+        }
+    }
+}
+
+/// The line of a decision the ledger keeps of a shared entry whose text is
+/// no longer in the shared file (`hex`, its hash): named as the shared
+/// file's entries are named.
+fn shared_stale(hex: &str) -> String {
+    format!(
+        "the repository's entry s_{}{STALE}",
+        hex.get(..32).unwrap_or(hex)
+    )
+}
+
+/// An acceptance a proposed ledger keeps, for [`Prepared::holds`].
+#[derive(Debug, Clone, Copy)]
+enum Kept<'a> {
+    /// A private entry's, by its id and its content hash in hexadecimal.
+    Private(&'a EntryId, &'a str),
+    /// A shared entry's decision, by its content hash in hexadecimal.
+    Shared(&'a str),
 }
