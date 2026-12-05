@@ -399,3 +399,34 @@ fn a_store_round_trips_any_text() {
         odd
     );
 }
+
+/// A reset takes the pin's signature off and keeps its content, to show
+/// what was approved: the store is then no pin. With no file, or one with
+/// no signature, it writes nothing and says so.
+#[test]
+fn a_reset_strips_the_signature_and_keeps_the_content() {
+    let scratch = Scratch::new();
+    let store = store(&scratch);
+    let person = Person::new();
+    assert!(
+        !store.strip_signature().unwrap(),
+        "no file: nothing taken off"
+    );
+    approve(&store, &person, CONTENT);
+    assert!(store.strip_signature().unwrap());
+    assert!(
+        matches!(
+            store.verified(Some(&person.verifier())),
+            Err(NoPin::Unsigned)
+        ),
+        "{:?}",
+        store.verified(Some(&person.verifier()))
+    );
+    let unchecked = store.unchecked().unwrap().expect("the file is kept");
+    assert_eq!(unchecked.content, CONTENT);
+    assert!(!unchecked.signed);
+    assert!(
+        !store.strip_signature().unwrap(),
+        "nothing left to take off"
+    );
+}

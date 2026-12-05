@@ -131,16 +131,18 @@ pub struct LoadOptions {
     /// the defaults where there is none, or as it is
     /// (`docs/architecture/08-configuration.md`, "What your own file may
     /// do"). The caller's answer, as `trust` is: this crate does not read
-    /// the signed store. [`LoadOptions::new`] gives
-    /// [`UserPinState::FileAsIs`], today's behaviour, until a later part of
-    /// the same pull request makes every caller choose.
+    /// the signed store. Every caller states it ([`LoadOptions::new`]): a
+    /// session's is the store verified with the person's key, and
+    /// [`UserPinState::FileAsIs`] is the product's only where the owner
+    /// chose it, a headless run with no terminal.
     pub user_pin: UserPinState,
 }
 
 impl LoadOptions {
-    /// Options with no workspace, no profile and no overrides.
+    /// Options with no workspace, no profile and no overrides, the user's
+    /// own file judged as `user_pin` says.
     #[must_use]
-    pub fn new(env: Env) -> Self {
+    pub fn new(env: Env, user_pin: UserPinState) -> Self {
         Self {
             dirs: Dirs::from_env(&env),
             env,
@@ -149,7 +151,7 @@ impl LoadOptions {
             profile: None,
             overrides: Vec::new(),
             strict: false,
-            user_pin: UserPinState::FileAsIs,
+            user_pin,
         }
     }
 

@@ -128,8 +128,9 @@ impl std::fmt::Debug for SessionConfig {
 }
 
 /// The files a session's configuration was read from, and the trust
-/// store's, each stamped: what a reload looks at. Only a reload, which holds
-/// the session's reload lock, takes this lock, across the reads it makes.
+/// store's and the pin of the user's own file's (`user-config.toml`), each
+/// stamped: what a reload looks at. Only a reload, which holds the
+/// session's reload lock, takes this lock, across the reads it makes.
 pub(crate) struct Watched {
     live: Option<LiveConfig>,
     trust_file: Option<WatchList>,
@@ -138,7 +139,9 @@ pub(crate) struct Watched {
 
 impl Watched {
     /// The session's, made from the files its configuration was read from
-    /// (`None`: the first reload reads them again) and the trust store's.
+    /// (`None`: the first reload reads them again), the trust store's and
+    /// the user's file's pin's: a pin signed or rewritten mid-session is
+    /// read again at the next look, never kept from the open.
     pub(crate) fn new(
         live: Option<LiveConfig>,
         state: Option<&cineris_config::StateDir>,
@@ -148,6 +151,7 @@ impl Watched {
         let trust_file = state.map(|state| {
             let mut watch = WatchList::new(Arc::clone(&clock));
             watch.watch(state.trust_file());
+            watch.watch(state.user_config_file());
             watch
         });
         Self {
@@ -295,19 +299,47 @@ pub(crate) struct CoreConfig {
     reported: Option<String>,
 }
 
-/// The files the core's own configuration was read from, stamped: locked
-/// only by the core's reload, which is one at a time, across its reads.
+impl CoreConfig {
+    /// Puts `loaded` in force whole, as a start would.
+    pub(crate) fn replace(&mut self, loaded: Arc<Loaded>) {
+        self.in_force = loaded;
+        self.reported = None;
+    }
+}
+
+/// The files the core's own configuration was read from, stamped, and the
+/// pin of the user's own file's: locked only by the core's reload, which is
+/// one at a time, across its reads.
 pub(crate) struct CoreWatched {
     options: LoadOptions,
     live: Option<LiveConfig>,
+    /// The pin of the user's own file (`user-config.toml`), read again at
+    /// each reload: a change to it alone is a change.
+    pin_file: Option<WatchList>,
     clock: SharedClock,
 }
 
 impl CoreWatched {
+    /// The options the core's own configuration is read with.
+    pub(crate) fn options(&self) -> &LoadOptions {
+        &self.options
+    }
+
+    /// Forgets the files' stamps: the next reload reads them afresh.
+    pub(crate) fn forget(&mut self) {
+        self.live = None;
+    }
+
     pub(crate) fn new(options: LoadOptions, clock: SharedClock) -> Self {
+        let pin_file = cineris_config::StateDir::from_dirs(&options.dirs).map(|state| {
+            let mut watch = WatchList::new(Arc::clone(&clock));
+            watch.watch(state.user_config_file());
+            watch
+        });
         Self {
             options,
             live: None,
+            pin_file,
             clock,
         }
     }
@@ -538,10 +570,20 @@ async fn reload_core(core: &Core, asked: &Asked) -> ConfigChanged {
             Some(live) => live.has_changed(),
             None => true,
         };
-        if changed_only && !changed {
+        let pin_changed = config
+            .pin_file
+            .as_mut()
+            .is_some_and(|watch| !watch.check().is_empty());
+        if changed_only && !changed && !pin_changed {
             return Ok(None);
         }
-        let options = config.options.clone();
+        let mut options = config.options.clone();
+        // The pin of the user's own file, read now: never kept from the
+        // core's start.
+        options.user_pin = crate::user_config::pin_state(
+            &inner,
+            cineris_config::StateDir::from_dirs(&options.dirs).as_ref(),
+        );
         let clock = Arc::clone(&config.clock);
         let reload = match config.live.as_mut() {
             Some(live) => live.update(|now| *now = options),
@@ -712,7 +754,104 @@ async fn reload_session(
     if news {
         live.hooks.emit(Event::ConfigChanged(changed.clone()));
     }
+    ask_at_look(core, live);
     Ok((changed, news))
+}
+
+/// After a look that loaded the session's configuration: when the user's
+/// own file now widens past the pin in a way the session has not asked
+/// about, its question is put to a person of the session who answers trust
+/// questions, on a task of its own, so that nothing of the look or the turn
+/// waits for it (the signed approvals' third pull request: a widening edit
+/// at a look waits, and is asked about). A signed yes is committed and the
+/// session looks again, the pin read anew; not now leaves it waiting, and
+/// the same content is not asked about again in the session.
+fn ask_at_look(core: &Core, live: &Arc<Live>) {
+    let loaded = Arc::clone(&lock(&live.config).latest);
+    if !loaded
+        .withheld
+        .iter()
+        .any(cineris_config::Withheld::is_users)
+        || core.inner.person.verifier().is_none()
+    {
+        return;
+    }
+    let content = loaded.user_pin.canonical();
+    {
+        let mut asked = lock(&live.user_config_asked);
+        if asked.as_deref() == Some(content.as_str()) {
+            return;
+        }
+        *asked = Some(content);
+    }
+    let Some(client) = core
+        .inner
+        .clients
+        .askable(&live.sink.subscribers(), crate::clients::Kind::Trust)
+        .first()
+        .copied()
+        .map(ClientId)
+    else {
+        return;
+    };
+    let (core, live) = (core.clone(), Arc::clone(live));
+    tokio::spawn(async move {
+        let session = live.handle.id().clone();
+        for _ in 0..crate::core::TRUST_ASKED_AT_MOST {
+            let (inner, held) = (Arc::clone(&core.inner), Arc::clone(&live));
+            let question = Core::blocking(move || {
+                let (options, state, latest) = {
+                    let config = lock(&held.config);
+                    let mut options = config.options_with(config.trusted.rules, None, true);
+                    options.user_pin = crate::user_config::pin_state(&inner, config.state.as_ref());
+                    (options, config.state.clone(), Arc::clone(&config.latest))
+                };
+                Ok(crate::user_config::look(
+                    &inner,
+                    &options,
+                    state.as_ref(),
+                    &latest,
+                ))
+            })
+            .await;
+            let Ok(Some(question)) = question else {
+                return;
+            };
+            let Ok(Some(signature)) = core.ask_user_config(client, &session, &question).await
+            else {
+                return;
+            };
+            let (inner, held) = (Arc::clone(&core.inner), Arc::clone(&live));
+            let committed = Core::blocking(move || {
+                let state = lock(&held.config).state.clone();
+                Ok(crate::user_config::commit(
+                    &inner,
+                    state.as_ref(),
+                    &question,
+                    Some(&signature),
+                ))
+            })
+            .await;
+            match committed {
+                Ok(crate::user_config::Committed::Moved) => {}
+                Ok(crate::user_config::Committed::Applied) => {
+                    let asked = Asked {
+                        changed_only: false,
+                        ..Asked::default()
+                    };
+                    if let Err(failure) = Box::pin(reload_session(&core, &live, &asked)).await {
+                        tracing::warn!(error = %failure.message, "the configuration could not be looked at");
+                    }
+                    return;
+                }
+                Ok(crate::user_config::Committed::Refused(why)) => {
+                    tracing::warn!(error = %why, "the yes to the user's configuration was not kept");
+                    return;
+                }
+                Err(_) => return,
+            }
+        }
+    });
 }
 
 /// Takes the project's hook commands off the session's events when
@@ -790,6 +929,10 @@ fn judge(inner: &Inner, live: &Live, asked: &Asked) -> Option<Judging> {
             return None;
         }
     }
+    // The pin of the user's own file, read now (the signed approvals' third
+    // pull request): never kept from the open.
+    let mut judging = judging;
+    judging.user_pin = crate::user_config::pin_state(inner, state.as_ref());
     // Judged first: what the project may do is decided before anything of
     // it is loaded to be used.
     let judged = assemble::judge(inner, state.as_ref(), &root, &judging, for_the_run.as_ref());
@@ -816,7 +959,7 @@ fn load(inner: &Inner, live: &Live, asked: &Asked, judging: Judging) -> Option<L
         mut trusted,
     } = judging;
     let keep_choices = asked.profile.is_none();
-    let (options, untrusted, in_force, state, root, for_the_run) = {
+    let (mut options, mut untrusted, in_force, state, root, for_the_run) = {
         let config = lock(&live.config);
         (
             config.options_with(trusted.rules, asked.profile.as_deref(), keep_choices),
@@ -827,6 +970,11 @@ fn load(inner: &Inner, live: &Live, asked: &Asked, judging: Judging) -> Option<L
             config.for_the_run.clone(),
         )
     };
+    // The pin of the user's own file, read now, as the load's: a yes given
+    // since the open, or a store rewritten, is what this look sees.
+    let pin = crate::user_config::pin_state(inner, state.as_ref());
+    options.user_pin = pin.clone();
+    untrusted.user_pin = pin;
     let mut watched = lock(&live.watched);
     let clock = Arc::clone(&watched.clock);
     let start_or_update = |watched: &mut Watched, options: LoadOptions| match watched.live.as_mut()

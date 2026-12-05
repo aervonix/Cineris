@@ -616,7 +616,10 @@ pub(crate) fn variants_for(
 
 /// What clients are made from, shared by every session of a core.
 pub(crate) struct Providers {
-    pub(crate) catalog: Catalog,
+    /// The model catalog: the built-in one and the user's own entries. Made
+    /// at the core's start and again when the person's approvals open, as
+    /// the user's entries are pinned ([`Providers::catalog_now`]).
+    pub(crate) catalog: std::sync::RwLock<Arc<Catalog>>,
     pub(crate) cooldowns: SpeedCooldowns,
     pub(crate) transport: Arc<dyn Transport>,
     pub(crate) clock: SharedClock,
@@ -652,6 +655,16 @@ pub(crate) fn builtin_protocols() -> BTreeMap<String, Arc<dyn Protocol>> {
 }
 
 impl Providers {
+    /// The model catalog as it stands now.
+    pub(crate) fn catalog_now(&self) -> Arc<Catalog> {
+        Arc::clone(&self.catalog.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Puts `catalog` in place of the one in force.
+    pub(crate) fn set_catalog(&self, catalog: Catalog) {
+        *self.catalog.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(catalog);
+    }
+
     /// Takes a secret the core has come to hold: the sessions' filter masks
     /// it by value from now on, and whoever asked to be told (the log's
     /// filter) is told.
@@ -805,7 +818,7 @@ impl Providers {
         let id = ModelId::new(model);
         if let Some(provider) = provider {
             return self
-                .catalog
+                .catalog_now()
                 .get(&ProviderId::new(provider), &id)
                 .cloned()
                 .ok_or_else(|| {
@@ -815,8 +828,8 @@ impl Providers {
                     )
                 });
         }
-        let found: Vec<&Arc<ModelEntry>> = self
-            .catalog
+        let catalog = self.catalog_now();
+        let found: Vec<&Arc<ModelEntry>> = catalog
             .models()
             .iter()
             .filter(|entry| entry.info.id == id)
@@ -1122,7 +1135,8 @@ mod tests {
         let env = Env::empty(cineris_config::Platform::CURRENT)
             .with("CINERIS_CONFIG", file.to_str().unwrap())
             .with("GATEWAY_TOKEN", "gateway-token-value-1234");
-        let mut options = cineris_config::LoadOptions::new(env.clone());
+        let mut options =
+            cineris_config::LoadOptions::new(env.clone(), cineris_config::UserPinState::FileAsIs);
         options.dirs.managed_config = Some(dir.join("managed.toml"));
         let loaded = cineris_config::load(&options).unwrap();
         let _ = std::fs::remove_dir_all(&dir);

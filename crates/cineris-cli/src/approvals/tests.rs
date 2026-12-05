@@ -180,6 +180,7 @@ fn a_reset_says_each_store_it_left_as_it_was() {
         projects: 1,
         stored: 3,
         learned: 3,
+        user_config: true,
         left: vec![
             "~/.local/state/cineris/trust.toml could not be read".to_owned(),
             "a\u{1b}[2Jb".to_owned(),
@@ -206,6 +207,7 @@ fn a_reset_says_each_store_it_left_as_it_was() {
         projects: 0,
         stored: 0,
         learned: 0,
+        user_config: false,
         left: Vec::new(),
     };
     let said = reset_text("key 0123", &none);

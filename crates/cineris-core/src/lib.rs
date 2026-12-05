@@ -66,6 +66,7 @@ mod shell_cache;
 mod stats;
 mod store;
 mod usage;
+mod user_config;
 mod verify;
 
 pub use crate::assemble::SANDBOX_OFF_TOO;
@@ -75,7 +76,7 @@ pub use crate::checkpoints::{
 pub use crate::clients::{ClientId, ClientInfo};
 pub use crate::core::{
     BEFORE_A_SESSION_ENDS, BEFORE_THE_PUT_BACK_IS_ASKED, Client, Core, CoreOptions,
-    NO_MAP_PASS_IS_STARTED, OpError, RegistryProbe, THE_MAP_PASS_IS_STARTED,
+    NO_MAP_PASS_IS_STARTED, OpError, RegistryProbe, THE_MAP_PASS_IS_STARTED, UserFileWithoutPin,
 };
 pub use crate::events::{EventQueue, Outgoing, QUEUE_CAPACITY};
 pub use crate::ext::manage::{
