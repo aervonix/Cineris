@@ -37,9 +37,12 @@ mod ab;
 
 use std::fs;
 use std::io::Read;
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use crate::Result;
@@ -342,25 +345,16 @@ fn measure(
     let headless = |program: &Path, extra: &[&str]| -> Result<Vec<f64>> {
         let mut times = Vec::with_capacity(runs);
         for run in 0..=runs {
-            let started = Instant::now();
-            let mut child = Command::new(program)
+            let mut command = Command::new(program);
+            command
                 .args(["-p", "hi", "-q"])
                 .args(extra)
                 .current_dir(&workspace)
                 .envs(environment.iter().map(|(name, value)| (name, value)))
                 .env_remove("CINERIS_LOG")
                 .env_remove("CINERIS_CONFIG")
-                .env_remove("CINERIS_DATA_DIR")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|error| format!("could not run {}: {error}", program.display()))?;
-            let (mut connection, _) = listener.accept().map_err(|error| error.to_string())?;
-            read_head(&mut connection)?;
-            let elapsed = started.elapsed();
-            drop(connection);
-            let _ = child.wait();
+                .env_remove("CINERIS_DATA_DIR");
+            let elapsed = to_request(command, &listener)?;
             if run > 0 {
                 times.push(millis(elapsed));
             }
@@ -454,6 +448,68 @@ fn environment(home: &Path, port: u16) -> Result<Vec<(String, String)>> {
     Ok(variables)
 }
 
+/// Runs `command` and returns the time from its start to its request's
+/// head reaching `listener`.
+///
+/// A run that ends before it sends a request (a base too old for an option
+/// a row gives it, a configuration key it does not know, a crash) is an
+/// error that says how it ended, never a wait with no end: a thread waits
+/// for the process, and when it ends before its connection was taken,
+/// connects to `listener` itself, so that the wait for a connection ends
+/// and the run is refused. The thread is started before the clock, so that
+/// what is measured is the run's and nothing of this command's.
+fn to_request(mut command: Command, listener: &TcpListener) -> Result<Duration> {
+    let program = command.get_program().to_string_lossy().into_owned();
+    let address = listener.local_addr().map_err(|error| error.to_string())?;
+    let accepted = Arc::new(AtomicBool::new(false));
+    let (send, receive) = mpsc::channel::<std::process::Child>();
+    let waiter = {
+        let accepted = Arc::clone(&accepted);
+        std::thread::spawn(move || {
+            let mut child = receive.recv().ok()?;
+            let status = child.wait();
+            if !accepted.load(Ordering::SeqCst) {
+                let _ = TcpStream::connect(address);
+            }
+            Some(status)
+        })
+    };
+    let started = Instant::now();
+    let child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("could not run {program}: {error}"));
+    let child = match child {
+        Ok(child) => child,
+        Err(error) => {
+            drop(send);
+            let _ = waiter.join();
+            return Err(error);
+        }
+    };
+    let _ = send.send(child);
+    let accepted_connection = listener.accept();
+    accepted.store(true, Ordering::SeqCst);
+    let (mut connection, _) = accepted_connection.map_err(|error| error.to_string())?;
+    let read = read_head(&mut connection);
+    let elapsed = started.elapsed();
+    drop(connection);
+    let ended = waiter
+        .join()
+        .map_err(|_| format!("the wait for {program} failed"))?;
+    match read {
+        Ok(()) => Ok(elapsed),
+        Err(error) => Err(match ended {
+            Some(Ok(status)) => {
+                format!("`{program}` ended ({status}) before its request arrived: {error}")
+            }
+            _ => format!("`{program}`: {error}"),
+        }),
+    }
+}
+
 /// Reads until the end of a request's head.
 fn read_head(connection: &mut std::net::TcpStream) -> Result<()> {
     connection
@@ -522,19 +578,25 @@ mod tests {
             let error = run(&strings(words)).unwrap_err();
             assert!(error.contains(expected), "{words:?}: {error}");
         };
-        refused(&["--base", "../b"], "`--base` needs --profile");
-        refused(&["target/cineris", "--base", "../b"], "a binary");
+        // A base that is a real checkout, so that a refusal that did not
+        // happen would not be hidden by the base's own: this tree itself,
+        // which the A/B refuses only after the options.
+        let tree = crate::workspace::root().display().to_string();
+        let base = tree.as_str();
+        refused(&["--base", base], "`--base` needs --profile");
+        refused(&["target/cineris", "--base", base], "a binary");
+        refused(&["--profile", "dist", "--base", base, "--check"], "--check");
         refused(
-            &["--profile", "dist", "--base", "../b", "--check"],
-            "--check",
-        );
-        refused(
-            &["--profile", "dist", "--base", "../b", "--budget", "linux"],
+            &["--profile", "dist", "--base", base, "--budget", "linux"],
             "--budget",
         );
         refused(
-            &["--profile", "dist", "--base", "../b", "--workspace", "."],
+            &["--profile", "dist", "--base", base, "--workspace", "."],
             "--workspace",
+        );
+        refused(
+            &["--profile", "dist", "--base", base],
+            "is this tree: an A/B compares two checkouts",
         );
         refused(
             &["--profile", "dist", "--label", "main"],
@@ -562,6 +624,24 @@ mod tests {
             &["--profile", "dist", "--base", "no-such-tree-here"],
             "is not a checkout of the workspace",
         );
+    }
+
+    #[test]
+    fn sys_a_run_that_ends_before_its_request_is_an_error_and_not_a_wait() {
+        // This test binary, given an option it does not know, ends at once
+        // and connects to nothing: as a base too old for a row's option.
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command.arg("--no-such-option-here");
+        let error = super::to_request(command, &listener).unwrap_err();
+        assert!(
+            error.contains("ended (") && error.contains("before its request arrived"),
+            "{error}"
+        );
+        // The listener is left with nothing waiting: the next run's
+        // connection is the next one taken.
+        listener.set_nonblocking(true).unwrap();
+        assert!(listener.accept().is_err());
     }
 
     #[test]

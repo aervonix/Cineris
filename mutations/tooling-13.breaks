@@ -323,3 +323,49 @@ replace: if false
 caught-by:
     try_run::tests::against_makes_startup_an_ab_of_the_two_trees_on_one_runner
     try_run::tests::startup_is_measured_on_a_release_build
+
+[break] startup-ab-head-measures-the-base
+rule: Each side measures its own tree's binary.
+file: xtask/src/startup/ab.rs
+in: compare
+find: Side::Head => ("head (this tree)".to_owned(), &head)
+replace: Side::Head => ("head (this tree)".to_owned(), &base)
+caught-by:
+    startup::ab::tests::each_side_measures_its_own_trees_binary_however_the_builds_share_a_folder
+
+[break] startup-ab-base-built-from-this-tree
+rule: The base is built from the base's tree.
+file: xtask/src/startup/ab.rs
+in: compare
+find: build(Some(base))
+replace: build(None)
+caught-by:
+    startup::ab::tests::each_side_measures_its_own_trees_binary_however_the_builds_share_a_folder
+
+[break] startup-ab-base-kept-over-the-head
+rule: Each side's binary is kept in a folder of its own as it is built, so that the other's build changes nothing measured.
+file: xtask/src/startup/ab.rs
+in: compare
+find: &kept.join("base")
+replace: &kept.join("head")
+caught-by:
+    startup::ab::tests::each_side_measures_its_own_trees_binary_however_the_builds_share_a_folder
+
+[break] startup-ab-takes-this-tree-as-base
+rule: This tree is no base, however it is spelled.
+file: xtask/src/startup/ab.rs
+in: checked_base
+find: if crate::workspace::same_tree(&head, &base) || canonical(&head).is_some_and(|head| canonical(&base) == Some(head))
+replace: if false
+caught-by:
+    startup::ab::tests::this_tree_is_no_base_however_it_is_spelled
+    startup::tests::an_ab_of_two_trees_takes_its_own_options_and_refuses_the_budgets
+
+[break] try-result-points-a-startup-ab-to-tests-tables
+rule: A start-up A/B's report points to no test's tables: it has none.
+file: xtask/src/try_result.rs
+in: job_result
+find: if results.subject.is_none()
+replace: if results.subject.is_some() || results.subject.is_none()
+caught-by:
+    try_result::tests::a_performance_ab_run_prints_both_sides_numbers_and_the_difference

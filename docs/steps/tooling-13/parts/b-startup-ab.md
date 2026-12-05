@@ -13,3 +13,15 @@ Item 2 of the step. One sentence a line.
 ## Outside the tooling, by the maintainers' agreement
 
 - `perf_start_to_first_frame_under_both_names` (`crates/cineris-cli/tests/system/tui.rs`) reports each name's median with `cineris_testkit::numbers::report` (`first_frame.cineris`, `first_frame.cin`), so that `perf -p cineris-cli perf_start_to_first_frame_under_both_names` with `against` compares the two trees' first frames on one runner. It is a product crate's test, changed by the maintainers' agreement (`answered.md`); the test measures what it did, and prints its own line as before. A comparison needs the line on both sides, so it compares from the first ref that carries this change.
+
+## The review
+
+An independent reviewer read the whole diff before the first push. What it found, and what was done:
+
+- **The A/B's own wiring had no test:** which binary each side measures, which tree each side is built from, and where each copy is kept could each be swapped with no test failing. The building and measuring are now given to `compare` as functions, and a test builds both sides to one path, as two trees sharing a build folder would, and holds each side to its own tree's figures; a break of each of the three is caught.
+- **A base that is this tree spelled another way** (another case on Windows, a link on Linux) passed as another tree, and every row would read "within noise". It is now refused by `workspace::same_tree` and by the two folders' canonical paths, tested with a link and a `..`.
+- **A run that ended before its request** (a base too old for an option a row gives it, a crash) left the A/B waiting for a connection until the job's limit. A thread now waits for the process and, when it ends first, ends the wait, so the A/B fails at once and says how the run ended; the thread is started before the clock, so nothing of it is measured. Tested with a process that ends at once.
+- **`try-result` pointed a start-up A/B to the `perf_` tests' tables in the log,** which it has none of: the pointer is now only for a `perf_` A/B, tested both ways.
+- **A refusal test could pass for the wrong reason:** the tests of `--check`, `--budget` and `--workspace` with `--base` named a base that was no checkout, so the base's own refusal would have stood in for a missing one. They name this tree now, which is refused only after the options.
+- **The docs:** the `against` input's row, the workflow's description of it, and a note that the A/B builds both trees as the shipped build is built, with this tree's toolchain, where a plain `startup --profile release` builds with `cargo build`.
+- **Left as they are, said here:** a build target set in the environment or a tree's cargo configuration (`CARGO_BUILD_TARGET`, `build.target`) puts the binary where neither `startup` nor its A/B looks, so an older binary left in the profile's folder would be measured (both read the profile's folder, as `startup` always has; the runners set no target); and the base is built with this tree's toolchain, as `perf-ab` and `ab` build theirs.

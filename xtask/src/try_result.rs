@@ -663,10 +663,12 @@ pub(crate) fn job_result(
         reported = true;
         let results = crate::perf_ab::from_json(&read_text(path)?)?;
         let _ = writeln!(result.text, "{}", crate::perf_ab::render(&results));
-        let _ = writeln!(
-            result.text,
-            "Each test's own tables are in the log: `cargo xtask ci-log {run} --grep 'perf_'`.\n"
-        );
+        if results.subject.is_none() {
+            let _ = writeln!(
+                result.text,
+                "Each test's own tables are in the log: `cargo xtask ci-log {run} --grep 'perf_'`.\n"
+            );
+        }
     }
     if let Some(path) = &kept.perf {
         reported = true;
@@ -1868,6 +1870,38 @@ mod tests {
             "the last run's times are not the A/B's: {}",
             result.text
         );
+        assert!(result.problems.is_empty(), "{:?}", result.problems);
+        assert!(result.text.contains("--grep 'perf_'"), "{}", result.text);
+        let _ = std::fs::remove_dir_all(dir);
+
+        // A start-up A/B's record says what it measured, and no test's
+        // tables are pointed to: it has none.
+        let dir = scratch("startup-ab");
+        keep(
+            &dir,
+            "work/repo/target/perf-ab/results.json",
+            r#"{"label":"main","profile":"dist","packages":[],"rounds":5,
+                "subject":"Start-up of `cineris`, 30 runs a row in each round",
+                "measurements":[{"name":"`cineris --version`","unit":"ms",
+                "base":[2.0,2.1,2.2,2.0,2.1],"head":[2.0,2.0,2.1,2.2,2.1]}]}"#,
+        );
+        let result = job_result(
+            5,
+            &job("try-windows", "success"),
+            Os::Windows,
+            Some(&dir),
+            &|| Err("not asked".to_owned()),
+            &request(),
+        )
+        .unwrap();
+        assert!(
+            result
+                .text
+                .contains("Start-up of `cineris`, 30 runs a row in each round on one machine, the head against main: 5 rounds, `dist` build."),
+            "{}",
+            result.text
+        );
+        assert!(!result.text.contains("--grep 'perf_'"), "{}", result.text);
         assert!(result.problems.is_empty(), "{:?}", result.problems);
         let _ = std::fs::remove_dir_all(dir);
     }
