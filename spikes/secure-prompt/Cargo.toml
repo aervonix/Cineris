@@ -1,0 +1,17 @@
+# A spike for the signed approvals step's third pull request, not part of
+# Cineris and never merged: does the system's credential prompt on the
+# secure desktop keep what is typed from another program of the same user?
+# The checklist is docs/steps/signed-approvals/parts/secure-prompt.md.
+[package]
+name = "secure-prompt-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Its own workspace, apart from the repository's.
+[workspace]
+
+[dependencies]
+
+[profile.release]
+opt-level = "s"
