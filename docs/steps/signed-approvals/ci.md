@@ -94,3 +94,92 @@ The PR's run is 47354394937, at `ed309f0`.
 <!-- end of what cargo xtask ci-times wrote, section "Pull request 158: the registration bound to its pin, serve's password and attach's signing" -->
 
 The two runs drew runners of the same start (7 ms a process on Windows), and the pull request's tiers are within a few seconds of `main`'s on both systems. `main`'s own Windows tier 3 was at 120.6 s on that run, past its 90 s budget, and its tier 2 at 57.1 s (143%): that is `main`'s, not this pull request's, and the tier 2 part is [an open item](../../outstanding/the-windows-integration-tier-is-over-its-budget-on-main.md).
+
+## Third pull request: the user's own file, Windows A/B
+
+<!-- written by cargo xtask ci-times, section "Third pull request: the user's own file, Windows A/B": it replaces this up to the end mark -->
+### Windows, both trees on one runner
+
+`try` with `-f against=main` (run 47530239755), the median of 5 runs each, on one runner at 6.0 ms a process start:
+
+| Tier | The PR | Main | Change | Budget |
+|---|---|---|---|---|
+| 1, unit | 24.3 s (4,080 tests) | 24.1 s (4,049) | +0.2 s | 25 s |
+| 2, integration | 55.5 s (2,176 tests) | 49.9 s (2,141) | +5.6 s | 40 s |
+| 3, system | 92.6 s (316 tests) | 93.2 s (316) | −0.6 s | 90 s |
+
+Round by round, each pair measured on one runner: base / head, in seconds above the start of a test's process (6.0 ms, both sides). The change is the median of the rounds' differences (head − base); each side's median is of its rounds.
+
+| Tier | Round 1 | Round 2 | Round 3 | Round 4 | Round 5 | Change | The PR | Main |
+|---|---|---|---|---|---|---|---|---|
+| 1, unit | 25.5 / 22.4 | 21.4 / 24.4 | 25.1 / 25.3 | 23.6 / 23.2 | 26.5 / 29.3 | +0.2 s | 24.4 s | 25.1 s |
+| 2, integration | 49.6 / 52.1 | 48.8 / 53.7 | 50.5 / 57.3 | 50.2 / 55.6 | 52.3 / 61.1 | +5.4 s | 55.6 s | 50.2 s |
+| 3, system | 194.7 / 94.2 | 89.6 / 95.0 | 94.7 / 92.8 | 92.7 / 91.5 | 94.5 / 92.6 | −1.9 s | 92.8 s | 94.5 s |
+
+Crates the diff touches (`a121a16...fa3a088`, 133 file(s) changed):
+
+| Crate, tier | Round 1 | Round 2 | Round 3 | Round 4 | Round 5 | Change | The PR | Main |
+|---|---|---|---|---|---|---|---|---|
+| cineris-core, 1, unit | 1.4 / 1.4 | 1.2 / 1.6 | 1.4 / 1.7 | 1.4 / 1.6 | 1.5 / 1.8 | +0.3 s | 1.6 s | 1.4 s |
+| cineris-core, 2, integration | 25.5 / 28.8 | 25.3 / 29.5 | 25.8 / 31.3 | 25.8 / 30.6 | 26.7 / 33.3 | +4.8 s | 30.6 s | 25.8 s |
+| cineris-core, 3, system | 35.8 / 25.9 | 24.4 / 27.9 | 25.9 / 25.2 | 25.3 / 25.0 | 25.9 / 26.3 | −0.3 s | 25.9 s | 25.9 s |
+| cineris-cli, 1, unit | 1.5 / 1.4 | 1.4 / 1.4 | 1.3 / 1.7 | 1.5 / 1.6 | 1.4 / 1.8 | +0.1 s | 1.6 s | 1.4 s |
+| cineris-cli, 3, system | 34.5 / 32.0 | 29.4 / 31.1 | 30.5 / 31.5 | 30.2 / 31.4 | 30.6 / 32.4 | +1.2 s | 31.5 s | 30.5 s |
+| cineris-config, 1, unit | 0.3 / 0.2 | 0.2 / 0.3 | 0.2 / 0.4 | 0.3 / 0.3 | 0.2 / 0.5 | +0.1 s | 0.3 s | 0.2 s |
+| cineris-config, 2, integration | 1.1 / 1.4 | 1.2 / 1.4 | 1.1 / 1.6 | 1.2 / 1.5 | 1.1 / 1.8 | +0.3 s | 1.5 s | 1.1 s |
+| cineris-config, 3, system | 0.2 / 0.2 | 0.2 / 0.2 | 0.2 / 0.2 | 0.2 / 0.2 | 0.3 / 0.2 | +0.0 s | 0.2 s | 0.2 s |
+| cineris-policy, 1, unit | 1.1 / 1.1 | 1.1 / 1.2 | 1.2 / 1.4 | 1.2 / 1.3 | 1.2 / 1.5 | +0.2 s | 1.3 s | 1.2 s |
+| cineris-policy, 2, integration | 1.6 / 1.4 | 1.4 / 1.5 | 1.6 / 1.6 | 1.5 / 1.5 | 1.6 / 1.8 | +0.0 s | 1.5 s | 1.6 s |
+| cineris-policy, 3, system | 2.1 / 1.7 | 1.6 / 1.7 | 1.8 / 1.7 | 1.8 / 1.7 | 1.8 / 1.9 | +0.0 s | 1.7 s | 1.8 s |
+| cineris-rpc, 1, unit | 0.0 / 0.0 | 0.0 / 0.0 | 0.0 / 0.0 | 0.0 / 0.0 | 0.0 / 0.1 | +0.0 s | 0.0 s | 0.0 s |
+| cineris-rpc, 2, integration | 1.6 / 1.8 | 1.6 / 1.7 | 1.8 / 1.9 | 1.7 / 1.8 | 1.8 / 2.1 | +0.2 s | 1.8 s | 1.7 s |
+| cineris-rpc, 3, system | 43.5 / 1.0 | 0.9 / 1.0 | 0.9 / 0.9 | 1.0 / 0.9 | 1.1 / 0.8 | −0.1 s | 0.9 s | 1.0 s |
+| cineris-tui, 1, unit | 8.7 / 8.8 | 8.0 / 9.0 | 9.1 / 8.8 | 8.5 / 8.5 | 9.4 / 9.8 | +0.1 s | 8.8 s | 8.7 s |
+| cineris-tui, 2, integration | 3.3 / 3.2 | 3.2 / 3.2 | 3.2 / 3.2 | 3.2 / 3.2 | 3.3 / 3.3 | +0.0 s | 3.2 s | 3.2 s |
+| cineris-tui, 3, system | 1.1 / 0.8 | 0.8 / 0.8 | 0.9 / 0.8 | 0.8 / 0.8 | 0.8 / 0.8 | +0.0 s | 0.8 s | 0.8 s |
+| cineris-protocol, 1, unit | 0.1 / 0.0 | 0.0 / 0.1 | 0.1 / 0.1 | 0.0 / 0.1 | 0.1 / 0.1 | +0.0 s | 0.1 s | 0.1 s |
+
+Files in no crate's folder: `docs/architecture/06-permissions-and-sandbox.md`, `docs/architecture/08-configuration.md`, `docs/architecture/11-rpc-protocol.md`, `docs/architecture/12-extensions.md`, `docs/configuration/reference.md`, ….
+
+The other crates:
+
+| Crate, tier | Round 1 | Round 2 | Round 3 | Round 4 | Round 5 | Change | The PR | Main |
+|---|---|---|---|---|---|---|---|---|
+| cineris-session, 1, unit | 0.1 / 0.1 | 0.1 / 0.1 | 0.2 / 0.2 | 0.1 / 0.1 | 0.2 / 0.2 | +0.0 s | 0.1 s | 0.1 s |
+| cineris-session, 2, integration | 2.4 / 2.4 | 2.4 / 2.4 | 2.5 / 2.5 | 2.5 / 2.4 | 2.7 / 2.7 | +0.0 s | 2.4 s | 2.5 s |
+| cineris-session, 3, system | 3.3 / 3.0 | 3.6 / 2.9 | 3.7 / 3.0 | 3.6 / 2.9 | 3.6 / 2.6 | −0.7 s | 2.9 s | 3.6 s |
+| cineris-tools, 1, unit | 0.6 / 0.4 | 0.5 / 0.6 | 0.7 / 0.7 | 0.7 / 0.6 | 0.7 / 0.8 | +0.0 s | 0.6 s | 0.7 s |
+| cineris-tools, 2, integration | 2.6 / 2.5 | 2.4 / 2.8 | 2.8 / 2.7 | 2.6 / 2.7 | 2.9 / 3.0 | +0.1 s | 2.7 s | 2.6 s |
+| cineris-tools, 3, system | 61.7 / 17.9 | 17.5 / 17.6 | 18.5 / 18.0 | 18.1 / 17.4 | 18.5 / 16.8 | −0.7 s | 17.6 s | 18.5 s |
+| xtask, 1, unit | 7.1 / 5.3 | 4.8 / 5.6 | 6.2 / 4.9 | 5.3 / 4.7 | 6.6 / 6.6 | −0.6 s | 5.3 s | 6.2 s |
+| xtask, 3, system | 7.0 / 6.3 | 6.1 / 6.5 | 6.8 / 6.2 | 6.4 / 6.0 | 6.5 / 6.0 | −0.5 s | 6.2 s | 6.5 s |
+| cineris-ext, 1, unit | 0.9 / 0.8 | 0.7 / 1.0 | 0.9 / 0.9 | 0.8 / 0.9 | 1.1 / 1.2 | +0.1 s | 0.9 s | 0.9 s |
+| cineris-ext, 2, integration | 1.2 / 1.1 | 1.1 / 1.1 | 1.2 / 1.2 | 1.2 / 1.2 | 1.2 / 1.3 | +0.0 s | 1.2 s | 1.2 s |
+| cineris-ext, 3, system | 0.1 / 0.1 | 0.1 / 0.1 | 0.1 / 0.1 | 0.1 / 0.1 | 0.1 / 0.1 | +0.0 s | 0.1 s | 0.1 s |
+| cineris-agent, 1, unit | 0.2 / 0.1 | 0.2 / 0.1 | 0.1 / 0.2 | 0.2 / 0.2 | 0.1 / 0.2 | +0.0 s | 0.2 s | 0.2 s |
+| cineris-agent, 2, integration | 2.9 / 2.7 | 3.1 / 2.8 | 2.6 / 3.2 | 3.1 / 3.0 | 2.9 / 3.4 | −0.1 s | 3.0 s | 2.9 s |
+| cineris-sandbox, 1, unit | 0.1 / 0.1 | 0.1 / 0.1 | 0.2 / 0.2 | 0.2 / 0.1 | 0.2 / 0.2 | +0.0 s | 0.1 s | 0.2 s |
+| cineris-sandbox, 3, system | 2.8 / 3.2 | 3.2 / 3.2 | 3.3 / 3.2 | 3.2 / 3.1 | 3.2 / 2.7 | −0.1 s | 3.2 s | 3.2 s |
+| cineris-llm, 1, unit | 0.5 / 0.4 | 0.4 / 0.5 | 0.6 / 0.7 | 0.5 / 0.5 | 0.6 / 0.7 | +0.0 s | 0.5 s | 0.5 s |
+| cineris-llm, 2, integration | 3.6 / 3.4 | 3.5 / 3.5 | 3.9 / 3.9 | 3.7 / 3.6 | 3.9 / 4.0 | +0.0 s | 3.6 s | 3.7 s |
+| cineris-llm, 3, system | 0.1 / 0.1 | 0.1 / 0.1 | 0.1 / 0.1 | 0.1 / 0.1 | 0.1 / 0.1 | +0.0 s | 0.1 s | 0.1 s |
+| cineris-term, 1, unit | 0.4 / 0.3 | 0.3 / 0.4 | 0.5 / 0.5 | 0.4 / 0.4 | 0.5 / 0.6 | +0.0 s | 0.4 s | 0.4 s |
+| cineris-term, 2, integration | 0.7 / 0.7 | 0.7 / 0.7 | 0.7 / 0.7 | 0.7 / 0.7 | 0.7 / 0.7 | +0.0 s | 0.7 s | 0.7 s |
+| cineris-term, 3, system | 0.5 / 0.5 | 0.5 / 0.5 | 0.5 / 0.4 | 0.5 / 0.4 | 0.5 / 0.5 | +0.0 s | 0.5 s | 0.5 s |
+| cineris-mcp, 1, unit | 0.0 / 0.0 | 0.0 / 0.0 | 0.0 / 0.1 | 0.0 / 0.0 | 0.1 / 0.1 | +0.0 s | 0.0 s | 0.0 s |
+| cineris-mcp, 2, integration | 0.6 / 0.4 | 0.5 / 0.5 | 0.7 / 0.7 | 0.6 / 0.6 | 0.7 / 0.8 | +0.0 s | 0.6 s | 0.6 s |
+| cineris-testkit, 1, unit | 0.3 / 0.2 | 0.2 / 0.3 | 0.4 / 0.4 | 0.3 / 0.2 | 0.4 / 0.5 | +0.0 s | 0.3 s | 0.3 s |
+| cineris-testkit, 3, system | 0.4 / 0.4 | 0.4 / 0.4 | 0.4 / 0.4 | 0.4 / 0.4 | 0.4 / 0.3 | +0.0 s | 0.4 s | 0.4 s |
+| cineris-index, 1, unit | 0.8 / 0.8 | 0.8 / 0.8 | 0.8 / 0.9 | 0.8 / 0.9 | 0.9 / 0.9 | +0.0 s | 0.9 s | 0.8 s |
+| cineris-index, 2, integration | 0.9 / 0.9 | 0.9 / 1.0 | 1.0 / 1.0 | 1.0 / 1.0 | 1.1 / 1.1 | +0.0 s | 1.0 s | 1.0 s |
+| cineris-knowledge, 1, unit | 0.0 / 0.0 | 0.1 / 0.0 | 0.1 / 0.1 | 0.1 / 0.1 | 0.1 / 0.1 | +0.0 s | 0.1 s | 0.1 s |
+| cineris-knowledge, 2, integration | 1.1 / 1.0 | 1.1 / 1.0 | 1.1 / 1.2 | 1.1 / 1.1 | 1.2 / 1.3 | +0.0 s | 1.1 s | 1.1 s |
+| cineris-base, 1, unit | 1.0 / 0.8 | 0.9 / 0.9 | 0.8 / 1.2 | 1.0 / 1.0 | 1.0 / 1.2 | +0.0 s | 1.0 s | 1.0 s |
+| cineris-base, 2, integration | 0.2 / 0.2 | 0.2 / 0.2 | 0.2 / 0.3 | 0.2 / 0.3 | 0.2 / 0.3 | +0.0 s | 0.3 s | 0.2 s |
+| cineris-base, 3, system | 1.6 / 1.1 | 1.0 / 1.0 | 1.2 / 1.0 | 1.0 / 1.0 | 1.1 / 1.1 | +0.0 s | 1.0 s | 1.1 s |
+| cineris-stats, 1, unit | 0.2 / 0.2 | 0.2 / 0.2 | 0.3 / 0.2 | 0.2 / 0.2 | 0.2 / 0.2 | +0.0 s | 0.2 s | 0.2 s |
+| cineris-stats, 2, integration | 0.2 / 0.2 | 0.2 / 0.2 | 0.2 / 0.2 | 0.2 / 0.2 | 0.3 / 0.3 | +0.0 s | 0.2 s | 0.2 s |
+
+2 row(s) under 0.05 s in every round on both sides are left out.
+
+<!-- end of what cargo xtask ci-times wrote, section "Third pull request: the user's own file, Windows A/B" -->
