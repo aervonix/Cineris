@@ -121,3 +121,12 @@ find: if waiting.unverified {
 replace: if false && waiting.unverified {
 caught-by:
     cineris-cli::bin/cineris approvals::tests::config_approve_says_an_approval_may_be_lost_only_where_a_key_is_set_up
+
+[break] the-key-map-waits-for-the-open
+rule: The look and the key map read when the person's password opens the approvals are in force before the session opens, so that a key typed at its prompt is read with the approved bindings.
+file: crates/cineris-tui/src/app/state/approvals.rs
+packages: cineris-tui
+find: self.restyled_at_unlock(*look);
+replace: let _ = look;
+caught-by:
+    cineris-tui app::state::approvals::tests::the_key_map_read_at_the_password_is_in_force_before_the_session_opens

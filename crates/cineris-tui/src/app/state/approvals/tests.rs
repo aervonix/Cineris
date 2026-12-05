@@ -54,6 +54,8 @@ struct Fake {
     /// Why no password may be asked, while one may not (a debugger
     /// attached).
     refused: Mutex<Option<String>>,
+    /// The look and the key map read once the approvals open.
+    look: Mutex<Option<crate::app::Restyled>>,
 }
 
 impl Fake {
@@ -64,6 +66,7 @@ impl Fake {
             open: Mutex::new(false),
             log: Mutex::new(Log::default()),
             refused: Mutex::new(None),
+            look: Mutex::new(None),
         })
     }
 
@@ -112,6 +115,11 @@ impl Approvals for Fake {
         let typed = text_of(password);
         self.log.lock().unwrap().unlocked.push(typed.clone());
         self.is(&typed)
+    }
+
+    fn opened_look(&self) -> Option<crate::app::Restyled> {
+        assert!(*self.open.lock().unwrap(), "read before they opened");
+        self.look.lock().unwrap().clone()
     }
 
     fn set_up(&self, password: &Password) -> Result<(), Refused> {
@@ -267,6 +275,51 @@ fn a_session_with_approvals_to_use_opens_after_the_password() {
     for typed in ["a wrong password!", PASSWORD] {
         assert!(!frames.held(typed), "{typed} was drawn");
     }
+}
+
+/// The look and the key map the program reads once the password opened
+/// the approvals are in force before the session opens, and so before its
+/// prompt takes a key; the session's open does not ask for them again. A
+/// key map that came after the open, from `config/get`, left a window in
+/// which a key typed at the drawn prompt was read with the start's (a
+/// Windows runner's `sys_function_keys_and_the_arrows_reach_the_application`).
+#[test]
+fn the_key_map_read_at_the_password_is_in_force_before_the_session_opens() {
+    use crate::keys::{Action, KeyMap, parse};
+    let now = Instant::now();
+    let fake = Fake::new(true, true);
+    let bound = ["f1".to_owned()];
+    let (keymap, _) = KeyMap::with_table([("editor.new_line", bound.as_slice())]);
+    *fake.look.lock().unwrap() = Some(crate::app::Restyled {
+        settings: crate::app::Settings::default(),
+        keymap,
+        look_notices: Vec::new(),
+        key_notices: Vec::new(),
+    });
+    let (mut app, link) = app_with_approvals(now, fake.clone());
+    // A read at the open would be said: it is not made.
+    app.set_restyle(Box::new(|_| Err("the sections were read again".to_owned())));
+    let f1 = parse("f1").unwrap();
+    let mut frames = Frames::default();
+    frames.draw(&mut app, now);
+    let (at, _) = frames.field(&mut app, ms(now, 1));
+    assert!(!app.input().keymap().keys_of(Action::NewLine).contains(&f1));
+    type_password(&mut app, &mut frames, PASSWORD, at);
+    assert!(app.wait_for_approvals(BOUND));
+    let new_line = app.input().keymap().keys_of(Action::NewLine);
+    assert!(
+        new_line.contains(&f1),
+        "the binding waits for the open: {new_line:?}"
+    );
+    opened(&mut app, &link, at);
+    assert!(
+        !link
+            .take_sent()
+            .iter()
+            .any(|(_, op)| matches!(op, Op::ConfigGet(_))),
+        "the sections were asked for again at the open"
+    );
+    assert!(app.input().keymap().keys_of(Action::NewLine).contains(&f1));
 }
 
 /// `Esc` at the password opens the session without the approvals, and
