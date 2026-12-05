@@ -24,7 +24,7 @@ The owner chose to pin the file whole, before step 29. A first design pinned a l
 
 **Every key of the schema has a class for the user's own file, declared beside its class for a project's.** The same classes apply in each profile the file defines.
 - **Free:** what is shown, spent or waited for, and a named list. These apply as written.
-- **Protective:** the permission rules, the level, the verification mode, the sandbox's switches, its `protect` list, `shell.env_remove`, the hooks, an extension's `enabled` and the switches that read another tool's files (`compat.*`, off their narrow side). These take the narrower of the file and the person's signed version, element by element. A rule is its `effect`, `match` and `action` together. A dropped `deny`, `ask`, `protect` or `env_remove` entry stays in force from the signed version, and so does a dropped hook.
+- **Protective:** the permission rules, the level, the verification mode, the sandbox's switches, its `protect` list, `shell.env_remove`, the hooks, an extension's `enabled` and the switches that read another tool's files (`compat.*`, off their narrow side). These take the narrower of the file and the person's signed version, element by element. A rule is its `effect`, `match` and `action` together. A dropped `deny`, `ask`, `protect` or `env_remove` entry stays in force from the signed version, and so does a dropped hook, while the store verifies; a store deleted or spoiled takes it with it ([an-extensions-gate-lapses-when-its-pin-store-is-deleted](../outstanding/an-extensions-gate-lapses-when-its-pin-store-is-deleted.md)).
 - **Pinned:** every other key, a key the schema does not know included. These apply only as signed.
 
 **The signed version** is a store of its own (`user-config.toml`, its own unit in the signed statement). It is read again at every look and signed whole at the person's yes, with the key of decision 0043. It is signed by:
@@ -54,7 +54,7 @@ A narrowing applies with no password.
 ## What is given up
 
 - **A user with no approvals set up** loses every widening in their file until they set them up: a wider level, `allow` rules, a hook, another shell program.
-- **A run with nobody to approve** (a headless run with no terminal, Esc at the password, `serve --stdio`, or no approvals set up) reads the file's providers and catalog entries as they are. A command with the user's rights can point a provider at a host of its own, and the key goes there. Esc and the headless run are the residual for a person who has set up approvals.
+- **A run with nobody to approve** (a headless run with no terminal, Esc at the password, `serve --stdio`, or no approvals set up) reads the file's providers and catalog entries as they are. A command with the user's rights can point a provider at a host of its own, and the key goes there. Esc and a headless run with no terminal are the residual for a person who has set up approvals; a headless run at a terminal asks for the password whenever the file waits and a key is set up, as the application does.
 - **`attach` does not sign the file** in the third pull request, and an item says so.
 - **A rollback** of the store to an older signed version, as for every store of decision 0043.
 

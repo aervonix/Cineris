@@ -513,6 +513,32 @@ pub(crate) fn open_for_serve(
     at_start
 }
 
+/// Whether a front end at a terminal asks for the approvals' password as it
+/// starts, the application and a headless run alike, so that the two never
+/// drift: not when the approvals are open; when a store carries a signature
+/// to use ([`ApprovalsHeld::to_use`]); and when what the user's own file
+/// widens waits for a yes and a key to sign it with is set up (the signed
+/// approvals' third pull request), whether or not any store carries a
+/// signature. That last is so for a store deleted, unsigned or spoiled by
+/// the model's code: the run is asked, and the file is judged with the
+/// approvals open, not as if nobody could approve (its second review, A).
+pub(crate) fn asks_at_start(
+    core: &Core,
+    project: Option<&cineris_core::Project>,
+    workspace: &std::path::Path,
+) -> bool {
+    if core.approvals_open() {
+        return false;
+    }
+    if core.approvals_held(project).is_ok_and(|held| held.to_use()) {
+        return true;
+    }
+    matches!(core.approval_key(), Ok(Some(_)))
+        && core
+            .user_config_waiting(workspace)
+            .is_ok_and(|waiting| waiting.is_some())
+}
+
 /// How a headless run's asking for the approvals' password ended
 /// ([`open_at_start`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -538,10 +564,17 @@ pub(crate) enum AtStart {
 pub(crate) fn open_at_start(
     core: &Core,
     project: Option<&cineris_core::Project>,
+    workspace: &std::path::Path,
     terminal: Option<PasswordTerminal>,
     without: cineris_core::UserFileWithoutPin,
 ) -> AtStart {
-    let to_use = core.approvals_held(project).is_ok_and(|held| held.to_use());
+    // With no terminal, said as before: only when a store carries a
+    // signature.
+    let to_use = if terminal.is_some() {
+        asks_at_start(core, project, workspace)
+    } else {
+        core.approvals_held(project).is_ok_and(|held| held.to_use())
+    };
     let mut terminal = match terminal {
         // Nothing to ask: what was typed while the terminal was taken is
         // thrown away as it is put back (the second review of the signed

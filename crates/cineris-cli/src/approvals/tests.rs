@@ -517,6 +517,7 @@ fn a_headless_runs_password_opens_the_approvals_or_goes_on_without_them() {
         open_at_start(
             &home.core,
             Some(&project),
+            &home.workspace,
             None,
             UserFileWithoutPin::Defaults
         ),
@@ -529,7 +530,13 @@ fn a_headless_runs_password_opens_the_approvals_or_goes_on_without_them() {
 
     let core = home.another_core();
     assert_eq!(
-        open_at_start(&core, Some(&project), None, UserFileWithoutPin::Defaults),
+        open_at_start(
+            &core,
+            Some(&project),
+            &home.workspace,
+            None,
+            UserFileWithoutPin::Defaults
+        ),
         AtStart::GoesOn(Some(NO_TERMINAL.to_owned()))
     );
     let mut script = Script::new(&[Typed::Password(WRONG), Typed::Password(PASSWORD)]);
@@ -584,4 +591,68 @@ fn a_server_whose_stores_cannot_be_read_says_so_and_asks_nothing() {
     assert!(said.contains("could not be read"), "{said}");
     assert!(said.contains(SERVE_WITHOUT), "{said}");
     assert!(!core.approvals_open());
+}
+
+/// A headless run at a terminal asks for the password exactly when the
+/// application does ([`asks_at_start`]; the signed approvals' third pull
+/// request, its second review, A): with a key set up and no store carrying
+/// a signature (the person's approval of their own file deleted by the
+/// model's code, say), a destination in the user's file that waits is
+/// asked about, not judged as if nobody could approve. With no key set up
+/// nothing asks because of the file; with no terminal a run says nothing
+/// more than before; once the approvals are open nothing asks again.
+#[test]
+fn a_run_at_a_terminal_asks_when_the_users_file_waits_and_a_key_is_set_up() {
+    let home = Home::new("approvals_asks_for_a_waiting_file");
+    let file = home.dirs.user_config.clone().unwrap();
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &file,
+        "[providers.anthropic]\nbase_url = \"https://elsewhere.example\"\n\n\
+         [usage]\nrefresh = [\"anthropic\"]\n",
+    )
+    .unwrap();
+    assert!(
+        home.core
+            .user_config_waiting(&home.workspace)
+            .unwrap()
+            .is_some(),
+        "the file waits with no key set up too"
+    );
+    assert!(
+        !asks_at_start(&home.core, None, &home.workspace),
+        "no key set up: nobody could approve, and nothing asks"
+    );
+
+    let key = home.put_key();
+    let core = home.another_core();
+    assert!(
+        !core.approvals_held(None).unwrap().to_use(),
+        "nothing carries a signature"
+    );
+    let waiting = core.user_config_waiting(&home.workspace).unwrap();
+    assert!(
+        waiting.as_ref().is_some_and(|waiting| waiting
+            .resources
+            .iter()
+            .any(|resource| resource.detail.contains("elsewhere.example"))),
+        "the destination waits for a yes: {waiting:?}"
+    );
+    assert!(
+        asks_at_start(&core, None, &home.workspace),
+        "a key is set up and the destination waits: the password is asked"
+    );
+    assert_eq!(
+        open_at_start(
+            &core,
+            None,
+            &home.workspace,
+            None,
+            UserFileWithoutPin::Defaults
+        ),
+        AtStart::GoesOn(None),
+        "with no terminal, said as before"
+    );
+    core.open_approvals(&key).unwrap();
+    assert!(!asks_at_start(&core, None, &home.workspace), "open already");
 }
