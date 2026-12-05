@@ -62,24 +62,50 @@ The design is the step's ([../answered.md](../answered.md), sections 3, 4 and 6,
 - **Where the second part's bytes went,** from the symbols of the Linux `dist` build (unstripped, `x86_64-unknown-linux-musl`), `main` against the second part's head: of `serde_json`'s +45.4 KiB, almost all is a `Vec` of each new type read from a JSON value, one inlined copy per type (`checks::Test` 8.6 KiB, `ReviewTest` 8.6 KiB, `ReviewCall` 5.0 KiB, `ReviewHook` 4.5 KiB, `ReviewNamed` 4.1 KiB, `checks::Answer` 3.9 KiB, `ReviewFile` 3.7 KiB). It is the cost of each type the method and the tool's input carry, and the tool's tests and the review's tests differ in shape, so neither cut is cheap.
 - **Taken in this part:** the tool's argument schema, 10.8 KiB of code as `json!` built it, is JSON text read with `serde_json::from_str`, which the binary has already. A unit test holds the value read to the one `json!` wrote (`the_schema_is_the_text_read`).
 - **Left open:** the built-in tools build their schemas with `json!` too, about 40 KiB on Linux ([../../../outstanding/the-built-in-tools-schemas-are-built-with-code.md](../../../outstanding/the-built-in-tools-schemas-are-built-with-code.md)).
+- **This part's size,** `dist` builds on hosted runners against `main`, with the second part beneath it (measured at the commit before the last rebase onto `main`, which brought only `xtask` and the workflow):
+  - Linux (`x86_64-unknown-linux-musl`): 18.91 MiB of 20 MiB, +372.0 KiB with the second part, which alone was +228.0 KiB: this part about +144 KiB. The crates that grew most: `cineris_core` +79.5 KiB, `serde_json` +52.3 KiB, the standard library +48.1 KiB.
+  - Windows: 23.20 MiB of 25 MiB, +495.0 KiB with the second part (+327.5 KiB alone): this part about +168 KiB.
+  - The step's estimate was raised with them ([../answered.md](../answered.md), section 9).
+- **The tiers.**
+  - **Linux 22.04 runner, with both parts:** unit 79%, integration 76%, system 77% of their budgets.
+  - **Windows, against `main` on one runner, the median of five rounds:**
+
+    | Tier | Both parts | `main` | Change | Budget |
+    |---|---|---|---|---|
+    | 1, unit | 24.7 s | 23.9 s | +0.7 s | 25 s |
+    | 2, integration | 61.1 s | 58.0 s | +3.1 s | 40 s |
+    | 3, system | 113.9 s | 113.3 s | +0.6 s | 90 s |
+
+    - Of tier 2's +3.1 s, `cineris-core` is +2.83 s, mostly the second part's tests of proposing, and `cineris-tui` +0.15 s. Tier 3's two new tests are this part's terminal tests, +0.4 s each.
+    - `main` is already at 145% of tier 2 on Windows ([../../../outstanding/windows-tier-2-at-its-budget.md](../../../outstanding/windows-tier-2-at-its-budget.md)). The two parts take it to 153%, past the one and a half times at which CI fails. This was said to the maintainers, who judge it with the item.
+- **A review's frames at the proposal's cap** (`perf_a_reviews_frames_at_the_cap`, a release build on hosted runners), in ms:
+
+  | | Linux | Windows |
+  |---|---|---|
+  | The first frame, which opens it in the viewer | 5.61 | 4.52 |
+  | A scroll's frame, at the 99th percentile | 0.045 | 0.056 |
+  | A note key's frame, at the 99th percentile | 0.144 | 0.163 |
+  | The frame right after a resize | 0.086 | 0.115 |
+  | The first frame after the rows came | 0.147 | 0.163 |
+  | The rows, made on their thread (no frame waits for them) | 50.2 | 53.3 |
+
+  The first frame was 35 to 62 ms before the rows moved to the review's thread. It still joins the head and the rows whole for the viewer, which takes about 5 ms once, within one frame at 60 a second. Every other frame is well inside 2 ms.
+- **Stress at this part's head** (before the last two rebases onto `main`, which changed tests, `xtask` and the workflow only):
+  - `cineris-tui`: 300 rounds on Linux. On Windows, 202 rounds before the runner's job limit stopped it. Every test passed every time.
+  - The core's proposing tests: 300 rounds on each system.
+  - The program's review tests, its two terminal tests among them: 20 rounds on each system.
+- **On Windows:** nothing in this part is built for one system alone, and its tests run on both, the terminal tests under ConPTY. The breaks were run on Linux only; none of them is in code that only one system builds.
 
 ## Where this part stands (2026-12-05)
 
-Paused at the maintainers' request on 2026-12-04, with the pull request not opened yet. Resumed on 2026-12-05 and paused again the same day, as the maintainers asked, before anything ran.
-
-- **Written since, not yet compiled or tested:** the review's rows made on its own thread, with its tests, its frame-time test at the cap and its breaks (above, "A cost that was over its budget"). The first run, the breaks' and the frame-time measurement come next.
+Opened as a draft, to merge after the second part, which waits for the signed approvals' parts.
 
 - **Built, reviewed and fixed:**
   - the dialog, `/extend`, `/extensions` and the review's signing, with the unlock before a locked review;
-  - the full independent review's findings: the answer's `failed` field, the terminal tests, a locked change put again with its diff, and `/extend` offered only where a review can be put.
+  - the full independent review's findings: the answer's `failed` field, the terminal tests, a locked change put again with its diff, and `/extend` offered only where a review can be put;
+  - after a pause on 2026-12-04, the review's rows made on its own thread, as the maintainers settled (above, "A cost that was over its budget").
 - **The fault the terminal tests found** is fixed on `main` in the third small fixes.
-- **Tested:**
-  - this part on top of the second part, rebased onto `main` after it: `cargo xtask check`, every break's `caught-by`, the core's dependents (1229) and `cineris-tui` (889);
-  - stressed on both systems before that rebase: the TUI 300 times, the core's proposing tests 300, the program's review tests 50, and the terminal tests 20.
-- **Still to do before it opens:**
-  1. the rows' change built and tested, its breaks run and the frame-time test measured on both systems;
-  2. the stress again at this head;
-  3. `cargo xtask ci`;
-  4. the final sizes on both systems, with the Windows tiers against `main`;
-  5. the step's size estimate raised;
-  6. "Measured" above filled in, with what is untested on Windows.
+- **Checked** at this part's head, with the second part beneath it, on `main`:
+  - `cargo xtask ci`, and `cineris-tui`'s 891 tests;
+  - the dialog's 42 breaks, each caught;
+  - the stress, the frame-time test, the sizes and the tiers ("Measured", above).
