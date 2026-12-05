@@ -1,0 +1,122 @@
+# The administrator's anchor: design note
+
+Part of the signed approvals step's third pull request. Answer 1: "the password, now; an administrator's anchor later", offered at set-up where it holds. Answer E: the anchor comes in the third pull request.
+
+This note is written before anything is built. The maintainers settled C1 to C3 and C5 on 2026-12-05. **C4 waits for the owner.** It is built as recommended, in a commit of its own, and the decision record states its exception to the review's finding 10 as pending the owner.
+
+**Revised after an independent early read.** The first draft had three gaps:
+- It missed an administrator with UAC turned off.
+- It did not say how an `Anchor` could be made only by the check.
+- It let the user's key file choose between the anchor and the password.
+
+The revision also adds:
+- a refusal in a user namespace;
+- a refusal on WSL when the interop state is unknown;
+- WSL's second interop name;
+- the reset's non-revocation, stated.
+
+**Two points change what the maintainers settled, and come back to them:**
+- C3: a standard user only on Windows, in place of a UAC test;
+- C3: the `docker`, `lxd` and `disk` groups are refused, not warned.
+
+## What it is for
+
+Under the password anchor, nothing a session can verify with is kept at rest, so a session that has approvals to use asks for the password when it opens. The review's finding 12 accepted that cost: one approved extension makes every session ask, and a prompt at every start makes a fake one look normal.
+
+An administrator's anchor removes the prompt at the open. It is the person's public key, kept where only an administrator can write it, and a session verifies the stores against it without the password. Every yes still needs the password, since only the password makes the signing key.
+
+## Where it is (C1)
+
+There is one file per user, under the managed folder:
+- **Linux:** `/etc/cineris/anchors/<uid>.pub`, with the effective user id read from `/proc/self/status`.
+- **Windows:** `cineris\anchors\<SID>.pub`, in the program data folder the system records, with the user's SID from the token.
+
+The file holds the public key in hexadecimal and a `made_at` line saying when set-up wrote it.
+
+**The check is the managed file's own, moved to `cineris-base`.**
+- `cineris-config`'s `managed::check` is crate-private, and `cineris-policy` does not depend on `cineris-config`. So the check moves into a module both can reach: `cineris_base::admin_file::read`, which walks the path and returns the bytes only of a file no one but an administrator can change.
+  - On Linux this is the walk and `unix_refusal`.
+  - On Windows it is the access check that already lives in `cineris-base`.
+- `cineris-config`'s managed file calls it; nothing in its behaviour changes. No crate edge is added.
+- **In `cineris-policy`, `Anchor::read(path)` is the anchor's only constructor,** built on `admin_file::read`:
+  - It has no constructor from bytes, text or a file the check did not pass.
+  - It has no test-only constructor in any build another crate can turn on.
+  - The managed file's test convenience (a file a test names is read unchecked) is not copied: the anchor is always checked.
+- **The check is the old rule:** any group's write refuses, since the third pull request kept it (the item [a-managed-file-writable-by-a-group-the-user-is-not-in-is-not-used](../../../outstanding/a-managed-file-writable-by-a-group-the-user-is-not-in-is-not-used.md)). So the gaps the review found in the narrower rule (access lists, and a group the user can `sg` into) do not reach the anchor. If the owner later chooses the narrower rule, the anchor's check keeps the old one unless the narrower rule closes both gaps.
+
+An anchor that fails the check is not used. The session asks for the password, as today, and warns once in the managed file's words.
+
+## Set-up (C2)
+
+`cineris approvals setup` offers the anchor once the password is chosen, where it holds (C3). The harness does not run `sudo`. It prints one command for the person to run in their own shell, then checks that the anchor holds:
+
+```
+sudo install -D -m 0644 -o root -g root /dev/stdin /etc/cineris/anchors/1000.pub <<'END'
+<the public key, and when>
+END
+```
+
+On Windows the command is an elevated PowerShell one. It makes the folder or takes ownership of the one already there (a user may have made it first). It replaces the folder's list with the administrators' and SYSTEM's full control and the user's read, with inheritance off, then writes the file.
+
+`cineris approvals status` says whether an anchor is set and holds, and whether the key the password makes is the anchor's. It can say the second only after the password.
+
+## Where it does not hold (C3, revised)
+
+Each condition is checked at set-up and again at every open, since each can change.
+
+- **Linux in a user namespace** is refused: `/proc/self/uid_map` is not the initial map (`0 0 4294967295`), or it cannot be read. There, an `/etc` owned by the namespace's root passes the owner check.
+- **Linux under WSL** is refused when interop is on, or when its state cannot be read. WSL is told by `/proc/sys/kernel/osrelease` naming Microsoft, or by `WSL_DISTRO_NAME` or `WSL_INTEROP` being set. Interop is told by `/proc/sys/fs/binfmt_misc/WSLInterop` or `WSLInterop-late` reading `enabled`. With interop on, `wsl.exe -u root` gives any program of the user root with no password, so `/etc` is the model's to write.
+- **Windows: only a standard user, not elevated** (revised). The token holds the Administrators group neither enabled nor deny-only, and `TokenIsElevated` is false. The first draft tested for a token linked to an elevated one. That passes an administrator with UAC turned off, whose token is full and has no linked token. It also took a UAC level for a boundary, which Microsoft says no level is.
+- **A Linux user holding or listed in `docker`, `lxd` or `disk`** is refused (revised: the draft warned). Each gives root with no password and no scoping.
+- **`sudo -n true` succeeding (NOPASSWD)** gets a warning, not a refusal, since the rule may be scoped to other commands. `approvals status` repeats it.
+
+## Its effect (C4, the owner's)
+
+- **The anchor alone decides.** A session whose anchor holds makes its `Verifier` from it and does not ask for the password at the open. The stores, the trust and the user's pin are verified against it. The key file is never compared with the anchor to choose between them, because the key file is the user's: the model's code could rewrite its public key to match an old anchor.
+- **Every yes still asks for the password,** and the key it makes must be the anchor's. A yes with another key is refused, and the refusal says the anchor must be replaced. That happens when the person typed another password after a reset.
+- **A second way to make a `Verifier`:** `Verifier::from_anchor(&Anchor)`. It is an exception to the review's finding 10 ("no constructor from bytes, text or a file"), safe only because an `Anchor` is made only by the check. The decision record states it as pending the owner.
+
+## A reset (C5, with what it does not do)
+
+`cineris approvals reset` makes a new key, and the anchor still names the old one.
+
+- **What the person signs with the new key** does not verify against the anchor. When the stores do not verify, the session asks for the password at the open and uses the key it makes. This is the C5 fallback, and needs the person. It is no lock-out.
+- **What the old key signed still verifies against the anchor, with no password,** until an administrator replaces or removes the anchor. That includes copies the model's code kept, and anything signed with an old password that leaked. People reset after a leak, so **a reset does not revoke.**
+- The reset says so, and prints two commands: one that removes the anchor and one that installs the new key. `security.md` states it.
+
+## Tests
+
+- **The check, in `cineris-base`:** each path's facts, through the same pure refusal functions as the managed file's tests, with injected facts; nothing reads a test's file unchecked.
+- **The namespace:** the initial map, another map, and none.
+- **WSL:** `osrelease` and the variables; `WSLInterop` and `WSLInterop-late`; enabled, disabled, and unreadable on WSL.
+- **Windows:**
+  - a standard user;
+  - a filtered administrator (deny-only);
+  - an administrator with UAC off (enabled, not elevated);
+  - an elevated harness.
+- **The groups:** `docker`, `lxd` and `disk`, held and listed.
+- **A session with an anchor** opens without a password and verifies the stores (`cineris-policy`'s unit tests make the `Anchor` there; see below).
+- **Failures:**
+  - stores signed by another key ask for the password;
+  - a user's own file at the anchor's path is refused, with the warning;
+  - a yes with a key other than the anchor's is refused;
+  - the key file rewritten to an old anchor's key changes nothing;
+  - the Windows folder made by the user before set-up is refused.
+- **The constructor:** the repository's rules check fails on any other constructor of `Anchor` or `Verifier`.
+- **Breaks** (`mutations/signed-approvals-admin-anchor.breaks`):
+  - the anchor read unchecked;
+  - the namespace not checked;
+  - one interop name dropped;
+  - the UAC test put back;
+  - the key file compared;
+  - a yes with another key taken.
+
+**The anchor in the core's stories.** A test cannot make a root-owned file. The core's stories reach a session opened with an anchor only through `cineris-policy`'s choice of verifier, `opening_verifier(anchor, …)`, which policy's unit tests cover. Linux runners have `sudo` with no password, so one `sys_` test there installs a real anchor in a scratch folder and opens a session against it. It is skipped, and says so, where `sudo -n` fails.
+
+## Docs
+
+- [security.md](../../../security.md), section 3: the anchor's place, its refusals, its residuals and the reset's non-revocation;
+- [06-permissions-and-sandbox.md](../../../architecture/06-permissions-and-sandbox.md): where a session's verifier comes from;
+- [08-configuration.md](../../../architecture/08-configuration.md): the anchors folder, and the check moved to `cineris-base`;
+- `cineris-base`'s note on its `unsafe` modules, if the move changes which module holds the Windows check;
+- the decision record.
