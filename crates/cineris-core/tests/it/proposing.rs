@@ -929,9 +929,35 @@ fn a_signed_proposal_is_written_pinned_and_called_in_the_same_turn() {
         assert!(said.contains("a tool of the extension `probe`"), "{said}");
         front.close().await;
     });
+    // Without the declared tool list changing: every request of the turn,
+    // before the proposal, after its approval and after its tool's call,
+    // declares the same tools, and the new one is not among them.
+    let requests = world.provider.requests();
+    let declared = |at: usize| -> Vec<(String, String, String)> {
+        requests[at]
+            .tools
+            .iter()
+            .map(|tool| {
+                (
+                    tool.name.clone(),
+                    tool.description.clone(),
+                    tool.schema.to_string(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(requests.len(), 3, "a proposal, a call and the last word");
+    for at in 1..requests.len() {
+        assert_eq!(declared(at), declared(0), "request {at} declared others");
+    }
+    assert!(
+        declared(0)
+            .iter()
+            .all(|(name, _, _)| !name.starts_with(NAME)),
+        "the new tool was declared"
+    );
     // What the tool adds to every request of a session that declares it
     // (section 9): its definition as the model is sent it.
-    let requests = world.provider.requests();
     let definition = requests[0]
         .tools
         .iter()
@@ -944,6 +970,59 @@ fn a_signed_proposal_is_written_pinned_and_called_in_the_same_turn() {
         reason = "a definition is far below 2^52 bytes"
     )]
     cineris_testkit::numbers::report("propose_extension.definition", bytes as f64, "bytes");
+}
+
+/// A proposal that does not pass its checks comes back to the model with
+/// the reason, and the person is not asked: a script that does not parse
+/// names its file and line, and a test that fails names the test and what
+/// it gave. Nothing is written.
+#[test]
+fn a_proposal_that_fails_its_checks_comes_back_to_the_model_with_the_reason() {
+    let mut failing_test = proposal_of(ONE_TOOL);
+    failing_test["tests"][0]["expect"]["result"] = json!(2);
+    let world = World::new(
+        "propose_failed_checks",
+        [
+            calls(&[(
+                "c1",
+                "propose_extension",
+                proposal_of("cineris.tool({ name: 't',\n  run: ( => 1 });"),
+            )]),
+            calls(&[("c2", "propose_extension", failing_test)]),
+            says("Done."),
+        ],
+    );
+    let recorder = Recorder::answering([]);
+    let core = reviewing_core(&world, &recorder);
+    world.run(async {
+        let front = open(&world, &core).await;
+        let before = on_disk(&world);
+        front.prompt("Write me a probe.").await;
+        front.turns(1).await;
+        let results = front.results();
+        let said: Vec<&(String, _, String)> = results
+            .iter()
+            .filter(|(tool, _, _)| tool == "propose_extension")
+            .collect();
+        assert_eq!(said.len(), 2, "{results:?}");
+        for (_, outcome, text) in &said {
+            assert_eq!(outcome.to_string(), "error", "{text}");
+            assert!(
+                text.contains("did not pass its checks, so the person was not asked"),
+                "{text}"
+            );
+        }
+        let syntax = &said[0].2;
+        assert!(
+            syntax.contains("main.js") && syntax.contains('2'),
+            "{syntax}"
+        );
+        let test = &said[1].2;
+        assert!(test.contains("it answers"), "{test}");
+        assert!(reviews_in(&front.seen.borrow()).is_empty());
+        assert_eq!(on_disk(&world), before);
+    });
+    assert!(recorder.given().is_empty());
 }
 
 /// A name that differs only in case from one of the user's own extensions
