@@ -31,7 +31,6 @@ use cineris_base::SecretFilter;
 use cineris_protocol::Item;
 use cineris_protocol::Part;
 use cineris_protocol::item::AssistantMessageItem;
-use cineris_protocol::message::ReasoningPart;
 use cineris_session::{Body, Entry, Redactor};
 use serde_json::Value;
 
