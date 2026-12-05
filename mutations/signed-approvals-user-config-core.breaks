@@ -259,7 +259,7 @@ in: assemble
 find: told.push(if inner.person.verifier().is_some() {
 replace: told.push(if true || inner.person.verifier().is_some() {
 caught-by:
-    cineris-core::it user_config::the_open_names_what_is_held_and_how_it_is_approved
+    cineris-core::it user_config::with_the_approvals_not_open_the_open_says_none_is_used_approved_or_not
 
 [break] the-open-with-no-approvals-says-a-key-is-set-up
 rule: With no approvals set up, the open names what of the user's file is held and the one command that sets them up and approves it (the owner's call B4 i).
@@ -269,4 +269,4 @@ in: assemble
 find: } else if set_up {
 replace: } else if true || set_up {
 caught-by:
-    cineris-core::it user_config::the_open_names_what_is_held_and_how_it_is_approved
+    cineris-core::it user_config::with_no_approvals_set_up_the_open_names_what_is_held_and_the_command

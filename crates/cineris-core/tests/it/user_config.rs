@@ -410,14 +410,12 @@ fn with_the_approvals_closed_the_file_is_judged_against_the_defaults() {
 }
 
 /// The open names what of the user's own file is held, each with where the
-/// file sets it, and how it is approved, by who could approve it (the
-/// owner's calls B4 i and ii): with no approvals set up, `cineris config
-/// approve`, which sets them up and approves; set up and not open in this
-/// core (no terminal), that none of the file's widenings is used here,
-/// approved or not, and the command line that can give a run what it needs.
+/// file sets it, and how it is approved (the owner's call B4 i): with no
+/// approvals set up, `cineris config approve`, which sets them up and
+/// approves.
 #[test]
-fn the_open_names_what_is_held_and_how_it_is_approved() {
-    let world = World::new("user_config_held_named", []);
+fn with_no_approvals_set_up_the_open_names_what_is_held_and_the_command() {
+    let world = World::new("user_config_held_not_set_up", []);
     world.user_config(ALLOW_CURL);
     let core = world.closed_core();
     world.run(async {
@@ -432,9 +430,17 @@ fn the_open_names_what_is_held_and_how_it_is_approved() {
         assert!(!rules(&front).await.contains("curl"));
         front.close().await;
     });
+}
 
-    // The same file, approved, with a key set up and the approvals not
-    // opened: nothing can check the approval, so it is not used.
+/// With a key set up and the approvals not open in this core (no terminal),
+/// the open says that none of the user's file's widenings is used here,
+/// approved or not, names each, and says how a run is given what it needs
+/// (the owner's call B4 ii). The file here is approved: nothing can check
+/// the approval, so it is not used.
+#[test]
+fn with_the_approvals_not_open_the_open_says_none_is_used_approved_or_not() {
+    let world = World::new("user_config_held_not_open", []);
+    world.user_config(ALLOW_CURL);
     let core = world.closed_core();
     world.set_up_key(&core);
     world.run(async {
