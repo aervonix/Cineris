@@ -1,0 +1,55 @@
+# The signed approvals' part "the default list"
+# (docs/steps/signed-approvals/parts/default-list.md, decision 0044): on
+# Windows the harness's token's default list is the closed one, and every
+# process and pipe it makes goes through `cineris_base::start`, which gives
+# them the user's original list. The closing of the list itself is broken
+# in signed-approvals-process-hardening.breaks
+# (a-thread-made-later-keeps-the-default-list).
+
+[break] a-start-not-impersonated
+rule: On Windows a process the harness starts after it closed its default list is started while the starting thread impersonates a duplicate of its token with the original list, so that the child's token can be opened to give it that list back.
+file: crates/cineris-base/src/start/windows.rs
+in: Kept::start
+find: self.as_original(|| command.spawn())?
+replace: (command.spawn(), Ok(()))
+os: windows
+packages: cineris-sandbox
+caught-by:
+    cineris-sandbox::it default_list::sys_each_kind_of_start_is_an_ordinary_process_under_the_closed_list
+    cineris-sandbox::it default_list::sys_git_shells_and_aliases_run_under_the_closed_list
+
+[break] the-child-keeps-the-closed-default-list
+rule: On Windows the child's own token is given the user's original default list before it runs, so that it opens its own token, makes named objects its children open, and its pipes work.
+file: crates/cineris-base/src/start/windows.rs
+in: Kept::start
+find: set_default_list(token.as_raw_handle(), self.list())?;
+replace: drop(token);
+os: windows
+packages: cineris-sandbox
+caught-by:
+    cineris-sandbox::it default_list::sys_each_kind_of_start_is_an_ordinary_process_under_the_closed_list
+    cineris-sandbox::it default_list::sys_git_shells_and_aliases_run_under_the_closed_list
+
+[break] the-impersonated-token-keeps-the-closed-list
+rule: On Windows the duplicate of the token the start impersonates has the user's original default list, not the closed one the duplicate copies.
+file: crates/cineris-base/src/start/windows.rs
+in: Kept::impersonation
+find: set_default_list(made.as_raw_handle(), self.list())?;
+replace:
+os: windows
+packages: cineris-sandbox
+caught-by:
+    cineris-sandbox::it default_list::sys_each_kind_of_start_is_an_ordinary_process_under_the_closed_list
+
+[break] a-pipe-made-under-the-closed-list
+rule: On Windows a pipe the harness makes after it closed its default list is made under the impersonation, so that it can be opened: a plain one is refused (error 5).
+file: crates/cineris-base/src/start/windows.rs
+in: pipe
+find: kept.as_original(super::plain_pipe)?
+replace: (super::plain_pipe(), Ok(()))
+os: windows
+packages: cineris-sandbox
+caught-by:
+    cineris-sandbox::it default_list::sys_each_kind_of_start_is_an_ordinary_process_under_the_closed_list
+    cineris-sandbox::it default_list::sys_git_shells_and_aliases_run_under_the_closed_list
+

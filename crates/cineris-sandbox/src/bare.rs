@@ -268,7 +268,7 @@ impl Bare {
             .args(arguments)
             .env_clear()
             .current_dir(&folder.path);
-        let (reader, writer) = io::pipe()?;
+        let (reader, writer) = cineris_base::start::pipe()?;
         command.stdin(reader);
         let split = Output::attach_split(&mut command)?;
         #[cfg(target_os = "linux")]

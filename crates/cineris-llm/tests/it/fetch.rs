@@ -542,6 +542,10 @@ fn sys_the_proxy_the_environment_names_is_not_used() {
     }
     child.env_remove("NO_PROXY").env_remove("no_proxy");
     cineris_base::hook::started(child.get_program());
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test starts this binary again, as a process of its own"
+    )]
     let output = child.output().expect("run this binary as a child");
     assert!(
         output.status.success(),

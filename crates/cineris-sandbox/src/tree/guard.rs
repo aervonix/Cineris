@@ -204,7 +204,8 @@ mod imp {
                 .stderr(Stdio::null());
             unix::in_own_session(&mut command);
             cineris_base::hook::started(command.get_program());
-            let mut child = command.spawn()?;
+            let mut child =
+                cineris_base::start::spawn(&mut command, cineris_base::start::Flags::NONE)?;
             let Some(pipe) = child.stdin.take() else {
                 let _ = child.kill();
                 let _ = child.wait();

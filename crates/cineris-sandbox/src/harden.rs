@@ -34,16 +34,29 @@
 //!   denied by being left out. A thread's list leaves out its context,
 //!   suspending it and queueing work to it. SYSTEM and the Administrators
 //!   group keep every right, which an elevated process can take with
-//!   `SeDebugPrivilege` anyway. The threads that run when it is called are
-//!   given the list then; a thread made after it gives itself the list as
-//!   it starts, before its own code runs (a callback the loader runs in
-//!   every new thread). **And its standard handles are kept from what it
-//!   starts:** a shell starts Cineris with inheritable console handles (or,
-//!   for `serve --stdio`, the protocol's pipes), and every process made with
-//!   handles inherited would have them at the same values, a console's
-//!   input among them, to read or write keys through. They are made not
-//!   inheritable; a program given the standard handles on purpose (the
-//!   external editor, through the standard library's `Stdio::inherit`) is
+//!   `SeDebugPrivilege` anyway. **Its token's default list is the threads'
+//!   list too** (since the signed approvals' part "the default list", the
+//!   owner's choice of route (B)): every thread made after the call, the
+//!   ones the system makes in it (its thread pool's, its loader's) among
+//!   them, is closed from its making, and so is every other object it makes
+//!   without a list of its own. The threads that run when it is called are
+//!   then given the list one by one. So **every process and pipe the
+//!   harness makes goes through `cineris_base::start`**, which makes it
+//!   with the user's own default list, impersonating a duplicate of the
+//!   token kept here before the list was closed, and gives a started
+//!   process's token the original list back before it runs: what a command
+//!   starts, and every object it makes, has the user's own lists, as before.
+//!   **A started process's own process object and its first thread keep the
+//!   closed list**, which only an administrator can change: the user's
+//!   other programs may wait on them and suspend them, nothing else; the
+//!   harness's handle, its stop and its job end them. **And its standard
+//!   handles are kept from what it starts:** a shell starts Cineris with
+//!   inheritable console handles (or, for `serve --stdio`, the protocol's
+//!   pipes), and every process made with handles inherited would have them
+//!   at the same values, a console's input among them, to read or write
+//!   keys through. They are made not inheritable; a program given the
+//!   standard handles on purpose (the external editor, through the standard
+//!   library's `Stdio::inherit`) is
 //!   given copies made for it.
 //!
 //! **What it leaves** (`docs/security.md`, section 3):
@@ -55,13 +68,10 @@
 //!   full handle the program that started Cineris holds from
 //!   `CreateProcess`, which another process of the user can copy out of
 //!   that program; [`traced`] tells a tracer, not an open file or handle;
-//! - on Windows, a thread made without the loader's notice, or opened in the
-//!   moment between its making and its first instruction. **The loader's
-//!   own workers are made without it,** and the system makes one in the
-//!   process after it closed, routinely under load: it keeps the user's
-//!   default list for its life (seconds), which on an ordinary user's
-//!   machine gives every right, setting its context included
-//!   (`docs/outstanding/windows-system-worker-threads-made-after-the-process-closes-keep-the-default-access-list.md`).
+//! - on Windows, a thread opened in the moment between its making and the
+//!   call; and a file or folder the harness makes in a folder whose list
+//!   gives its contents nothing to inherit, which takes the closed default
+//!   list (`docs/security.md`, section 3).
 
 use std::io;
 
@@ -285,7 +295,7 @@ mod sys {
     use std::io;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::ptr;
-    use std::sync::atomic::{AtomicPtr, Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessDebugPort};
     use windows_sys::Win32::Foundation::{
@@ -305,9 +315,9 @@ mod sys {
         CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
     };
     use windows_sys::Win32::System::Threading::{
-        GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, OpenProcessToken, OpenThread,
-        PROCESS_ALL_ACCESS, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
-        THREAD_ALL_ACCESS, THREAD_QUERY_LIMITED_INFORMATION,
+        GetCurrentProcess, GetCurrentProcessId, OpenProcessToken, OpenThread, PROCESS_ALL_ACCESS,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, THREAD_ALL_ACCESS,
+        THREAD_QUERY_LIMITED_INFORMATION,
     };
 
     /// The right to wait on an object (`winnt.h`'s `SYNCHRONIZE`).
@@ -329,49 +339,10 @@ mod sys {
     /// `winnt.h`'s `SECURITY_DESCRIPTOR_REVISION`.
     const SECURITY_DESCRIPTOR_REVISION: u32 = 1;
 
-    /// The loader's reason for a callback in a thread that is starting
-    /// (`winnt.h`'s `DLL_THREAD_ATTACH`).
-    const DLL_THREAD_ATTACH: u32 = 2;
-
-    /// The threads' descriptor, once [`harden`] has made it: what a thread
-    /// that starts after it gives itself. Made once and never freed, as it
-    /// is read until the process ends.
-    static THREAD_DESCRIPTOR: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-
-    /// What the loader runs in every thread as it starts and ends, before
-    /// the thread's own code (a TLS callback, in the section the C
-    /// runtime's list of them is made from, as the standard library's own
-    /// is). Once the process is closed, a thread that starts gives itself
-    /// the threads' list; before, it does nothing.
-    #[used]
-    #[unsafe(link_section = ".CRT$XLY")]
-    static ON_THREAD: unsafe extern "system" fn(*mut c_void, u32, *mut c_void) = on_thread;
-
-    /// The callback: one call that sets the list on the starting thread,
-    /// through its own pseudo-handle, which has every right. It loads no
-    /// library and takes no lock but the system's, as code that runs under
-    /// the loader's lock must not.
-    unsafe extern "system" fn on_thread(_module: *mut c_void, reason: u32, _reserved: *mut c_void) {
-        if reason != DLL_THREAD_ATTACH {
-            return;
-        }
-        let descriptor = THREAD_DESCRIPTOR.load(Ordering::Acquire);
-        if descriptor.is_null() {
-            return;
-        }
-        // SAFETY: the pseudo-handle is always valid for the calling
-        // thread, and `descriptor` points at a descriptor and its list that
-        // were made once and are never freed.
-        unsafe {
-            SetKernelObjectSecurity(GetCurrentThread(), DACL_SECURITY_INFORMATION, descriptor)
-        };
-    }
+    /// Whether [`harden`] has closed this process.
+    static HARDENED: AtomicBool = AtomicBool::new(false);
 
     pub(super) fn harden() -> io::Result<()> {
-        // The callback is named, so that nothing drops it from the build:
-        // the linker keeps what is read.
-        // SAFETY: a read of a static that is always initialised.
-        let _ = unsafe { ptr::from_ref(&ON_THREAD).read_volatile() };
         keep_standard_handles();
         let user = User::read()?;
         let process = descriptor(user.sid(), PROCESS_KEPT, PROCESS_ALL_ACCESS)?;
@@ -388,12 +359,16 @@ mod sys {
             return Err(io::Error::last_os_error());
         }
         let threads = descriptor(user.sid(), THREAD_KEPT, THREAD_ALL_ACCESS)?;
-        let pointer = threads.leak();
-        // From here every thread that starts closes itself; then each that
-        // runs already is closed, so that none falls between the two.
-        THREAD_DESCRIPTOR.store(pointer, Ordering::Release);
-        close_running_threads(pointer);
-        Ok(())
+        // The token's default list first: every thread made from here on,
+        // the system's pool workers and the loader's included, is made
+        // closed; then each that runs already is closed, so that none
+        // falls between the two. Every process and pipe the harness makes
+        // from here goes through `cineris_base::start`, which gives it the
+        // original list back.
+        let closed = cineris_base::start::close_default_list(threads.words());
+        close_running_threads(threads.pointer());
+        HARDENED.store(true, Ordering::Release);
+        closed
     }
 
     /// Makes this process's standard handles not inheritable, so that a
@@ -527,7 +502,7 @@ mod sys {
     }
 
     pub(super) fn hardened() -> bool {
-        !THREAD_DESCRIPTOR.load(Ordering::Acquire).is_null()
+        HARDENED.load(Ordering::Acquire)
     }
 
     pub(super) fn traced() -> bool {
@@ -611,7 +586,7 @@ mod sys {
     /// A descriptor and the list it points at, which live as long as it.
     pub(super) struct Descriptor {
         descriptor: Box<SECURITY_DESCRIPTOR>,
-        _list: Vec<u32>,
+        list: Vec<u32>,
     }
 
     impl Descriptor {
@@ -619,11 +594,9 @@ mod sys {
             ptr::from_ref(&*self.descriptor).cast_mut().cast()
         }
 
-        /// The descriptor, kept for the process's life.
-        fn leak(self) -> *mut c_void {
-            let pointer = self.pointer();
-            std::mem::forget(self);
-            pointer
+        /// The list, as the system lays it out.
+        fn words(&self) -> &[u32] {
+            &self.list
         }
     }
 
@@ -678,9 +651,6 @@ mod sys {
             ))?;
             failed(SetSecurityDescriptorDacl(pointer, 1, list_pointer, 0))?;
         }
-        Ok(Descriptor {
-            descriptor,
-            _list: list,
-        })
+        Ok(Descriptor { descriptor, list })
     }
 }

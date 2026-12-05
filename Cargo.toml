@@ -143,10 +143,11 @@ ignored = [
 
 [workspace.lints.rust]
 # Allowed per module in cineris-sandbox and cineris-term, where the OS
-# interfaces need it, in three Windows-only modules of cineris-base
+# interfaces need it, in four Windows-only modules of cineris-base
 # (`private::windows`, which sets and reads access lists; `zone::windows`,
 # the system's time zone; `program_data::windows`, the machine's ProgramData
-# folder; decision 0029), and in one of cineris-rpc (`socket::windows`, the
+# folder; decision 0029; `start::windows`, the harness's one start and pipe,
+# decision 0044), and in one of cineris-rpc (`socket::windows`, the
 # named pipe; decision 0037). Nowhere else. Every block has a safety comment.
 unsafe_code = "deny"
 # Public items are documented: part of "done" for every step.

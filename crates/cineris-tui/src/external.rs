@@ -725,7 +725,9 @@ fn run(editor: &Program, file: &Path, folder: &Path) -> io::Result<std::process:
         command.env("NoDefaultCurrentDirectoryInExePath", "1");
     }
     cineris_base::hook::started(command.get_program());
-    command.spawn().and_then(|mut child| child.wait())
+    // On the harness's console, which the editor needs to be used.
+    cineris_base::start::spawn(&mut command, cineris_base::start::Flags::NONE)
+        .and_then(|mut child| child.wait())
 }
 
 /// The file's text, or `None` when it is not UTF-8.

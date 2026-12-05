@@ -1,3 +1,8 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "the tests start the test binary again, as a process of their own"
+)]
+
 use super::*;
 use crate::session::JOB_PREFIX;
 use crate::session::switches::{self, LISTING, OWN_BINARY};

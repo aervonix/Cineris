@@ -55,10 +55,13 @@ caught-by:
     cineris-sandbox::it harden::sys_a_closed_process_keeps_out_another_process_of_its_user
 
 [break] a-thread-made-later-keeps-the-default-list
-rule: On Windows a thread the harness makes after it closed itself gives itself the threads' list as it starts, so that no process of the user can set its context, suspend it or queue work to it.
+rule: On Windows a thread the harness makes after it closed itself is made with the threads' list, its token's default list since the part "the default list" (a callback the loader ran in each new thread before it), so that no process of the user can set its context, suspend it or queue work to it.
 file: crates/cineris-sandbox/src/harden.rs
-find: if reason != DLL_THREAD_ATTACH
-replace: if reason == DLL_THREAD_ATTACH
+find: let closed = cineris_base::start::close_default_list(threads.words());
+replace: let closed: io::Result<()> = Ok(());
 os: windows
+packages: cineris-sandbox,cineris-cli
 caught-by:
     cineris-sandbox::it harden::sys_a_closed_process_keeps_out_another_process_of_its_user
+    cineris-sandbox::it default_list::sys_no_thread_of_the_harness_is_open_while_it_starts_children
+    cineris-cli::system hardened::sys_the_binary_closes_the_systems_workers_too

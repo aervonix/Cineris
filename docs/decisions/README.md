@@ -51,6 +51,7 @@ One record per significant choice. Each says what the options were, what was cho
 | [0043](0043-an-approval-counts-only-when-signed-with-a-key-the-person-s-password-makes.md) | An approval counts only when signed with a key the person's password makes | Accepted by the owner on 2026-11-27, in the signed approvals step |
 | [0044](0044-the-user-s-own-configuration-applies-only-as-the-person-signed-it-key-by-key.md) | The user's own configuration applies only as the person signed it, key by key | Accepted by the maintainers on 2026-12-05, in the signed approvals step; two calls wait for the owner |
 | [0045](0045-the-administrator-s-anchor-opens-the-approvals-without-a-password.md) | The administrator's anchor opens the approvals without a password | Accepted: C1 to C3 and C5 settled by the maintainers on 2026-12-05; C4 and its exception to finding 10 the owner's, yes, the same day |
+| [0044](0044-the-harness-closes-its-token-s-default-list-and-starts-every-process-under-an-impersonation.md) | The harness closes its token's default list and starts every process under an impersonation | Accepted by the owner on 2026-12-05 |
 
 The owner's answers are dated 2026-11-12 unless a row says otherwise, and are recorded in the [build plan](../build-plan.md) and, from step 4 on, in each step's [records](../steps/README.md).
 

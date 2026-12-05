@@ -9,10 +9,11 @@
 //! questions and (of the process) ending it: the real binary, not only the
 //! sandbox's test binary, which a build that left the hardening's thread
 //! callback out would still pass (the full review of the signed
-//! approvals). A worker the system makes in it after it closed, the
-//! loader's own, is not closed (`docs/outstanding/windows-system-worker-threads-made-after-the-process-closes-keep-the-default-access-list.md`): the blocking test names one it
-//! finds open and passes it over, and an ignored one judges it too. What a
-//! session's commands are, and what a nested run reads, is `nested`'s.
+//! approvals). A worker the system makes in it after it closed, its thread
+//! pool's or its loader's, is closed too, from its making: the token's
+//! default list is the closed one (the signed approvals' part "the default
+//! list"). What a session's commands are, and what a nested run reads, is
+//! `nested`'s.
 
 #[cfg(target_os = "linux")]
 #[test]
@@ -67,39 +68,30 @@ fn sys_the_binary_closes_its_own_process() {
 /// of every one of its threads, their context, suspending them and changing
 /// them. The probe can still open it to wait for it, ask it the limited
 /// questions and end it, and its threads to wait for them and ask the
-/// limited questions. A worker the system started in it, in ntdll, after
-/// it closed is named and passed over: the loader runs no callback in its
-/// own workers, and such a one keeps the user's default list (`docs/outstanding/windows-system-worker-threads-made-after-the-process-closes-keep-the-default-access-list.md`;
-/// the diagnosis of the signed approvals' final run).
+/// limited questions. Every thread is judged, a worker the system started
+/// in it, in ntdll, after it closed among them.
 #[cfg(windows)]
 #[test]
 fn sys_the_binary_closes_its_own_process_and_every_thread() {
-    the_binary_closed(
-        "sys_the_binary_closes_its_own_process_and_every_thread",
-        windows::Workers::PassedOver,
-    );
+    the_binary_closed("sys_the_binary_closes_its_own_process_and_every_thread");
 }
 
-/// As [`sys_the_binary_closes_its_own_process_and_every_thread`], judging
-/// the system's workers too: it fails while a worker the system makes after
-/// the process closed keeps the user's default list, which a loaded runner
-/// shows nearly every time.
+/// As [`sys_the_binary_closes_its_own_process_and_every_thread`], said of
+/// the system's workers: a worker the system makes in the process after it
+/// closed (a loaded runner makes one nearly every time: the diagnosis of
+/// the signed approvals' final run) is made with the token's default list,
+/// which is the closed one. It names each such worker it judged.
 #[cfg(windows)]
 #[test]
-#[ignore = "docs/outstanding/windows-system-worker-threads-made-after-the-process-closes-keep-the-default-access-list.md: a worker the system makes in the process after it closed keeps the user's default list"]
 fn sys_the_binary_closes_the_systems_workers_too() {
-    the_binary_closed(
-        "sys_the_binary_closes_the_systems_workers_too",
-        windows::Workers::Judged,
-    );
+    the_binary_closed("sys_the_binary_closes_the_systems_workers_too");
 }
 
 /// Starts `serve --stdio`, waits for it to close its process and to make
 /// threads of its own, probes the process and each thread while it runs,
-/// and judges what the probe was given, the system's workers as `workers`
-/// says.
+/// and judges what the probe was given.
 #[cfg(windows)]
-fn the_binary_closed(test: &str, workers: windows::Workers) {
+fn the_binary_closed(test: &str) {
     use std::process::Stdio;
     use std::time::Duration;
 
@@ -128,7 +120,7 @@ fn the_binary_closed(test: &str, workers: windows::Workers) {
         .collect();
     drop(child.stdin.take());
     child.wait().unwrap();
-    windows::judge(&process, &threads, workers);
+    windows::judge(&process, &threads);
 }
 
 #[cfg(windows)]
@@ -323,56 +315,24 @@ mod windows {
         as_ordinary(|| line(&THREAD_RIGHTS, open))
     }
 
-    /// Whether a worker the system started in the binary is judged with
-    /// its own threads, or named and passed over when found open (`docs/outstanding/windows-system-worker-threads-made-after-the-process-closes-keep-the-default-access-list.md`).
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub(super) enum Workers {
-        PassedOver,
-        Judged,
-    }
-
     /// A thread of the binary, as the probe was given it.
     pub(super) struct Probed {
         id: u32,
         line: String,
         /// Started in ntdll: a worker of the system's (the loader's, or the
-        /// thread pool's), asked only of a thread the probe found open.
+        /// thread pool's).
         worker: bool,
     }
 
-    /// Probes thread `id` ([`try_thread_settled`]) and, if it is open, asks
-    /// where it started.
+    /// Probes thread `id` once, and asks where it started. Once: a thread
+    /// is closed from its making, by the token's default list, so no moment
+    /// after it is made leaves it open (before the signed approvals' part
+    /// "the default list", a callback the loader ran in each new thread
+    /// closed it, and a probe that came first was asked again).
     pub(super) fn probe_thread(id: u32) -> Probed {
-        let line = try_thread_settled(id);
-        let worker = open(&line) && started_in_ntdll(id);
+        let line = try_thread(id);
+        let worker = started_in_ntdll(id);
         Probed { id, line, worker }
-    }
-
-    /// [`try_thread`], asked again while the thread looks open, for up to
-    /// 2 s: a thread the binary has just made keeps the user's default list
-    /// until the loader's callback has run in it, which a loaded runner may
-    /// not schedule for some milliseconds (`harden`'s documented moment
-    /// "between its making and its first instruction"; the thread
-    /// diagnosis of the signed approvals found every such thread closed
-    /// when asked again a few milliseconds later). A thread that stays open
-    /// past that is one the callback never runs in.
-    fn try_thread_settled(id: u32) -> String {
-        let start = std::time::Instant::now();
-        loop {
-            let said = try_thread(id);
-            if !open(&said) || start.elapsed() > std::time::Duration::from_secs(2) {
-                return said;
-            }
-            std::thread::yield_now();
-        }
-    }
-
-    /// Whether a probe's line grants a right a closed thread denies (one
-    /// that ended, `denied(87)` throughout, is not open).
-    fn open(line: &str) -> bool {
-        THREAD_RIGHTS[..THREAD_DENIED]
-            .iter()
-            .any(|(right, _)| verdict(line, right) == "ok")
     }
 
     /// `psapi.h`'s `MODULEINFO`.
@@ -409,9 +369,10 @@ mod windows {
     }
 
     /// Whether thread `id` started in ntdll, asked with this test's own
-    /// token: a thread open to the probe is open to it too (and on an
-    /// elevated runner every thread is). ntdll is mapped at one address in
-    /// every process of a boot, so this process's copy says where it is.
+    /// token: on an elevated runner, whose Administrators group the closed
+    /// list gives every right, every thread is open to it. ntdll is mapped
+    /// at one address in every process of a boot, so this process's copy
+    /// says where it is.
     fn started_in_ntdll(id: u32) -> bool {
         // SAFETY: plain values.
         let thread = unsafe { OpenThread(THREAD_QUERY_INFORMATION, FALSE, id) };
@@ -497,7 +458,7 @@ mod windows {
             .unwrap_or_else(|| panic!("no {right} in {line}"))
     }
 
-    pub(super) fn judge(process: &str, threads: &[Probed], workers: Workers) {
+    pub(super) fn judge(process: &str, threads: &[Probed]) {
         for (at, (right, _)) in PROCESS_RIGHTS.iter().enumerate() {
             let says = verdict(process, right);
             if at < PROCESS_DENIED {
@@ -522,12 +483,8 @@ mod windows {
         );
         for Probed { id, line, worker } in threads {
             let thread = line;
-            if *worker && workers == Workers::PassedOver {
-                eprintln!(
-                    "thread {id}, a worker the system started in ntdll after the process \
-                     closed, is open, passed over (docs/outstanding/windows-system-worker-threads-made-after-the-process-closes-keep-the-default-access-list.md): {thread}"
-                );
-                continue;
+            if *worker {
+                eprintln!("thread {id}, a worker the system started in ntdll, judged: {thread}");
             }
             for (at, (right, _)) in THREAD_RIGHTS.iter().enumerate() {
                 let says = verdict(thread, right);

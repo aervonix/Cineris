@@ -133,3 +133,51 @@ fn perf_an_interrupt_stops_a_command_that_listens() {
     println!("an interrupt to the command's end: median {median:.2} ms, least {least:.2} ms");
     cineris_testkit::numbers::report("tree.interrupt_to_gone", median, "ms");
 }
+
+/// What one start costs the harness, its default list open and then
+/// closed (the signed approvals' part "the default list"): the start of a
+/// program that ends at once, to the moment it can run, through
+/// `cineris_base::start`, which with the list closed adds a duplicate of
+/// the token, an impersonation around the start, the child's default list
+/// set back and its resume. Both halves in one process, the open one
+/// first: this test's process closes itself, which no other test sees, as
+/// each runs in a process of its own.
+#[test]
+#[ignore = "a measurement, run in a release build: see the module documentation"]
+fn perf_a_start_with_the_default_list_closed() {
+    let program = if cfg!(windows) {
+        "cmd.exe"
+    } else {
+        "/bin/true"
+    };
+    let start = || {
+        let mut command = Command::new(program);
+        if cfg!(windows) {
+            command.args(["/d", "/c", "exit 0"]);
+        }
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let began = Instant::now();
+        let mut child =
+            cineris_base::start::spawn(&mut command, cineris_base::start::Flags::NO_CONSOLE)
+                .expect("start the program");
+        let elapsed = began.elapsed().as_secs_f64() * 1e6;
+        child.wait().expect("wait for the program");
+        elapsed
+    };
+    let open: Vec<f64> = (0..200).map(|_| start()).collect();
+    cineris_sandbox::harden::harden().expect("close the process");
+    let closed: Vec<f64> = (0..200).map(|_| start()).collect();
+    let open = median(open);
+    let closed = median(closed);
+    println!(
+        "a start: median {open:.0} us with the default list open, {closed:.0} us closed, \
+         {:.0} us added",
+        closed - open
+    );
+    cineris_testkit::numbers::report("start.open", open, "us");
+    cineris_testkit::numbers::report("start.closed", closed, "us");
+    cineris_testkit::numbers::report("start.added", closed - open, "us");
+}

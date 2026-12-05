@@ -137,7 +137,7 @@ pub(crate) fn start(
     let setup = |error: std::io::Error| {
         SpawnError::Failed(format!("`{shown}` could not be set up: {error}"))
     };
-    let (input_reader, input_writer) = std::io::pipe().map_err(setup)?;
+    let (input_reader, input_writer) = cineris_base::start::pipe().map_err(setup)?;
     command.stdin(input_reader);
     let split = Output::attach_split(&mut command).map_err(setup)?;
     let (exit_sender, exit) = watch::channel(None::<String>);

@@ -6,8 +6,8 @@
 [break] a-command-on-the-harnesss-console
 rule: On Windows a command's process tree starts with a console of its own (`CREATE_NO_WINDOW`), never the harness's.
 file: crates/cineris-sandbox/src/tree/windows.rs
-find: CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_SUSPENDED
-replace: CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED
+find: Flags::windows(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
+replace: Flags::windows(CREATE_NEW_PROCESS_GROUP)
 os: windows
 packages: cineris-sandbox,cineris-tools
 caught-by:
@@ -26,8 +26,8 @@ caught-by:
 [break] the-harnesss-git-on-its-console
 rule: The harness's own git, which runs what a repository's configuration names, starts with a console of its own on Windows.
 file: crates/cineris-base/src/git.rs
-find: crate::program::without_console(&mut command);
-replace:
+find: crate::start::Flags::NO_CONSOLE
+replace: crate::start::Flags::NONE
 os: windows
 packages: cineris-tools
 caught-by:
@@ -36,8 +36,8 @@ caught-by:
 [break] the-shell-asked-its-version-on-the-harnesss-console
 rule: The shell asked its version, a brief program, starts with a console of its own on Windows.
 file: crates/cineris-tools/src/process/brief.rs
-find: cineris_base::program::without_console(&mut command);
-replace:
+find: cineris_base::start::Flags::NO_CONSOLE
+replace: cineris_base::start::Flags::NONE
 os: windows
 caught-by:
     cineris-tools process::brief::tests::sys_a_brief_program_does_not_share_the_harnesss_console

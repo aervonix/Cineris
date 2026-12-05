@@ -116,7 +116,7 @@ impl Inner {
                 pending.as_ref().map_or(NO_PIPE, |pending| pending.pipe()),
                 Ordering::Relaxed,
             );
-            match command.spawn() {
+            match cineris_base::start::spawn(&mut command, cineris_base::start::Flags::NONE) {
                 Ok(child) => break (child, pending),
                 Err(error) => {
                     // A broken pipe is the child's announcement finding
@@ -802,7 +802,7 @@ pub(super) struct StopHandle {
 
 impl OutputPipe {
     pub(super) fn new(pipe: PipeReader) -> io::Result<(Self, StopHandle)> {
-        let (stop, writer) = io::pipe()?;
+        let (stop, writer) = cineris_base::start::pipe()?;
         Ok((
             Self {
                 pipe,
