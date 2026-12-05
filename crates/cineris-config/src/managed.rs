@@ -13,8 +13,15 @@
 //! - **Linux:** the file, and every folder the system looks it up through
 //!   (`/`, `/etc`, `/etc/cineris`, and the folders of any link on the way,
 //!   whose targets are walked as the system walks them), must be owned by
-//!   root and not writable by its group or by others. A folder that others
-//!   may write and that has the sticky bit (`/tmp`'s `1777`, the Nix
+//!   root and not writable by others, nor by its group when this process
+//!   holds that group. The groups held are every group id on the `Gid:`
+//!   line of `/proc/self/status` (real, effective, saved, file system) and
+//!   every supplementary group on its `Groups:` line; where they cannot be
+//!   read, any group's write is refused. So an administrator's
+//!   `/etc/cineris` at `2775 root:cfgadmins` is used by a user outside
+//!   `cfgadmins`, and refused to one in it (the OS layer's review of the
+//!   signed approvals step, finding F5). A folder that others (or a group
+//!   held) may write and that has the sticky bit (`/tmp`'s `1777`, the Nix
 //!   store's `1775`) passes when the name looked up in it is root's: the
 //!   sticky bit keeps anyone but root and that name's owner from removing
 //!   or renaming it. A link's own mode means nothing and is not asked; the
@@ -132,18 +139,23 @@ pub(crate) struct UnixEntry {
     pub(crate) kind: Kind,
     /// Its owner's user id.
     pub(crate) owner: u32,
+    /// Its group's id.
+    pub(crate) group: u32,
     /// Its mode: the permission bits and the sticky bit.
     pub(crate) mode: u32,
 }
 
 /// The first name on the way that the user could change, and why; `None`
 /// when only root can change any. `entries` are in the order the system
-/// looks them up, the file last.
+/// looks them up, the file last. `groups` are the groups this process
+/// holds ([`groups_in`]); `None`, where they could not be read, counts
+/// every group as held, so that a group's write is refused whatever the
+/// group.
 #[cfg_attr(
     not(unix),
     allow(dead_code, reason = "Linux's rule is tested on every OS")
 )]
-pub(crate) fn unix_refusal(entries: &[UnixEntry]) -> Option<String> {
+pub(crate) fn unix_refusal(entries: &[UnixEntry], groups: Option<&[u32]>) -> Option<String> {
     /// Written by the group, by others.
     const GROUP_WRITES: u32 = 0o020;
     const OTHERS_WRITE: u32 = 0o002;
@@ -162,10 +174,11 @@ pub(crate) fn unix_refusal(entries: &[UnixEntry]) -> Option<String> {
                 entry.owner
             ));
         }
-        let (group, others) = (
-            entry.mode & GROUP_WRITES != 0,
-            entry.mode & OTHERS_WRITE != 0,
-        );
+        // A group's write is the user's only when this process holds the
+        // group: an administrator's group the user is not in is no way in.
+        let group =
+            entry.mode & GROUP_WRITES != 0 && groups.is_none_or(|held| held.contains(&entry.group));
+        let others = entry.mode & OTHERS_WRITE != 0;
         if !group && !others {
             continue;
         }
@@ -173,15 +186,48 @@ pub(crate) fn unix_refusal(entries: &[UnixEntry]) -> Option<String> {
             && entry.mode & STICKY != 0
             && entries.get(index + 1).is_some_and(|next| next.owner == 0);
         if !guarded {
+            let its_group = match groups {
+                Some(_) => format!("its group, {}, which this process is in", entry.group),
+                None => format!(
+                    "its group, {}, and which groups this process is in could not be read",
+                    entry.group
+                ),
+            };
             let who = match (group, others) {
-                (true, true) => "its group and by others",
-                (true, false) => "its group",
-                _ => "others",
+                (true, true) => format!("others and by {its_group}"),
+                (true, false) => its_group,
+                _ => "others".to_owned(),
             };
             return Some(format!("`{shown}` can be written by {who}"));
         }
     }
     None
+}
+
+/// The groups a process holds, from the text of its `/proc/<pid>/status`:
+/// the four group ids on its `Gid:` line (real, effective, saved, file
+/// system), any of which it may act as, and the supplementary groups on
+/// its `Groups:` line. `None` when either line is missing or a number on it
+/// cannot be read: the caller then counts every group as held.
+#[cfg_attr(
+    not(unix),
+    allow(dead_code, reason = "Linux's rule is tested on every OS")
+)]
+pub(crate) fn groups_in(status: &str) -> Option<Vec<u32>> {
+    let line = |name: &str| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(name))
+            .map(str::split_whitespace)
+    };
+    let ids: Vec<&str> = line("Gid:")?.collect();
+    if ids.len() != 4 {
+        return None;
+    }
+    ids.into_iter()
+        .chain(line("Groups:")?)
+        .map(|id| id.parse().ok())
+        .collect()
 }
 
 /// Whether a Windows entry is the managed file or its folder: they are
@@ -296,24 +342,42 @@ mod unix {
     use std::os::unix::fs::MetadataExt;
     use std::path::{Component, Path, PathBuf};
 
-    use super::{Kind, UnixEntry, Verdict, unix_refusal};
+    use super::{Kind, UnixEntry, Verdict, groups_in, unix_refusal};
 
     /// The most links one walk follows, as Linux's own limit.
     const MOST_LINKS: usize = 40;
 
     pub(super) fn check(file: &Path) -> Verdict {
         let (entries, stopped) = walk(file);
+        let groups = held_groups();
         match stopped {
             Some(error) if error.kind() == io::ErrorKind::NotFound => Verdict::Missing,
-            Some(error) => match unix_refusal(&entries) {
+            Some(error) => match unix_refusal(&entries, groups) {
                 Some(why) => Verdict::NotAdministrators(why),
                 None => Verdict::Unreadable(error),
             },
-            None => match unix_refusal(&entries) {
+            None => match unix_refusal(&entries, groups) {
                 Some(why) => Verdict::NotAdministrators(why),
                 None => Verdict::Administrators,
             },
         }
+    }
+
+    /// The groups this process holds, read once from `/proc/self/status`
+    /// ([`groups_in`]): the standard library has no safe way to ask, and
+    /// this crate has no `unsafe`. A process gains no group while it runs
+    /// without the privilege to set its own. `None` where the file cannot
+    /// be read (a Unix other than Linux, `/proc` not mounted), which
+    /// [`unix_refusal`] counts as every group held.
+    pub(super) fn held_groups() -> Option<&'static [u32]> {
+        #![allow(
+            clippy::disallowed_methods,
+            reason = "one small read, once, at the first load"
+        )]
+        static GROUPS: std::sync::OnceLock<Option<Vec<u32>>> = std::sync::OnceLock::new();
+        GROUPS
+            .get_or_init(|| groups_in(&std::fs::read_to_string("/proc/self/status").ok()?))
+            .as_deref()
     }
 
     /// The names the system looks up on the way to `file`, in order: `/`,
@@ -397,6 +461,7 @@ mod unix {
             path: path.to_path_buf(),
             kind,
             owner: found.uid(),
+            group: found.gid(),
             mode: found.mode() & 0o7777,
         }
     }
@@ -481,9 +546,14 @@ mod tests {
             path: PathBuf::from(path),
             kind,
             owner,
+            group: 0,
             mode,
         }
     }
+
+    /// The groups the process in these tests holds: the user's own and
+    /// `sudo`'s, not root's.
+    const HELD: Option<&[u32]> = Some(&[1000, 27]);
 
     /// `/`, `/etc`, `/etc/cineris` and the file, as a distribution leaves
     /// them and an administrator writes the file.
@@ -498,19 +568,19 @@ mod tests {
 
     #[test]
     fn on_linux_root_owns_the_file_and_every_folder_and_no_one_else_writes_them() {
-        assert_eq!(unix_refusal(&usual()), None);
+        assert_eq!(unix_refusal(&usual(), HELD), None);
         // Read-only for everyone is fine too, and so is a file of root's
         // that root alone may read: reading it is not the check's business.
         let mut strict = usual();
         strict[3].mode = 0o400;
         strict[2].mode = 0o700;
-        assert_eq!(unix_refusal(&strict), None);
+        assert_eq!(unix_refusal(&strict, HELD), None);
 
         // Anyone else's file or folder, at any place on the way.
         for index in 0..4 {
             let mut theirs = usual();
             theirs[index].owner = 1000;
-            let why = unix_refusal(&theirs).unwrap();
+            let why = unix_refusal(&theirs, HELD).unwrap();
             assert!(
                 why.contains(&format!(
                     "`{}` is owned by user 1000",
@@ -519,17 +589,20 @@ mod tests {
                 "{why}"
             );
         }
-        // Written by the group or by others, at any place on the way.
+        // Written by a group the process holds or by others, at any place
+        // on the way.
+        let group = "its group, 1000, which this process is in";
         for index in 0..4 {
             for (mode, who) in [
-                (0o775, "its group"),
-                (0o757, "others"),
-                (0o777, "its group and by others"),
-                (0o664, "its group"),
+                (0o775, group.to_owned()),
+                (0o757, "others".to_owned()),
+                (0o777, format!("others and by {group}")),
+                (0o664, group.to_owned()),
             ] {
                 let mut open = usual();
                 open[index].mode = mode;
-                let why = unix_refusal(&open).unwrap();
+                open[index].group = 1000;
+                let why = unix_refusal(&open, HELD).unwrap();
                 assert!(why.ends_with(&format!("can be written by {who}")), "{why}");
                 assert!(
                     why.contains(&open[index].path.display().to_string()),
@@ -547,12 +620,100 @@ mod tests {
         let mut mine = usual();
         mine[3].owner = 1000;
         mine[3].mode = 0o600;
-        assert!(unix_refusal(&mine).unwrap().contains("config.toml"));
+        assert!(unix_refusal(&mine, HELD).unwrap().contains("config.toml"));
         // A folder of the user's that holds root's file: the user may
         // replace the file.
         let mut folder = usual();
         folder[2].owner = 1000;
-        assert!(unix_refusal(&folder).unwrap().contains("`/etc/cineris`"));
+        assert!(
+            unix_refusal(&folder, HELD)
+                .unwrap()
+                .contains("`/etc/cineris`")
+        );
+    }
+
+    /// A group's write counts only when the process holds the group: an
+    /// administrator's `/etc/cineris` at `2775 root:cfgadmins` is used by a
+    /// user outside `cfgadmins` (the OS layer's review, finding F5), and
+    /// refused to one in it. Its setgid bit changes nothing: it gives new
+    /// files the folder's group, not the user a way to write. Where the
+    /// groups held cannot be read, every group's write is refused.
+    #[test]
+    fn on_linux_a_groups_write_counts_only_for_a_group_the_process_holds() {
+        const ADMINS: u32 = 990;
+        let mut shared = usual();
+        shared[2].mode = 0o2775;
+        shared[2].group = ADMINS;
+        shared[3].mode = 0o664;
+        shared[3].group = ADMINS;
+        assert_eq!(unix_refusal(&shared, HELD), None);
+        assert_eq!(unix_refusal(&shared, Some(&[])), None);
+
+        let why = unix_refusal(&shared, Some(&[1000, ADMINS])).unwrap();
+        assert_eq!(
+            why,
+            "`/etc/cineris` can be written by its group, 990, which this process is in"
+        );
+        let why = unix_refusal(&shared, None).unwrap();
+        assert_eq!(
+            why,
+            "`/etc/cineris` can be written by its group, 990, and which groups this process \
+             is in could not be read"
+        );
+        // The file alone, in a folder of root's: the same.
+        let mut file = usual();
+        file[3].mode = 0o664;
+        file[3].group = ADMINS;
+        assert_eq!(unix_refusal(&file, HELD), None);
+        assert!(
+            unix_refusal(&file, Some(&[ADMINS]))
+                .unwrap()
+                .starts_with("`/etc/cineris/config.toml` can be written by its group, 990")
+        );
+        // Others are refused whatever the groups.
+        let mut open = shared.clone();
+        open[2].mode = 0o2777;
+        assert_eq!(
+            unix_refusal(&open, HELD).unwrap(),
+            "`/etc/cineris` can be written by others"
+        );
+        // And so is the owner rule.
+        let mut theirs = shared;
+        theirs[3].owner = 1000;
+        assert!(
+            unix_refusal(&theirs, HELD)
+                .unwrap()
+                .contains("is owned by user 1000")
+        );
+    }
+
+    /// The groups are every id on the `Gid:` line and every supplementary
+    /// group; a missing line or a number that cannot be read gives none,
+    /// which counts every group as held.
+    #[test]
+    fn the_groups_held_are_read_from_the_status_text() {
+        let status = "Name:\tcat\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1001\t1002\t1003\n\
+                      FDSize:\t64\nGroups:\t4 24 27 1000 \nNStgid:\t1\n";
+        assert_eq!(
+            groups_in(status),
+            Some(vec![1000, 1001, 1002, 1003, 4, 24, 27, 1000])
+        );
+        // No supplementary group at all.
+        assert_eq!(
+            groups_in("Gid:\t5\t5\t5\t5\nGroups:\t\n"),
+            Some(vec![5, 5, 5, 5])
+        );
+        for wrong in [
+            "Gid:\t5\t5\t5\t5\n",
+            "Groups:\t4 27\n",
+            "Gid:\t5\t5\t5\nGroups:\t4\n",
+            "Gid:\t5\t5\t5\t5\t5\nGroups:\t4\n",
+            "Gid:\t5\t5\t5\t5\nGroups:\t4 x\n",
+            "Gid:\t5\t5\t-1\t5\nGroups:\t4\n",
+            "",
+        ] {
+            assert_eq!(groups_in(wrong), None, "{wrong:?}");
+        }
     }
 
     /// A sticky folder that others may write (`/tmp`, the Nix store) keeps
@@ -561,28 +722,42 @@ mod tests {
     /// the bit.
     #[test]
     fn on_linux_a_sticky_folder_passes_only_over_a_name_of_roots() {
+        /// The Nix store's group, and a process that holds it: a build
+        /// user's.
+        const NIXBLD: u32 = 30000;
+        const BUILDER: Option<&[u32]> = Some(&[1000, NIXBLD]);
         let store = vec![
             unix("/", Kind::Folder, 0, 0o755),
             unix("/etc", Kind::Folder, 0, 0o755),
             unix("/etc/cineris", Kind::Link, 0, 0o777),
             unix("/nix", Kind::Folder, 0, 0o755),
-            unix("/nix/store", Kind::Folder, 0, 0o1775),
+            UnixEntry {
+                group: NIXBLD,
+                ..unix("/nix/store", Kind::Folder, 0, 0o1775)
+            },
             unix("/nix/store/abc-cineris", Kind::Folder, 0, 0o555),
             unix("/nix/store/abc-cineris/config.toml", Kind::File, 0, 0o444),
         ];
-        assert_eq!(unix_refusal(&store), None);
+        assert_eq!(unix_refusal(&store, BUILDER), None);
+        assert_eq!(unix_refusal(&store, HELD), None);
 
         let mut planted = store.clone();
         planted[5].owner = 1000;
         // The sticky folder no longer guards it, and is named first.
         assert!(
-            unix_refusal(&planted)
+            unix_refusal(&planted, BUILDER)
                 .unwrap()
                 .contains("`/nix/store` can be written by its group")
         );
+        // A user outside the store's group is refused by the name's owner.
+        assert!(
+            unix_refusal(&planted, HELD)
+                .unwrap()
+                .contains("`/nix/store/abc-cineris` is owned by user 1000")
+        );
         planted[4].mode = 0o755;
         assert!(
-            unix_refusal(&planted)
+            unix_refusal(&planted, BUILDER)
                 .unwrap()
                 .contains("`/nix/store/abc-cineris` is owned by user 1000")
         );
@@ -590,21 +765,22 @@ mod tests {
         let mut not_sticky = store.clone();
         not_sticky[4].mode = 0o775;
         assert!(
-            unix_refusal(&not_sticky)
+            unix_refusal(&not_sticky, BUILDER)
                 .unwrap()
                 .contains("`/nix/store` can be written by its group")
         );
+        assert_eq!(unix_refusal(&not_sticky, HELD), None);
 
         // The bit guards names in the folder, and a file with it is still
         // written by others.
         let mut sticky_file = usual();
         sticky_file[3].mode = 0o1666;
-        assert!(unix_refusal(&sticky_file).is_some());
+        assert!(unix_refusal(&sticky_file, HELD).is_some());
         // Nor does it guard what is not there to look up.
         let mut last = usual();
         last.truncate(3);
         last[2].mode = 0o1777;
-        assert!(unix_refusal(&last).is_some());
+        assert!(unix_refusal(&last, HELD).is_some());
     }
 
     /// A link's own mode (always `0777` on Linux) and owner mean nothing:
@@ -619,11 +795,15 @@ mod tests {
             unix("/opt/cineris", Kind::Folder, 0, 0o755),
             unix("/opt/cineris/config.toml", Kind::File, 0, 0o644),
         ];
-        assert_eq!(unix_refusal(&linked), None);
+        assert_eq!(unix_refusal(&linked, HELD), None);
         // Where it leads is the user's.
         let mut theirs = linked.clone();
         theirs[4].owner = 1000;
-        assert!(unix_refusal(&theirs).unwrap().contains("`/opt/cineris`"));
+        assert!(
+            unix_refusal(&theirs, HELD)
+                .unwrap()
+                .contains("`/opt/cineris`")
+        );
     }
 
     fn windows(path: &str, owner: &str, granted: u32) -> WindowsEntry {
@@ -833,5 +1013,32 @@ mod tests {
             check(Path::new("/etc/passwd")),
             Verdict::Administrators
         ));
+    }
+
+    /// The groups are read from this process's own status, and hold the
+    /// group a file it makes is given (its file system group, in a folder
+    /// without the setgid bit).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn on_linux_the_groups_held_are_this_processs() {
+        #![allow(
+            clippy::disallowed_methods,
+            reason = "a test of the file system; a folder of its own"
+        )]
+        use std::os::unix::fs::MetadataExt;
+        let held = unix::held_groups().expect("Linux has /proc/self/status");
+        let scratch =
+            cineris_testkit::scratch::Scratch::outside("cineris-config-managed", "groups");
+        let folder = std::fs::metadata(scratch.path()).unwrap();
+        let file = scratch.join("made");
+        std::fs::write(&file, "").unwrap();
+        let made = std::fs::metadata(&file).unwrap().gid();
+        if folder.mode() & 0o2000 == 0 {
+            assert!(held.contains(&made), "{made} not in {held:?}");
+        }
+        // The walk gives the file its group, as the system reports it.
+        let (entries, stopped) = unix::walk(&file);
+        assert!(stopped.is_none(), "{stopped:?}");
+        assert_eq!(entries.last().map(|entry| entry.group), Some(made));
     }
 }

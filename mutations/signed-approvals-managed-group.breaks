@@ -1,0 +1,49 @@
+# Signed approvals, third pull request, part "managed group"
+# (docs/steps/signed-approvals/parts/managed-group.md): on Linux a group's
+# write makes the managed file the user's only when the process holds that
+# group; where the groups held cannot be read, every group's write counts.
+
+[break] a-groups-write-counts-whatever-the-group
+rule: A group's write refuses the managed file only when the process holds that group: an administrator's group the user is not in is no way in.
+file: crates/cineris-config/src/managed.rs
+in: unix_refusal
+find: groups.is_none_or(|held| held.contains(&entry.group))
+replace: groups.is_none_or(|_| true)
+caught-by:
+    cineris-config managed::tests::on_linux_a_groups_write_counts_only_for_a_group_the_process_holds
+
+[break] groups-that-cannot-be-read-count-as-none-held
+rule: Where the groups this process holds cannot be read, every group's write is refused.
+file: crates/cineris-config/src/managed.rs
+in: unix_refusal
+find: groups.is_none_or(|held| held.contains(&entry.group))
+replace: groups.is_some_and(|held| held.contains(&entry.group))
+caught-by:
+    cineris-config managed::tests::on_linux_a_groups_write_counts_only_for_a_group_the_process_holds
+
+[break] the-supplementary-groups-are-not-read
+rule: The groups held include every supplementary group on the status's `Groups:` line.
+file: crates/cineris-config/src/managed.rs
+in: groups_in
+find: .chain(line("Groups:")?)
+replace: .chain(line("Groups:")?.take(0))
+caught-by:
+    cineris-config managed::tests::the_groups_held_are_read_from_the_status_text
+
+[break] a-gid-line-of-another-length-is-read
+rule: A `Gid:` line that does not hold exactly four ids gives no groups, which counts every group as held.
+file: crates/cineris-config/src/managed.rs
+in: groups_in
+find: if ids.len() != 4 {
+replace: if ids.is_empty() {
+caught-by:
+    cineris-config managed::tests::the_groups_held_are_read_from_the_status_text
+
+[break] the-walk-gives-every-entry-roots-group
+rule: Each name on the way is judged by its own group, as the system reports it.
+file: crates/cineris-config/src/managed.rs
+find: group: found.gid()
+replace: group: 0
+os: linux
+caught-by:
+    cineris-config managed::tests::on_linux_the_groups_held_are_this_processs

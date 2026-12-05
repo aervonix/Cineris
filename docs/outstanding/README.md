@@ -53,7 +53,6 @@ One line an item: what it covers and who settles it. It is the place to look fir
 
 ### cineris-config
 
-- [a-managed-file-writable-by-a-group-the-user-is-not-in-is-not-used](a-managed-file-writable-by-a-group-the-user-is-not-in-is-not-used.md): On Linux a managed configuration file, or a folder above it, that its group may write is not used even when the user is not in that group, so an administrator's group-writable `/etc/cineris` lifts the administrator's own locks with only a warning. Owner: the signed approvals step's third pull request, the maintainers.
 - [a-projects-shortest-cooldown](a-projects-shortest-cooldown.md): A project's `model.speed_cooldown_min = "0s"` can make a fast tier the user chose change speed every half minute, each change a possible rewrite of the prompt cache. Owner: the owner.
 - [a-setting-that-restricts-reads](a-setting-that-restricts-reads.md): No setting fills the launcher's read-restricting policy (`Reach::Only`), so every sandboxed session can read everything. Owner: the owner, then step 32 unless sooner.
 - [secret-service-backend](secret-service-backend.md): The Linux Secret Service credential backend needs a non-blocking CI job against a real keyring daemon. Owner: a step the owner places.
