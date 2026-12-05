@@ -1070,11 +1070,12 @@ mod sys {
             use std::os::unix::fs::PermissionsExt as _;
             std::fs::write(script, "#!/bin/sh\necho up\nread -r line\n").unwrap();
             std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o700)).unwrap();
-            let mut child = std::process::Command::new(script)
+            let mut command = std::process::Command::new(script);
+            command
                 .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .spawn()
-                .unwrap();
+                .stdout(std::process::Stdio::piped());
+            let mut child =
+                cineris_base::start::spawn(&mut command, cineris_base::start::Flags::NONE).unwrap();
             let mut said = String::new();
             std::io::BufReader::new(child.stdout.take().unwrap())
                 .read_line(&mut said)

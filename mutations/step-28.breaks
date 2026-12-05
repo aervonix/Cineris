@@ -1064,8 +1064,8 @@ caught-by:
 rule: A split output gives the standard error a pipe of its own: nothing the command writes there comes through the standard output's pipe.
 file: crates/cineris-sandbox/src/tree/mod.rs
 in: Output::attach_split
-find: let (err_reader, err_writer) = io::pipe()?;
-replace: let (err_reader, err_writer) = (io::pipe()?.0, out_writer.try_clone()?);
+find: let (err_reader, err_writer) = cineris_base::start::pipe()?;
+replace: let (err_reader, err_writer) = (cineris_base::start::pipe()?.0, out_writer.try_clone()?);
 packages: cineris-sandbox,cineris-tools
 caught-by:
     cineris-sandbox::it tree::sys_a_split_output_keeps_the_two_streams_apart

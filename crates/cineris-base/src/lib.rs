@@ -23,6 +23,7 @@
 //! | [`watch`] | [`WatchList`]: the modification-time check behind hot-reload. |
 //! | [`zone`] | [`Zone`] and [`LocalDate`]: the local date at a moment, for the usage view's days. |
 //! | [`admin_file`] | [`admin_file::read`]: a file's bytes only when no one but an administrator can change it, the managed configuration's check (moved here in the signed approvals step's fourth pull request); on Windows, the facts of the process's token the administrator's anchor asks. |
+//! | [`start`] | [`start::spawn`] and [`start::pipe`]: the harness's one way to start a process and make a pipe, which on Windows starts it with the user's own default list while the harness's is closed (since the signed approvals' part "the default list"). |
 //! | [`program_data`] | Windows only: the folder of every user's program data (`C:\ProgramData`), as the system records it and not as a variable says (since the signed approvals step). |
 //!
 //! # Blocking and async
@@ -43,7 +44,7 @@
 //!
 //! # Unsafe code
 //!
-//! Three modules of this crate may use `unsafe`, all on Windows only:
+//! Four modules of this crate may use `unsafe`, all on Windows only:
 //! `private::windows`, which sets access lists through the Windows API,
 //! reads the reparse tag and the identity of an open file for [`nofollow`],
 //! and a name's attributes and whether its drive is a fixed disk for the
@@ -57,7 +58,10 @@
 //! `cineris-config` then, uses no `unsafe` of its own); `zone::windows`, which reads the system's time
 //! zone, which only that API can give; and, since the signed approvals
 //! step, `program_data::windows`, which reads the program data folder as
-//! the system records it. Everywhere else in the crate the workspace's
+//! the system records it; and, since the signed approvals' part "the
+//! default list", `start::windows`, which closes the token's default list,
+//! impersonates a duplicate of the token around a start and lets a
+//! suspended process run. Everywhere else in the crate the workspace's
 //! `unsafe_code = "deny"` holds.
 
 pub mod address;
@@ -83,6 +87,7 @@ pub mod redact;
 pub mod rng;
 pub mod secret;
 pub mod secret_buf;
+pub mod start;
 pub mod text;
 pub mod time;
 pub mod timer;

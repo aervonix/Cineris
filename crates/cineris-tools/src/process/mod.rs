@@ -656,7 +656,7 @@ fn build_command(start: &Start) -> Result<(Command, Input), StartError> {
             None
         }
         Some(bytes) => {
-            let (reader, writer) = std::io::pipe().map_err(StartError::Setup)?;
+            let (reader, writer) = cineris_base::start::pipe().map_err(StartError::Setup)?;
             command.stdin(reader);
             Some((writer, bytes.clone()))
         }

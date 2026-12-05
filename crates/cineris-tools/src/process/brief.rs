@@ -66,8 +66,8 @@ pub(crate) fn run(
     }
     // The program is the session's shell, which runs the model's commands:
     // never on the harness's console.
-    cineris_base::program::without_console(&mut command);
-    let child = command.spawn().map_err(|_| Unanswered::NotStarted)?;
+    let child = cineris_base::start::spawn(&mut command, cineris_base::start::Flags::NO_CONSOLE)
+        .map_err(|_| Unanswered::NotStarted)?;
     answer(child, limit)
 }
 

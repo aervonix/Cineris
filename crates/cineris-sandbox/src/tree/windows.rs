@@ -2,9 +2,13 @@
 //!
 //! The standard library can start a process in a group of its own, start it
 //! suspended, and kill one process. It cannot make a Job Object, put a
-//! process in one, let a suspended process run, send a console event, or
-//! cancel a read another thread is blocked in. Those go through the Windows
-//! API here, and every block says why it is sound.
+//! process in one, send a console event, or cancel a read another thread is
+//! blocked in. Those go through the Windows API here, and every block says
+//! why it is sound. A process is started, and let run once it is in its
+//! job, by `cineris_base::start`, the harness's one start: a command's own
+//! process and first thread keep the harness's closed default list, so its
+//! first thread cannot be opened by its id, and the start's own handle
+//! lets it run (`Suspended::resume`).
 //!
 //! **A command has a console of its own, never the harness's**
 //! (`CREATE_NO_WINDOW`; the signed approvals' part "commands without the
@@ -38,7 +42,8 @@
 //! - **Handles are owned by standard-library types** from the moment they
 //!   exist, so each is closed once, on every path, and none is used after
 //!   it is closed.
-//! - **The process is started by the standard library.** Its command line,
+//! - **The process is started by the standard library**, through
+//!   `cineris_base::start`. Its command line,
 //!   its environment and its standard streams are built by code that is
 //!   not here.
 //! - **Every structure handed to Windows is plain data** of a fixed size,
@@ -55,22 +60,16 @@ use std::io::{self, PipeReader, Read};
 use std::mem::size_of;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use windows_sys::Win32::Foundation::{
-    ERROR_MORE_DATA, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
-};
+use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, HANDLE, WAIT_OBJECT_0};
 use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
 use windows_sys::Win32::System::Console::{
     AttachConsole, CTRL_BREAK_EVENT, FreeConsole, GenerateConsoleCtrlEvent, GetConsoleProcessList,
-};
-use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::IO::CancelIoEx;
 use windows_sys::Win32::System::JobObjects::{
@@ -84,13 +83,13 @@ use windows_sys::Win32::System::SystemInformation::{
     GetSystemDirectoryW, GlobalMemoryStatusEx, MEMORYSTATUSEX,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED, DETACHED_PROCESS,
-    GetExitCodeProcess, INFINITE, OpenProcess, OpenThread, PROCESS_NAME_NATIVE, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
-    ResumeThread, THREAD_SUSPEND_RESUME, WaitForSingleObject,
+    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS, GetExitCodeProcess, INFINITE,
+    OpenProcess, PROCESS_NAME_NATIVE, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject,
 };
 
 use cineris_base::CancelToken;
+use cineris_base::start::Flags;
 
 use super::guard::{CTRL_BREAK, Guard};
 use super::{Exit, Limits, ReadOutcome, ended, others_among, unopened_is_gone};
@@ -147,18 +146,17 @@ impl Inner {
         // it is in the job: a process started earlier would be outside it.
         // With a console of its own, which has no window, and not the
         // harness's (the module's documentation).
-        command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_SUSPENDED);
-        let mut child = command.spawn()?;
+        let suspended = cineris_base::start::spawn_suspended(
+            &mut command,
+            Flags::windows(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW),
+        )?;
         // The command holds the caller's ends of its pipes. Let go of them
         // now, so that the pipes close when the tree's last writer does.
         drop(command);
+        // A failure ends the child, which never runs (`Suspended`).
+        assign(&job, suspended.child().as_raw_handle())?;
+        let child = suspended.resume()?;
         let pid = child.id();
-        let started = assign(&job, child.as_raw_handle()).and_then(|()| resume(pid));
-        if let Err(error) = started {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(error);
-        }
         Ok(Self {
             pid,
             process: OwnedHandle::from(child),
@@ -233,15 +231,17 @@ impl Inner {
             .args(args)
             .arg(CTRL_BREAK)
             .arg(self.pid.to_string())
-            // No console at all, so that it can attach to the command's;
-            // and a group of its own, which the event is not addressed to.
-            .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         cineris_base::hook::started(helper.get_program());
         let described = cineris_base::hook::describe(&helper);
-        let mut child = helper.spawn()?;
+        // No console at all, so that it can attach to the command's; and a
+        // group of its own, which the event is not addressed to.
+        let mut child = cineris_base::start::spawn(
+            &mut helper,
+            Flags::windows(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP),
+        )?;
         cineris_base::hook::spawned(child.id(), described);
         // SAFETY: the handle is the helper's, owned by `child` for the
         // length of the call.
@@ -681,61 +681,6 @@ fn assign(job: &OwnedHandle, process: HANDLE) -> io::Result<()> {
     Ok(())
 }
 
-/// Lets a process that was started suspended run.
-///
-/// The standard library keeps the first thread's handle to itself, so the
-/// thread is found by its owner in a list of the system's threads. A
-/// process that has not run yet has exactly one.
-fn resume(pid: u32) -> io::Result<()> {
-    // SAFETY: the call takes two integers. For a list of threads the
-    // second is not used.
-    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
-    if snapshot == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `snapshot` is a handle that was just created and that
-    // nothing else owns.
-    let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
-    // SAFETY: the structure is plain data (seven integers), for which all
-    // zeroes is a valid value.
-    let mut entry: THREADENTRY32 = unsafe { std::mem::zeroed() };
-    entry.dwSize = u32::try_from(size_of::<THREADENTRY32>())
-        .map_err(|_| io::Error::other("the thread entry is too large"))?;
-    // SAFETY: `snapshot` is open, and `entry` is a valid, writable entry
-    // whose `dwSize` says how large it is, as the call requires.
-    let mut more = unsafe { Thread32First(snapshot.as_raw_handle(), &raw mut entry) } != 0;
-    let mut resumed = 0;
-    while more {
-        if entry.th32OwnerProcessID == pid {
-            resume_thread(entry.th32ThreadID)?;
-            resumed += 1;
-        }
-        // SAFETY: as for `Thread32First`.
-        more = unsafe { Thread32Next(snapshot.as_raw_handle(), &raw mut entry) } != 0;
-    }
-    if resumed == 0 {
-        return Err(io::Error::other("the command's first thread was not found"));
-    }
-    Ok(())
-}
-
-fn resume_thread(thread_id: u32) -> io::Result<()> {
-    // SAFETY: the call takes three integers: the one right that is needed,
-    // no inheritance, and a thread id.
-    let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, thread_id) };
-    if thread.is_null() {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `thread` is a handle that was just opened and that nothing
-    // else owns.
-    let thread = unsafe { OwnedHandle::from_raw_handle(thread) };
-    // SAFETY: `thread` is an open thread handle with the right to resume.
-    if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
 /// The reading end of a command's output.
 #[derive(Debug)]
 pub(super) struct OutputPipe {
@@ -818,20 +763,16 @@ impl Inner {
         limit_ui(&job, BARE_UI)?;
         // Suspended, so that it cannot start a process of its own before
         // it is in the job, as in `spawn`.
-        command.creation_flags(
-            CREATE_NEW_PROCESS_GROUP
-                | windows_sys::Win32::System::Threading::CREATE_NO_WINDOW
-                | CREATE_SUSPENDED,
-        );
-        let mut child = command.spawn()?;
+        let suspended = cineris_base::start::spawn_suspended(
+            &mut command,
+            Flags::windows(
+                CREATE_NEW_PROCESS_GROUP | windows_sys::Win32::System::Threading::CREATE_NO_WINDOW,
+            ),
+        )?;
         drop(command);
+        assign(&job, suspended.child().as_raw_handle())?;
+        let child = suspended.resume()?;
         let pid = child.id();
-        let started = assign(&job, child.as_raw_handle()).and_then(|()| resume(pid));
-        if let Err(error) = started {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(error);
-        }
         Ok(Self {
             pid,
             process: OwnedHandle::from(child),

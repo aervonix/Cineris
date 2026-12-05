@@ -369,12 +369,11 @@ pub fn start(
         } else {
             Stdio::null()
         });
-    // A filter the repository names runs inside git: never on the
-    // harness's console.
-    crate::program::without_console(&mut command);
     crate::hook::started(started.program.as_os_str());
     let described = crate::hook::describe(&command);
-    let mut child = command.spawn()?;
+    // A filter the repository names runs inside git: never on the
+    // harness's console.
+    let mut child = crate::start::spawn(&mut command, crate::start::Flags::NO_CONSOLE)?;
     crate::hook::spawned(child.id(), described);
     if let (Some(bytes), Some(mut input)) = (started.stdin, child.stdin.take()) {
         // A launcher reads its policy to the end before anything else, and

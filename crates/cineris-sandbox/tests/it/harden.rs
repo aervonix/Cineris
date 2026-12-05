@@ -138,12 +138,14 @@ fn target(closed: bool) {
         cineris_sandbox::harden::harden().unwrap();
     }
     let late = sys::thread_made_now();
-    let mut command = in_role(COMMAND, &[])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut command = cineris_base::start::spawn(
+        in_role(COMMAND, &[])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+        cineris_base::start::Flags::NONE,
+    )
+    .unwrap();
     let own = if closed {
         own_reads_after_closing()
     } else {
@@ -206,7 +208,8 @@ fn harness(after: &[String]) -> i32 {
         })
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
-    let mut child = command.spawn().unwrap();
+    let mut child =
+        cineris_base::start::spawn(&mut command, cineris_base::start::Flags::NONE).unwrap();
     if let Some(input) = input {
         let _ = child.stdin.take().unwrap().write_all(&input);
     }
@@ -961,7 +964,6 @@ mod sys {
 
     fn console_target(closed: bool) {
         use std::io::Write as _;
-        use std::os::windows::process::CommandExt as _;
         use windows_sys::Win32::Foundation::{
             CompareObjectHandles, DUPLICATE_SAME_ACCESS, DuplicateHandle,
         };
@@ -1003,12 +1005,13 @@ mod sys {
         if closed {
             cineris_sandbox::harden::harden().unwrap();
         }
-        let mut probe = super::in_role(super::CONSOLE_PROBE, &[])
-            .creation_flags(NO_WINDOW)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
+        let mut probe = cineris_base::start::spawn(
+            super::in_role(super::CONSOLE_PROBE, &[])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null()),
+            cineris_base::start::Flags::windows(NO_WINDOW),
+        )
+        .unwrap();
         let mut copied: HANDLE = ptr::null_mut();
         // SAFETY: the probe's handle is open with every right, as its
         // parent's; `input`'s value is only a number in the probe, which

@@ -342,7 +342,7 @@ impl Output {
     /// standard output and its standard error. Call it before
     /// [`Tree::spawn`].
     pub fn attach(command: &mut Command) -> io::Result<(Self, OutputStop)> {
-        let (reader, writer) = io::pipe()?;
+        let (reader, writer) = cineris_base::start::pipe()?;
         command.stdout(writer.try_clone()?);
         command.stderr(writer);
         let (pipe, handle) = imp::OutputPipe::new(reader)?;
@@ -359,8 +359,8 @@ impl Output {
     /// leaves the other's read alone. A process the command left running
     /// may hold either pipe, or both.
     pub fn attach_split(command: &mut Command) -> io::Result<SplitOutput> {
-        let (out_reader, out_writer) = io::pipe()?;
-        let (err_reader, err_writer) = io::pipe()?;
+        let (out_reader, out_writer) = cineris_base::start::pipe()?;
+        let (err_reader, err_writer) = cineris_base::start::pipe()?;
         command.stdout(out_writer);
         command.stderr(err_writer);
         let (out_pipe, out_handle) = imp::OutputPipe::new(out_reader)?;

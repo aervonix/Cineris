@@ -508,8 +508,8 @@ caught-by:
 rule: On Windows a bare child has a console of its own, never the harness's.
 file: crates/cineris-sandbox/src/tree/windows.rs
 in: Inner::spawn_bare
-find: CREATE_NEW_PROCESS_GROUP | windows_sys::Win32::System::Threading::CREATE_NO_WINDOW | CREATE_SUSPENDED
-replace: CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED
+find: CREATE_NEW_PROCESS_GROUP | windows_sys::Win32::System::Threading::CREATE_NO_WINDOW
+replace: CREATE_NEW_PROCESS_GROUP
 os: windows
 packages: cineris-sandbox, cineris-core
 caught-by:

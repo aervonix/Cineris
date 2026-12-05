@@ -21,6 +21,8 @@ mod bare;
 mod confined;
 #[cfg(windows)]
 mod console;
+#[cfg(windows)]
+mod default_list;
 mod harden;
 #[cfg(target_os = "linux")]
 mod helpers;
@@ -110,6 +112,8 @@ fn child_entry() {
     if arguments.iter().any(|argument| argument == console::REPORT) {
         console::report();
     }
+    #[cfg(windows)]
+    default_list::role(&arguments);
     // The first of these words is this process's role: what follows it may
     // hold another, which is the role of the process it starts.
     let role = arguments.iter().position(|argument| {

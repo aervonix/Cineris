@@ -908,7 +908,7 @@ pub(crate) mod pty {
                     Ok(())
                 });
             }
-            let child = command.spawn()?;
+            let child = cineris_base::start::spawn(&mut command, cineris_base::start::Flags::NONE)?;
             Ok(Self { master, child })
         }
 

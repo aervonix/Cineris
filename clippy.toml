@@ -48,6 +48,20 @@ disallowed-methods = [
     { path = "std::path::Path::read_link", reason = "blocking file I/O" },
     { path = "std::path::Path::symlink_metadata", reason = "blocking file I/O" },
     { path = "std::path::Path::try_exists", reason = "blocking file I/O" },
+    # Starts and pipes. On Windows the harness's token's default list is
+    # closed (`cineris_sandbox::harden`): a process started plainly, or a
+    # pipe made plainly, takes it, and cannot open its own token, make a
+    # named object or have its pipe opened. Every one goes through
+    # `cineris_base::start`, which gives it the user's own list. Tests and
+    # the test kit, which start processes of their own, allow it for a
+    # module or a crate, with the reason.
+    { path = "std::process::Command::spawn", reason = "a start goes through cineris_base::start::spawn" },
+    { path = "std::process::Command::output", reason = "a start goes through cineris_base::start::spawn" },
+    { path = "std::process::Command::status", reason = "a start goes through cineris_base::start::spawn" },
+    { path = "std::io::pipe", reason = "a pipe goes through cineris_base::start::pipe" },
+    { path = "tokio::process::Command::spawn", reason = "a start goes through cineris_base::start::spawn", allow-invalid = true },
+    { path = "tokio::process::Command::output", reason = "a start goes through cineris_base::start::spawn", allow-invalid = true },
+    { path = "tokio::process::Command::status", reason = "a start goes through cineris_base::start::spawn", allow-invalid = true },
 ]
 
 disallowed-types = [
