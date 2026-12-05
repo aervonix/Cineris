@@ -23,6 +23,8 @@ use cineris_tools::BoxFuture;
 /// `view()` is what the review question carried, and `signature` is the
 /// person's over its statement, checked when the answer came.
 pub(crate) struct Approval {
+    /// When the session is settled with it, once it is written and pinned.
+    pub(crate) settle: Settle,
     /// The extension's name, as the proposal gave it.
     pub(crate) name: String,
     /// The proposal's files: the snapshot the front end was shown and
@@ -36,6 +38,39 @@ pub(crate) struct Approval {
     pub(crate) proposal: PinProposal,
     /// The person's signature over `proposal`'s statement.
     pub(crate) signature: Signature,
+}
+
+/// When a session is settled after an approval is written and pinned.
+#[derive(Clone, Default)]
+pub(crate) enum Settle {
+    /// At once, inside the call: a proposal's, whose `propose_extension`
+    /// call is exclusive, so that no extension's tool runs while the
+    /// session's extensions are found again (step 29's design, section 6).
+    #[default]
+    Now,
+    /// A hand edit's (`extensions/review`, which belongs to no turn): at
+    /// once only when no turn runs, with turn starts held off meanwhile;
+    /// while one runs, at the next turn's start, which finds the pins
+    /// changed. Until then the extension stays as it was held, its gates
+    /// failing.
+    WhenIdle(std::sync::Arc<dyn Idle>),
+}
+
+impl std::fmt::Debug for Settle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Now => "Now",
+            Self::WhenIdle(_) => "WhenIdle",
+        })
+    }
+}
+
+/// Whether a session is idle: no turn running, and none starting.
+pub(crate) trait Idle: Send + Sync {
+    /// Waits until no turn is starting, then, when no turn runs, holds
+    /// every turn start off while the guard it gives lives; `None` while a
+    /// turn runs, or once the session has ended.
+    fn idle(&self) -> BoxFuture<'_, Option<Box<dyn std::any::Any + Send>>>;
 }
 
 /// An approval done: written, pinned, and, unless `loaded` says why not,
@@ -52,6 +87,10 @@ pub(crate) struct Approved {
     pub(crate) loaded: Result<Loaded, String>,
     /// What a write left aside and could not remove, said to the person.
     pub(crate) left_aside: Option<String>,
+    /// It was written and pinned while a turn ran, and the session is
+    /// settled with it at the next turn's start ([`Settle::WhenIdle`]):
+    /// until then it stays held.
+    pub(crate) at_next_turn: bool,
 }
 
 /// What a loaded approval put in the session.

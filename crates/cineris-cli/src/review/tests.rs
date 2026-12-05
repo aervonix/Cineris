@@ -956,3 +956,27 @@ fn a_hand_edits_review_is_checked_and_signed_as_a_proposals() {
     let signature = Signature::from_hex(&signature).unwrap();
     assert!(key.verifier().verify(&statement, &signature));
 }
+
+/// The approved version a change is diffed against was approved as a
+/// folder (by `cineris ext add`, or a hand edit's review), so it is read as
+/// one: a name a proposal may not have is shown in its diff, not refused.
+#[test]
+fn an_approved_version_is_read_as_a_folder() {
+    let before = vec![
+        file("extension.toml", MANIFEST),
+        file("main.js", ONE_TOOL),
+        file("notes/r\u{e9}sum\u{e9}.md", "Added with ext add.\n"),
+    ];
+    let mut marked = request();
+    marked.changed_outside = true;
+    marked.files = before.clone();
+    let approved_hash = cineris_core::ext::review::read(&marked, false)
+        .expect("a folder's files")
+        .hash;
+    let mut change = request();
+    change.approved = Some(ReviewApproved {
+        hash: approved_hash,
+        files: Some(before),
+    });
+    cineris_core::ext::review::read(&change, false).expect("its approved version is read");
+}

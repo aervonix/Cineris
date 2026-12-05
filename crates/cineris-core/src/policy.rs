@@ -1501,6 +1501,9 @@ impl EnginePolicy {
     /// no grant answers it. It waits as a tool's approval waits, within the
     /// approvals' time limit. `None` when nobody can be asked, or nobody
     /// answered in time. Dropped (an interrupt), it withdraws the review.
+    /// `with_its_reviewers` (a hand edit's review, which belongs to no turn
+    /// an interrupt would end): it also ends as no answer once no reviewer
+    /// is left in the session, and when the session ends.
     ///
     /// A yes that reaches here was checked where it was given: signed by
     /// the key the approvals are open with, over exactly `request`'s
@@ -1509,15 +1512,19 @@ impl EnginePolicy {
     pub(crate) async fn put_review(
         &self,
         request: cineris_protocol::methods::ExtensionReviewRequest,
+        with_its_reviewers: bool,
     ) -> Option<cineris_protocol::methods::ExtensionReviewResponse> {
         let asked = self.reviewers();
         if asked.is_empty() {
             return None;
         }
         let session = request.session_id.clone();
-        let (id, mut answer) = self.clients.ask_people(&session, &asked, |_| {
-            ServerRequest::ExtensionReview(request.clone())
-        });
+        let put = |_: &RequestId| ServerRequest::ExtensionReview(request.clone());
+        let (id, mut answer) = if with_its_reviewers {
+            self.clients.ask_people_once(&session, &asked, put)
+        } else {
+            self.clients.ask_people(&session, &asked, put)
+        };
         // A reviewer that opened the session between the look and the
         // request being open found nothing to be put, and is put it now, as
         // an approval's is.

@@ -15,8 +15,8 @@ caught-by:
 [break] a-review-is-answered-by-anyone-it-was-put-to
 rule: A review is a person's: put through the people-only path, so that no other role is put it or answers it.
 file: crates/cineris-core/src/policy.rs
-find: let (id, mut answer) = self.clients.ask_people(&session, &asked, |_| {
-replace: let (id, mut answer) = self.clients.ask_people(&session, &self.sink.subscribers(), |_| {
+find: self.clients.ask_people(&session, &asked, put)
+replace: self.clients.ask_people(&session, &self.sink.subscribers(), put)
 caught-by:
     cineris-core::it proposing::only_a_user_client_that_declared_reviews_is_put_a_review
 
@@ -149,8 +149,8 @@ caught-by:
 [break] an-interrupt-does-not-withdraw-the-review
 rule: An interrupt withdraws the review, and nothing is written.
 file: crates/cineris-core/src/ext/propose.rs
-find: let Some(answered) = cancel.race(self.parts.policy.put_review(request)).await
-replace: let Some(answered) = Some(self.parts.policy.put_review(request).await)
+find: let Some(answered) = cancel.race(self.parts.policy.put_review(request, changed_outside)).await
+replace: let Some(answered) = Some(self.parts.policy.put_review(request, changed_outside).await)
 caught-by:
     cineris-core::it proposing::nothing_is_written_or_loaded_before_a_signed_yes
 

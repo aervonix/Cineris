@@ -69,6 +69,7 @@ pub(crate) fn write(
     verifier: &Verifier,
 ) -> Result<Written, NotApproved> {
     let Approval {
+        settle: _,
         name,
         snapshot,
         entry,
