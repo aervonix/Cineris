@@ -59,7 +59,7 @@ caught-by:
 [break] the-turn-is-not-marked
 rule: The turn a person's `/extend <name>` starts is marked with the name as the prompt is handed to the loop.
 file: crates/cineris-core/src/commands.rs
-find: return slot.naming(named, start);
+find: return reviews.slot().naming(named, start);
 replace: return start();
 caught-by:
     cineris-core::it proposing_source::extend_with_a_name_marks_its_turn_and_the_next_is_asked
