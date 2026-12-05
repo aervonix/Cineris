@@ -2779,6 +2779,10 @@
           ],
           "description": "For a change of an extension the person approved: the version their\npins approve now, counted with the session's key. Absent when the\nuser's pins approve nothing of this name."
         },
+        "changed_outside": {
+          "description": "A review of files changed outside a proposal (since step 29's fourth\npull request): put by `extensions/review`, for an extension of the\nuser's whose folder no longer hashes to its pin, or that was never\npinned, rather than for a proposal of the model's. A front end says\nso at the review's head: the files were changed by the person, or by\na program, the model's commands included where nothing confines\nthem. Such a review has no `turn_id` and no tests. Absent, or false,\nfor a proposal's review.",
+          "type": "boolean"
+        },
         "destination": {
           "description": "The folder a yes writes the files to, as the person is shown paths:\nunder `~` with `/` between names where it is in the home directory,\nand elsewhere as the system writes it (`\\` on Windows).",
           "type": "string"
@@ -2953,6 +2957,53 @@
         }
       ],
       "description": "How an extension stands against its approval (since step 28; `docs/architecture/12-extensions.md`, the table of how a found extension stands)."
+    },
+    "ExtensionsReviewParams": {
+      "description": "`extensions/review` (since step 29): the person asks to review a user's\nextension of the session whose files changed outside a proposal (its\nfolder's hash is not its pin's), or that was never approved, so that it\ncan be approved as it is now. Only a `user` client may call it. The\ncore reads the folder once, checks it, and puts `extension/review` to\nthe session's `user` clients that declared `reviews`, marked\n`changed_outside`; it answers once that review is answered.",
+      "properties": {
+        "name": {
+          "description": "The extension's name: one of the user's own that the session holds.",
+          "type": "string"
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The session, which the client has open."
+        }
+      },
+      "required": [
+        "session_id",
+        "name"
+      ],
+      "type": "object"
+    },
+    "ExtensionsReviewResult": {
+      "description": "The result of `extensions/review`: the person's answer to the review it\nput, or why nothing was approved after it was put. A review that could\nnot be put at all is refused with an error instead.",
+      "properties": {
+        "approved": {
+          "default": false,
+          "description": "Whether the person approved it, signed: pinned, its folder as they\nwere shown it, and the session settled with it.",
+          "type": "boolean"
+        },
+        "note": {
+          "description": "With `rejected`: the person's note, if they gave one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rejected": {
+          "description": "Without `approved`: whether the person rejected it. Neither: nothing\nwas approved, for the reason `said` gives (nobody answered, their\nfront end could not complete the review, the pins could not be\nkept).",
+          "type": "boolean"
+        },
+        "said": {
+          "description": "What happened, in the core's words, for the front end to show.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "said"
+      ],
+      "type": "object"
     },
     "ExtensionsStatusParams": {
       "description": "`extensions/status`",
@@ -10125,6 +10176,15 @@
         },
         "result": {
           "$ref": "#/$defs/ConfigReloadResult"
+        }
+      },
+      "extensions/review": {
+        "description": "Puts a review of a user's extension whose files changed outside a proposal to the person, and answers with their answer (since step 29). Only a `user` client.",
+        "params": {
+          "$ref": "#/$defs/ExtensionsReviewParams"
+        },
+        "result": {
+          "$ref": "#/$defs/ExtensionsReviewResult"
         }
       },
       "extensions/status": {

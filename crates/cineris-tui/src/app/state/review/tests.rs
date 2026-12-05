@@ -48,6 +48,7 @@ fn request() -> ExtensionReviewRequest {
         summary: Vec::new(),
         registered: ReviewRegistered::default(),
         tests: Vec::new(),
+        changed_outside: false,
     }
 }
 
@@ -1157,4 +1158,93 @@ fn perf_a_reviews_frames_at_the_cap() {
         note_p99 < 2.0,
         "a note key's frame at the 99th: {note_p99:.3} ms"
     );
+}
+
+/// A review of files changed outside a proposal (a hand edit's, asked for
+/// with `/extensions`): marked by the core, never by the request's words.
+fn hand_edit() -> ExtensionReviewRequest {
+    ExtensionReviewRequest {
+        changed_outside: true,
+        proposal: None,
+        ..request()
+    }
+}
+
+/// An application with its session open and `request` put under the id
+/// 40, worded.
+fn asked_for(reviews: &Arc<FakeReviews>, request: ExtensionReviewRequest, now: Instant) -> App {
+    let approvals: Arc<dyn crate::app::Approvals> =
+        Arc::new(FakeApprovals(ApprovalsState::Locked, None));
+    let (mut app, link) = app_with_reviews(now, reviews.clone(), Some(approvals));
+    opened(&mut app, &link, now);
+    let _ = link.take_sent();
+    link.give(Inbound::Request(
+        RequestId::Number(40),
+        ServerRequest::ExtensionReview(request),
+    ));
+    drain(&mut app, now);
+    assert!(app.wait_for_reviews(BOUND));
+    app
+}
+
+/// A marked review says at its head, before the flags, who may have
+/// changed its files; a proposal's says nothing of it.
+#[test]
+fn a_hand_edits_review_says_its_files_were_changed_outside_a_proposal() {
+    let now = Instant::now();
+    let reviews = FakeReviews::new(Ok(shown(3, 0)));
+    let mut app = asked_for(&reviews, hand_edit(), now);
+    let whole = read_whole(&mut app, 99, now);
+    let line = "These files were changed outside a proposal: by you, or by a program, the \
+                model's commands included where nothing confines them.";
+    let flat = whole.split_whitespace().collect::<Vec<_>>().join(" ");
+    let at = flat
+        .find(line)
+        .unwrap_or_else(|| panic!("not said: {whole}"));
+    assert!(at < flat.find(FLAG).unwrap(), "{whole}");
+    assert!(flat.find("Approve the extension").unwrap() < at, "{whole}");
+
+    let reviews = FakeReviews::new(Ok(shown(3, 0)));
+    let mut app = asked_for(&reviews, request(), now);
+    let whole = read_whole(&mut app, 99, now);
+    assert!(!whole.contains("changed outside a proposal"), "{whole}");
+}
+
+/// A turn's end withdraws its own reviews, never one put outside any turn:
+/// the hand edit's review stays open, to be answered.
+#[test]
+fn a_turns_end_leaves_a_review_put_outside_any_turn() {
+    let now = Instant::now();
+    let reviews = FakeReviews::new(Ok(shown(3, 0)));
+    let (mut app, link) = app_with_reviews(now, reviews.clone(), None);
+    opened(&mut app, &link, now);
+    link.give(Inbound::Request(
+        RequestId::Number(40),
+        ServerRequest::ExtensionReview(hand_edit()),
+    ));
+    link.give(event(Event::TurnCompleted(TurnCompleted {
+        outcome: TurnOutcome::Completed,
+        stop_reason: None,
+        error: None,
+        usage: cineris_protocol::usage::UsageTotals::default(),
+        verification: None,
+        duration_ms: None,
+    })));
+    drain(&mut app, now);
+    assert!(app.wait_for_reviews(BOUND));
+    assert!(!app.dialogs.is_empty(), "worded across the turn's end");
+    link.give(event(Event::TurnCompleted(TurnCompleted {
+        outcome: TurnOutcome::Completed,
+        stop_reason: None,
+        error: None,
+        usage: cineris_protocol::usage::UsageTotals::default(),
+        verification: None,
+        duration_ms: None,
+    })));
+    drain(&mut app, now);
+    assert!(!app.dialogs.is_empty(), "shown across the turn's end");
+    // The core withdraws it by its id.
+    link.give(withdrawn(40));
+    drain(&mut app, now);
+    assert!(app.dialogs.is_empty());
 }

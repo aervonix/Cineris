@@ -51,6 +51,9 @@ pub(super) struct Here {
     owed: usize,
     /// The reviews being worded, not withdrawn.
     showing: Vec<RequestId>,
+    /// The reviews put outside any turn (a hand edit's): a turn's end does
+    /// not withdraw them, only the core does, by their id.
+    untied: Vec<RequestId>,
     /// No thread may be made for a call: for the tests of what that does.
     #[cfg(test)]
     no_thread: bool,
@@ -77,6 +80,7 @@ impl Here {
             answers,
             owed: 0,
             showing: Vec::new(),
+            untied: Vec::new(),
             #[cfg(test)]
             no_thread: false,
             #[cfg(test)]
@@ -164,6 +168,9 @@ impl App {
             return;
         };
         here.showing.push(id.clone());
+        if request.changed_outside {
+            here.untied.push(id.clone());
+        }
         let at = self.rows_for(self.width.max(1));
         self.review_call(Call::Show {
             id,
@@ -225,8 +232,26 @@ impl App {
         if let Some(here) = self.reviews.as_mut() {
             here.showing
                 .retain(|showing| id.is_some_and(|id| id != showing));
+            here.untied
+                .retain(|untied| id.is_some_and(|id| id != untied));
         }
         self.close_review_passwords(id);
+    }
+
+    /// The turn ended, and with it every request of the turn: a review
+    /// being worded for one is not shown, and the password asked for its
+    /// yes is closed. A review put outside any turn (a hand edit's) stays:
+    /// the core withdraws it by its id, or waits for its answer.
+    pub(super) fn turn_reviews_withdrawn(&mut self) {
+        let untied = self
+            .reviews
+            .as_ref()
+            .map(|here| here.untied.clone())
+            .unwrap_or_default();
+        if let Some(here) = self.reviews.as_mut() {
+            here.showing.retain(|showing| untied.contains(showing));
+        }
+        self.close_review_passwords_but(&untied);
     }
 
     /// The dialog in front is a review not yet opened: it opens in the

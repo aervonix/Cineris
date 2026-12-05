@@ -1,0 +1,163 @@
+# Step 29, reviewing a hand edit: `extensions/review`, who may ask and
+# what it refuses before anything is read, the review it puts marked
+# `changed_outside`, the folder put back as shown, the held extension's
+# notice, `/extensions`' offer, the dialog's line, a turn's end leaving the
+# review, and the signing side's acceptance of a folder's files. Broken one
+# at a time, with the tests that must fail (step 29's design, sections 3,
+# 5, 7 and 8, and its part's record, `docs/steps/29/parts/hand-edits.md`).
+
+[break] a-client-of-any-role-may-ask-for-a-review
+rule: Only a `user` client may ask for a review of a hand edit.
+file: crates/cineris-core/src/core.rs
+in: review_hand_edit
+find: Some(ClientRole::User)
+replace: Some(ClientRole::User | ClientRole::Supervisor | ClientRole::Observer)
+caught-by:
+    cineris-core::it hand_edits::a_client_not_the_users_is_refused
+
+[break] a-review-is-asked-for-with-nobody-to-sign-it
+rule: With no user client of the session that declared `reviews`, the review is refused before anything is read.
+file: crates/cineris-core/src/ext/propose/hand_edit.rs
+find: if self.parts.policy.reviewers().is_empty() {
+replace: if self.parts.policy.reviewers().is_empty() && false {
+caught-by:
+    cineris-core::it hand_edits::a_review_not_for_a_held_extension_of_the_users_is_refused
+
+[break] a-locked-review-is-put-where-nothing-can-open-the-approvals
+rule: While the person's approvals are locked in a core whose front ends cannot open them, the review is refused.
+file: crates/cineris-core/src/ext/propose/hand_edit.rs
+find: if locked && !self.parts.unlocks {
+replace: if locked && !self.parts.unlocks && false {
+caught-by:
+    cineris-core::it hand_edits::while_locked_with_nothing_to_open_them_it_is_refused
+
+[break] a-projects-extension-is-taken-for-the-users
+rule: A project's extension is approved through the project's trust question, never reviewed here.
+file: crates/cineris-core/src/ext/propose/hand_edit.rs
+find: .find(|one| one.source == Source::User && one.name == name)
+replace: .find(|one| one.name == name)
+caught-by:
+    cineris-core::it hand_edits::a_review_not_for_a_held_extension_of_the_users_is_refused
+
+[break] an-approved-extension-is-not-told-it-stands-approved
+rule: One that stands approved as it is is refused with words that say so.
+file: crates/cineris-core/src/ext/propose/hand_edit.rs
+find: ExtensionStanding::Approved => Err(format!(
+replace: ExtensionStanding::Approved if false => Err(format!(
+caught-by:
+    cineris-core::it hand_edits::a_review_not_for_a_held_extension_of_the_users_is_refused
+
+[break] two-reviews-are-open-at-once-in-a-session
+rule: One review of an extension at a time in a session: a second is refused while one is open.
+file: crates/cineris-core/src/ext/propose/hand_edit.rs
+find: let Ok(_one) = self.one.try_lock() else {
+replace: let Some(_one) = Some(self.one.try_lock()) else {
+caught-by:
+    cineris-core::it hand_edits::a_second_review_while_one_is_open_is_refused
+
+[break] a-hand-edits-review-is-not-marked
+rule: A hand edit's review is marked `changed_outside`.
+file: crates/cineris-core/src/ext/propose/hand_edit.rs
+find: changed_outside: true
+replace: changed_outside: false
+caught-by:
+    cineris-core::it hand_edits::a_hand_edit_is_reviewed_approved_and_loaded_with_its_gates_never_absent
+    cineris-core::it hand_edits::a_folder_never_approved_is_reviewed_and_loaded
+
+[break] a-rejection-is-not-said-to-be-one
+rule: The result says a rejection is the person's.
+file: crates/cineris-core/src/ext/propose/hand_edit.rs
+find: rejected: true
+replace: rejected: false
+caught-by:
+    cineris-core::it hand_edits::a_rejection_leaves_it_held
+    cineris-core::it hand_edits::a_second_review_while_one_is_open_is_refused
+
+[break] a-folder-changed-after-the-read-is-left-as-it-is
+rule: A yes puts the folder back as the person was shown it if it changed after the read.
+file: crates/cineris-core/src/ext/approving/session.rs
+find: .is_ok_and(|there| there.hash() == hash)
+replace: .is_ok()
+caught-by:
+    cineris-core::it hand_edits::a_folder_changed_after_the_read_is_put_back_as_shown
+
+[break] the-held-notice-does-not-say-it-is-held-until-reviewed
+rule: The notice of a changed extension of the user's says it is held until reviewed, and how.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+in-string: held until you review
+replace: not loaded until you look at
+caught-by:
+    cineris-core::it hand_edits::a_hand_edit_is_reviewed_approved_and_loaded_with_its_gates_never_absent
+
+[break] the-gates-notice-does-not-name-extensions
+rule: The held gate's notice names `/extensions` as the way back in the application.
+file: crates/cineris-core/src/ext/script_hooks.rs
+in-string: `/extensions` in the application
+replace: the application
+caught-by:
+    cineris-core::it hand_edits::a_hand_edit_is_reviewed_approved_and_loaded_with_its_gates_never_absent
+
+[break] extensions-offers-a-projects-extension
+rule: `/extensions` offers a review of the user's own extensions only.
+file: crates/cineris-tui/src/app/state/commands.rs
+find: .filter(|extension| extension.source == Some(ExtensionSource::User))
+replace: .filter(|extension| extension.source.is_some())
+caught-by:
+    cineris-tui app::tests::commands::extensions_offers_a_review_of_each_held_one_of_the_users
+
+[break] extensions-does-not-offer-one-never-approved
+rule: `/extensions` offers a review of one never approved, as of one changed.
+file: crates/cineris-tui/src/app/state/commands.rs
+find: | ExtensionStanding::NotApproved
+replace: | ExtensionStanding::Gone
+caught-by:
+    cineris-tui app::tests::commands::extensions_offers_a_review_of_each_held_one_of_the_users
+
+[break] the-dialog-does-not-say-the-files-changed-outside-a-proposal
+rule: A marked review says at its head who may have changed its files.
+file: crates/cineris-tui/src/view/dialog.rs
+find: if head.changed_outside {
+replace: if head.changed_outside && false {
+caught-by:
+    cineris-tui app::state::review::tests::a_hand_edits_review_says_its_files_were_changed_outside_a_proposal
+
+[break] a-turns-end-closes-a-hand-edits-review
+rule: A turn's end does not close a review put outside any turn.
+file: crates/cineris-tui/src/app/state.rs
+find: .partition(|dialog| dialog.outside_a_turn());
+replace: .partition(|_| false);
+caught-by:
+    cineris-tui app::state::review::tests::a_turns_end_leaves_a_review_put_outside_any_turn
+
+[break] a-turns-end-drops-a-hand-edits-review-being-worded
+rule: A turn's end does not drop a review put outside any turn while it is worded.
+file: crates/cineris-tui/src/app/state/review.rs
+find: if request.changed_outside {
+replace: if request.changed_outside && false {
+caught-by:
+    cineris-tui app::state::review::tests::a_turns_end_leaves_a_review_put_outside_any_turn
+
+[break] a-hand-edits-files-are-held-to-a-proposals-rules
+rule: A hand edit's files are a folder's, read within the folder's caps, not held to a proposal's rules.
+file: crates/cineris-core/src/ext/review.rs
+find: let snapshot = if request.changed_outside {
+replace: let snapshot = if request.changed_outside && false {
+packages: cineris-cli
+caught-by:
+    cineris-cli::bin/cineris review::tests::a_hand_edits_review_is_checked_and_signed_as_a_proposals
+
+[break] a-hand-edits-review-claims-tests
+rule: A hand edit's review says it has no tests.
+file: crates/cineris-cli/src/review.rs
+find: if request.changed_outside {
+replace: if request.changed_outside && false {
+caught-by:
+    cineris-cli::bin/cineris review::tests::a_hand_edits_review_is_checked_and_signed_as_a_proposals
+
+[break] a-hand-edits-review-waits-in-the-lane
+rule: `extensions/review` runs beside the lane, never blocking an interrupt or a prompt behind it.
+file: crates/cineris-rpc/src/lane.rs
+find: if matches!(op, Op::ExtensionsReview(_)) {
+replace: if matches!(op, Op::ExtensionsReview(_)) && false {
+caught-by:
+    cineris-rpc lane::tests::a_hand_edits_review_runs_beside_the_lane_always

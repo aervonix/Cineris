@@ -71,6 +71,12 @@ pub(crate) const CHANGES: &str = "What a yes changes in your approvals";
 pub(crate) const SIMULATED: &str = "The tests ran with the host's functions simulated: they \
      show what the script asked for in those cases, not what it will do.";
 
+/// What a review of files changed outside a proposal says in place of the
+/// tests: it has none.
+pub(crate) const HAND_EDIT_UNTESTED: &str = "These files come with no tests: their script was \
+     parsed and evaluated once, in a process of its own, to read what it registers, and nothing \
+     else of it ran.";
+
 /// The application's reviews: the core of this process, whose functions
 /// word an extension, and which proposes the pins for a review put while
 /// the approvals were locked.
@@ -718,6 +724,11 @@ fn registered(request: &ExtensionReviewRequest) -> Vec<String> {
 /// The tests, under [`SIMULATED`]: each with what it returned and its
 /// host calls, every text of theirs shown as code.
 fn tests(request: &ExtensionReviewRequest) -> Vec<String> {
+    // A hand edit's review (step 29's fourth pull request): nobody gave
+    // tests, and its script was only parsed and evaluated once.
+    if request.changed_outside {
+        return vec![HAND_EDIT_UNTESTED.to_owned()];
+    }
     let mut lines = vec![SIMULATED.to_owned()];
     if request.tests.is_empty() {
         lines.push("The model gave no tests.".to_owned());

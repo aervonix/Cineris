@@ -97,14 +97,23 @@ pub fn registration_of(registered: &ReviewRegistered) -> Registration {
 /// path given twice, too many, too large), its manifest does not read, or
 /// it names another extension than the request does.
 pub fn read(request: &ExtensionReviewRequest, confined: bool) -> Result<ReviewRead, String> {
-    let snapshot = snapshot_of(&request.files)?;
+    // A proposal's files are held to a proposal's rules; a hand edit's
+    // (`changed_outside`) are a folder's, read whole within the folder's
+    // caps (step 29's design, section 1), whatever its names and text: every
+    // character that acts unseen is shown as its escape all the same.
+    let snapshot = if request.changed_outside {
+        folder_of(&request.files)?
+    } else {
+        snapshot_of(&request.files)?
+    };
     // The version a change is diffed against is the one it names: its
     // files hash to the approved hash, or the diff would show a change from
-    // something the person never approved.
+    // something the person never approved. It was approved as a folder,
+    // within the folder's caps, by a proposal or by `cineris ext add`.
     if let Some(approved) = &request.approved
         && let Some(before) = &approved.files
     {
-        let hash = snapshot_of(before)
+        let hash = folder_of(before)
             .map_err(|why| format!("the version it is diffed against does not read: {why}"))?
             .hash()
             .to_hex();
@@ -162,6 +171,42 @@ fn snapshot_of(files: &[ReviewFile]) -> Result<Snapshot, String> {
         }
     }
     cineris_ext::proposal::snapshot(&by_path).map_err(|error| error.to_string())
+}
+
+/// `files` as a folder read whole makes them, within the folder's caps
+/// (`cineris_ext::folder`): a path given twice is refused, and so are more
+/// files, or more bytes, than a folder is read with.
+fn folder_of(files: &[ReviewFile]) -> Result<Snapshot, String> {
+    use cineris_ext::folder::{MAX_FILE_BYTES, MAX_FILES, MAX_TOTAL_BYTES};
+    if files.len() > MAX_FILES {
+        return Err(format!(
+            "it holds {} files, more than an extension's folder may ({MAX_FILES})",
+            files.len()
+        ));
+    }
+    let mut by_path = BTreeMap::new();
+    let mut total: u64 = 0;
+    for file in files {
+        let bytes = file.text.as_bytes().to_vec();
+        let size = bytes.len() as u64;
+        if size > MAX_FILE_BYTES {
+            return Err(format!(
+                "the file `{}` is larger than an extension's file may be",
+                cineris_base::in_code(&file.path)
+            ));
+        }
+        total = total.saturating_add(size);
+        if by_path.insert(file.path.clone(), bytes).is_some() {
+            return Err(format!(
+                "the file `{}` is given twice",
+                cineris_base::in_code(&file.path)
+            ));
+        }
+    }
+    if total > MAX_TOTAL_BYTES {
+        return Err("its files are larger in all than an extension's folder may be".to_owned());
+    }
+    Ok(Snapshot::from_files(by_path))
 }
 
 /// Whether `old`, as the pins stand, is `pin` of a proposal: its kind, name

@@ -71,6 +71,7 @@ use cineris_protocol::methods::{
     ReviewHook, ReviewRegistered, ReviewTest, ReviewThere, ReviewThereFolder,
     ReviewThereUnreadable, ReviewTool, TrustResourceKind, TurnStartResult,
 };
+use cineris_protocol::{SessionId, TurnId};
 use cineris_tools::{
     BoxFuture, Concurrency, ConcurrencyClass, Effect, Plan, PlanCx, RunCx, SourceKind, Tool,
     ToolError, ToolOutput, ToolRegistry, ToolResult, ToolSpec, run_blocking,
@@ -463,6 +464,10 @@ pub(crate) struct ProposeTool {
     /// approved in this session: a `source` read of one is not asked
     /// (section 8).
     proposed: Mutex<BTreeSet<String>>,
+    /// One review at a time in the session, a proposal's or a hand edit's
+    /// (`extensions/review`, which runs beside the turn): the
+    /// [`ReviewSlot`] holds one.
+    one: tokio::sync::Mutex<()>,
 }
 
 impl ProposeTool {
@@ -474,9 +479,50 @@ impl ProposeTool {
             approve,
             rejected: Mutex::new(BTreeSet::new()),
             proposed: Mutex::new(BTreeSet::new()),
+            one: tokio::sync::Mutex::new(()),
         }
     }
+
+    /// The session's review waiting for its answer.
+    pub(crate) fn slot(&self) -> &ReviewSlot {
+        &self.parts.slot
+    }
 }
+
+/// What one review puts to the person, and approves on their signed yes:
+/// a proposal's, or a hand edit's.
+struct Asking<'a> {
+    name: &'a str,
+    /// The files, whole, as the review shows them: the snapshot's.
+    files: &'a BTreeMap<String, String>,
+    /// The snapshot the person is shown, hashed, signed and written.
+    snapshot: &'a Snapshot,
+    /// What its checks found: its registration, and the tests' report.
+    passed: &'a super::checks::Passed,
+    session: SessionId,
+    /// The turn whose call proposed it; none for a hand edit's.
+    turn: Option<TurnId>,
+    /// A hand edit's review: files changed outside a proposal.
+    changed_outside: bool,
+    cancel: &'a CancelToken,
+    person: &'a Arc<crate::person::Opened>,
+    pins_file: &'a Path,
+}
+
+/// How a review ended.
+enum Asked {
+    /// The person's signed yes, acted on.
+    Approved(Approved),
+    /// The person's no, with their note.
+    Rejected(Option<String>),
+    /// Interrupted: nothing was written.
+    Interrupted,
+    /// Nothing approved, and why, ending with what was not done: refused
+    /// (`denied`), or failed.
+    Not { denied: bool, why: String },
+}
+
+mod hand_edit;
 
 /// The tool's spec: fixed text, allowed by default (it has no effect of its
 /// own, so no question but its review), and run alone.
@@ -731,34 +777,96 @@ impl ProposeTool {
                 ));
             }
         };
+        // One review at a time in a session: a hand edit's review may be
+        // open beside the turn, and the slot holds one.
+        let Some(_one) = cx.cancel.race(self.one.lock()).await else {
+            return interrupted();
+        };
+        let asked = self
+            .ask(Asking {
+                name: &proposal.name,
+                files: &proposal.files,
+                snapshot: &snapshot,
+                passed: &passed,
+                session: call.session.clone(),
+                turn: Some(call.turn.clone()),
+                changed_outside: false,
+                cancel: &cx.cancel,
+                person: &person,
+                pins_file: &pins_file,
+            })
+            .await;
+        match asked {
+            Asked::Approved(approved) => {
+                // The model wrote it, as the person approved it: a read of
+                // its files in this session is not asked. A hand edit's
+                // approval is not marked: the model did not write it.
+                self.proposed
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(proposal.name.clone());
+                approved_result(&proposal.name, &approved)
+            }
+            Asked::Rejected(note) => {
+                self.rejected
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(hash);
+                ToolResult::denied(rejected(&proposal.name, note.as_deref()))
+            }
+            Asked::Interrupted => interrupted(),
+            Asked::Not { denied: true, why } => ToolResult::denied(why),
+            Asked::Not { denied: false, why } => ToolResult::error(why),
+        }
+    }
+
+    /// Steps 4 to 6 of a call, and of a hand edit's review
+    /// (`extensions/review`): the pin proposed, the review put, and the
+    /// answer acted on, again while the user's pins moved under a signed
+    /// yes or the front end marked the review to be put again. The caller
+    /// holds [`Self::one`].
+    async fn ask(&self, asking: Asking<'_>) -> Asked {
+        let Asking {
+            name,
+            files,
+            snapshot,
+            passed,
+            session,
+            turn,
+            changed_outside,
+            cancel,
+            person,
+            pins_file,
+        } = asking;
+        let hash = snapshot.hash();
+        let not = |denied: bool, why: String| Asked::Not { denied, why };
         let definition = Definition {
             kind: TrustResourceKind::Extension,
-            name: proposal.name.clone(),
+            name: name.to_owned(),
             hash,
         };
         let change = [PinChange::Pin(Pinned {
             definition,
             registration: Some(passed.registration),
         })];
-        // 4 to 6, again while the user's pins moved under a signed yes.
         // Why each ask before the last could not be kept.
         let mut asked: Vec<String> = Vec::new();
         let _cleared = Cleared(&self.parts.slot);
         for _ in 0..ASKED_AT_MOST {
-            let store = PinStore::new(&pins_file, Arc::clone(&self.parts.clock));
+            let store = PinStore::new(pins_file, Arc::clone(&self.parts.clock));
             let changes = change.to_vec();
-            let places = ReviewPlaces::of(&self.parts, &proposal.name);
+            let places = ReviewPlaces::of(&self.parts, name);
             // The key read at each ask: a review asked again after the
             // approvals opened at a yes has its proposal.
             let verifier = person.verifier();
             if verifier.is_none() && !self.parts.unlocks {
-                return ToolResult::denied(format!("{LOCKED_HERE} {NOTHING_WRITTEN}"));
+                return not(true, format!("{LOCKED_HERE} {NOTHING_WRITTEN}"));
             }
             // What a yes replaces and what the pins approve now, read
             // afresh at each ask, beside the proposal. While the approvals
             // are locked there is no proposal yet, and the pins approve
             // nothing that can be counted.
-            let proposed = run_blocking(&cx.cancel, move |_| {
+            let proposed = run_blocking(cancel, move |_| {
                 let Some(verifier) = verifier else {
                     return Ok(Some((None, places.read(&store, None))));
                 };
@@ -771,48 +879,58 @@ impl ProposeTool {
             let (pin, shown) = match proposed {
                 Ok(Ok(Some(proposed))) => proposed,
                 Ok(Ok(None)) => {
-                    return ToolResult::error(format!(
-                        "Approving it would change nothing of the person's pins. \
-                         {NOTHING_WRITTEN}"
-                    ));
+                    return not(
+                        false,
+                        format!(
+                            "Approving it would change nothing of the person's pins. \
+                             {NOTHING_WRITTEN}"
+                        ),
+                    );
                 }
                 Ok(Err(error)) => {
-                    return ToolResult::error(format!(
-                        "The person's pins could not be read, so they were not asked: {error}. \
-                         {NOTHING_WRITTEN}"
-                    ));
+                    return not(
+                        false,
+                        format!(
+                            "The person's pins could not be read, so they were not asked: \
+                             {error}. {NOTHING_WRITTEN}"
+                        ),
+                    );
                 }
-                Err(_) => return interrupted(),
+                Err(_) => return Asked::Interrupted,
             };
             // Each ask is a review of its own: no mark of an earlier one
             // carries over.
             self.parts.slot.put(Waiting {
                 hash,
                 change: change.to_vec(),
-                pins: pins_file.clone(),
+                pins: pins_file.to_path_buf(),
                 clock: Arc::clone(&self.parts.clock),
                 locked: pin.is_none(),
                 proposal: None,
                 again: false,
             });
-            let request = review_request(
-                &call,
-                &proposal.name,
-                &proposal.files,
+            let mut request = review_request(
+                (&session, turn.as_ref()),
+                name,
+                files,
                 &hash,
                 pin.as_ref(),
                 shown,
                 &passed.entry.registration,
                 &passed.report,
             );
-            let Some(answered) = cx.cancel.race(self.parts.policy.put_review(request)).await else {
-                return interrupted();
+            request.changed_outside = changed_outside;
+            let Some(answered) = cancel.race(self.parts.policy.put_review(request)).await else {
+                return Asked::Interrupted;
             };
             let Some(answer) = answered else {
-                return ToolResult::denied(format!(
-                    "Nobody answered the review of `{}`. {NOTHING_WRITTEN}",
-                    in_code(&proposal.name)
-                ));
+                return not(
+                    true,
+                    format!(
+                        "Nobody answered the review of `{}`. {NOTHING_WRITTEN}",
+                        in_code(name)
+                    ),
+                );
             };
             if !answer.approved {
                 // The mark is taken whatever the answer: a plain no is the
@@ -830,78 +948,81 @@ impl ProposeTool {
                         ));
                         continue;
                     }
-                    return ToolResult::error(format!(
-                        "The person's interface could not complete the review of `{}`, in its \
-                         own words: {}. This is not the person's answer, and nothing is \
-                         recorded as one. {NOTHING_WRITTEN}",
-                        in_code(&proposal.name),
-                        super::found::quoted_shown(failed)
-                    ));
+                    return not(
+                        false,
+                        format!(
+                            "The person's interface could not complete the review of `{}`, in \
+                             its own words: {}. This is not the person's answer, and nothing is \
+                             recorded as one. {NOTHING_WRITTEN}",
+                            in_code(name),
+                            super::found::quoted_shown(failed)
+                        ),
+                    );
                 }
-                self.rejected
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(hash);
-                return ToolResult::denied(rejected(&proposal.name, answer.note.as_deref()));
+                return Asked::Rejected(answer.note);
             }
             // Checked where it was given: the open key's, over this
             // proposal.
             let Some(signature) = answer.signature.as_deref().and_then(Signature::from_hex) else {
-                return ToolResult::error(format!(
-                    "The person's yes came without a signature that could be read. \
-                     {NOTHING_WRITTEN}"
-                ));
+                return not(
+                    false,
+                    format!(
+                        "The person's yes came without a signature that could be read. \
+                         {NOTHING_WRITTEN}"
+                    ),
+                );
             };
             // Put with no proposal, the yes signs the one the core made for
             // it once the approvals opened; with none made, nothing was
             // signed (the question refuses such a yes before it reaches
             // here).
             let Some(pin) = pin.or_else(|| self.parts.slot.proposal()) else {
-                return ToolResult::error(format!(
-                    "The person's yes came before anything was proposed for them to sign. \
-                     {NOTHING_WRITTEN}"
-                ));
+                return not(
+                    false,
+                    format!(
+                        "The person's yes came before anything was proposed for them to sign. \
+                         {NOTHING_WRITTEN}"
+                    ),
+                );
             };
             let approval = Approval {
-                name: proposal.name.clone(),
+                name: name.to_owned(),
                 snapshot: snapshot.clone(),
                 entry: passed.entry.clone(),
                 proposal: pin,
                 signature,
             };
             match self.approve.approve(approval).await {
-                Ok(approved) => {
-                    // The model wrote it, as the person approved it: a read
-                    // of its files in this session is not asked.
-                    self.proposed
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .insert(proposal.name.clone());
-                    return approved_result(&proposal.name, &approved);
-                }
+                Ok(approved) => return Asked::Approved(approved),
                 Err(NotApproved::Moved(why)) => {
                     asked.push(format!("their pins changed under their yes: {why}"));
                 }
                 Err(NotApproved::NotSigned(why)) => {
-                    return ToolResult::error(format!(
-                        "The person's signature was refused by their pins' store: {why}. \
-                         {NOTHING_PINNED}"
-                    ));
+                    return not(
+                        false,
+                        format!(
+                            "The person's signature was refused by their pins' store: {why}. \
+                             {NOTHING_PINNED}"
+                        ),
+                    );
                 }
                 Err(NotApproved::Failed(why)) => {
-                    return ToolResult::error(format!(
-                        "The approval of `{}` failed: {why}",
-                        in_code(&proposal.name)
-                    ));
+                    return not(
+                        false,
+                        format!("The approval of `{}` failed: {why}", in_code(name)),
+                    );
                 }
             }
         }
-        ToolResult::error(format!(
-            "The review of `{}` was put to the person {ASKED_AT_MOST} times, and each time it \
-             could not be kept ({}). {NOTHING_PINNED}",
-            in_code(&proposal.name),
-            asked.join("; ")
-        ))
+        not(
+            false,
+            format!(
+                "The review of `{}` was put to the person {ASKED_AT_MOST} times, and each time it \
+                 could not be kept ({}). {NOTHING_PINNED}",
+                in_code(name),
+                asked.join("; ")
+            ),
+        )
     }
 
     /// The core, where the session may put a review now; otherwise the
@@ -1439,7 +1560,7 @@ fn there_now(target: &Path, home: Option<&Path>) -> ReviewThere {
     reason = "each is a part of the review, read at a different step of the call"
 )]
 fn review_request(
-    call: &cineris_tools::CallRef,
+    (session, turn): (&SessionId, Option<&TurnId>),
     name: &str,
     files: &BTreeMap<String, String>,
     hash: &ContentHash,
@@ -1449,8 +1570,8 @@ fn review_request(
     report: &Report,
 ) -> ExtensionReviewRequest {
     ExtensionReviewRequest {
-        session_id: call.session.clone(),
-        turn_id: Some(call.turn.clone()),
+        session_id: session.clone(),
+        turn_id: turn.cloned(),
         name: name.to_owned(),
         files: files
             .iter()
@@ -1522,6 +1643,7 @@ fn review_request(
                     .then(|| u64::try_from(test.calls_left_out).unwrap_or(u64::MAX)),
             })
             .collect(),
+        changed_outside: false,
     }
 }
 

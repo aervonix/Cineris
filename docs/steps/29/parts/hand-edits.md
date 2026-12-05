@@ -1,0 +1,69 @@
+# Step 29, part 4a: reviewing a hand edit
+
+The first half of step 29's fourth pull request ([../answered.md](../answered.md), "The pull requests"). An extension of the user's whose files changed outside a proposal, by the person or by a program, is held, and the person reviews it as it is now from the application: `/extensions` offers it, the core puts the same review a proposal gets, marked as changed outside one, and a signed yes approves and loads it in the same session. The other half (part 4b) does the `source` read, `/extend <name>`'s mark and `ext add`'s diff.
+
+## The design, as built on
+
+The design is the step's ([../answered.md](../answered.md), sections 3, 5, 7 and 8). This part settles the following in building it:
+
+- **A client method, `extensions/review { session_id, name }`,** for `user` clients only; any other role is refused `role_not_allowed`. It waits for the person's answer and gives it: `approved`, or `rejected` with their `note`, or neither, with `said` saying why nothing was approved. A review that cannot be put is refused with the new code `review_refused`, and the error says why. It runs beside the RPC lane, so an interrupt or a prompt never waits behind it.
+- **What it takes:** a user's extension that the session holds, judged at the call as `extensions/status` judges it: `changed`, `not_approved`, or held; and `unjudged` while the person's approvals are locked, since that is how every user extension stands then.
+- **What it refuses, before anything is read:**
+  - a session with no `user` client that declared `reviews`;
+  - approvals that are locked where no front end in the process can open them;
+  - a project's extension, which goes through the project's trust question;
+  - one that stands approved as it is, one turned off, and one gone;
+  - an unknown name;
+  - a second review while another one of the session is open, a proposal's included. A proposal waits for the open review; a hand edit is refused.
+- **The read and the checks.** The folder is read once with `Snapshot::read_unfollowed`, as `cineris ext add` reads it. Its manifest must name the extension, and each file must be text. The checks are a proposal's checks without tests: parse and registration, in their child.
+- **The same review as a proposal's.** The code that asks and acts on the answer is shared (`ProposeTool::ask`). The request carries the files whole, the diff against the approved copy, what is at the destination, what a yes changes, and `changed_outside: true`, with no turn. The locked-approvals path is a proposal's.
+- **What a yes does.** It goes through `SessionApprove`, as a proposal's does: the approved copy, the cache entry, the pin, then the folder, then the session settled at once. A held extension's gates are released into its hooks with no gap. The folder step now leaves a folder that already holds the snapshot, as `ext add` leaves one it approves in place, and puts back anything else as shown. A proposal's folder never holds the snapshot before its yes, so for proposals nothing changes.
+- **A rejection changes nothing.** Nothing is remembered of it, unlike a proposal's rejection: the extension stays held, and the person may ask again.
+- **A hand edit's files are a folder's.** The front end rebuilds the snapshot under the folder's caps (256 files, 1 MiB a file, 4 MiB in all), not a proposal's rules (64 files, ASCII paths). It does the same for the approved version's files, which a proposal or `ext add` approved as a folder. A proposal's own files are still held to a proposal's rules.
+- **The notice.** The held user extension's notice says that its files are not the ones the person approved, that it is held until they review them, and how: with `/extensions` in the application, or `cineris ext add <folder>` at a terminal. The gate's notice says the same way back.
+
+## What was built
+
+- **`cineris-protocol`.**
+  - New: `ExtensionsReviewParams`, `ExtensionsReviewResult`, the op `extensions/review`, and the error code `review_refused`.
+  - `ExtensionReviewRequest` gains `changed_outside`, which is written only when true.
+  - The schema and the TypeScript declarations were regenerated.
+  - The golden transcript gains six lines: a marked review approved, and a review rejected with a note. The values file gains a result with no answer.
+- **`cineris-rpc`.** `extensions/review` is routed beside the lane.
+- **`cineris-core`.**
+  - `ext/propose/hand_edit.rs` (new) holds the refusals, the read, the checks, the shared ask and the words of the result.
+  - The `ProposeTool` gains a lock that keeps one review open at a time, and its ask is shared by both paths.
+  - `Core` routes the op and refuses non-user roles.
+  - `ext/manage::listed_now` is the judging `extensions/status` already did, now reused.
+  - `approving/session.rs` leaves a folder that already holds what was shown.
+  - `ext/review.rs` reads a marked review's files under the folder's caps.
+  - The notices (`found/pipeline.rs`, `script_hooks.rs`) name `/extensions`.
+- **`cineris-tui`.**
+  - `/extensions`, after its list, opens a picker offering to review each of the user's held extensions; picking one sends `extensions/review`, and what came of it is said.
+  - The review dialog's head says "These files were changed outside a proposal: by you, or by a program, the model's commands included where nothing confines them." when the request is marked.
+  - A turn's end no longer closes or drops a marked review, which belongs to no turn; only the core withdraws it, by its id.
+- **`cineris-cli`.** `Reviews::shown` and the signing accept a marked review exactly as a proposal's. Its tests section says it has none: the script was parsed and evaluated once to read what it registers.
+
+## Tests
+
+- **Core** (`crates/cineris-core/tests/it/hand_edits.rs`, eight tests):
+  - a hand edit held, reviewed, approved and loaded in the same session, its gate held before and after;
+  - a rejection leaving it held, and asked again;
+  - a folder changed after the read, put back as shown;
+  - a folder never approved, reviewed and loaded;
+  - each refusal: an unknown name, one approved as it is, a project's, no front end that can sign, approvals locked with nothing to open them, a supervisor and an observer;
+  - a second review while one is open.
+- **`cineris-tui`:** `/extensions`' offer and pick, and no offer with none held (`app::tests::commands`); the dialog's line, and a turn's end leaving a marked review (`app::state::review::tests`).
+- **`cineris-cli`:** a marked review with a file name a proposal may not have, shown, checked against its hash and signed as a proposal's.
+- **`cineris-protocol`:** the golden transcript's round trip and coverage, and the values file. **`cineris-rpc`:** the route beside the lane.
+- `cargo xtask test --dependents -p cineris-protocol`: 6,837 passed.
+
+## Breaks
+
+`mutations/step-29-hand-edits.breaks` has 19 breaks, one for each rule above. Their verdicts are given below, under "Where this part stands".
+
+## Left open, and asked
+
+- **Two notices for a gated hand edit.** A changed extension of the user's that holds a gate is told twice at its session's start: the not-loaded notice, and the gate's notice. Both now name the way back. A build without the engine tells it once, combined. Folding the engine build's two into one, the gate's, is a change to step 28's finding and is left to the maintainers.
+- **Before the session's extensions are found** (its first turn), `extensions/review` judges only the user's own extensions, as `extensions/status` does. An untrusted project's extension of the name is then refused as unknown, not as a project's.
+- **No review in a build without the script engine.** It is refused, with words, and that build's notice (`without_engine.rs`) is left as it was: it names only the ways out that work there.

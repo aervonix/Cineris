@@ -10,8 +10,9 @@
 //!    before stays on disk as it was.
 //! 3. **The folder is written** from the snapshot in memory, the one the
 //!    front end hashed, through `cineris ext add`'s writer
-//!    (`ext::manage::write_folder`), to `<config dir>/extensions/<name>`.
-//!    If this fails after the pin, the extension stands approved with its
+//!    (`ext::manage::write_folder`), to `<config dir>/extensions/<name>`,
+//!    unless the folder there holds the snapshot already (a hand edit's,
+//!    approved as it was read), which is left as it is. If this fails after the pin, the extension stands approved with its
 //!    folder not as pinned: the session's finding holds it, failing closed,
 //!    and [`Approved::loaded`] says why.
 //! 4. **The session settles at once,** inside the call: the same `settle` a
@@ -25,6 +26,7 @@ use std::sync::{Arc, OnceLock, Weak};
 use cineris_base::{SharedClock, in_code, private};
 use cineris_config::StateDir;
 use cineris_ext::cache::RegistrationCache;
+use cineris_ext::folder::Snapshot;
 use cineris_policy::signed::Verifier;
 use cineris_policy::{PinError, PinStore};
 use cineris_tools::BoxFuture;
@@ -134,8 +136,20 @@ pub(crate) fn write(
     // A process that left a thread of this hash running refuses to start
     // it again until it is approved anew: this is that approval.
     cineris_ext::engine::forget_abandoned(&hash);
-    // 3. From the snapshot in memory, never a second read of anything.
+    // 3. From the snapshot in memory, never a second read of anything. A
+    // folder that holds it already (a hand edit approved as it is, unchanged
+    // since its review read it) is left as it is, as `cineris ext add`
+    // leaves one it approves in place; anything else is put back as shown.
     cineris_base::hook::point(BEFORE_THE_FOLDER_IS_WRITTEN);
+    if Snapshot::read_unfollowed(&target)
+        .0
+        .is_ok_and(|there| there.hash() == hash)
+    {
+        return Ok(Written {
+            destination,
+            folder: Ok(None),
+        });
+    }
     let folder = private::create_dir_all(&root)
         .map_err(|failure| format!("`{}` could not be made: {failure}", shown(&root)))
         .and_then(|()| {

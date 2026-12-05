@@ -120,6 +120,20 @@ impl App {
             });
     }
 
+    /// Closes the password asked for every review's yes but those of the
+    /// reviews `keep` names.
+    pub(super) fn close_review_passwords_but(
+        &mut self,
+        keep: &[cineris_protocol::jsonrpc::RequestId],
+    ) {
+        self.passwords.retain(|dialog| {
+            dialog
+                .for_review
+                .as_ref()
+                .is_none_or(|owner| keep.contains(owner))
+        });
+    }
+
     /// Whether a password dialog is open: the loop closes the terminal to
     /// other programs while one is.
     #[must_use]
