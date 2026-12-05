@@ -807,3 +807,32 @@ fn an_epochs_exposed_tools_are_its_own_across_a_resume() {
     assert!(!context.same_base(&[declared("docs__find")]));
     assert!(!context.same_base(&[definition(&own), definition(&own)]));
 }
+
+/// A request is given the context's own list of messages, not a copy of
+/// it (since the reasoning-once step): two requests share it with the
+/// history, and the history adds to it in place once they are gone. While
+/// a request still holds it, a change copies it, and the request keeps the
+/// conversation it was given.
+#[test]
+fn a_request_shares_the_context_messages_and_keeps_what_it_was_given() {
+    let mut live = context();
+    live.history.push(&user("i_1", "Hello."));
+    live.history.push(&thinking_answer("i_2", None));
+    let first = live.assemble();
+    let second = live.assemble();
+    assert!(Arc::ptr_eq(&first.messages, &second.messages));
+    assert!(Arc::ptr_eq(&first.messages, &live.history.shared()));
+
+    // A change while a request holds the list: the request's is untouched.
+    live.history.push(&user("i_3", "And again."));
+    assert_eq!(first.messages.len(), 2);
+    assert_eq!(live.history.len(), 3);
+    assert!(!Arc::ptr_eq(&first.messages, &live.history.shared()));
+
+    // With no request holding it, the list is changed where it is.
+    drop((first, second));
+    let held = Arc::as_ptr(&live.history.shared());
+    live.history.push(&thinking_answer("i_4", None));
+    assert_eq!(Arc::as_ptr(&live.history.shared()), held);
+    assert_eq!(live.history.len(), 4);
+}

@@ -246,6 +246,8 @@ pub(crate) fn assistant(
 
 /// The requests the recorder sends, and the tests rebuild.
 pub(crate) mod scenario {
+    use std::sync::Arc;
+
     use cineris_llm::request::{CacheHints, Reasoning, ReasoningVisibility};
     use cineris_llm::{ModelEvent, ModelRequest, ProviderInfo};
     use cineris_protocol::model::ModelRole;
@@ -276,7 +278,7 @@ pub(crate) mod scenario {
     pub(crate) fn text(server: &Server) -> ModelRequest {
         let mut request = base(server.provider, server.model, Some(least(server)));
         request.system = "You answer in one short sentence.".to_owned();
-        request.messages = vec![user("Say hello to the test suite.")];
+        request.messages = Arc::new(vec![user("Say hello to the test suite.")]);
         request.max_output = Some(512);
         request
     }
@@ -284,10 +286,10 @@ pub(crate) mod scenario {
     /// Reasoning, and then the answer.
     pub(crate) fn reasoning(server: &Server) -> ModelRequest {
         let mut request = base(server.provider, server.model, Some(server.high));
-        request.messages = vec![user(
+        request.messages = Arc::new(vec![user(
             "A farmer has 17 sheep and buys 23 more, then sells a quarter of the flock. \
              How many sheep are left? Think it through briefly before you answer.",
-        )];
+        )]);
         request.max_output = Some(2048);
         request
     }
@@ -296,7 +298,7 @@ pub(crate) mod scenario {
     pub(crate) fn tool_call(server: &Server) -> ModelRequest {
         let mut request = base(server.provider, server.model, Some(server.low));
         request.tools = vec![weather_tool()];
-        request.messages = vec![user("What is the weather in Paris? Use the tool.")];
+        request.messages = Arc::new(vec![user("What is the weather in Paris? Use the tool.")]);
         request.max_output = Some(1024);
         request
     }
@@ -305,10 +307,10 @@ pub(crate) mod scenario {
     pub(crate) fn tool_calls(server: &Server) -> ModelRequest {
         let mut request = base(server.provider, server.model, Some(server.low));
         request.tools = vec![weather_tool()];
-        request.messages = vec![user(
+        request.messages = Arc::new(vec![user(
             "What is the weather in Paris, in Tokyo and in Lima? Call the tool for all three \
              cities at once, in one response.",
-        )];
+        )]);
         request.max_output = Some(1024);
         request
     }
@@ -318,10 +320,10 @@ pub(crate) mod scenario {
     pub(crate) fn tool_call_cut(server: &Server) -> ModelRequest {
         let mut request = base(server.provider, server.model, Some(least(server)));
         request.tools = vec![weather_tool()];
-        request.messages = vec![user(
+        request.messages = Arc::new(vec![user(
             "What is the weather in Paris, in Tokyo, in Lima, in Oslo and in Cairo? Call the \
              tool for all five cities at once, in one response, and say nothing else.",
-        )];
+        )]);
         request.max_output = Some(28);
         request
     }
@@ -344,7 +346,7 @@ pub(crate) mod scenario {
     /// A response cut off by the output limit.
     pub(crate) fn max_tokens(server: &Server) -> ModelRequest {
         let mut request = base(server.provider, server.model, Some(least(server)));
-        request.messages = vec![user("Write the numbers from 1 to 200, one per line.")];
+        request.messages = Arc::new(vec![user("Write the numbers from 1 to 200, one per line.")]);
         request.max_output = Some(24);
         request
     }
@@ -365,7 +367,7 @@ pub(crate) mod scenario {
         let mut request = base(provider, model_id, Some(level));
         request.system = desk_instructions();
         request.tools = vec![weather_tool()];
-        request.messages = messages;
+        request.messages = Arc::new(messages);
         request.max_output = Some(1024);
         request.cache = CacheHints {
             stable_prefix: true,
@@ -428,7 +430,7 @@ pub(crate) mod scenario {
         );
         let events =
             crate::anthropic::decode_whole(&request, &crate::anthropic::load("switch-1").response);
-        theirs::after(request.messages.clone(), &events, &request)
+        theirs::after(request.messages.to_vec(), &events, &request)
             .expect("the Anthropic model asked for tools")
     }
 
@@ -437,7 +439,7 @@ pub(crate) mod scenario {
     pub(crate) fn tier(speed: Speed) -> ModelRequest {
         let mut request = base(super::providers::OPENROUTER, OPENROUTER_LUNA, Some("none"));
         request.speed = speed;
-        request.messages = vec![user("Reply with the one word: ready")];
+        request.messages = Arc::new(vec![user("Reply with the one word: ready")]);
         request.max_output = Some(64);
         request
     }
@@ -446,7 +448,7 @@ pub(crate) mod scenario {
     pub(crate) fn fast_model(server: &Server) -> ModelRequest {
         let mut request = base(server.provider, server.model, server.off);
         request.speed = Speed::Fast;
-        request.messages = vec![user("Reply with the one word: ready")];
+        request.messages = Arc::new(vec![user("Reply with the one word: ready")]);
         request.max_output = Some(64);
         request
     }

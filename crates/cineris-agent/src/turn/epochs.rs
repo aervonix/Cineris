@@ -235,7 +235,8 @@ fn add_instructions(request: &mut ModelRequest, added: &[(String, String)]) {
         return;
     }
     let text = crate::hooks::summary_instructions(added);
-    if let Some(message) = request.messages.last_mut() {
+    // The summary's request has its own list: nothing is copied.
+    if let Some(message) = Arc::make_mut(&mut request.messages).last_mut() {
         let last_text = message.parts.iter_mut().rev().find_map(|part| match part {
             Part::Text(part) => Some(part),
             _ => None,
@@ -1318,7 +1319,7 @@ impl Session {
                 .saturating_sub(self.context.history.bytes())
                 + crate::context::SUMMARY_INSTRUCTIONS.len() as u64,
         );
-        request.messages = if budget.refused() {
+        let mut messages = if budget.refused() {
             self.trimmed(messages, (limit / 2).saturating_sub(fixed), budget)
         } else if whole <= limit {
             messages.to_vec()
@@ -1329,9 +1330,8 @@ impl Session {
                 budget,
             )
         };
-        request
-            .messages
-            .push(instructions_message(focus, &self.context.withdrawn));
+        messages.push(instructions_message(focus, &self.context.withdrawn));
+        request.messages = Arc::new(messages);
         request
     }
 

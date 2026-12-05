@@ -260,6 +260,8 @@ pub(crate) fn results(message: &Message, result: impl Fn(&Value) -> String) -> M
 
 /// The requests the recorder sends, and the tests rebuild.
 pub(crate) mod scenario {
+    use std::sync::Arc;
+
     use cineris_llm::request::{CacheHints, Reasoning, ReasoningVisibility, ToolDefinition};
     use cineris_llm::{ModelEvent, ModelRequest};
     use cineris_protocol::model::ModelRole;
@@ -305,7 +307,7 @@ pub(crate) mod scenario {
     pub(crate) fn text() -> ModelRequest {
         let mut request = base(HAIKU, "low");
         request.system = "You answer in one short sentence.".to_owned();
-        request.messages = vec![user("Say hello to the test suite.")];
+        request.messages = Arc::new(vec![user("Say hello to the test suite.")]);
         request.max_output = Some(256);
         request
     }
@@ -313,10 +315,10 @@ pub(crate) mod scenario {
     /// Reasoning that is shown as a summary, with its signature.
     pub(crate) fn reasoning() -> ModelRequest {
         let mut request = base(HAIKU, "high");
-        request.messages = vec![user(
+        request.messages = Arc::new(vec![user(
             "A farmer has 17 sheep and buys 23 more, then sells a quarter of the flock. \
              How many sheep are left? Think it through before you answer.",
-        )];
+        )]);
         request.max_output = Some(2048);
         request
     }
@@ -325,7 +327,7 @@ pub(crate) mod scenario {
     pub(crate) fn tool_call() -> ModelRequest {
         let mut request = base(HAIKU, "low");
         request.tools = vec![weather_tool()];
-        request.messages = vec![user("What is the weather in Paris? Use the tool.")];
+        request.messages = Arc::new(vec![user("What is the weather in Paris? Use the tool.")]);
         request.max_output = Some(512);
         request
     }
@@ -334,10 +336,10 @@ pub(crate) mod scenario {
     pub(crate) fn tool_calls() -> ModelRequest {
         let mut request = base(HAIKU, "low");
         request.tools = vec![weather_tool()];
-        request.messages = vec![user(
+        request.messages = Arc::new(vec![user(
             "What is the weather in Paris, in Tokyo and in Lima? Call the tool for all three \
              cities at once, in one response.",
-        )];
+        )]);
         request.max_output = Some(512);
         request
     }
@@ -345,7 +347,7 @@ pub(crate) mod scenario {
     /// A response cut off by the output limit.
     pub(crate) fn max_tokens() -> ModelRequest {
         let mut request = base(HAIKU, "low");
-        request.messages = vec![user("Write the numbers from 1 to 200, one per line.")];
+        request.messages = Arc::new(vec![user("Write the numbers from 1 to 200, one per line.")]);
         request.max_output = Some(24);
         request
     }
@@ -354,7 +356,7 @@ pub(crate) mod scenario {
     pub(crate) fn fast() -> ModelRequest {
         let mut request = base(OPUS, "low");
         request.speed = Speed::Fast;
-        request.messages = vec![user("Reply with the one word: ready")];
+        request.messages = Arc::new(vec![user("Reply with the one word: ready")]);
         request.max_output = Some(64);
         request
     }
@@ -411,7 +413,7 @@ pub(crate) mod scenario {
         let mut request = base(model_id, level);
         request.system = desk_instructions();
         request.tools = vec![weather_tool()];
-        request.messages = messages;
+        request.messages = Arc::new(messages);
         request.max_output = Some(1024);
         request.cache = CacheHints {
             stable_prefix: true,

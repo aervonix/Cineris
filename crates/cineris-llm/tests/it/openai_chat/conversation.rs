@@ -27,6 +27,7 @@ use cineris_protocol::usage::TokenUsage;
 use cineris_protocol::{Message, Part, Role};
 use cineris_testkit::fixture::pretty;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 use super::scenario::{self, ROUNDS};
 use super::{
@@ -231,7 +232,9 @@ fn a_change_to_earlier_content_breaks_the_prefix_and_the_test_can_tell() {
         ),
         (
             "the first message",
-            Box::new(|request| request.messages[0] = crate::anthropic::user("Something else.")),
+            Box::new(|request| {
+                Arc::make_mut(&mut request.messages)[0] = crate::anthropic::user("Something else.")
+            }),
         ),
         (
             "the reasoning level",
@@ -240,7 +243,7 @@ fn a_change_to_earlier_content_breaks_the_prefix_and_the_test_can_tell() {
         (
             "the stored reasoning of the first response",
             Box::new(|request| {
-                for part in &mut request.messages[1].parts {
+                for part in &mut Arc::make_mut(&mut request.messages)[1].parts {
                     if let Part::Reasoning(reasoning) = part {
                         *reasoning = reasoning.clone().without_raw();
                     }

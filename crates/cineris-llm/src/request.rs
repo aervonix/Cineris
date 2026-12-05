@@ -26,7 +26,9 @@ pub struct ModelRequest {
     pub system: String,
     /// The conversation, oldest first. Arranging it as a dialect requires
     /// (where tool results go, which messages merge) is the protocol's job.
-    pub messages: Vec<Message>,
+    /// Shared with the context that holds it, so that a request does not
+    /// copy the conversation: `Arc::make_mut` changes a request's own.
+    pub messages: Arc<Vec<Message>>,
     /// The tools the model may call, in the order they are sent. The caller
     /// sorts them once per context epoch and never changes the order within
     /// it, because the order is part of the cached prefix.
@@ -61,7 +63,7 @@ impl ModelRequest {
             model,
             role,
             system: String::new(),
-            messages: Vec::new(),
+            messages: Arc::default(),
             tools: Vec::new(),
             max_output: None,
             reasoning: Reasoning::default(),

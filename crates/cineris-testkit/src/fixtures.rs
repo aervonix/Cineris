@@ -93,7 +93,7 @@ fn entry(id: &str) -> Arc<ModelEntry> {
 pub fn request(model: Arc<ModelEntry>) -> ModelRequest {
     let mut request = ModelRequest::new(model, ModelRole::Main);
     request.system = "You are a test.".to_owned();
-    request.messages = vec![user("Hello")];
+    request.messages = Arc::new(vec![user("Hello")]);
     request
 }
 

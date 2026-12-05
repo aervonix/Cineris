@@ -182,7 +182,7 @@ pub(crate) fn render(request: &ModelRequest, provider: &ProviderInfo) -> Result<
         let marker = marker.as_deref().filter(|_| request.cache.stable_prefix);
         messages.push(system_message(request, provider, marker));
     }
-    for message in &request.messages {
+    for message in request.messages.iter() {
         wire_messages(message, request, provider, &mut messages)?;
     }
     Ok(Body { head, messages })

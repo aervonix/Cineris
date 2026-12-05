@@ -209,7 +209,6 @@ impl Framed {
         self.write(text, &mut out);
         Cow::Owned(out)
     }
-
 }
 
 impl ReasoningPart {

@@ -1227,7 +1227,7 @@ fn stored_image(artifact: &str) -> Part {
 /// in a user message.
 fn with_images(first: &str, second: &str) -> ModelRequest {
     let mut request = scenario::tool_call();
-    request.messages = vec![
+    request.messages = Arc::new(vec![
         user("Read the picture."),
         Message {
             role: Role::Assistant,
@@ -1253,7 +1253,7 @@ fn with_images(first: &str, second: &str) -> ModelRequest {
             parts: vec![stored_image(second), Part::text("And this one.")],
             origin: None,
         },
-    ];
+    ]);
     request
 }
 

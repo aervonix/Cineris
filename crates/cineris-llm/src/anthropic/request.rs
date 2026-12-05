@@ -293,7 +293,7 @@ pub(crate) fn render<'a>(
     body.key("messages").push('[');
 
     let mut messages = Vec::with_capacity(request.messages.len());
-    for message in &request.messages {
+    for message in request.messages.iter() {
         if let Some(wire) = wire_message(message, request, provider)? {
             messages.push(wire);
         }

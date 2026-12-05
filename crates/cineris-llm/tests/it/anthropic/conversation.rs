@@ -16,6 +16,7 @@ use cineris_llm::anthropic::AnthropicMessages;
 use cineris_llm::{ModelEvent, ModelRequest, Protocol};
 use cineris_protocol::usage::TokenUsage;
 use cineris_protocol::{Message, Part};
+use std::sync::Arc;
 
 use super::scenario::{self, SWITCH, SWITCH_LEVEL, SWITCH_PROMPT};
 use super::{HAIKU, SONNET, decode_whole, load, provider, user};
@@ -194,19 +195,21 @@ fn a_change_to_earlier_content_breaks_the_prefix_and_the_check_sees_it() {
         ),
         (
             "an earlier user message",
-            Box::new(|request| request.messages[0] = user("What is the weather in Oslo?")),
+            Box::new(|request| {
+                Arc::make_mut(&mut request.messages)[0] = user("What is the weather in Oslo?")
+            }),
         ),
         (
             "an earlier message removed",
             Box::new(|request| {
-                request.messages.remove(0);
+                Arc::make_mut(&mut request.messages).remove(0);
             }),
         ),
         (
             "a reasoning block left out",
             Box::new(|request| {
                 let before = request.messages[1].parts.len();
-                request.messages[1]
+                Arc::make_mut(&mut request.messages)[1]
                     .parts
                     .retain(|part| !matches!(part, Part::Reasoning(_)));
                 assert!(
@@ -218,7 +221,7 @@ fn a_change_to_earlier_content_breaks_the_prefix_and_the_check_sees_it() {
         (
             "the stored block of an earlier answer reformatted",
             Box::new(|request| {
-                for part in &mut request.messages[1].parts {
+                for part in &mut Arc::make_mut(&mut request.messages)[1].parts {
                     if let Part::ToolCall(call) = part {
                         let raw = call.raw.as_ref().unwrap().as_str().replace("\":", "\": ");
                         call.raw = Some(cineris_protocol::RawJson::new(raw));
@@ -248,7 +251,7 @@ fn a_change_to_earlier_content_breaks_the_prefix_and_the_check_sees_it() {
     }
     // Adding at the end changes nothing that was sent.
     let mut request = rounds[2].request.clone();
-    request.messages.push(user("One more thing."));
+    Arc::make_mut(&mut request.messages).push(user("One more thing."));
     let later = AnthropicMessages
         .stable_prefix(&request, &provider())
         .unwrap();

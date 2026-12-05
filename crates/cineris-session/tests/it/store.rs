@@ -201,7 +201,10 @@ fn a_reasoning_is_logged_whole_and_resumed_held_once() {
     cineris_protocol::message::write_json_string_contents(&mut block, &text);
     block.push_str(r#"","signature":"EqQBCgIYAhIM+/="}"#);
     let part = ReasoningPart::new(text.as_str(), Some(RawJson::new(block.as_str())));
-    assert!(part.held_bytes() < text.len() + 128, "the text is held twice");
+    assert!(
+        part.held_bytes() < text.len() + 128,
+        "the text is held twice"
+    );
 
     let mut session = world.create("s_1");
     session.append(None, user("Think.")).unwrap();
@@ -235,7 +238,10 @@ fn a_reasoning_is_logged_whole_and_resumed_held_once() {
     };
     assert_eq!(read.text(), text);
     assert_eq!(read.raw().unwrap(), block, "the block, whole");
-    assert!(read.held_bytes() < text.len() + 128, "held twice after a resume");
+    assert!(
+        read.held_bytes() < text.len() + 128,
+        "held twice after a resume"
+    );
     assert_eq!(read, &part);
 }
 

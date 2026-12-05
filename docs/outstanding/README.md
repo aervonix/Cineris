@@ -118,6 +118,7 @@ One line an item: what it covers and who settles it. It is the place to look fir
 - [fuzz-targets-for-later-decoders](fuzz-targets-for-later-decoders.md): Each later provider protocol's decoder needs a fuzz target in `fuzz/` and a line in `xtask/src/outside.rs`. Owner: steps 31, 35 and 36.
 - [system-lookups-wait-in-turn-behind-names-that-never-answer](system-lookups-wait-in-turn-behind-names-that-never-answer.md): A fetch's name lookup waits for one of the process's eight places, so lookups of names that never answer, from one client, delay every other client's. Owner: step 32 (hardening pass).
 - [the-message-for-a-host-outside-ascii](the-message-for-a-host-outside-ascii.md): A refused host outside ASCII is told the `xn--` form by an example, not its own; a percent-encoded one gets the URL library's message. Owner: a later step on providers, or step 33.
+- [the-openai-chat-writer-copies-each-stored-block](the-openai-chat-writer-copies-each-stored-block.md): The `openai-chat` request writer copies each reasoning's stored block before it writes it into the body, which the `anthropic-messages` writer no longer does. Owner: the maintainers.
 - [the-prefix-check-and-image-references](the-prefix-check-and-image-references.md): The debug prefix check skips requests holding a stored image reference; a protocol should write a placeholder. Owner: step 33, or the step that next touches images.
 - [the-provider-transports-tls-check-on-windows-fetches-what-a-certificate-names](the-provider-transports-tls-check-on-windows-fetches-what-a-certificate-names.md): The provider transport checks a server's certificate with the platform's verifier, which on Windows fetches what the certificate names, its issuer and its revocation status, from any address and on the thread that polls the request. Owner: step 32 (hardening pass).
 
@@ -146,6 +147,7 @@ One line an item: what it covers and who settles it. It is the place to look fir
 
 ### cineris-protocol
 
+- [a-reply-text-or-a-tool-call-held-twice-in-the-session](a-reply-text-or-a-tool-call-held-twice-in-the-session.md): A reply's text and a tool call's arguments are held twice in the session, in the part's field and again in its stored block, as a reasoning was before the reasoning-once step. Owner: the maintainers.
 - [the-files-a-command-changed](the-files-a-command-changed.md): The review panel lists the files the file tools changed; which files a shell command changed is in the checkpoints, not in any event. Owner: none yet.
 
 ### cineris-sandbox
