@@ -66,3 +66,31 @@ The maintainers held the pull request at tier 2 at most about 3 s and tier 3 at 
 By crate, tier 3 moved most in `cineris-cli` (+2.7 s and +2.2 s: the password prompts at a pseudo-terminal, about 0.4 s a start, and its share of the console host), `cineris-core` (+2.1 s and +1.8 s, most of it the harness's git with a console of its own), `cineris-tools` (+1.6 s twice, the console host), `cineris-sandbox` (+0.8 s and +0.7 s, the process hardening's tests and the console host) and `cineris-session` (+0.5 s twice). Tier 2's is `cineris-core`'s (+2.6 s and +2.1 s), its signed tests after [the fold](parts/test-cost-two.md).
 
 The pull request's own run had Windows' tier 3 at 97.6 s, over its 90 s budget (a warning; it fails at one and a half times), against `main`'s 76.9 s on another runner (6 ms a process start against 5 ms). Runners differ by up to a factor of two, so the A/Bs above, each with both trees on one runner, are the measure: the PR's tier 3 there is 86.5 s and 84.4 s, under the budget.
+
+## Pull request 158: the registration bound to its pin, serve's password and attach's signing
+
+<!-- written by cargo xtask ci-times, section "Pull request 158: the registration bound to its pin, serve's password and attach's signing": it replaces this up to the end mark -->
+Pull request 158, on `main` at `6009c95`. "Main" is main's own run at `6009c95` (run 47337784510).
+The PR's run is 47354394937, at `ed309f0`.
+
+| Job | Main, `6009c95` | The PR at `ed309f0` |
+|---|---|---|
+| `lint-linux` | 126 s | 84 s |
+| `test-linux` | 171 s | 151 s |
+| `lint-windows` | 147 s | 141 s |
+| `build-windows` | 285 s | 204 s |
+| `test-windows-tiers` | 163 s | 165 s |
+| `test-windows-system` | 114 s | 95 s |
+| `pr-size-linux` (blocks nothing) | — | 303 s |
+| `ts-client` (blocks nothing) | 0 s | 85 s |
+| `pr-size-windows` (blocks nothing) | — | 441 s |
+
+| Time above process start, against the budget | Linux, main (3 ms) | Linux, `ed309f0` (4 ms) | Windows, main (7 ms; tier 3 7 ms) | Windows, `ed309f0` (7 ms; tier 3 5 ms) |
+|---|---|---|---|---|
+| Tier 1, unit (20 s on Linux, 25 s on Windows) | 13.7 s | 11.6 s | 24.6 s | 24.8 s |
+| Tier 2, integration (40 s) | 26.4 s | 31.4 s | 57.1 s | 55.3 s |
+| Tier 3, system (60 s on Linux, 90 s on Windows) | 46.7 s | 49.1 s | 120.6 s | 90.1 s |
+
+<!-- end of what cargo xtask ci-times wrote, section "Pull request 158: the registration bound to its pin, serve's password and attach's signing" -->
+
+The two runs drew runners of the same start (7 ms a process on Windows), and the pull request's tiers are within a few seconds of `main`'s on both systems. `main`'s own Windows tier 3 was at 120.6 s on that run, past its 90 s budget, and its tier 2 at 57.1 s (143%): that is `main`'s, not this pull request's, and the tier 2 part is [an open item](../../outstanding/the-windows-integration-tier-is-over-its-budget-on-main.md).
