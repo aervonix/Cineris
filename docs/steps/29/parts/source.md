@@ -33,7 +33,7 @@ The design is the step's ([../answered.md](../answered.md), sections 5, 6 and 8)
   - in `cineris-core`'s `extensions_approving`: a locked `ext add` of a change refused, the folder and the pins as they were, then, with the approvals open, read against the approved version's copy and added; and a locked `ext add` of a new extension added at once;
   - `ext::tests::ext_add_shows_the_diff_against_the_approved_copy` and `ext::tests::a_locked_ext_add_of_a_change_is_read_again_against_the_approved_version` in `cineris-cli`. The second ask of the password needs a terminal and is not run in process: what decides it (the refusal's code) and what it shows (the change read again, with its diff and its evaluation kept) are. A test in a pseudo-terminal was not added for it.
   - `ext::tests::a_change_read_again_as_the_approved_version_is_nothing_to_do` in `cineris-cli`.
-  - Twenty-four breaks in `mutations/step-29-source.breaks`, each caught. That an approved copy is read only when it hashes is `step-29-checks-lib`'s break `an-approved-copy-is-read-whatever-it-hashes-to`, which `a_copy_that_does_not_hash_is_refused` also catches.
+  - Twenty-four breaks in `mutations/step-29-source.breaks`, each caught. That an approved copy is read only when it hashes is `step-29-checks-lib`'s break `an-approved-copy-is-read-whatever-it-hashes-to`, which `what_refuses_a_read_unasked_with_nothing_read` also catches.
 
 ## The independent review
 
