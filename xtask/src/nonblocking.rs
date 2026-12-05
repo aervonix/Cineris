@@ -45,7 +45,7 @@ pub(crate) fn host_target() -> Result<String> {
 /// The packages in a build of the binary for a target: every crate cargo
 /// compiles for it, ours included, with build dependencies and without
 /// development ones.
-fn crates_in_build(tree: &Path, target: &str) -> Result<BTreeSet<String>> {
+fn crates_in_build(tree: &Path, target: &str, features: &[String]) -> Result<BTreeSet<String>> {
     let output = Command::new(workspace::cargo())
         .args([
             "tree",
@@ -59,6 +59,7 @@ fn crates_in_build(tree: &Path, target: &str) -> Result<BTreeSet<String>> {
             "--target",
             target,
         ])
+        .args(features)
         .current_dir(tree)
         .stderr(Stdio::inherit())
         .output()
@@ -279,14 +280,15 @@ struct Report {
 fn report(
     target: &str,
     profile: &str,
+    features: Option<&str>,
     bytes: u64,
     crates: usize,
     main: Option<&Result<MainSize>>,
 ) -> Report {
     let limit = budget(target);
     let (megabytes, limit_megabytes) = (mebibytes(bytes), mebibytes(limit));
-    // The budgets are of the shipped build.
-    let shipped = profile == PROFILE;
+    // The budgets are of the shipped build: its profile, its features.
+    let shipped = profile == PROFILE && features.is_none();
     let room = if !shipped {
         "no budget".to_owned()
     } else if bytes <= limit {
@@ -299,11 +301,15 @@ fn report(
     } else {
         "-".to_owned()
     };
+    let profile = match features {
+        Some(features) => format!("`{profile}`, `{features}`"),
+        None => format!("`{profile}`"),
+    };
     let mut summary = format!(
         "### Binary size and crate count\n\n\
          | Target | Profile | Bytes | MiB | Budget | Room | Crates |\n\
          |---|---|---:|---:|---:|---|---:|\n\
-         | `{target}` | `{profile}` | {bytes} | {megabytes:.2} | {budget_cell} | {room} | {crates} |\n\n"
+         | `{target}` | {profile} | {bytes} | {megabytes:.2} | {budget_cell} | {room} | {crates} |\n\n"
     );
     match main {
         None => {}
@@ -344,6 +350,7 @@ fn report(
 const SIZE_USAGE: &str = "\
 usage: cargo xtask size [--check] [--target TRIPLE] [--against-main]
                         [--profile release|dist] [--breakdown [--top N]] [--at COMMIT]
+                        [--features LIST] [--no-default-features]
 
 Builds `cineris` and reports its size and the crates in the build.
   --check          fail over the budget too (a home path fails every run)
@@ -362,7 +369,18 @@ Builds `cineris` and reports its size and the crates in the build.
   --top N          how many crates the breakdown lists (25 when not given)
   --at COMMIT      build the tree of that commit (read from this repository
                    with git archive, extracted into the build directory) in
-                   place of this one";
+                   place of this one
+  --features LIST  build with these features of `cineris-cli` (comma-separated),
+                   in a build directory of its own: not the shipped feature set,
+                   so it has no budget and no `main` to compare with
+  --no-default-features
+                   build without the default features, likewise
+
+The report opens with what was measured: the commit and its subject (from
+git, or `GITHUB_SHA` where git cannot read the checkout), any uncommitted
+change, and how many commits behind and ahead of `origin/main` it is. A
+commit behind `origin/main`, or one not known, is warned of: a size compared
+with main's may mislead. Nothing is fetched.";
 
 /// What `cargo xtask size` was asked for.
 #[derive(Debug, PartialEq)]
@@ -381,6 +399,10 @@ pub(crate) struct SizeRequest {
     /// The commit the difference from `main` should be from: a pull
     /// request's base. `main`'s record can be of another.
     base: Option<String>,
+    /// `--features`: the features named, in the order given.
+    features: Vec<String>,
+    /// `--no-default-features`.
+    no_default_features: bool,
 }
 
 /// What to say when the record `main`'s size was read from is of a commit
@@ -413,6 +435,31 @@ fn commit_name(text: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"_-./^~".contains(&byte))
 }
 
+/// Whether `text` can be given to cargo as a feature's name: a feature of
+/// the package, or `crate/feature`. No option, no space, no comma.
+fn feature_name(text: &str) -> bool {
+    !text.is_empty()
+        && !text.starts_with('-')
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_-/".contains(&byte))
+}
+
+/// Refuses a feature of `names` that `known`, the binary package's own
+/// features, does not have. A dependency's feature (`crate/feature`) is left
+/// to cargo.
+fn known_features(names: &[String], known: &[&str]) -> Result<()> {
+    for name in names {
+        if !name.contains('/') && !known.contains(&name.as_str()) {
+            return Err(format!(
+                "`--features`: `{BINARY_PACKAGE}` has no feature `{name}` (it has {})",
+                known.join(", ")
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl SizeRequest {
     pub(crate) fn parse(arguments: &[String]) -> Result<Self> {
         let mut request = SizeRequest {
@@ -425,6 +472,8 @@ impl SizeRequest {
             top: 25,
             at: None,
             base: None,
+            features: Vec::new(),
+            no_default_features: false,
         };
         let mut words = arguments.iter();
         while let Some(word) = words.next() {
@@ -438,6 +487,19 @@ impl SizeRequest {
                 "--against-main" => request.against_main = true,
                 "--breakdown" => request.breakdown = true,
                 "--record-crates" => request.record_crates = true,
+                "--no-default-features" => request.no_default_features = true,
+                "--features" => {
+                    let list = value("a comma-separated list of features")?;
+                    for name in list.split(',') {
+                        if !feature_name(name) {
+                            return Err(format!(
+                                "`--features {list}`: `{name}` is not a feature's name (letters, \
+                                 digits and `_-/` only, comma-separated, with no space)"
+                            ));
+                        }
+                        request.features.push(name.to_owned());
+                    }
+                }
                 "--target" => request.target = Some(value("a target triple")?.clone()),
                 "--profile" => {
                     let profile = value("release or dist")?;
@@ -503,7 +565,62 @@ impl SizeRequest {
                 }
             }
         }
+        if let Some(features) = request.features_label() {
+            for (given, flag, why) in [
+                (
+                    request.check,
+                    "--check",
+                    "the budgets are of the shipped binary, built with its default features",
+                ),
+                (
+                    request.against_main,
+                    "--against-main",
+                    "`main` records the size of the shipped feature set",
+                ),
+            ] {
+                if given {
+                    return Err(format!("`{flag}` does not go with `{features}`: {why}"));
+                }
+            }
+        }
         Ok(request)
+    }
+
+    /// Cargo's arguments for the feature set asked for: none for the
+    /// shipped one.
+    fn feature_arguments(&self) -> Vec<String> {
+        let mut arguments = Vec::new();
+        if self.no_default_features {
+            arguments.push("--no-default-features".to_owned());
+        }
+        if !self.features.is_empty() {
+            arguments.extend(["--features".to_owned(), self.features.join(",")]);
+        }
+        arguments
+    }
+
+    /// The feature set's arguments as one line, when it is not the shipped
+    /// one.
+    fn features_label(&self) -> Option<String> {
+        let arguments = self.feature_arguments();
+        (!arguments.is_empty()).then(|| arguments.join(" "))
+    }
+
+    /// The folder of the build directory a feature set that is not the
+    /// shipped one is built in, so that it and the shipped build never
+    /// rebuild each other: `default+mcp`, `none+scripts`, `none`.
+    fn features_folder(&self) -> Option<String> {
+        self.features_label()?;
+        let mut folder = if self.no_default_features {
+            "none".to_owned()
+        } else {
+            "default".to_owned()
+        };
+        for name in &self.features {
+            folder.push('+');
+            folder.push_str(&name.replace('/', "."));
+        }
+        Some(folder)
     }
 
     /// Refuses a breakdown of a target it cannot read: it reads the symbols of
@@ -650,7 +767,8 @@ fn extract(repository: &Path, hash: &str, into: &Path) -> Result<()> {
 }
 
 /// `cargo xtask size [--check] [--target TRIPLE] [--against-main]
-/// [--profile release|dist] [--breakdown [--top N]] [--at COMMIT]`
+/// [--profile release|dist] [--breakdown [--top N]] [--at COMMIT]
+/// [--features LIST] [--no-default-features]`
 pub(crate) fn size(arguments: &[String]) -> Result<()> {
     let request = SizeRequest::parse(arguments)?;
     let target = match &request.target {
@@ -666,10 +784,39 @@ pub(crate) fn size(arguments: &[String]) -> Result<()> {
         .as_ref()
         .map_or_else(workspace::root, |archive| archive.tree.clone());
     let own_target = archive.as_ref().map(|archive| archive.tree.join("target"));
+    let metadata = workspace::metadata(&tree)?;
+    if !request.features.is_empty() {
+        let known: Vec<&str> = metadata
+            .packages
+            .iter()
+            .find(|package| package.name == BINARY_PACKAGE)
+            .map(|package| {
+                package
+                    .features
+                    .iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
+        known_features(&request.features, &known)?;
+    }
+    let own_target = match request.features_folder() {
+        // A feature set of its own is built in a folder of its own, so that it
+        // and the shipped build never rebuild each other.
+        Some(folder) => Some(
+            own_target
+                .unwrap_or_else(|| metadata.target_directory.clone())
+                .join("size-features")
+                .join(folder),
+        ),
+        None => own_target,
+    };
     let target_directory = match &own_target {
         Some(directory) => directory.clone(),
-        None => workspace::metadata(&tree)?.target_directory,
+        None => metadata.target_directory.clone(),
     };
+    let features = request.feature_arguments();
+    let features_label = request.features_label();
     let stripping = stripped_as_shipped(&request.profile);
     let variables: Vec<(&str, &str)> = stripping
         .iter()
@@ -681,23 +828,51 @@ pub(crate) fn size(arguments: &[String]) -> Result<()> {
         tree: archive.as_ref().map(|archive| archive.tree.as_path()),
         target_dir: own_target.as_deref(),
         variables: &variables,
+        features: &features,
     })?;
 
     let binary = binary_in(&target_directory, &target, &request.profile);
     let bytes = fs::metadata(&binary)
         .map_err(|error| format!("could not read {}: {error}", binary.display()))?
         .len();
-    let crates = crates_in_build(&tree, &target)?.len();
+    let crates = crates_in_build(&tree, &target, &features)?.len();
     let limit = budget(&target);
-    if request.profile == PROFILE {
+
+    // What was measured, first: a size of a tree far behind `main` reads like
+    // one of `main`'s.
+    let measured = crate::measured::gather(
+        &workspace::root(),
+        archive.as_ref().map(|archive| archive.hash.as_str()),
+        std::env::var("GITHUB_SHA").ok().as_deref(),
+        std::time::SystemTime::now(),
+    );
+    let header = crate::measured::header(&measured, features_label.as_deref());
+    println!("\n{}", header.join("\n"));
+    steps::append_job_summary(&format!(
+        "### What was measured\n\n```text\n{}\n```\n\n",
+        header.join("\n")
+    ));
+    if let Some(warning) = crate::measured::warning(&measured) {
+        eprintln!("warning: {warning}");
+        if let Some(annotation) =
+            crate::measured::annotation(&warning, std::env::var_os("GITHUB_ACTIONS").is_some())
+        {
+            println!("{annotation}");
+        }
+    }
+
+    if request.profile == PROFILE && features_label.is_none() {
         println!(
             "\n{target}, `{PROFILE}` profile\n  binary   {bytes} bytes ({:.2} MiB; budget {:.0} MiB)\n  crates   {crates}",
             mebibytes(bytes),
             mebibytes(limit)
         );
     } else {
+        let features = features_label
+            .as_ref()
+            .map_or_else(String::new, |features| format!(", `{features}`"));
         println!(
-            "\n{target}, `{}` profile (not the shipped build: no budget)\n  binary   {bytes} bytes ({:.2} MiB)\n  crates   {crates}",
+            "\n{target}, `{}` profile{features} (not the shipped build: no budget)\n  binary   {bytes} bytes ({:.2} MiB)\n  crates   {crates}",
             request.profile,
             mebibytes(bytes)
         );
@@ -718,7 +893,14 @@ pub(crate) fn size(arguments: &[String]) -> Result<()> {
         }
     }
     let paths = shipped::check_file(&binary);
-    let mut report = report(&target, &request.profile, bytes, crates, main.as_ref());
+    let mut report = report(
+        &target,
+        &request.profile,
+        features_label.as_deref(),
+        bytes,
+        crates,
+        main.as_ref(),
+    );
     if let (Some(Ok(main)), Some(base)) = (&main, &request.base)
         && let Some(note) = base_note(main.commit.as_deref(), base)
     {
@@ -855,6 +1037,7 @@ fn breakdown(
         tree: Some(tree),
         target_dir: Some(&own),
         variables: &[(variable.as_str(), "none")],
+        features: &request.feature_arguments(),
     })?;
     let binary = binary_in(&own, target, &request.profile);
     let output = Command::new("nm")
@@ -1336,7 +1519,7 @@ cineris-protocol v0.0.0 (/repo/crates/cineris-protocol) (*)
 
     #[test]
     fn a_binary_within_its_budget_shows_its_room_and_fails_nothing() {
-        let report = report(LINUX, PROFILE, 12_000_000, 180, None);
+        let report = report(LINUX, PROFILE, None, 12_000_000, 180, None);
         assert_eq!(report.over, None);
         assert!(
             report
@@ -1351,7 +1534,7 @@ cineris-protocol v0.0.0 (/repo/crates/cineris-protocol) (*)
     #[test]
     fn a_binary_over_its_budget_fails_with_a_line_that_says_by_how_much() {
         let limit = budget(WINDOWS);
-        let report = report(WINDOWS, PROFILE, limit + 351_744, 180, None);
+        let report = report(WINDOWS, PROFILE, None, limit + 351_744, 180, None);
         let over = report.over.expect("over the budget");
         assert!(
             over.starts_with("the x86_64-pc-windows-msvc binary is 26566144 bytes (25.34 MiB), over its budget of 25 MiB by 351744 bytes"),
@@ -1364,7 +1547,10 @@ cineris-protocol v0.0.0 (/repo/crates/cineris-protocol) (*)
         );
         assert!(report.summary.contains(&format!("**Over budget:** {over}")));
         // One byte at the budget is within it.
-        assert_eq!(super::report(WINDOWS, PROFILE, limit, 180, None).over, None);
+        assert_eq!(
+            super::report(WINDOWS, PROFILE, None, limit, 180, None).over,
+            None
+        );
     }
 
     #[test]
@@ -1375,18 +1561,18 @@ cineris-protocol v0.0.0 (/repo/crates/cineris-protocol) (*)
             commit: Some("c225d64".to_owned()),
             crates: None,
         });
-        let smaller = report(LINUX, PROFILE, 12_000_000, 180, Some(&main)).summary;
+        let smaller = report(LINUX, PROFILE, None, 12_000_000, 180, Some(&main)).summary;
         assert!(
             smaller.contains(
                 "12100000 bytes (run 43811142390 at c225d64): **-100000 bytes** (-97.7 KiB)"
             ),
             "{smaller}"
         );
-        let larger = report(LINUX, PROFILE, 12_102_048, 180, Some(&main)).summary;
+        let larger = report(LINUX, PROFILE, None, 12_102_048, 180, Some(&main)).summary;
         assert!(larger.contains("**+2048 bytes** (+2.0 KiB)"), "{larger}");
         // A record that could not be read is said, and fails nothing.
         let unread = Err("gh: not signed in".to_owned());
-        let report = report(LINUX, PROFILE, 12_000_000, 180, Some(&unread));
+        let report = report(LINUX, PROFILE, None, 12_000_000, 180, Some(&unread));
         assert!(
             report
                 .summary
@@ -1461,6 +1647,8 @@ cineris-protocol v0.0.0 (/repo/crates/cineris-protocol) (*)
                 top: 5,
                 at: Some("origin/main~2".to_owned()),
                 base: None,
+                features: Vec::new(),
+                no_default_features: false,
             }
         );
         assert_eq!(
@@ -1508,6 +1696,146 @@ cineris-protocol v0.0.0 (/repo/crates/cineris-protocol) (*)
     }
 
     #[test]
+    fn a_feature_set_is_read_refused_where_it_makes_no_sense_and_reaches_cargo() {
+        // The shipped set: no arguments, no folder of its own.
+        let shipped = SizeRequest::parse(&strings(&["--breakdown"])).unwrap();
+        assert!(shipped.feature_arguments().is_empty());
+        assert_eq!(shipped.features_label(), None);
+        assert_eq!(shipped.features_folder(), None);
+        for (words, arguments, folder) in [
+            (
+                &["--no-default-features"][..],
+                &["--no-default-features"][..],
+                "none",
+            ),
+            (
+                &["--features", "mcp"],
+                &["--features", "mcp"],
+                "default+mcp",
+            ),
+            (
+                &["--no-default-features", "--features", "mcp,scripts"],
+                &["--no-default-features", "--features", "mcp,scripts"],
+                "none+mcp+scripts",
+            ),
+            (
+                &["--features", "mcp", "--features", "cineris-core/mcp"],
+                &["--features", "mcp,cineris-core/mcp"],
+                "default+mcp+cineris-core.mcp",
+            ),
+            // With a breakdown, another profile and another commit.
+            (
+                &[
+                    "--breakdown",
+                    "--profile",
+                    "release",
+                    "--at",
+                    "main~3",
+                    "--no-default-features",
+                ],
+                &["--no-default-features"],
+                "none",
+            ),
+        ] {
+            let request = SizeRequest::parse(&strings(words)).unwrap();
+            assert_eq!(request.feature_arguments(), strings(arguments), "{words:?}");
+            assert_eq!(
+                request.features_label().as_deref(),
+                Some(arguments.join(" ").as_str())
+            );
+            assert_eq!(request.features_folder().as_deref(), Some(folder));
+            // What cargo is given: the shipped build's arguments, then these.
+            let features = request.feature_arguments();
+            let built = shipped::build_arguments(&shipped::Options {
+                profile: &request.profile,
+                target: Some(LINUX),
+                tree: None,
+                target_dir: None,
+                variables: &[],
+                features: &features,
+            });
+            assert_eq!(
+                built[..10],
+                [
+                    "build",
+                    "--locked",
+                    "--profile",
+                    request.profile.as_str(),
+                    "--package",
+                    "cineris-cli",
+                    "--bin",
+                    "cineris",
+                    "--target",
+                    LINUX
+                ]
+            );
+            assert_eq!(built[10..], *arguments, "{words:?}");
+        }
+        for (words, expected) in [
+            (&["--features"][..], "needs a comma-separated list"),
+            (&["--features", "-x"], "is not a feature's name"),
+            (&["--features", "--check"], "is not a feature's name"),
+            (&["--features", "mcp,,scripts"], "is not a feature's name"),
+            (&["--features", "mcp,"], "is not a feature's name"),
+            (&["--features", "mcp scripts"], "is not a feature's name"),
+            (&["--features", "mcp;rm"], "is not a feature's name"),
+            (
+                &["--check", "--no-default-features"],
+                "`--check` does not go with `--no-default-features`: the budgets are of the \
+                 shipped binary",
+            ),
+            (
+                &["--features", "mcp", "--against-main"],
+                "`--against-main` does not go with `--features mcp`",
+            ),
+        ] {
+            let error = SizeRequest::parse(&strings(words)).unwrap_err();
+            assert!(error.contains(expected), "{words:?}: {error}");
+        }
+        // The names are the binary package's features, or a dependency's.
+        let known = ["default", "mcp", "scripts"];
+        assert_eq!(known_features(&strings(&["mcp", "x/y"]), &known), Ok(()));
+        let unknown = known_features(&strings(&["mcp", "nope"]), &known).unwrap_err();
+        assert!(
+            unknown.contains("`cineris-cli` has no feature `nope` (it has default, mcp, scripts)"),
+            "{unknown}"
+        );
+        // A runner takes them as a desk does.
+        assert_eq!(
+            check_arguments(
+                &strings(&["--no-default-features", "--features", "mcp"]),
+                true
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_feature_set_that_is_not_shipped_has_no_budget_and_says_so() {
+        let report = report(
+            LINUX,
+            PROFILE,
+            Some("--no-default-features"),
+            budget(LINUX) + 1,
+            180,
+            None,
+        );
+        assert_eq!(report.over, None);
+        assert!(
+            report
+                .summary
+                .contains("| `dist`, `--no-default-features` | "),
+            "{}",
+            report.summary
+        );
+        assert!(
+            report.summary.contains("| - | no budget |"),
+            "{}",
+            report.summary
+        );
+    }
+
+    #[test]
     fn a_runner_builds_for_its_own_system_and_cannot_break_a_windows_binary_down() {
         assert_eq!(check_arguments(&strings(&["--check"]), true), Ok(()));
         assert_eq!(check_arguments(&strings(&["--breakdown"]), true), Ok(()));
@@ -1534,7 +1862,7 @@ cineris-protocol v0.0.0 (/repo/crates/cineris-protocol) (*)
 
     #[test]
     fn a_build_that_is_not_the_shipped_one_has_no_budget_and_is_not_over_it() {
-        let report = report(WINDOWS, "release", budget(WINDOWS) + 1, 180, None);
+        let report = report(WINDOWS, "release", None, budget(WINDOWS) + 1, 180, None);
         assert_eq!(report.over, None);
         assert!(
             report.summary.contains(
@@ -1846,6 +2174,7 @@ pub(crate) const GIT_TESTS_ON_WINDOWS: &[&str] = &[
     "git_read::tests::sys_the_three_questions_read_a_branch_its_changes_and_its_new_files",
     "rename::tests::sys_a_rust_file_is_formatted_again_only_when_it_was_formatted",
     "rename::tests::sys_a_branch_is_made_again_in_the_new_names_on_every_system",
+    "measured::tests::sys_a_real_repository_gives_the_commit_its_changes_and_its_distance_from_main",
 ];
 
 /// `cargo xtask git-tests-on-windows`: runs [`GIT_TESTS_ON_WINDOWS`], ignored

@@ -41,6 +41,7 @@ mod junit;
 mod last_good;
 mod like_runner;
 mod load;
+mod measured;
 mod mutate;
 mod nonblocking;
 mod outside;

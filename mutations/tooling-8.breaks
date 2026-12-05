@@ -488,7 +488,7 @@ caught-by:
 rule: A build that is not the shipped one has no budget, and is not over one.
 file: xtask/src/nonblocking.rs
 in: report
-find: let shipped = profile == PROFILE;
+find: let shipped = profile == PROFILE && features.is_none();
 replace: let shipped = true;
 caught-by:
     nonblocking::tests::a_build_that_is_not_the_shipped_one_has_no_budget_and_is_not_over_it

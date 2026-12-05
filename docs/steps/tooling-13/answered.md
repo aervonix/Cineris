@@ -18,4 +18,5 @@ This step is not a numbered step of the build plan. CI verification sets the pac
 - **Part E, a scratch test on the runners** ([parts/e-scratch-on-runners.md](parts/e-scratch-on-runners.md)): merged.
 - **Part F, what a break needs** ([parts/f-needs.md](parts/f-needs.md)): its first half, `needs:` and the probes, merged. Counting the tests that skip at run time is part G.
 - **Part G, counted skips** ([parts/g-counted-skips.md](parts/g-counted-skips.md)): built; its review and pull request are next. `mutate` reading the skip records is left to a follow-up.
-- **Then, as time allows:** what `size` measured, and the scratch branch and worktree commands.
+- **Part H, what `size` measured** ([parts/h-size-says.md](parts/h-size-says.md)): built; its review and pull request are next.
+- **Then, as time allows:** the scratch branch and worktree commands.
