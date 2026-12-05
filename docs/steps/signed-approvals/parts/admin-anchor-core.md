@@ -64,6 +64,15 @@ The `sys_` test runs as `nobody`, not as the runner's user with its groups clear
 
 `cargo xtask mutate signed-approvals-admin-anchor-core --jobs 2`, on the reference machine, in two runs (the first's time budget ran out): **all 14 caught.** Every break is caught by the test its `caught-by` names; `set-up-offers-where-it-does-not-hold` also by `sys_approvals_setup_chooses_a_password_twice_unechoed`, `key-file-compared-with-the-anchor` by four of the core's stories and `yes-with-another-key-taken` by six tests.
 
+## After the second review
+
+A review of this part and the first part's fixes (2026-12-05) found the C4 core sound: no way for the model's code to make a session open with a key it chose, to have a store signed by another key trusted, or to take a yes past the anchor's check without the anchor's key. What it found, and what changed, settled by the maintainers:
+
+- **The constructor rule had five ways past it.** The kept types now live in modules of their own ([admin-anchor-base.md](admin-anchor-base.md), "The constructor rule"), and the rule holds those modules and the makers' callers.
+- **The docs said less than the code refuses** (WSL by interop alone, four privileges, no `microk8s`, root as a residual): `security.md`, page 06 and decision 0045 now say what the code refuses.
+- **A `sudo` password typed in a shell the model's code can change** is a residual stated in `security.md`, §3, and decision 0045, and set-up's offer says it on Linux before it asks (`approvals::anchor::sudo_caution`): install the anchor from another account or a root console. Whether to refuse every Linux user who can `sudo`, as Windows refuses an administrator, is with the owner, beside C4.
+- **WSL is told by its marks too** (`WSLInterop`, `WSLInterop-late`, `/run/WSL`), and `C:\ProgramData` itself, which is not checked, is a residual ([admin-anchor-base.md](admin-anchor-base.md), "Review fixes").
+
 ## Left open
 
 - **For the owner, on Windows** (no Windows machine here; CI runs the unit tests only): run the set-up's command in an elevated PowerShell as printed, with `<program data>\cineris` absent, made by the user first, and an administrator's; check that `icacls` then shows the Administrators owner, SYSTEM and the Administrators full, the user read, no inherited entries, on both folders; that `cineris approvals status` says it holds from a standard user's terminal and does not from an elevated one; and that a session opens with no password.

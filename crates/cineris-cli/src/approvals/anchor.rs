@@ -245,6 +245,21 @@ pub(crate) fn remove_command(file: &Path, windows: bool) -> String {
     }
 }
 
+/// What set-up's offer says, on Linux, before it asks: the anchor holds
+/// only while root is out of the reach of the person's programs, and a
+/// `sudo` password typed in a shell they can change is not
+/// (`docs/security.md`, §3, the residuals). Windows refuses an
+/// administrator's account outright, so there is nothing to say.
+pub(crate) fn sudo_caution(windows: bool) -> Option<&'static str> {
+    (!windows).then_some(
+        "The anchor is only as strong as root is out of the reach of the programs you run. A \
+         program of yours can change the shell you type `sudo` in (put its own `sudo` first on \
+         your `PATH`, or add an alias to the shell's start-up file) and so learn your `sudo` \
+         password. If you use `sudo` from the shell you run Cineris in, install the anchor from \
+         another account or a root console.",
+    )
+}
+
 /// Where each command is run, after a colon.
 pub(crate) fn where_to_run(windows: bool) -> &'static str {
     if windows {
