@@ -175,6 +175,12 @@ export type ApprovalProposal = {
     /** The revision after the change. */
     revision: number;
     unit: "knowledge";
+  } | {
+    /** The pinned content, in its canonical text. */
+    content: string;
+    /** The revision after the change. */
+    revision: number;
+    unit: "user_config";
   };
 
 /** `approval/request`: may this tool call run? */
