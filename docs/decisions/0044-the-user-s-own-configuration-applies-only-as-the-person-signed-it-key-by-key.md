@@ -32,7 +32,7 @@ The owner chose to pin the file whole, before step 29. A first design pinned a l
 - `cineris config approve` at a terminal, under the guards of the approving subcommands;
 - the harness's own writers of the file, at their own yes.
 
-`serve --socket` opens with the person's key at its own terminal, so its sessions use the signed version, and `attach` does not sign it yet.
+`serve --socket` opens with the person's key at its own terminal, so its sessions use the signed version, and `attach` does not sign it yet. A server's clients are never sent the question, whose proposal carries the file's literal header values: their session is told to approve the file in the application or with `cineris config approve` (the review of the third pull request, finding 5; the maintainers, 2026-12-05).
 
 A narrowing applies with no password.
 
