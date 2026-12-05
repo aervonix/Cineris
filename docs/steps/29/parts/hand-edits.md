@@ -60,7 +60,18 @@ The design is the step's ([../answered.md](../answered.md), sections 3, 5, 7 and
 
 ## Breaks
 
-`mutations/step-29-hand-edits.breaks` has 19 breaks, one for each rule above. Their verdicts are given below, under "Where this part stands".
+`mutations/step-29-hand-edits.breaks` has 19 breaks, one for each rule above. All 19 are caught on Linux and on Windows, each by the tests the list names (a `try` run of `mutate step-29-hand-edits`). The break that leaves a changed folder as it is is also caught by `extensions_approving::a_reload_replaces_tools_and_hooks_with_no_moment_without_a_gate`.
+
+The refactor of `propose_extension`'s ask moved code that eight older breaks named, so they were updated to the code as it is now: five in `step-29-signing`, which now name `ProposeTool::ask`; one each in `step-29-tool`, `step-29-dialog` and `step-28`.
+
+## Stress
+
+`stress --count 300` was run on the runners, and no test failed in any iteration it reached. The job's time limit ended the slower ones early:
+
+| Crate | Linux | Windows |
+|---|---|---|
+| `cineris-core` | 167 iterations | 62 iterations |
+| `cineris-tui` | all 300 | 194 iterations |
 
 ## Left open, and asked
 
