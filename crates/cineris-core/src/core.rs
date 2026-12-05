@@ -368,6 +368,16 @@ pub struct CoreOptions {
     /// [`UserFileWithoutPin::Defaults`] unless a front end chooses
     /// otherwise; only a headless run with no terminal may.
     pub user_file_without_pin: UserFileWithoutPin,
+    /// Whether the clients that open sessions are in this process: the
+    /// application's own interface, `true` by default. A server (`serve`,
+    /// whose clients are on a socket or its standard I/O) sets it `false`:
+    /// the question about the user's own file is then put to no client,
+    /// since what it proposes to sign carries the file's literal header
+    /// values, and the session is told, once, to approve the file in the
+    /// application or with `cineris config approve`. The core cannot tell
+    /// one client from another by how it is connected, so it is said of
+    /// the core.
+    pub clients_in_process: bool,
 }
 
 /// How a core judges the user's own configuration file where there is no
@@ -458,6 +468,7 @@ impl CoreOptions {
             #[cfg(feature = "mcp")]
             mcp: crate::mcp::Given::default(),
             user_file_without_pin: UserFileWithoutPin::Defaults,
+            clients_in_process: true,
         }
     }
 }
@@ -1223,11 +1234,14 @@ impl Core {
     /// rounds at most, as the trust question is. Nobody is asked by a
     /// client that does not answer trust questions.
     async fn user_config_for(&self, client: ClientId, wanted: &Wanted) -> Result<(), OpError> {
-        if self
-            .inner
-            .clients
-            .askable(&[client.0], crate::clients::Kind::Trust)
-            .is_empty()
+        // A client outside this process is never sent the file's content;
+        // the session's open says where it can be approved.
+        if !self.inner.options.clients_in_process
+            || self
+                .inner
+                .clients
+                .askable(&[client.0], crate::clients::Kind::Trust)
+                .is_empty()
         {
             return Ok(());
         }
