@@ -810,6 +810,44 @@ fn the_question_lists_another_profiles_widening() {
     });
 }
 
+/// A server's clients are outside its process, and the question's proposal
+/// carries the file's literal header values: none is sent it, at the open
+/// or at a look. The session is told where the file can be approved.
+#[test]
+fn a_client_outside_the_process_is_never_sent_the_files_question() {
+    let world = World::new("user_config_out_of_process", []);
+    world.unapproved_user_config(ALLOW_CURL);
+    let core = world.core_with(|options| options.clients_in_process = false);
+    world.run(async {
+        let (state, asked) = open(&world, &core, ClientInfo::user(), crate::yes_to).await;
+        state.unwrap();
+        assert!(about_the_file(&asked).is_empty(), "{asked:?}");
+        let front = Front::start(&world, &core).await;
+        front.told("`cineris config approve`").await;
+        assert!(!rules(&front).await.contains("curl"));
+        // A widening edit at a look: told again, never asked.
+        world.unapproved_user_config(&format!("{ALLOW_CURL}{DENY_RM}\n[shell]\nprogram = \"zsh\"\n"));
+        reload(&front).await;
+        front
+            .told("Your configuration file has changes that wait for your yes")
+            .await;
+        assert!(
+            !front.seen.borrow().iter().any(|outgoing| matches!(
+                outgoing,
+                cineris_core::Outgoing::Request {
+                    request: ServerRequest::Trust(TrustRequest {
+                        proposal: Some(ApprovalProposal::UserConfig { .. }),
+                        ..
+                    }),
+                    ..
+                }
+            )),
+            "nothing of the file was sent"
+        );
+        front.close().await;
+    });
+}
+
 /// What `cineris config approve` lists before the password, with no
 /// approval kept yet, is what the password's key lists: where a provider's
 /// key is sent included, so that the yes is not refused as changed.

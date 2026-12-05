@@ -758,6 +758,15 @@ async fn reload_session(
     Ok((changed, news))
 }
 
+/// What a session of a server's is told when the user's own file widens at
+/// a look: its clients are not asked ([`CoreOptions::clients_in_process`]).
+///
+/// [`CoreOptions::clients_in_process`]: crate::CoreOptions::clients_in_process
+const APPROVE_ELSEWHERE: &str = "Your configuration file has changes that wait for your yes, and \
+                                 what you approved before, or the default, applies until then. \
+                                 Approve them in the application, or with `cineris config \
+                                 approve` in your own terminal.";
+
 /// After a look that loaded the session's configuration: when the user's
 /// own file now widens past the pin in a way the session has not asked
 /// about, its question is put to a person of the session who answers trust
@@ -783,6 +792,12 @@ fn ask_at_look(core: &Core, live: &Arc<Live>) {
             return;
         }
         *asked = Some(content);
+    }
+    // A client outside this process is never sent the file's content: the
+    // session is told where it can be approved, once for each content.
+    if !core.inner.options.clients_in_process {
+        live.hooks.tell(APPROVE_ELSEWHERE);
+        return;
     }
     let Some(client) = core
         .inner
