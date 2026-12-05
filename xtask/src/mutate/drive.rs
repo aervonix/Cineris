@@ -4708,24 +4708,23 @@ os: {other}
             if !unfinished.contains(&index) {
                 let outcome = match mine {
                     None => Ok(Finished::Complete { flagged: 0 }),
-                    Some(mine) => {
-                        match super::super::nothing_run_here(&mine, &not_judged, &elsewhere) {
-                            Some(refusal) => Err(refusal),
-                            None if mine.is_empty() => Ok(Finished::Complete { flagged: 0 }),
-                            None => drive(
-                                &run.root,
-                                &run.scratch,
-                                &mine,
-                                &Options {
-                                    not_judged: not_judged.len(),
-                                    ..options()
-                                },
-                                &mut run.runner,
-                                &mut || false,
-                                &mut |_| {},
-                            ),
-                        }
-                    }
+                    // A share refuses nothing for drawing nothing: the
+                    // gathering does, as `mutate` does.
+                    Some(mine) => match mine.is_empty() {
+                        true => Ok(Finished::Complete { flagged: 0 }),
+                        false => drive(
+                            &run.root,
+                            &run.scratch,
+                            &mine,
+                            &Options {
+                                not_judged: not_judged.len(),
+                                ..options()
+                            },
+                            &mut run.runner,
+                            &mut || false,
+                            &mut |_| {},
+                        ),
+                    },
                 };
                 let (status, message) = super::super::conclusion(&outcome, false);
                 state.finish(&outcome, status, message.as_deref()).unwrap();
@@ -4932,21 +4931,22 @@ needs: user-namespaces | sudo-on-runner
             "{said}"
         );
 
-        // Every break chosen not judged: nothing run, exit 0, and the last
-        // line says why it is not a pass.
+        // Every break chosen not judged: nothing run, and the run fails,
+        // saying why it is not a pass.
         let only: Vec<Break> = list
             .iter()
             .filter(|one| !one.needs.is_empty())
             .cloned()
             .collect();
         let (finished, said) = whole_on("needs-only", &only, "landlock=4,user-namespaces=no");
-        assert_eq!(finished, Ok(Finished::Complete { flagged: 0 }), "{said}");
-        assert_eq!(super::super::conclusion(&finished, false), (0, None));
+        let refusal = finished.clone().unwrap_err();
         assert!(
-            said.trim_end()
-                .ends_with("They are neither a pass nor a failure of this run."),
-            "{said}"
+            refusal.contains("every break chosen (2) needs what this machine has not")
+                && refusal.ends_with("This is not a pass."),
+            "{refusal}"
         );
+        assert_ne!(super::super::conclusion(&finished, false).0, 0);
+        assert!(said.contains("Judge it on ubuntu-24.04"), "{said}");
 
         // Cut into shares on the same machine, and gathered: the same lines,
         // report, verdicts and exit status as the run whole.
@@ -4988,7 +4988,8 @@ needs: user-namespaces | sudo-on-runner
             }
         }
 
-        // Every break chosen not judged, in shares: exit 0, said last.
+        // Every break chosen not judged, in shares: each share draws nothing
+        // and ends, and the gathering fails as the run whole does.
         let folder = records("needs-only");
         run_shares_on(
             "needs-only",
@@ -5000,12 +5001,30 @@ needs: user-namespaces | sudo-on-runner
             "landlock=4,user-namespaces=no",
         );
         let (gathered, said) = gather(&folder, 2);
-        assert_eq!(gathered, Ok(Finished::Complete { flagged: 0 }), "{said}");
-        assert!(
-            said.trim_end()
-                .ends_with("They are neither a pass nor a failure of this run."),
-            "{said}"
+        assert_eq!(gathered, Err(refusal.clone()), "{said}");
+        assert!(!said.contains("ended with exit status 1"), "{said}");
+        fs::remove_dir_all(&folder).unwrap();
+        // A share that draws no break to judge, beside one that does, ends
+        // well: the run judged some.
+        let mixed: Vec<Break> = list
+            .iter()
+            .filter(|one| !one.needs.is_empty())
+            .chain(list.iter().filter(|one| one.needs.is_empty()).take(1))
+            .cloned()
+            .collect();
+        let folder = records("needs-mixed");
+        run_shares_on(
+            "needs-mixed",
+            &mixed,
+            3,
+            &folder,
+            &[],
+            &[],
+            "landlock=4,user-namespaces=no",
         );
+        let (gathered, said) = gather(&folder, 3);
+        assert!(gathered.is_ok(), "{said}");
+        assert!(!said.contains("ended with exit status 1"), "{said}");
         fs::remove_dir_all(&folder).unwrap();
 
         // Shares that judged on machines that differ are named.

@@ -1678,3 +1678,12 @@ find: "--needs" => one.needs = Some(value),
 replace: "--needs" => {}
 caught-by:
     mutate::tests::a_one_off_break_takes_what_it_needs
+
+[break] needs-nothing-judged-passes
+rule: A run whose every chosen break is not judged here judged nothing, and fails.
+file: xtask/src/mutate/mod.rs
+in: nothing_run_here
+find: (needs, 0) => Some(format!(
+replace: (needs, 0) if false => Some(format!(
+caught-by:
+    mutate::drive::tests::a_break_whose_needs_are_not_met_is_not_judged_counted_apart_and_fails_nothing

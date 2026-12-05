@@ -955,7 +955,12 @@ fn run(arguments: &[String], share: &mut Option<shard::State>) -> Result<drive::
             None => return Ok(done),
         }
     }
-    if let Some(refusal) = nothing_run_here(&chosen, &not_judged, &elsewhere) {
+    // A run that judged nothing fails; a share that drew nothing to judge
+    // does not, as the run's other shares may judge some, and the
+    // gathering of them all refuses as the run whole would.
+    if share.is_none()
+        && let Some(refusal) = nothing_run_here(&chosen, &not_judged, &elsewhere)
+    {
         return Err(refusal);
     }
     if chosen.is_empty() {
@@ -1208,13 +1213,27 @@ fn nothing_run_here(
     not_judged: &[NotJudged],
     elsewhere: &[Break],
 ) -> Option<String> {
-    (chosen.is_empty() && not_judged.is_empty() && !elsewhere.is_empty()).then(|| {
-        format!(
-            "every break chosen ({}) is of code only the other system builds, so none was run \
-             here: run them there, as said above. This is not a pass.",
-            elsewhere.len()
-        )
-    })
+    if !chosen.is_empty() {
+        return None;
+    }
+    // A run that judged nothing is no pass, whatever the reason: it fails,
+    // and says where its breaks can be judged (above).
+    match (not_judged.len(), elsewhere.len()) {
+        (0, 0) => None,
+        (0, other) => Some(format!(
+            "every break chosen ({other}) is of code only the other system builds, so none was \
+             run here: run them there, as said above. This is not a pass."
+        )),
+        (needs, 0) => Some(format!(
+            "every break chosen ({needs}) needs what this machine has not, so none was judged \
+             here: judge them where they can be, as said above. This is not a pass."
+        )),
+        (needs, other) => Some(format!(
+            "no break chosen was run here: {other} are of code only the other system builds, and \
+             {needs} need what this machine has not. Run them where they can be judged, as said \
+             above. This is not a pass."
+        )),
+    }
 }
 
 /// What to say of the breaks this system does not run, and how to run them
