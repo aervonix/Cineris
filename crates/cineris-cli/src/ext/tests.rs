@@ -123,7 +123,11 @@ fn the_users_file_is_signed_only_as_what_waits_was_shown() {
         .core
         .approve_user_config(root, Some(&shown), &[], &world.key)
         .unwrap();
-    assert_eq!(changed, cineris_core::UserConfigApproved::Changed);
+    // Given back as the key lists it, to be asked about once more.
+    let cineris_core::UserConfigApproved::Differs(now) = changed else {
+        panic!("not given back: {changed:?}");
+    };
+    assert_eq!(now.resources.len(), 2, "{:?}", now.resources);
     let again = world
         .core
         .user_config_waiting(root)

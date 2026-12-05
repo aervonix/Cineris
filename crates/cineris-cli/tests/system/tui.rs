@@ -523,10 +523,9 @@ fn sys_an_approval_is_asked_in_a_dialog_and_answered_with_a_key() {
 #[test]
 fn sys_a_turn_is_interrupted_mid_stream_and_mid_tool() {
     let phases = Phases::new("sys_a_turn_is_interrupted_mid_stream_and_mid_tool");
-    // The shell the binary picks itself, where every other test of this
-    // binary has Windows PowerShell: this one keeps the product's own pick
-    // covered, from a key to a command it stops.
-    let machine = Machine::with_product_shell("tui_interrupt");
+    // The shell the binary picks itself, as every test of this binary has
+    // it: covered from a key to a command it stops.
+    let machine = Machine::new("tui_interrupt");
     // Mid-stream: part of an answer, then nothing until the client hangs up.
     let closed = Gate::new();
     machine.server.push(
@@ -662,6 +661,17 @@ fn trust_it(session: &mut Session) {
     super::approvals::type_password(session, super::approvals::PASSWORD);
 }
 
+/// The start of a session of [`Machine::person`], whose approval of the
+/// user's own file is an approval to use: the password asked before the
+/// session opens, and typed. The trust question comes after it.
+fn opened_before_trust(session: &mut Session, phases: &Phases) {
+    phases.mark("the binary starts");
+    session.wait_for(LIMIT, "the approvals' password", |t| {
+        t.shows("to use this session's approvals")
+    });
+    super::approvals::type_password(session, super::approvals::PASSWORD);
+}
+
 /// A project whose file sets a model is asked about it when its session
 /// opens; after `Trust it`, signed with the person's password, the session
 /// runs on the project's model.
@@ -674,7 +684,7 @@ fn sys_a_project_is_trusted_from_its_dialog_and_its_model_is_used() {
     machine.person();
     machine.project_config("[model]\nmain = \"claude-opus-5-5\"\n");
     let mut session = machine.tui(&[]);
-    first_frame_before_trust(&mut session, &phases);
+    opened_before_trust(&mut session, &phases);
 
     phases.mark("the trust question");
     trust_asked(&mut session);
@@ -711,7 +721,7 @@ fn sys_a_projects_first_limit_is_listed_and_in_force_once_trusted() {
     machine.project_config("[limits.turn]\ntime = \"0s\"\n");
     machine.reply_text("Not sent.");
     let mut session = machine.tui(&[]);
-    first_frame_before_trust(&mut session, &phases);
+    opened_before_trust(&mut session, &phases);
 
     phases.mark("the trust question");
     trust_asked(&mut session);
@@ -773,7 +783,7 @@ fn sys_a_never_survives_a_restart_and_permissions_trust_clears_it() {
     };
 
     let mut session = machine.tui(&[]);
-    first_frame_before_trust(&mut session, &phases);
+    opened_before_trust(&mut session, &phases);
     phases.mark("never");
     trust_asked(&mut session);
     session.answer_dialog(LIMIT, TRUST_ANSWERS, b"x", |t| shows_ever(t, MODEL));
@@ -782,7 +792,7 @@ fn sys_a_never_survives_a_restart_and_permissions_trust_clears_it() {
 
     phases.mark("a restart");
     let mut session = machine.tui(&[]);
-    first_frame(&mut session, &phases);
+    opened_before_trust(&mut session, &phases);
     header_with(&mut session, MODEL);
     wait_shows(&mut session, "You said never to trust this project");
     assert!(

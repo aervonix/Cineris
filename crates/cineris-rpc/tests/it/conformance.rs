@@ -34,8 +34,14 @@ fn transcripts(
         .open_approvals(&crate::person_key())
         .expect("the approvals open");
     // The person set up, for the pin of a scenario's MCP server, which is
-    // signed and checked against their key file first.
-    let key = with_mcp.then(|| crate::set_up_person(&world, &core));
+    // signed and checked against their key file first; and the user's own
+    // file approved as it is, since with the approvals open where a
+    // provider's key is sent waits for their yes (the review of the signed
+    // approvals' third pull request, finding 1), and a question about it
+    // would wait for an answer no scenario gives.
+    let key = crate::set_up_person(&world, &core);
+    crate::approve_user_file(&world, &core);
+    let key = with_mcp.then_some(key);
     let mut carrier = connect(&world, &core);
     let root = world.root.to_str().unwrap().to_owned();
     let server = world.server.base_url();
