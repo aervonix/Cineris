@@ -914,10 +914,7 @@ fn only_text_and_images_pass_and_nothing_rides_along_uncounted() {
             block_type: None,
             raw: RawJson::new(huge.clone()),
         }))
-        .with_part(Part::Reasoning(ReasoningPart {
-            text: huge,
-            raw: None,
-        }));
+        .with_part(Part::Reasoning(ReasoningPart::new(huge, None)));
     let passed = enforce(result, "odd", &limits, None, &store, Treatment::AsReturned);
     assert_eq!(
         passed.content(),

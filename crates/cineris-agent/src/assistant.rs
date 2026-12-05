@@ -268,12 +268,8 @@ impl Draft {
                         raw: raw.clone(),
                     })
                 }),
-                Block::Reasoning { text, raw } => (!text.is_empty() || raw.is_some()).then(|| {
-                    Part::Reasoning(ReasoningPart {
-                        text: text.clone(),
-                        raw: raw.clone(),
-                    })
-                }),
+                Block::Reasoning { text, raw } => (!text.is_empty() || raw.is_some())
+                    .then(|| Part::Reasoning(ReasoningPart::new(text.clone(), raw.clone()))),
                 Block::ToolCall {
                     id,
                     name,
@@ -385,8 +381,8 @@ mod tests {
         else {
             panic!("{parts:?}");
         };
-        assert_eq!(reasoning.text, "why");
-        assert!(reasoning.raw.is_some(), "the opaque payload is kept");
+        assert_eq!(reasoning.text(), "why");
+        assert!(reasoning.has_raw(), "the opaque payload is kept");
         assert_eq!(said.text, "second half");
         assert_eq!(said.raw, None, "the block has not ended");
         assert_eq!(block.block_type.as_deref(), Some("server_tool_use"));

@@ -75,15 +75,8 @@ fn a_response_is_deltas_then_one_item_that_is_recorded_once() {
     let [Part::Reasoning(reasoning), Part::Text(text)] = assistant.parts.as_slice() else {
         panic!("{:#?}", assistant.parts);
     };
-    assert_eq!(reasoning.text, "Think first.");
-    assert!(
-        reasoning
-            .raw
-            .as_ref()
-            .unwrap()
-            .as_str()
-            .contains("signature")
-    );
+    assert_eq!(reasoning.text(), "Think first.");
+    assert!(reasoning.raw().unwrap().contains("signature"));
     assert_eq!(text.text, "Hello.");
     assert!(text.raw.is_some());
     assert_eq!(assistant.stop_reason, Some(StopReason::End));

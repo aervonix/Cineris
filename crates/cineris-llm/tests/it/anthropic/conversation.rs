@@ -281,15 +281,12 @@ fn the_responses_say_the_cache_was_read() {
 }
 
 /// The stored blocks of the reasoning parts of a message.
-fn reasoning_blocks(message: &Message) -> Vec<&str> {
+fn reasoning_blocks(message: &Message) -> Vec<String> {
     message
         .parts
         .iter()
         .filter_map(|part| match part {
-            Part::Reasoning(reasoning) => reasoning
-                .raw
-                .as_ref()
-                .map(cineris_protocol::RawJson::as_str),
+            Part::Reasoning(reasoning) => reasoning.raw().map(std::borrow::Cow::into_owned),
             _ => None,
         })
         .collect()

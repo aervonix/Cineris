@@ -306,7 +306,7 @@ impl Mapper {
                         Part::Reasoning(reasoning) => events.push(delta(
                             &message.id,
                             Delta::Reasoning(TextDelta {
-                                text: reasoning.text.clone(),
+                                text: reasoning.text().to_owned(),
                             }),
                         )),
                         Part::Text(text) => events.push(delta(
@@ -910,7 +910,7 @@ pub(crate) fn reasoning_runs(parts: &[Part]) -> Vec<String> {
     let mut open: Option<String> = None;
     for part in parts {
         let shape = match part {
-            Part::Reasoning(reasoning) => Shape::Reasoning(&reasoning.text),
+            Part::Reasoning(reasoning) => Shape::Reasoning(reasoning.text()),
             Part::Text(text) => Shape::Text(&text.text),
             Part::ToolCall(_) => Shape::Call,
             _ => Shape::Other,

@@ -908,9 +908,13 @@ fn assistant_message(
             }
             // Without its stored block a reasoning part has nothing the
             // server would take back.
+            // Its stored block is rebuilt from the part's text, which the
+            // part holds once (since the reasoning-once step).
             Part::Reasoning(reasoning) => {
-                if let Some(block) = stored(reasoning.raw.as_ref(), replay) {
-                    members.lay(block, &reasoning_member);
+                if replay == Replay::Raw
+                    && let Some(block) = reasoning.raw()
+                {
+                    members.lay(&block, &reasoning_member);
                 }
             }
             // This protocol's decoder makes no provider block, so there is

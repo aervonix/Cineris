@@ -394,9 +394,9 @@ impl Shown<'_> {
     /// A part of an answer.
     fn part(&mut self, out: &mut String, part: &Part) {
         match part {
-            Part::Reasoning(reasoning) if !reasoning.text.trim().is_empty() => {
+            Part::Reasoning(reasoning) if !reasoning.text().trim().is_empty() => {
                 out.push_str("Reasoning:\n\n");
-                for line in self.again(readable(&reasoning.text)).lines() {
+                for line in self.again(readable(reasoning.text())).lines() {
                     let _ = writeln!(out, "> {line}");
                 }
                 out.push('\n');

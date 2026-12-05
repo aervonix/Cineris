@@ -895,10 +895,10 @@ fn a_reasoning_kept_only_in_part_is_read_whole_from_its_item() {
                 items: vec![Item::AssistantMessage(AssistantMessageItem {
                     id: ItemId::from("a1"),
                     parts: vec![
-                        Part::Reasoning(cineris_protocol::message::ReasoningPart {
-                            text: reasoning.clone(),
-                            raw: None,
-                        }),
+                        Part::Reasoning(cineris_protocol::message::ReasoningPart::new(
+                            reasoning.clone(),
+                            None,
+                        )),
                         Part::text("Done.\n"),
                     ],
                     stop_reason: Some(StopReason::End),

@@ -72,7 +72,7 @@ fn has_raw(message: &Message) -> bool {
     message.parts.iter().any(|part| match part {
         Part::Text(text) => text.raw.is_some(),
         Part::ToolCall(call) => call.raw.is_some(),
-        Part::Reasoning(reasoning) => reasoning.raw.is_some(),
+        Part::Reasoning(reasoning) => reasoning.has_raw(),
         Part::ProviderBlock(_) => true,
         _ => false,
     })
@@ -278,13 +278,13 @@ impl ModelClient for Tying {
                 let Part::Reasoning(reasoning) = part else {
                     continue;
                 };
-                let Some(raw) = &reasoning.raw else { continue };
+                let Some(raw) = reasoning.raw() else { continue };
                 let before = serde_json::to_string(&request.messages[..index]).unwrap();
                 let written = known
-                    .entry(raw.as_str().to_owned())
+                    .entry(raw.to_string())
                     .or_insert_with(|| before.clone());
                 if *written != before {
-                    self.refused.lock().unwrap().push(raw.as_str().to_owned());
+                    self.refused.lock().unwrap().push(raw.to_string());
                     return ModelStream::from_events(vec![ModelEvent::Error(ProviderError::new(
                         cineris_base::ErrorKind::Provider,
                         "invalid_request_error",
