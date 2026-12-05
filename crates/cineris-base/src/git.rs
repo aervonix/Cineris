@@ -83,10 +83,81 @@ pub const GIT_HARDENING: [&str; 11] = [
 /// off inside the sandbox, but this refuses it outright, before the
 /// socket).
 pub const GIT_ENV: [(&str, &str); 3] = [
-    ("GIT_TERMINAL_PROMPT", "0"),
+    CHILD_GIT_ENV[0],
     ("GIT_OPTIONAL_LOCKS", "0"),
-    ("GIT_NO_LAZY_FETCH", "1"),
+    CHILD_GIT_ENV[1],
 ];
+
+/// The variables every process the harness starts that is not its own git
+/// is given, whatever its environment said, for any git it starts in turn:
+/// git never asks for a password, and never fetches a missing object of a
+/// partial clone on its own. With [`NO_FSMONITOR`], given the way git reads
+/// settings from its environment, they are the git safeguards
+/// ([`child_safeguards`]): a model's command, an extension's `exec`, a hook
+/// command and a local MCP server are all given them (since the review 30
+/// fixes, which found a server given none). Part of [`GIT_ENV`], so the two
+/// lists cannot drift.
+pub const CHILD_GIT_ENV: [(&str, &str); 2] =
+    [("GIT_TERMINAL_PROMPT", "0"), ("GIT_NO_LAZY_FETCH", "1")];
+
+/// How git counts the settings given in its environment.
+pub const GIT_CONFIG_COUNT: &str = "GIT_CONFIG_COUNT";
+/// The name of the `n`th setting is in `GIT_CONFIG_KEY_<n>`.
+const GIT_CONFIG_KEY: &str = "GIT_CONFIG_KEY_";
+/// The value of the `n`th setting is in `GIT_CONFIG_VALUE_<n>`.
+const GIT_CONFIG_VALUE: &str = "GIT_CONFIG_VALUE_";
+/// Git's older way of being given settings through the environment: one
+/// text of quoted `name=value` pairs, which `git -c` fills for the programs
+/// git starts. Git reads it after the counted settings, so a setting here
+/// wins over one there.
+pub const GIT_CONFIG_PARAMETERS: &str = "GIT_CONFIG_PARAMETERS";
+
+/// Gives `env`, the environment of a process the harness starts that may
+/// start git (a command, an extension's `exec`, a hook command, a local MCP
+/// server), the git safeguards: [`CHILD_GIT_ENV`] in place of whatever
+/// `env` said, and git's file-system monitor turned off as the last of the
+/// settings git reads from its environment. On Windows a name is matched in
+/// any case.
+///
+/// The monitor's setting goes in as `GIT_CONFIG_KEY_<n>` and
+/// `GIT_CONFIG_VALUE_<n>`, numbered after whatever `GIT_CONFIG_COUNT`
+/// already counts, so the settings `env` gives stay in force and ours, the
+/// last, wins over theirs and over every configuration file (git takes the
+/// last value of a setting it is given twice). A count git itself would
+/// refuse (not a number) counts nothing: the process then runs with ours
+/// alone. A `GIT_CONFIG_PARAMETERS` that is not empty, which git reads
+/// after the counted settings, gets ours at its end too.
+pub fn child_safeguards(env: &mut Vec<(OsString, OsString)>, windows: bool) {
+    let is = |name: &OsString, wanted: &str| crate::child_env::is_named(name, wanted, windows);
+    env.retain(|(name, _)| !CHILD_GIT_ENV.iter().any(|(fixed, _)| is(name, fixed)));
+    env.extend(
+        CHILD_GIT_ENV
+            .iter()
+            .map(|(name, value)| (OsString::from(name), OsString::from(value))),
+    );
+    let count = env
+        .iter()
+        .find(|(name, _)| is(name, GIT_CONFIG_COUNT))
+        .and_then(|(_, value)| value.to_str()?.trim().parse::<u32>().ok())
+        .unwrap_or(0);
+    let key = format!("{GIT_CONFIG_KEY}{count}");
+    let value = format!("{GIT_CONFIG_VALUE}{count}");
+    // A leftover pair at our number, beyond the count, is not a setting
+    // git reads; it must not be passed beside ours under the same name.
+    env.retain(|(name, _)| !is(name, GIT_CONFIG_COUNT) && !is(name, &key) && !is(name, &value));
+    let (setting, off) = NO_FSMONITOR;
+    env.push((
+        OsString::from(GIT_CONFIG_COUNT),
+        OsString::from(count.saturating_add(1).to_string()),
+    ));
+    env.push((OsString::from(key), OsString::from(setting)));
+    env.push((OsString::from(value), OsString::from(off)));
+    for (name, parameters) in env.iter_mut() {
+        if is(name, GIT_CONFIG_PARAMETERS) && !parameters.is_empty() {
+            parameters.push(format!(" '{setting}={off}'"));
+        }
+    }
+}
 
 /// The variables that tell git where a repository is, its index, its
 /// objects and its command-line settings, which the harness's own git is

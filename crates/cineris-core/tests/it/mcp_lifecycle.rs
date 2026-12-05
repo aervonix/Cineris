@@ -964,3 +964,203 @@ fn a_remote_server_that_leaves_while_it_connects_sends_no_listing() {
         front.close().await;
     });
 }
+
+/// A project's approved server whose start is held at its listing when the
+/// project's trust is taken away: the session says it stopped, and by then
+/// its process has been asked to end, not left running in the workspace
+/// until its start's limit (the review 30 fixes, finding 2).
+#[test]
+fn a_local_server_that_leaves_while_it_starts_is_ended() {
+    let world = World::new("mcp_life_local_leave", [says("One.")]);
+    world.project_config("[mcp.servers.proj]\ncommand = \"proj-mcp\"\n");
+    let projects = local("proj", Origin::ProjectConfig, "proj-mcp", &[]);
+    let key = crate::extension_folders::project_key(&world);
+    let trust = TrustStore::new(state(&world).trust_file(), Arc::new(world.clock.clone()));
+    crate::person().trust(&trust, &key, "~/work/app", &[server_pin(&projects)], false);
+    let gate = Gate::new();
+    let proj = FakeServer::modern()
+        .tools(vec![tool("p")])
+        .list_gate(&gate);
+    let spawned = Spawned::with(&[("proj", &[&proj])]);
+    let core = world.core_with(|options| {
+        options.mcp = given(Vec::new(), Arc::clone(&spawned));
+    });
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        // Its process runs, and its start waits on the listing.
+        settle(|| !proj.of("tools/list").is_empty()).await;
+        assert!(trust.forget(&key).unwrap());
+        front
+            .op(Op::ConfigReload(ConfigReloadParams {
+                session_id: Some(front.session.clone()),
+                ..ConfigReloadParams::default()
+            }))
+            .await
+            .unwrap();
+        let gone = until(&front, "proj", ComponentState::Disabled).await;
+        assert!(
+            gone.error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("no longer trusted"),
+            "{gone:?}"
+        );
+        // Said stopped: its process has been asked to end, its listing
+        // still held.
+        settle(|| !proj.shutdowns().is_empty()).await;
+        assert_eq!(proj.spawns(), 1, "started once, and not again");
+        gate.open();
+        front.close().await;
+    });
+}
+
+/// A local server whose approval is taken away while its handshake is held
+/// is cut short there: its process held alive (its end gated), the answer
+/// to `initialize` let go after, the start sends nothing more, no
+/// `tools/list` (the review 30 fixes, finding 2: every start races the
+/// token its leaving cancels, as a remote one did).
+#[test]
+fn a_local_start_cut_short_by_its_leaving_sends_nothing_more() {
+    let world = World::new("mcp_life_local_cut", [says("One.")]);
+    let handshake = Gate::new();
+    let ending = Gate::new();
+    let docs = FakeServer::legacy("2025-06-18")
+        .tools(vec![tool("find")])
+        .initialize_gate(&handshake)
+        .shutdown_gate(&ending);
+    let entry = local("docs", Origin::User, "docs-mcp", &[]);
+    pin(&world, &[server_pin(&entry)]);
+    let spawned = Spawned::with(&[("docs", &[&docs])]);
+    let core = world.core_with(|options| {
+        options.mcp = given(vec![entry.clone()], Arc::clone(&spawned));
+    });
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        settle(|| !docs.of("initialize").is_empty()).await;
+        assert!(crate::person().unpin(
+            &PinStore::new(state(&world).pins_file(), Arc::new(world.clock.clone())),
+            &TrustResourceKind::McpServer,
+            "docs",
+        ));
+        front.turn("one").await;
+        until(&front, "docs", ComponentState::Disabled).await;
+        handshake.open();
+        for _ in 0..2_000 {
+            tokio::task::yield_now().await;
+        }
+        assert!(docs.of("tools/list").is_empty(), "{:?}", docs.received());
+        assert!(!docs.shutdowns().is_empty(), "its process is being ended");
+        ending.open();
+        front.close().await;
+    });
+}
+
+/// A user's server that ran in the workspace, its start held at its
+/// listing, when the project's trust is taken away: it is started again in
+/// a folder of its own only once the process that ran in the workspace has
+/// ended, never beside it (the review 30 fixes, finding 2).
+#[test]
+fn a_server_leaving_the_workspace_starts_apart_only_once_its_process_has_ended() {
+    let world = World::new("mcp_life_apart_after", [says("One.")]);
+    let key = crate::extension_folders::project_key(&world);
+    let trust = TrustStore::new(state(&world).trust_file(), Arc::new(world.clock.clone()));
+    crate::person().trust(&trust, &key, "~/work/app", &[], false);
+    let entry = local("docs", Origin::User, "docs-mcp", &[]);
+    pin(&world, &[server_pin(&entry)]);
+    let listing = Gate::new();
+    let ending = Gate::new();
+    let docs = FakeServer::modern()
+        .tools(vec![tool("find")])
+        .list_gate(&listing)
+        .shutdown_gate(&ending)
+        .ignores_closed_input();
+    let spawned = Spawned::with(&[("docs", &[&docs])]);
+    spawned.workspace.store(true, Ordering::SeqCst);
+    let core = world.core_with(|options| {
+        options.mcp = given(vec![entry.clone()], Arc::clone(&spawned));
+    });
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        settle(|| !docs.of("tools/list").is_empty()).await;
+        assert!(trust.forget(&key).unwrap());
+        front
+            .op(Op::ConfigReload(ConfigReloadParams {
+                session_id: Some(front.session.clone()),
+                ..ConfigReloadParams::default()
+            }))
+            .await
+            .unwrap();
+        settle(|| !docs.shutdowns().is_empty()).await;
+        for _ in 0..2_000 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            docs.spawns(),
+            1,
+            "started apart while its process in the workspace still ran"
+        );
+        ending.open();
+        settle(|| docs.spawns() == 2).await;
+        assert_eq!(
+            spawned.asked(),
+            [("docs".to_owned(), true), ("docs".to_owned(), false)]
+        );
+        listing.open();
+        until(&front, "docs", ComponentState::Ready).await;
+        front.close().await;
+    });
+}
+
+/// A start that has passed its checks, its process not started yet, as the
+/// session closes: the close, which has set every server gone, waits for
+/// that start, and ends and waits for its process before it returns; the
+/// process never outlives it (the review 30 fixes, finding 5). The start
+/// is held on a real thread of the blocking pool at
+/// `cineris_core::mcp::BEFORE_THE_SPAWN`, and the close at
+/// `cineris_core::mcp::SHUTDOWN_PHASE_SET`.
+#[test]
+fn a_start_in_flight_as_the_session_closes_is_ended_before_the_close_returns() {
+    let mut world = World::new("mcp_life_close_spawn", [says("One.")]);
+    world.real_threads();
+    let entry = local("docs", Origin::User, "docs-mcp", &[]);
+    pin(&world, &[server_pin(&entry)]);
+    let docs = FakeServer::modern().tools(vec![tool("find")]);
+    let spawned = Spawned::with(&[("docs", &[&docs])]);
+    let core = world.core_with(|options| {
+        options.mcp = given(vec![entry.clone()], Arc::clone(&spawned));
+    });
+    let spawning = cineris_testkit::Hold::new(cineris_core::mcp::BEFORE_THE_SPAWN);
+    let gone = cineris_testkit::Hold::new(cineris_core::mcp::SHUTDOWN_PHASE_SET);
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        assert!(
+            spawning
+                .wait_reached_times_async(1, Duration::from_secs(5))
+                .await,
+            "{}",
+            spawning.name()
+        );
+        let mut closing = std::pin::pin!(front.close());
+        gone.drive_until_reached(closing.as_mut()).await;
+        // Every server is gone; the close goes on, as far as it can.
+        gone.release();
+        std::future::poll_fn(|context| {
+            assert!(
+                closing.as_mut().poll(context).is_pending(),
+                "the close returned while a start was in flight"
+            );
+            std::task::Poll::Ready(())
+        })
+        .await;
+        // The start goes on: its process starts, after every server was
+        // set gone.
+        spawning.release();
+        closing.await;
+        assert_eq!(docs.spawns(), 1);
+        assert_eq!(
+            docs.shutdowns().len(),
+            1,
+            "the process started as the session closed was not ended by the close"
+        );
+    });
+}

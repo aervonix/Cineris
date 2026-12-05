@@ -237,7 +237,9 @@ pub(super) fn process_starts(
                     "this file starts a process, and the table of every process the harness \
                      starts ({STARTS_PAGE}, \"{}\") does not name it. Add its row: how the \
                      program is found, the environment it is given (does it carry the providers' \
-                     key variables, or a relative `PATH`?), whether it is confined, and what of \
+                     key variables, or a relative `PATH`? is it given the git safeguards, \
+                     `cineris_base::git::child_safeguards`, or why does it need none?), \
+                     whether it is confined, and what of \
                      its output reaches the model.",
                     STARTS_SECTION.trim_start_matches("## ")
                 ),

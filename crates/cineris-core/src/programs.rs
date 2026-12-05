@@ -240,6 +240,16 @@ const REFUSED: [(char, &str); 13] = [
     ('\0', "a NUL character"),
 ];
 
+/// Of [`REFUSED`], the characters a script's own path is refused for (since
+/// the review 30 fixes): what `cmd.exe` cannot carry unchanged inside the
+/// path's quotes (a quote, `%`, `!`, a line's end, a NUL), and `&`, which
+/// npm's shims make live again in their unquoted `SET dp0=%~dp0`. The
+/// path comes from the user's own `PATH` or entry, not the model, so the
+/// rest are taken: `C:\Program Files (x86)\nodejs\npx.cmd` starts, as
+/// Yarn's shim under `(x86)` does. `|`, `<` and `>` cannot be in a Windows
+/// file's name.
+const SCRIPT_PATH_REFUSED: [char; 7] = ['"', '%', '!', '&', '\r', '\n', '\0'];
+
 /// The characters no argument of a program is given with, on any system,
 /// their names and what they can become. A program that reads its command
 /// line in the system's code page (an "ANSI" one) has Windows convert it
@@ -352,16 +362,19 @@ fn crt_quoted(argument: &str) -> String {
 ///
 /// # Errors
 ///
-/// When the path or an argument holds a character of [`REFUSED`], naming
-/// which and the character; or when the line is longer than `cmd.exe`
-/// reads.
+/// When an argument holds a character of [`REFUSED`], or the path one of
+/// [`SCRIPT_PATH_REFUSED`], naming which and the character; or when the
+/// line is longer than `cmd.exe` reads.
 pub(crate) fn batch_line(script: &str, arguments: &[String]) -> Result<String, BatchRefusal> {
     let mut line = String::from("\"");
     for (index, item) in std::iter::once(script)
         .chain(arguments.iter().map(String::as_str))
         .enumerate()
     {
-        if let Some((_, character)) = REFUSED.iter().find(|(refused, _)| item.contains(*refused)) {
+        let refused = REFUSED.iter().find(|(refused, _)| {
+            item.contains(*refused) && (index > 0 || SCRIPT_PATH_REFUSED.contains(refused))
+        });
+        if let Some((_, character)) = refused {
             return Err(BatchRefusal::Character {
                 which: if index == 0 {
                     "the script's path".to_owned()
@@ -532,13 +545,27 @@ mod tests {
             assert_eq!(which, "argument 2");
             assert!(named.starts_with(name), "{named}");
             assert!(refused.to_string().contains("argument 2"), "{refused}");
+            // The script's own path is refused only for what cmd.exe cannot
+            // carry inside its quotes, and `&` (the review 30 fixes): a
+            // folder such as `Program Files (x86)` is taken.
             let script = format!(r"C:\t{character}\x.cmd");
-            let refused = batch_line(&script, &[]).unwrap_err();
-            assert!(
-                refused.to_string().starts_with("the script's path holds"),
-                "{refused}"
-            );
+            if SCRIPT_PATH_REFUSED.contains(&character) {
+                let refused = batch_line(&script, &[]).unwrap_err();
+                assert!(
+                    refused.to_string().starts_with("the script's path holds"),
+                    "{refused}"
+                );
+            } else {
+                assert_eq!(
+                    batch_line(&script, &args(&["a"])).unwrap(),
+                    format!("\"\"{script}\" \"a\"\"")
+                );
+            }
         }
+        assert_eq!(
+            batch_line(r"C:\Program Files (x86)\nodejs\npx.cmd", &[]).unwrap(),
+            r#"""C:\Program Files (x86)\nodejs\npx.cmd"""#
+        );
     }
 
     #[test]

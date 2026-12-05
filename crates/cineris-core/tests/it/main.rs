@@ -422,6 +422,15 @@ impl World {
         world
     }
 
+    /// Runs every piece of blocking work on the blocking pool's real
+    /// threads, as the product does, in place of the seed's order on the
+    /// test's thread: for a test that holds a point inside blocking work
+    /// (`cineris_base::hook::point`), which on the test's thread would stop
+    /// the only thread that could let it go.
+    pub fn real_threads(&mut self) {
+        self._order = None;
+    }
+
     /// Makes every piece of blocking work, the loop's and the core's, wait
     /// exactly one turn of the runtime, in place of the seed's order: for a
     /// test that polls an operation by hand and acts between two of its
