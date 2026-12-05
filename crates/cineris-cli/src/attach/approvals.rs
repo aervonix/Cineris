@@ -81,6 +81,12 @@ pub(crate) const UNKNOWN_KIND: &str = "`cineris attach` signs only the trust que
      tool's definition, \"always allow here\" and a change of what was learned, which it builds \
      again itself: answer this one in your own terminal.";
 
+/// What `attach` says when the password was typed for a grant of what was
+/// learned, but what it keeps is not what the person's key signed: nothing
+/// is signed.
+pub(crate) const NOT_SIGNED_AFTER: &str = "Your password was typed, but nothing was signed: what \
+     this change keeps, as your files showed it, is not all signed by your key.";
+
 /// What `attach` says when a yes proposes a unit other than its own: a
 /// trust question that proposes stored approvals, say.
 pub(crate) const OTHER_UNIT: &str = "what the server asks you to sign is not what this question \
@@ -361,6 +367,18 @@ impl app::Approvals for AttachApprovals {
         // The key may sign: the password opens the key file, and this
         // core's approvals are not open with another key.
         let key = core.person_key(password.expose_bytes()).map_err(refused)?;
+        // What a grant keeps was shown as the ledger in the files holds it,
+        // read with no key: the key checks it now, and an item it never
+        // signed signs nothing.
+        if let (Yes::Knowledge { change, .. }, ApprovalProposal::Knowledge { .. }) = (yes, theirs) {
+            core.own_knowledge_keeps(
+                &self.workspace,
+                (&change.changes, &change.add),
+                theirs,
+                &key,
+            )
+            .map_err(|error| Refused::Failed(format!("{NOT_SIGNED_AFTER} {}", error.message)))?;
+        }
         let own = self.own(&core, &key, yes)?;
         // What was shown is what the files say, read now with the key: the
         // listing before the password read the project's entry unchecked,

@@ -15,8 +15,8 @@ use cineris_tui::app::Yes;
 use cineris_tui::app::approvals::Refused;
 
 use super::{
-    AttachApprovals, CLOSED, KEY_CHANGED, LISTED_OTHERWISE, NO_KEY, OTHER_UNIT, REGISTRATION,
-    SHOWN, SHOWN_OTHERWISE, same_statement,
+    AttachApprovals, CLOSED, KEY_CHANGED, LISTED_OTHERWISE, NO_KEY, NOT_SIGNED_AFTER, OTHER_UNIT,
+    REGISTRATION, SHOWN, SHOWN_OTHERWISE, same_statement,
 };
 use crate::test_home::{Home, PASSWORD};
 
@@ -1070,8 +1070,18 @@ fn a_grant_of_what_was_learned_is_signed_only_when_built_the_same_here() {
 /// A command entry `line` of the home's project, added and accepted with
 /// the person's key: its id.
 fn accepted_command(home: &Home, key: &cineris_core::signed::PersonKey, line: &str) -> EntryId {
+    accepted_on(&home.core, home, key, line)
+}
+
+/// As [`accepted_command`], on `core`, a core of the home's.
+fn accepted_on(
+    core: &cineris_core::Core,
+    home: &Home,
+    key: &cineris_core::signed::PersonKey,
+    line: &str,
+) -> EntryId {
     use cineris_protocol::project::{CommandPurpose, EntryKind, NewCommand, NewEntry};
-    let project = home.core.project(&home.workspace).unwrap();
+    let project = core.project(&home.workspace).unwrap();
     let add = [NewEntry {
         kind: EntryKind::Command,
         text: format!("Runs {line}."),
@@ -1083,12 +1093,8 @@ fn accepted_command(home: &Home, key: &cineris_core::signed::PersonKey, line: &s
         }),
         check: None,
     }];
-    let preview = home
-        .core
-        .preview_project_entries(&project, &[], &add)
-        .unwrap();
-    let signed = home
-        .core
+    let preview = core.preview_project_entries(&project, &[], &add).unwrap();
+    let signed = core
         .change_project_entries_signed(&project, &[], &add, &preview.shown, key)
         .unwrap_or_else(|error| panic!("{}", error.message));
     signed.result.entries[0].id.clone()
@@ -1117,9 +1123,10 @@ fn turn_off(home: &Home, id: &EntryId) {
 /// `./deploy --prod`, which the person turned off and the fold took away.
 /// `attach` shows that it still runs without asking, before the password,
 /// from its own reading of the entries, as the in-process summary does (the
-/// review of `attach`'s grants, F1); and a ledger that names an entry, or a
-/// hash, this terminal cannot place is refused before the password, by the
-/// review and at the yes.
+/// review of `attach`'s grants, F1); and a ledger that names an id that is
+/// no entry here, the granted entry at another hash, or a shared entry this
+/// terminal has not, is refused before the password, by the review and at
+/// the yes.
 #[test]
 fn a_grant_shows_every_entry_the_ledger_keeps_and_refuses_one_it_cannot_place() {
     let home = Home::new("attach_put_back");
@@ -1223,11 +1230,6 @@ fn a_grant_shows_every_entry_the_ledger_keeps_and_refuses_one_it_cannot_place() 
             hash: "c".repeat(64),
         });
     });
-    cannot_place("a kept entry at another hash", &|accepted| {
-        if let Some(entry) = accepted.iter_mut().find(|entry| entry.id == deploy) {
-            entry.hash = "c".repeat(64);
-        }
-    });
     cannot_place("the granted entry at another hash", &|accepted| {
         if let Some(entry) = accepted.iter_mut().find(|entry| entry.id == check) {
             entry.hash = "c".repeat(64);
@@ -1244,4 +1246,358 @@ fn a_grant_shows_every_entry_the_ledger_keeps_and_refuses_one_it_cannot_place() 
         matches!(&refused, Err(Refused::Failed(why)) if why.contains("cannot be read here")),
         "a shared entry this terminal has not: {refused:?}"
     );
+}
+
+/// The home's project's store of what was learned.
+fn knowledge_file(home: &Home) -> std::path::PathBuf {
+    cineris_config::StateDir::from_dirs(&home.dirs)
+        .unwrap()
+        .knowledge_file(&home.core.project(&home.workspace).unwrap().key)
+        .unwrap()
+}
+
+/// The line `attach` shows of `id`, kept by the ledger at a text no longer
+/// in the files.
+fn stale_line(id: &str) -> String {
+    format!(
+        "{id}: accepted at a text no longer in your files. It runs without asking only if the \
+         entry reads that text again."
+    )
+}
+
+/// A grant of `check` (turned off) in the home's project, whose ledger
+/// keeps an acceptance whose text is no longer in the files, `stale`:
+/// `attach` shows it so before the password, in the list of what the
+/// ledger keeps and never as running, and signs, byte for byte the
+/// server's own build (the maintainers' rule of 2026-12-04: what the
+/// person's key signed is never refused).
+fn stale_shown_and_signed(
+    home: &Home,
+    key: &cineris_core::signed::PersonKey,
+    check: &EntryId,
+    stale: &str,
+) {
+    let (params, proposed, theirs) = knowledge_to_sign(home, key, check);
+    let approvals = attached(home, true);
+    let shown = approvals.review(knowledge(&params, &proposed)).unwrap();
+    assert!(
+        shown.contains(&stale_line(stale)),
+        "shown as stale: {shown:#?}"
+    );
+    assert!(
+        !shown
+            .iter()
+            .any(|line| line.starts_with(&format!("{stale} still runs"))),
+        "never as running: {shown:#?}"
+    );
+    let signature = approvals
+        .sign_yes(&password(PASSWORD), knowledge(&params, &proposed))
+        .unwrap();
+    let statement =
+        cineris_core::signed::statement_of(proposed.proposal.as_ref().unwrap()).unwrap();
+    assert_eq!(signature, key.sign(&statement).to_string());
+    assert_eq!(signature, theirs, "the server's own build, signed alike");
+}
+
+/// An acceptance the ledger keeps of an entry whose text was changed since
+/// by hand (or by another program) grants nothing until the entry reads
+/// that text again: `attach` shows it so and signs, and goes on doing so
+/// after a signed write in the person's own terminal carries it forward
+/// (the second review's R1: before, it refused every later grant in
+/// `attach` for good).
+#[test]
+fn an_acceptance_of_an_entry_edited_since_is_shown_as_stale_and_signed() {
+    let home = Home::new("attach_stale_edited");
+    let key = home.put_key();
+    let deploy = accepted_command(&home, &key, "./deploy --prod");
+    let check = accepted_command(&home, &key, "./check-it --all");
+    turn_off(&home, &check);
+    let file = knowledge_file(&home);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("./deploy --prod"), "{text}");
+    std::fs::write(&file, text.replace("./deploy --prod", "./deploy --staging")).unwrap();
+    stale_shown_and_signed(&home, &key, &check, deploy.as_str());
+
+    // A signed write in the person's own terminal keeps it.
+    let project = home.core.project(&home.workspace).unwrap();
+    let changes = [cineris_protocol::project::EntryChange {
+        id: check.clone(),
+        action: cineris_protocol::project::EntryAction::Accept,
+        text: None,
+    }];
+    let preview = home
+        .core
+        .preview_project_entries(&project, &changes, &[])
+        .unwrap();
+    home.core
+        .change_project_entries_signed(&project, &changes, &[], &preview.shown, &key)
+        .unwrap_or_else(|error| panic!("{}", error.message));
+    turn_off(&home, &check);
+    stale_shown_and_signed(&home, &key, &check, deploy.as_str());
+}
+
+/// An acceptance the ledger keeps of an entry deleted since by hand (or by
+/// another program, which writes no withdrawal) is shown as stale, and
+/// signed.
+#[test]
+fn an_acceptance_of_an_entry_deleted_since_is_shown_as_stale_and_signed() {
+    let home = Home::new("attach_stale_deleted");
+    let key = home.put_key();
+    let deploy = accepted_command(&home, &key, "./deploy --prod");
+    let check = accepted_command(&home, &key, "./check-it --all");
+    turn_off(&home, &check);
+    let file = knowledge_file(&home);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let kept: Vec<&str> = text
+        .split("\n[[")
+        .filter(|part| !(part.starts_with("entry]]") && part.contains("./deploy --prod")))
+        .collect();
+    let without = kept.join("\n[[");
+    assert!(!without.contains("./deploy --prod"), "{without}");
+    std::fs::write(&file, without).unwrap();
+    stale_shown_and_signed(&home, &key, &check, deploy.as_str());
+}
+
+/// A decision the ledger keeps of an entry of the repository's shared file
+/// that a pull took away is shown as stale, in the shared form, and signed.
+#[test]
+fn a_decision_of_a_shared_entry_a_pull_took_away_is_shown_as_stale_and_signed() {
+    use cineris_protocol::project::{EntryAction, EntryChange};
+    let home = Home::new("attach_stale_shared");
+    let key = home.put_key();
+    let shared = accepted_command(&home, &key, "./share-it");
+    let check = accepted_command(&home, &key, "./check-it --all");
+    turn_off(&home, &check);
+    // A promote is worked out only with the key: the entry as shown is the
+    // one the ledger accepts.
+    let (_, before, _) = knowledge_to_sign(&home, &key, &check);
+    let Some(ApprovalProposal::Knowledge { accepted, .. }) = before.proposal.as_ref() else {
+        panic!("a ledger: {before:?}")
+    };
+    let hash = accepted
+        .iter()
+        .find(|entry| entry.id == shared)
+        .expect("accepted")
+        .hash
+        .clone();
+    let project = home.core.project(&home.workspace).unwrap();
+    let promote = [EntryChange {
+        id: shared.clone(),
+        action: EntryAction::Promote,
+        text: None,
+    }];
+    let shown = [cineris_protocol::methods::ShownEntry { id: shared, hash }];
+    home.core
+        .change_project_entries_signed(&project, &promote, &[], &shown, &key)
+        .unwrap_or_else(|error| panic!("{}", error.message));
+    let profile = home.workspace.join(".cineris").join("profile.toml");
+    assert!(
+        std::fs::read_to_string(&profile)
+            .unwrap()
+            .contains("./share-it")
+    );
+
+    let (_, proposed, _) = knowledge_to_sign(&home, &key, &check);
+    let Some(ApprovalProposal::Knowledge { decisions, .. }) = proposed.proposal.as_ref() else {
+        panic!("a ledger: {proposed:?}")
+    };
+    let hash = decisions
+        .first()
+        .expect("the shared entry decided")
+        .hash
+        .clone();
+    std::fs::remove_file(&profile).unwrap();
+    stale_shown_and_signed(
+        &home,
+        &key,
+        &check,
+        &format!("the repository's entry s_{}", &hash[..32]),
+    );
+}
+
+/// An item the ledger in the files holds that the person's key never
+/// signed (planted there unsigned, which breaks the ledger's signature) is
+/// shown before the password, as the files read; after it, the key finds it
+/// unsigned, and nothing is signed, which `attach` says (the maintainers'
+/// rule of 2026-12-04).
+#[test]
+fn an_item_planted_in_the_files_ledger_is_refused_after_the_password() {
+    let home = Home::new("attach_planted");
+    let key = home.put_key();
+    accepted_command(&home, &key, "./deploy --prod");
+    let check = accepted_command(&home, &key, "./check-it --all");
+    turn_off(&home, &check);
+    let (params, mut proposed, _) = knowledge_to_sign(&home, &key, &check);
+    let planted = "a".repeat(64);
+    let file = knowledge_file(&home);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("[[ledger.accepted]]\n"), "{text}");
+    std::fs::write(
+        &file,
+        text.replacen(
+            "[[ledger.accepted]]\n",
+            &format!(
+                "[[ledger.accepted]]\nid = \"k_9\"\nhash = \"{planted}\"\n\n[[ledger.accepted]]\n"
+            ),
+            1,
+        ),
+    )
+    .unwrap();
+    if let Some(ApprovalProposal::Knowledge { accepted, .. }) = proposed.proposal.as_mut() {
+        accepted.push(cineris_protocol::methods::ProposedEntry {
+            id: EntryId::from("k_9"),
+            hash: planted,
+        });
+    }
+    let approvals = attached(&home, true);
+    let shown = approvals.review(knowledge(&params, &proposed)).unwrap();
+    assert!(
+        shown.contains(&stale_line("k_9")),
+        "as the files read: {shown:#?}"
+    );
+    let refused = approvals.sign_yes(&password(PASSWORD), knowledge(&params, &proposed));
+    assert!(
+        matches!(&refused, Err(Refused::Failed(why)) if why.starts_with(NOT_SIGNED_AFTER)),
+        "{refused:?}"
+    );
+
+    // A shared entry's decision planted there unsigned, the only item the
+    // ledger keeps beside what the change grants (the third review, L-b).
+    let home = Home::new("attach_planted_decision");
+    let key = home.put_key();
+    let check = accepted_command(&home, &key, "./check-it --all");
+    turn_off(&home, &check);
+    let (params, mut proposed, _) = knowledge_to_sign(&home, &key, &check);
+    let decided = "d".repeat(64);
+    let file = knowledge_file(&home);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("[ledger]\n"), "{text}");
+    std::fs::write(
+        &file,
+        text.replacen(
+            "[ledger]\n",
+            &format!("[ledger]\nshared = [\"{decided}\"]\n"),
+            1,
+        ),
+    )
+    .unwrap();
+    if let Some(ApprovalProposal::Knowledge { decisions, .. }) = proposed.proposal.as_mut() {
+        decisions.push(cineris_protocol::methods::ProposedDecision { hash: decided });
+    }
+    let approvals = attached(&home, true);
+    approvals
+        .review(knowledge(&params, &proposed))
+        .expect("shown as the files read");
+    let refused = approvals.sign_yes(&password(PASSWORD), knowledge(&params, &proposed));
+    assert!(
+        matches!(&refused, Err(Refused::Failed(why)) if why.starts_with(NOT_SIGNED_AFTER)),
+        "a decision planted unsigned: {refused:?}"
+    );
+
+    // A ledger signed with another key (the key file replaced, and entries
+    // signed under the new one), kept whole by a server that proposes it.
+    let home = Home::new("attach_planted_other_key");
+    let (other_file, other_key) = cineris_core::signed::KeyFile::make(
+        b"another password altogether",
+        cineris_core::signed::Salt::from_bytes([9; cineris_core::signed::Salt::LEN]),
+        cineris_core::signed::Cost::new(64, 1, 1).unwrap(),
+        cineris_protocol::ids::Timestamp::new("2026-12-04T10:00:00Z"),
+    )
+    .unwrap();
+    other_file
+        .write(&home.key_file(), &cineris_base::SystemClock::new())
+        .unwrap();
+    let other = home.another_core();
+    let deploy = accepted_on(&other, &home, &other_key, "./deploy --prod");
+    let check = accepted_on(&other, &home, &other_key, "./check-it --all");
+    turn_off(&home, &check);
+    let changes = vec![cineris_protocol::project::EntryChange {
+        id: check.clone(),
+        action: cineris_protocol::project::EntryAction::Accept,
+        text: None,
+    }];
+    let project = other.project(&home.workspace).unwrap();
+    let preview = other
+        .preview_project_entries(&project, &changes, &[])
+        .unwrap();
+    let (proposed, _) = other
+        .sign_project_change(
+            &ProjectUpdateParams {
+                workspace: Some(home.workspace.to_str().unwrap().to_owned()),
+                changes: changes.clone(),
+                ..ProjectUpdateParams::default()
+            },
+            &preview.shown,
+            &other_key,
+        )
+        .unwrap()
+        .expect("a grant");
+    let Some(ApprovalProposal::Knowledge { accepted, .. }) = proposed.proposal.as_ref() else {
+        panic!("a ledger: {proposed:?}")
+    };
+    assert!(accepted.iter().any(|entry| entry.id == deploy), "kept");
+    // The person's key again.
+    std::fs::remove_file(home.key_file()).unwrap();
+    home.put_key();
+    let params = ProjectUpdateParams {
+        session_id: Some(cineris_protocol::SessionId::from("s_1")),
+        changes,
+        ..ProjectUpdateParams::default()
+    };
+    let approvals = attached(&home, true);
+    let shown = approvals.review(knowledge(&params, &proposed)).unwrap();
+    assert!(
+        shown
+            .iter()
+            .any(|line| line.starts_with(&format!("{deploy} still runs"))),
+        "as the files read: {shown:#?}"
+    );
+    let refused = approvals.sign_yes(&password(PASSWORD), knowledge(&params, &proposed));
+    assert!(
+        matches!(&refused, Err(Refused::Failed(why)) if why.starts_with(NOT_SIGNED_AFTER)),
+        "a ledger signed with another key: {refused:?}"
+    );
+}
+
+/// An item the person withdrew since (turned off, which writes an
+/// unsigned withdrawal), kept by a server's proposal, is refused before the
+/// password: the withdrawals are read with no key too, and taken out of
+/// the ledger in the files, so it is never shown as running (the third
+/// review of the settled rule, L-a).
+#[test]
+fn a_withdrawn_item_kept_by_the_proposal_is_refused_before_the_password() {
+    let home = Home::new("attach_withdrawn_kept");
+    let key = home.put_key();
+    accepted_command(&home, &key, "./deploy --prod");
+    let check = accepted_command(&home, &key, "./check-it --all");
+    let lint = accepted_command(&home, &key, "./lint-it");
+    turn_off(&home, &lint);
+    let (_, before, _) = knowledge_to_sign(&home, &key, &lint);
+    let Some(ApprovalProposal::Knowledge { accepted, .. }) = before.proposal.as_ref() else {
+        panic!("a ledger: {before:?}")
+    };
+    let withdrawn = accepted
+        .iter()
+        .find(|entry| entry.id == check)
+        .expect("kept before it was withdrawn")
+        .clone();
+    turn_off(&home, &check);
+    let (params, mut proposed, _) = knowledge_to_sign(&home, &key, &lint);
+    if let Some(ApprovalProposal::Knowledge { accepted, .. }) = proposed.proposal.as_mut() {
+        assert!(!accepted.iter().any(|entry| entry.id == check), "left out");
+        accepted.push(withdrawn);
+        accepted.sort_by(|one, other| one.id.as_str().cmp(other.id.as_str()));
+    }
+    let approvals = attached(&home, true);
+    for refused in [
+        approvals.review(knowledge(&params, &proposed)),
+        approvals
+            .sign_yes(&password(PASSWORD), knowledge(&params, &proposed))
+            .map(|signature| vec![signature]),
+    ] {
+        assert!(
+            matches!(&refused, Err(Refused::Failed(why)) if why.contains("cannot be read here")),
+            "{refused:?}"
+        );
+    }
 }
