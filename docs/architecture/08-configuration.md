@@ -285,7 +285,7 @@ The user's own file grants with no approval: its `allow` rules, its permission l
 
 | Class | Keys | In force |
 |---|---|---|
-| Free | a key whose project class is a preference, raises cost or is tighten only, but for the protective ones below; and `terminal.*`, `usage.week_start`, `usage.ranges`, a provider's two waits, `context.background`, `stats.*`, `index.map_wait`, `session.durability`, `rpc.approval_timeout`, `rpc.stalled_client`, `adapt.variants.*` and `managed.locked`. The user's MCP servers too: they have signed pins of their own ([13-mcp.md](13-mcp.md)) | The file's, at once |
+| Free | a key whose project class is a preference, raises cost or is tighten only, but for the protective ones below; and `terminal.*`, `tui.*`, `usage.week_start`, `usage.ranges`, a provider's two waits, `context.background`, `stats.*`, `index.map_wait`, `session.durability`, `rpc.approval_timeout`, `rpc.stalled_client`, `adapt.variants.*` and `managed.locked`. The user's MCP servers too: they have signed pins of their own ([13-mcp.md](13-mcp.md)) | The file's, at once |
 | Protective | `permissions.rules`, `permissions.mode`, `verify.mode`, `sandbox.enabled`, `sandbox.network`, `sandbox.sysv_ipc`, `sandbox.protect`, `shell.env_remove`, `hooks.*`, `extensions.*.enabled` | The narrower of the file and the pin |
 | Pinned | every other key, a reserved section's and one the schema does not know included | The pinned value; with no pin, the default |
 
