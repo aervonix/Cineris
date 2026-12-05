@@ -225,6 +225,7 @@ fn echo_and_exit(arguments: &[OsString]) -> ! {
         "key": std::env::var("ANTHROPIC_API_KEY").ok(),
         "removed": std::env::var("PROBE_REMOVED").ok(),
         "kept": std::env::var("PROBE_KEPT").ok(),
+        "lazy_fetch": std::env::var("GIT_NO_LAZY_FETCH").ok(),
         // The last name of each folder of `PATH`, when the test asks: the
         // whole of it would make the line too long for one result line.
         "path": std::env::var_os("PROBE_PATH").map(|_| {

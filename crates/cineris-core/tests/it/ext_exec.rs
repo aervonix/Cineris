@@ -238,6 +238,8 @@ fn sys_a_provider_key_and_a_removed_variable_do_not_reach_the_program() {
             ("ANTHROPIC_API_KEY", "sk-test-not-for-programs"),
             ("PROBE_REMOVED", "removed"),
             ("PROBE_KEPT", "kept"),
+            // What would let the program's git fetch on its own.
+            ("GIT_NO_LAZY_FETCH", "0"),
         ],
     );
     let core = world.core_with(|options| {
@@ -252,6 +254,8 @@ fn sys_a_provider_key_and_a_removed_variable_do_not_reach_the_program() {
         assert_eq!(report["key"], Value::Null, "{report}");
         assert_eq!(report["removed"], Value::Null, "{report}");
         assert_eq!(report["kept"], "kept", "{report}");
+        // Git is told not to fetch on its own, whatever the caller said.
+        assert_eq!(report["lazy_fetch"], "1", "{report}");
         front.close().await;
     });
 }
