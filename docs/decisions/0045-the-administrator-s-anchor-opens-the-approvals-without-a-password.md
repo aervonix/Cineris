@@ -20,7 +20,7 @@ Under [decision 0043](0043-an-approval-counts-only-when-signed-with-a-key-the-pe
 
 - **C1, the place:** one file per user, `/etc/cineris/anchors/<uid>.pub` on Linux and `cineris\anchors\<SID>.pub` in the program data folder the system records on Windows, read only through the managed file's check, moved to `cineris_base::admin_file`. `Anchor::read` is the only way to make an `Anchor`.
 - **C2, set-up:** `cineris approvals setup` offers it after the password is chosen, `N` the default, and prints the command for the person's shell; the harness runs no `sudo`. On Linux the command ends `sudo -k`. On Windows it makes or takes both folders, `cineris` and `cineris\anchors`. It then reads the file back through the check and says whether it holds.
-- **C3, where it does not hold** (revised): a Linux user namespace; WSL with interop on or of unknown state; a Linux user holding or listed in `docker`, `lxd`, `incus-admin`, `libvirt` or `disk` (refused, not warned); on Windows anything but a standard user's unelevated token without the four privileges that write past a folder's list. `sudo` with `NOPASSWD` is warned of.
+- **C3, where it does not hold** (revised): a Linux user namespace; anywhere under WSL, whatever its interop, told by its kernel release, its variables or its marks; a harness run as root (any of the four user ids 0) or holding any capability; a Linux user holding or listed in `docker`, `lxd`, `incus-admin`, `libvirt`, `disk` or `microk8s` (refused, not warned); on Windows any account but a standard, non-elevated one whose privileges are all among a standard user's five, and none in Hyper-V Administrators. `sudo` with `NOPASSWD` is warned of.
 - **C4, its effect (the owner's):** where it holds and every store that carries a signature checks with its key, a session's approvals open with it at the start, with no password; the key file is never compared with it. Every yes still needs the password, and a yes whose key is not the anchor's is refused, saying the anchor must be replaced. `Verifier::from_anchor` is a second way to make a `Verifier`: **an exception to finding 10** ("no constructor from bytes, text or a file"), safe only because an `Anchor` is made only by the check.
 - **C5, a reset** (with what it does not do): the anchor still names the old key. Where a store does not check with it, the password is asked at the open, saying why ("a store does not check with the administrator's key: type your approvals' password"), and the key it makes checks every store alone. **A reset does not revoke:** what the old key signed still checks with the anchor until an administrator replaces it; the reset says so and prints the commands that remove it and install the new key's.
 
@@ -34,8 +34,8 @@ Under [decision 0043](0043-an-approval-counts-only-when-signed-with-a-key-the-pe
 ## What is given up
 
 - **A reset no longer revokes by itself** where an anchor is set: an administrator must replace it.
-- **Finding 10's rule has an exception** (C4), which a test of `cineris-policy` holds to the one constructor.
-- **What the holding cannot see** stays: a group from an NSS source no process holds, Docker Desktop's `docker-users` on Windows, `sudo`'s cached credential where `sudo -k` was left out, a harness run as root ([security.md](../security.md), section 3).
+- **Finding 10's rule has an exception** (C4), which a rule of `cargo xtask rules` (`xtask/src/rules/makers.rs`) holds to the one constructor.
+- **What the holding cannot see** stays: a group from an NSS source no process holds, Docker Desktop's `docker-users` on Windows, `sudo`'s cached credential where `sudo -k` was left out, and a `sudo` password typed in a shell whose files the model's code can change, which a false `sudo` or an alias can capture to give that code root ([security.md](../security.md), section 3). A harness run as root is refused, not a residual.
 
 ## Revisit when
 
