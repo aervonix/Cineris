@@ -124,8 +124,8 @@ fn live_smoke() {
     let first = scenario::desk(HAIKU, vec![user(scenario::PROMPTS[0])]);
     let (events, _) = live.send(&first);
     let wrote = final_usage(&events).tokens.clone();
-    let history =
-        scenario::after(first.messages.clone(), &events, &first).expect("the conversation goes on");
+    let history = scenario::after(first.messages.to_vec(), &events, &first)
+        .expect("the conversation goes on");
     let second = scenario::desk(HAIKU, history);
     let (events, _) = live.send(&second);
     let read = final_usage(&events).tokens.clone();

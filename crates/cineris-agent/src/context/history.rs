@@ -11,6 +11,7 @@
 //! from the one before it).
 
 use std::hash::{DefaultHasher, Hasher};
+use std::sync::Arc;
 
 use cineris_protocol::item::NoticeSource;
 use cineris_protocol::message::ToolResultPart;
@@ -73,7 +74,11 @@ struct Meta {
 /// The messages of an epoch.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct History {
-    messages: Vec<Message>,
+    /// Shared with the request being sent, if there is one, which then
+    /// holds the list as it was: a change made meanwhile copies it
+    /// (`Arc::make_mut`). The loop drops a request before it adds what
+    /// came of it, so the list is not copied in a turn.
+    messages: Arc<Vec<Message>>,
     meta: Vec<Meta>,
     /// Whether the epoch's first message carries the date: its first user
     /// message does, or its summary.
@@ -84,6 +89,11 @@ impl History {
     /// The messages, oldest first.
     pub(crate) fn messages(&self) -> &[Message] {
         &self.messages
+    }
+
+    /// The messages, shared: what a request is given.
+    pub(crate) fn shared(&self) -> Arc<Vec<Message>> {
+        Arc::clone(&self.messages)
     }
 
     /// How many messages there are.
@@ -177,7 +187,7 @@ impl History {
 
     /// Adds `shown` as the message of the recorded `item`.
     fn push_shown(&mut self, item: &Item, shown: &Item, before: usize) {
-        append(&mut self.messages, shown);
+        append(Arc::make_mut(&mut self.messages), shown);
         let source = match item {
             Item::UserMessage(_) => Source::User,
             Item::AssistantMessage(_) => Source::Assistant,
@@ -219,8 +229,9 @@ impl History {
     /// of the same items, so that a history read again from the log is the
     /// same bytes: a message that held only reasoning is left out.
     pub(crate) fn project_all(&mut self) {
-        let messages = std::mem::take(&mut self.messages);
+        let messages = Arc::unwrap_or_clone(std::mem::take(&mut self.messages));
         let meta = std::mem::take(&mut self.meta);
+        let kept = Arc::make_mut(&mut self.messages);
         for (message, mut meta) in messages.into_iter().zip(meta) {
             let message = if message.role == Role::Assistant {
                 project(&message)
@@ -231,7 +242,7 @@ impl History {
                 continue;
             }
             (meta.bytes, meta.fingerprint) = measure(&message);
-            self.messages.push(message);
+            kept.push(message);
             self.meta.push(meta);
         }
     }
@@ -277,7 +288,7 @@ impl History {
                 continue;
             }
             let (bytes, fingerprint) = measure(&message);
-            self.messages.push(message);
+            Arc::make_mut(&mut self.messages).push(message);
             self.meta.push(Meta {
                 end: meta.end.clone(),
                 source: meta.source,

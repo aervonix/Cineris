@@ -560,7 +560,7 @@ fn a_read_after_a_rewind_gives_the_content_the_rewind_took_away() {
         // The request after the rewind does not hold the first read, and
         // the second one is the file in full.
         let requests = world.provider.requests();
-        let sent = serde_json::to_string(&requests.last().unwrap().messages).unwrap();
+        let sent = serde_json::to_string(&*requests.last().unwrap().messages).unwrap();
         assert_eq!(sent.matches("pumpkin").count(), 1, "{sent}");
         let second = last_result_of(&front, "read");
         assert!(

@@ -198,8 +198,7 @@ fn the_prefix_holds_over_a_long_session_and_breaks_when_history_is_edited() {
         }
         // An edit to a message already sent is found, where it is.
         let mut edited = requests[4].clone();
-        let answer = edited
-            .messages
+        let answer = Arc::make_mut(&mut edited.messages)
             .iter_mut()
             .skip(1)
             .find(|message| matches!(message.parts.first(), Some(Part::Text(_))))

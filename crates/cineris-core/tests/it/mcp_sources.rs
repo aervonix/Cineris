@@ -226,7 +226,7 @@ fn a_servers_tools_change_the_index_by_notice_and_never_the_prefix() {
     assert_eq!(notice + 1, second.len() - 1, "just before the prompt");
     assert!(text(second.last().unwrap()).contains("second"));
     for request in &requests {
-        for message in &request.messages {
+        for message in request.messages.iter() {
             assert!(!text(message).contains("obey them"));
         }
     }

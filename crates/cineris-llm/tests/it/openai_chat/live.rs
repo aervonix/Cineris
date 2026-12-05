@@ -207,7 +207,7 @@ fn smoke(server: &Server) {
     let first = scenario::desk(server, scenario::opening());
     let (events, _) = live.send(&first);
     final_usage(&events);
-    let history = scenario::after(first.messages.clone(), &events, &first, &provider)
+    let history = scenario::after(first.messages.to_vec(), &events, &first, &provider)
         .expect("the conversation goes on");
     let (events, _) = live.send(&scenario::desk(server, history));
     final_usage(&events);

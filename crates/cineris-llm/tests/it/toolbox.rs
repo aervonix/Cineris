@@ -24,6 +24,7 @@
 //! which warns when the binary no longer sends the kept tools.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use cineris_llm::anthropic::AnthropicMessages;
 use cineris_llm::openai_chat::OpenAiChat;
@@ -105,9 +106,9 @@ pub(crate) fn request(provider: &str) -> ModelRequest {
         )
     };
     request.system = "You are a coding agent working in a repository.".to_owned();
-    request.messages = vec![anthropic::user(
+    request.messages = Arc::new(vec![anthropic::user(
         "Reply with the single word ready, and do not call a tool.",
-    )];
+    )]);
     request.tools = kept
         .tools
         .iter()

@@ -495,7 +495,10 @@ mod tests {
         let Part::Reasoning(part) = &message.parts[0] else {
             unreachable!()
         };
-        assert!(part.held_bytes() < text.len() + 128, "the text is held twice");
+        assert!(
+            part.held_bytes() < text.len() + 128,
+            "the text is held twice"
+        );
         assert_eq!(part.raw().unwrap(), block);
         let Some(Item::AssistantMessage(stored)) =
             for_disk(&filter, &Item::AssistantMessage(message))

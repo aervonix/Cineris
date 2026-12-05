@@ -93,8 +93,8 @@ pub struct Assembled {
     pub system: String,
     /// The tools the model may call, in the order they are declared.
     pub tools: Vec<ToolDefinition>,
-    /// The conversation, oldest first.
-    pub messages: Vec<Message>,
+    /// The conversation, oldest first: the context's own, shared.
+    pub messages: Arc<Vec<Message>>,
     /// Where the cacheable parts end.
     pub cache: CacheHints,
 }
@@ -656,7 +656,7 @@ impl Context {
         Assembled {
             system,
             tools,
-            messages: self.history.messages().to_vec(),
+            messages: self.history.shared(),
             cache: CacheHints {
                 stable_prefix: true,
                 history: true,

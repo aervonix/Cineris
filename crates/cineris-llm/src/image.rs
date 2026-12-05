@@ -127,7 +127,21 @@ pub(crate) async fn inline_images(
     if !request.model.info.input.contains(&Modality::Image) {
         return Inlined::Done;
     }
-    for message in &mut request.messages {
+    // The conversation is shared with the context that holds it, and is
+    // copied for this request only when it has an image to load.
+    let to_load = |part: &Part| matches!(part, Part::Image(image) if image.data.is_none() && image.artifact.is_some());
+    let any = request
+        .messages
+        .iter()
+        .flat_map(|message| &message.parts)
+        .any(|part| match part {
+            Part::ToolResult(result) => result.content.iter().any(to_load),
+            other => to_load(other),
+        });
+    if !any {
+        return Inlined::Done;
+    }
+    for message in std::sync::Arc::make_mut(&mut request.messages) {
         for part in &mut message.parts {
             let nested = match part {
                 Part::ToolResult(result) => result.content.as_mut_slice(),

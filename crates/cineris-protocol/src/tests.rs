@@ -1509,7 +1509,11 @@ fn a_reasoning_block_is_sent_trimmed_and_only_when_it_is_an_object() {
         (block[..block.len() - 1].to_owned(), None),
     ] {
         let part = ReasoningPart::new(text.clone(), Some(RawJson::new(raw.as_str())));
-        assert_eq!(part.raw().unwrap(), raw, "the block itself is kept as it is");
+        assert_eq!(
+            part.raw().unwrap(),
+            raw,
+            "the block itself is kept as it is"
+        );
         let mut out = String::from("[");
         assert_eq!(part.write_raw_object(&mut out), sent.is_some(), "{raw}");
         assert_eq!(out, format!("[{}", sent.unwrap_or_default()));
