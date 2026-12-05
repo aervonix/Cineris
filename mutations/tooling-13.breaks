@@ -1225,42 +1225,6 @@ replace: expression.contains("no-such-input")
 caught-by:
     rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
 
-[break] rules-scratch-declared-input-not-seen
-rule: A workflow that declares a `scratch` input is held to the rule.
-file: xtask/src/rules/workflows.rs
-in: reads_scratch
-find: compact == "scratch:"
-replace: compact == "no-such-input:"
-caught-by:
-    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
-
-[break] rules-scratch-indexed-input-not-seen
-rule: A workflow that indexes `inputs` is held to the rule.
-file: xtask/src/rules/workflows.rs
-in: reads_scratch
-find: expression.contains("inputs[")
-replace: expression.contains("no-such[")
-caught-by:
-    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
-
-[break] rules-scratch-inputs-whole-not-seen
-rule: A workflow that hands over the inputs whole is held to the rule.
-file: xtask/src/rules/workflows.rs
-in: reads_scratch
-find: expression.contains("tojson(inputs")
-replace: expression.contains("no-such(inputs")
-caught-by:
-    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
-
-[break] rules-scratch-event-whole-not-seen
-rule: A workflow that hands over the event whole is held to the rule.
-file: xtask/src/rules/workflows.rs
-in: reads_scratch
-find: expression.contains("tojson(github")
-replace: expression.contains("no-such(github")
-caught-by:
-    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
-
 [break] rules-scratch-expression-case-kept
 rule: Expressions are read without regard to case.
 file: xtask/src/rules/workflows.rs
@@ -1315,51 +1279,6 @@ replace: if written.is_some() && !reads_scratch_input {
 caught-by:
     rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
 
-[break] rules-scratch-token-unchecked
-rule: The token goes only in the one expression for a `size` command.
-file: xtask/src/rules/workflows.rs
-in: scratch_input
-find: if token && expression != SCRATCH_TOKEN {
-replace: if token && expression == "never" {
-caught-by:
-    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
-
-[break] rules-scratch-token-unseen
-rule: An expression that names the token is checked.
-file: xtask/src/rules/workflows.rs
-in: scratch_input
-find: let token = expression.contains("token")
-replace: let token = expression.contains("no-such-token")
-caught-by:
-    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
-
-[break] rules-scratch-github-indexed
-rule: Indexing the `github` context is checked as the token.
-file: xtask/src/rules/workflows.rs
-in: scratch_input
-find: || expression.contains("github[")
-replace: || expression.contains("no-such[")
-caught-by:
-    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
-
-[break] rules-scratch-github-whole
-rule: The `github` context handed over whole is checked as the token.
-file: xtask/src/rules/workflows.rs
-in: scratch_input
-find: || expression.contains("tojson(github")
-replace: || expression.contains("no-such(github")
-caught-by:
-    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
-
-[break] rules-scratch-env-whole
-rule: The `env` context handed over whole is checked as the token.
-file: xtask/src/rules/workflows.rs
-in: scratch_input
-find: || expression.contains("tojson(env");
-replace: || expression.contains("no-such(env");
-caught-by:
-    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
-
 [break] rules-scratch-bare-token
 rule: The token or a secret outside an expression is refused too.
 file: xtask/src/rules/workflows.rs
@@ -1375,5 +1294,221 @@ file: xtask/src/rules/workflows.rs
 in: scratch_input
 find: if open {
 replace: if false {
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-declared-input-not-seen
+rule: A workflow that declares a `scratch` input, quoted or with a comment, is held to the rule.
+file: xtask/src/rules/workflows.rs
+in: declares_scratch
+find: .eq_ignore_ascii_case("scratch")
+replace: .eq_ignore_ascii_case("no-such-input")
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-escape-hides-the-reading
+rule: An escape in a double-quoted value, which may hide the reading, holds the workflow to the rule.
+file: xtask/src/rules/workflows.rs
+in: reads_scratch
+find: || escapes_in_double_quotes(line))
+replace: )
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-token-unchecked
+rule: The token goes only in the one expression for a `size` command.
+file: xtask/src/rules/workflows.rs
+in: scratch_input
+find: if may_give_the_token(expression) && expression != SCRATCH_TOKEN {
+replace: if may_give_the_token(expression) && expression == "never" {
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-token-unseen
+rule: An expression that names the token is checked.
+file: xtask/src/rules/workflows.rs
+in: may_give_the_token
+find: expression.contains("token")
+replace: expression.contains("no-such-token")
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-filter-unseen
+rule: A filter `.*` may hand over the token.
+file: xtask/src/rules/workflows.rs
+in: may_give_the_token
+find: || expression.contains(".*")
+replace: || expression.contains("no-such")
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-json-unseen
+rule: A context handed over as JSON may hold the token.
+file: xtask/src/rules/workflows.rs
+in: may_give_the_token
+find: || expression.contains("tojson(")
+replace: || expression.contains("no-such(")
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-github-whole
+rule: The `github` context handed over whole is checked as the token.
+file: xtask/src/rules/workflows.rs
+in: may_give_the_token
+find: ["github", "env", "steps"]
+replace: ["no-such", "env", "steps"]
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-filter-read-as-a-field
+rule: A filter `.*` hands over the context whole.
+file: xtask/src/rules/workflows.rs
+in: whole_context
+find: Some('.') => after.next() == Some('*'),
+replace: Some('.') => false,
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-field-of-another-read-as-a-context
+rule: A name after a `.` is a field, not a context.
+file: xtask/src/rules/workflows.rs
+in: whole_context
+find: word_start && whole
+replace: whole
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-escape-in-a-value-unseen
+rule: A double-quoted value with a backslash is refused.
+file: xtask/src/rules/workflows.rs
+in: escapes_in_double_quotes
+find: double(item) || double(value)
+replace: double(item)
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-escape-in-a-flow-unseen
+rule: A flow collection with a double-quoted backslash is refused.
+file: xtask/src/rules/workflows.rs
+in: escapes_in_double_quotes
+find: || flow(item) || flow(value)
+replace: || flow(item)
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-escape-taken
+rule: A scratch-reading workflow writes no escape in a double-quoted value.
+file: xtask/src/rules/workflows.rs
+in: scratch_input
+find: if escapes_in_double_quotes(line) {
+replace: if false {
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-secrets-key-taken
+rule: A scratch-reading workflow passes no secret to a called workflow.
+file: xtask/src/rules/workflows.rs
+in: scratch_input
+find: if key == "secrets" {
+replace: if false {
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-called-workflow-taken
+rule: A scratch-reading workflow calls no other workflow.
+file: xtask/src/rules/workflows.rs
+in: scratch_input
+find: if key == "uses" && value.contains(".github/workflows/") {
+replace: if false {
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-checkout-keeps-the-token
+rule: Each checkout of a scratch-reading workflow keeps no token.
+file: xtask/src/rules/workflows.rs
+in: scratch_input
+find: if checkout_keeps_the_token(&lines, at) {
+replace: if false {
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-persist-credentials-unread
+rule: A checkout that says `persist-credentials: false` passes.
+file: xtask/src/rules/workflows.rs
+in: checkout_keeps_the_token
+find: == "persist-credentials: false"
+replace: == "never"
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-checkout-step-one-line
+rule: A checkout's step goes on over its deeper lines.
+file: xtask/src/rules/workflows.rs
+in: checkout_keeps_the_token
+find: *offset == 0 || *in_block || indent(below) > dash
+replace: *offset == 0
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-checkout-step-begins-at-uses
+rule: A checkout's step begins at its `- `, above `uses:`.
+file: xtask/src/rules/workflows.rs
+in: checkout_keeps_the_token
+find: let first = if trimmed.starts_with("- ") {
+replace: let first = if true {
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-block-scalar-unread
+rule: A block scalar's lines are read whole, comments and all.
+file: xtask/src/rules/workflows.rs
+in: scratch_lines
+find: block = Some(indent + (trimmed.len() - item.len()));
+replace: block = None;
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-comment-read
+rule: A whole-line comment outside a script is no code.
+file: xtask/src/rules/workflows.rs
+in: scratch_lines
+find: if trimmed.starts_with('#') || trimmed.is_empty() {
+replace: if trimmed.is_empty() {
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-inputs-whole-unread
+rule: A workflow that hands over `inputs` whole, or indexes it, is held to the rule.
+file: xtask/src/rules/workflows.rs
+in: reads_scratch
+find: "inputs", "github"
+replace: "no-such", "github"
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-github-whole-unread
+rule: A workflow that hands over `github` whole is held to the rule.
+file: xtask/src/rules/workflows.rs
+in: reads_scratch
+find: "github", "github.event"
+replace: "no-such", "github.event"
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-event-whole-unread
+rule: A workflow that hands over the event whole is held to the rule.
+file: xtask/src/rules/workflows.rs
+in: reads_scratch
+find: "github.event", "github.event.inputs"]
+replace: "no-such", "github.event.inputs"]
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-event-inputs-whole-unread
+rule: A workflow that hands over the event's inputs whole is held to the rule.
+file: xtask/src/rules/workflows.rs
+in: reads_scratch
+find: "github.event.inputs"]
+replace: "no-such"]
 caught-by:
     rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
