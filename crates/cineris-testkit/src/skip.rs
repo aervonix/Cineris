@@ -14,7 +14,8 @@
 //! };
 //! ```
 //!
-//! It prints the reason on its own line, as the test printed it before, so a
+//! It prints the reason on its own line, the text the test printed before,
+//! on standard output (some tests printed it on standard error), so a
 //! reader of `--no-capture` output sees what they saw. And when
 //! [`VARIABLE`] names a folder, it also writes one record there: the test's
 //! binary, the test's name and the reason. `cargo xtask test` and
@@ -25,6 +26,15 @@
 //! A helper that a test asks whether it can run (the sandbox's tests'
 //! `enforcing()`) calls [`skip`] itself where it says no, and leaves the
 //! `return` to the test.
+//!
+//! **A child's skip is not the test's.** A child a test starts from its own
+//! binary inherits the test's environment, the folder and nextest's name
+//! of the test included. [`crate::rerun::Rerun`] takes the variable out of
+//! the child's environment, since its child runs the same test under the
+//! same name; and a skip records only on the thread nextest names, so that
+//! a child that runs another test as its entry (a role of
+//! [`crate::children`] or [`crate::role`]), or a skip on a thread of no
+//! test, prints its reason and records nothing.
 //!
 //! **The record.** One file per process, `<pid>.skips`, in the folder, so
 //! that two tests never write one file at once; a line per skip, the three
@@ -62,7 +72,7 @@ pub const VARIABLE: &str = "CINERIS_TESTKIT_SKIPS";
 /// fail the test: the count is a convenience, the test's result is not.
 #[allow(
     clippy::print_stdout,
-    reason = "the reason is printed where the test printed it before"
+    reason = "the reason is printed for a reader of the test's output, as the test printed it before"
 )]
 pub fn skip(reason: impl Display) {
     let reason = reason.to_string();
@@ -70,6 +80,12 @@ pub fn skip(reason: impl Display) {
     let Some(folder) = std::env::var_os(VARIABLE) else {
         return;
     };
+    if !is_the_test(
+        std::env::var("NEXTEST_TEST_NAME").ok().as_deref(),
+        std::thread::current().name(),
+    ) {
+        return;
+    }
     let folder = std::path::Path::new(&folder);
     if let Err(error) = write(folder, &record(&binary(), &test_name(), &reason)) {
         #[allow(
@@ -80,6 +96,18 @@ pub fn skip(reason: impl Display) {
             eprintln!("the skip was not recorded in {}: {error}", folder.display());
         }
     }
+}
+
+/// Whether a process whose environment names the test `named` (nextest's
+/// `NEXTEST_TEST_NAME`) and that asks from the thread called `thread` is
+/// that test itself. A child a test starts from its own binary inherits the
+/// test's environment, the variable and the folder included, and runs
+/// another test as its entry (a role), or its `main` thread is no test's: a
+/// skip there is the child's, printed and not recorded, or it would be
+/// filed under the test that started it. With no name from nextest there
+/// is nothing to tell them apart by, and the skip is recorded.
+fn is_the_test(named: Option<&str>, thread: Option<&str>) -> bool {
+    named.is_none_or(|named| thread == Some(named))
 }
 
 /// Appends `line` to this process's file in `folder`, made if need be.
@@ -152,6 +180,72 @@ mod tests {
             std::fs::read_to_string(file).unwrap(),
             "b\tt\tone\nb\tt\ttwo\n"
         );
+    }
+
+    #[test]
+    fn only_the_test_nextest_names_records() {
+        assert!(is_the_test(Some("m::a"), Some("m::a")));
+        // A child run as another test's role, or on a thread of no test.
+        assert!(!is_the_test(Some("m::a"), Some("m::child_entry")));
+        assert!(!is_the_test(Some("m::a"), Some("main")));
+        assert!(!is_the_test(Some("m::a"), None));
+        // Outside nextest there is no name to go by.
+        assert!(is_the_test(None, Some("m::a")));
+    }
+
+    #[test]
+    fn a_rerun_of_the_test_is_not_given_the_folder() {
+        let command = crate::rerun::Rerun::test("m::a").command();
+        assert!(
+            command
+                .get_envs()
+                .any(|(name, value)| name == VARIABLE && value.is_none()),
+            "{command:?}"
+        );
+    }
+
+    /// The child of [`sys_a_child_that_skips_records_nothing`]: it skips,
+    /// when started as that child, and does nothing otherwise.
+    #[test]
+    fn child_that_skips() {
+        if std::env::var_os("CINERIS_TESTKIT_SKIP_CHILD").is_none() {
+            return;
+        }
+        skip("the child skips");
+    }
+
+    /// A child started from the test binary inherits the test's
+    /// environment, and with it the folder and the test's name: its skip
+    /// is printed and not recorded, while the test itself, named, records.
+    #[test]
+    fn sys_a_child_that_skips_records_nothing() {
+        let scratch = crate::Scratch::outside("cineris-testkit-skip", "child");
+        let folder = scratch.join("skips");
+        let entry = "skip::tests::child_that_skips";
+        let run = |named: &str| {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([entry, "--exact", "--nocapture", "--test-threads", "1"])
+                .env("CINERIS_TESTKIT_SKIP_CHILD", "1")
+                .env(VARIABLE, &folder)
+                .env("NEXTEST_TEST_NAME", named)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("the child skips"),
+                "{output:?}"
+            );
+        };
+        run("skip::tests::sys_a_child_that_skips_records_nothing");
+        let records = || {
+            std::fs::read_dir(&folder)
+                .map(|entries| entries.count())
+                .unwrap_or(0)
+        };
+        assert_eq!(records(), 0, "a child's skip was filed under its parent");
+        // The same child, named as the test it runs, records.
+        run(entry);
+        assert_eq!(records(), 1);
     }
 
     #[test]

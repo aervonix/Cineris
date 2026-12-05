@@ -822,9 +822,8 @@ fn a_pipe_is_reached_only_when_the_user_owns_it() {
             if error.raw_os_error() == Some(ERROR_INVALID_OWNER.cast_signed())
                 && std::env::var_os("CI").is_none() =>
         {
-            return cineris_testkit::skip(format_args!(
-                "not run: a pipe owned by another cannot be made unelevated ({error})"
-            ));
+            eprintln!("not run: a pipe owned by another cannot be made unelevated ({error})");
+            return;
         }
         Err(error) => panic!("a pipe the administrators own was not made: {error}"),
     };

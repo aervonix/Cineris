@@ -1849,8 +1849,8 @@ caught-by:
 rule: A `sys_` test that prints a reason and returns is refused.
 file: xtask/src/rules/test_skips.rs
 in: check_function
-find: && text(end + 2) == "return"
-replace: && text(end + 2) == "no-such"
+find: && let Some(bare) = bare_return_after(body, end + 2)
+replace: && let Some(bare) = None::<usize>
 caught-by:
     rules::test_skips::tests::a_sys_test_that_prints_and_returns_is_refused
 
@@ -1880,3 +1880,130 @@ find: if function.test {
 replace: if false {
 caught-by:
     rules::test_skips::tests::a_test_that_records_a_skip_returns_with_it
+
+[break] rule-skip-after-a-check-passes
+rule: A test's skip, or its call of a helper that records one, after the test has checked something is refused.
+file: xtask/src/rules/test_skips.rs
+in: whole_skips
+find: && let Some(check) = checked_before(body, at)
+replace: && let Some(check) = None::<usize>
+caught-by:
+    rules::test_skips::tests::a_skip_after_a_check_is_refused
+
+[break] rule-skip-closure-check-uncounted
+rule: A check in a closure the test called before its skip counts as a check.
+file: xtask/src/rules/test_skips.rs
+in: checked_before
+find: "|" => called_before(body, open, at),
+replace: "|" => false,
+caught-by:
+    rules::test_skips::tests::a_skip_after_a_check_is_refused
+
+[break] rule-skip-condition-check-counted
+rule: A check inside a block that returns (an earlier skip's own condition) is not a check before the skip.
+file: xtask/src/rules/test_skips.rs
+in: checked_before
+find: _ => !returns(open)
+replace: _ => true
+caught-by:
+    rules::test_skips::tests::a_skip_after_a_check_is_refused
+
+[break] rule-skip-plain-return-after-a-check-refused
+rule: After a check, a sys_ test's print and plain return, with no record, is the form to use and passes.
+file: xtask/src/rules/test_skips.rs
+in: check_function
+find: if !allowed(line) && checked_before(body, at).is_none() {
+replace: if !allowed(line) {
+caught-by:
+    rules::test_skips::tests::a_skip_after_a_check_is_refused
+
+[break] rule-skip-and-after-passes
+rule: A recording helper's call followed by `&&` or `||` in its condition is not returned from on its answer alone.
+file: xtask/src/rules/test_skips.rs
+in: returned_at_once
+find: "&" | "|" if depth == 0 && text(next + 1) == text(next) => return false,
+replace: "&" | "|" if false => return false,
+caught-by:
+    rules::test_skips::tests::a_condition_that_is_not_the_helpers_answer_alone_is_refused
+
+[break] rule-skip-or-before-passes
+rule: A recording helper's call after `&&` or `||` in its condition is not returned from on its answer alone.
+file: xtask/src/rules/test_skips.rs
+in: returned_at_once
+find: "&" | "|" if depth == 0 && before > 0 && text(before - 1) == text(before) => {
+replace: "&" | "|" if false => {
+caught-by:
+    rules::test_skips::tests::a_condition_that_is_not_the_helpers_answer_alone_is_refused
+
+[break] rule-skip-alias-unread
+rule: A recording helper brought in under another name (`use … as name`) is known by that name.
+file: xtask/src/rules/test_skips.rs
+in: functions
+find: aliases.insert(text(index + 1).to_owned(), text(index - 1).to_owned());
+replace: let _ = &aliases;
+caught-by:
+    rules::test_skips::tests::a_helper_brought_in_under_another_name_or_by_a_glob_is_known
+
+[break] rule-skip-glob-unread
+rule: A recording helper brought in by a glob (`use …::module::*`) is known.
+file: xtask/src/rules/test_skips.rs
+in: functions
+find: globs.insert(text(index - 3).to_owned());
+replace: let _ = &globs;
+caught-by:
+    rules::test_skips::tests::a_helper_brought_in_under_another_name_or_by_a_glob_is_known
+
+[break] rule-skip-print-clean-up-return-passes
+rule: A sys_ test's print followed by a bare return with other statements between is refused.
+file: xtask/src/rules/test_skips.rs
+in: bare_return_after
+find: for at in from..body.len() {
+replace: for at in from..body.len().min(from + 2) {
+caught-by:
+    rules::test_skips::tests::a_sys_test_that_prints_cleans_up_and_returns_or_returns_from_a_match_is_refused
+
+[break] rule-skip-match-arm-return-passes
+rule: A sys_ test's match arm that is a bare return is refused.
+file: xtask/src/rules/test_skips.rs
+in: check_function
+find: refuse(at + 2, "returns from a match arm");
+replace: let _ = at;
+caught-by:
+    rules::test_skips::tests::a_sys_test_that_prints_cleans_up_and_returns_or_returns_from_a_match_is_refused
+
+[break] skip-child-recorded
+rule: A skip records only on the thread of the test nextest names: a child run as another test's entry prints and records nothing.
+file: crates/cineris-testkit/src/skip.rs
+in: skip
+find: if !is_the_test(
+replace: if false && !is_the_test(
+caught-by:
+    cineris-testkit skip::tests::sys_a_child_that_skips_records_nothing
+
+[break] skip-child-told-apart-by-nothing
+rule: A process is the test only when the thread asking is the test nextest names.
+file: crates/cineris-testkit/src/skip.rs
+in: is_the_test
+find: named.is_none_or(|named| thread == Some(named))
+replace: named.is_none_or(|_| thread.is_some())
+caught-by:
+    cineris-testkit skip::tests::only_the_test_nextest_names_records
+    cineris-testkit skip::tests::sys_a_child_that_skips_records_nothing
+
+[break] rerun-child-given-the-skips-folder
+rule: A test run again in a child is not given the folder skips are recorded in.
+file: crates/cineris-testkit/src/rerun.rs
+in: command
+find: .env_remove(crate::skip::VARIABLE)
+replace: .env_remove("CINERIS_TESTKIT_NOT_A_VARIABLE")
+caught-by:
+    cineris-testkit skip::tests::a_rerun_of_the_test_is_not_given_the_folder
+
+[break] steps-every-command-not-given
+rule: Every cargo command xtask runs is given the variables set for every command (the skips' folder).
+file: xtask/src/steps.rs
+in: cargo_command
+find: .envs(every_command())
+replace: .envs(std::iter::empty::<(&str, OsString)>())
+caught-by:
+    steps::tests::every_cargo_command_is_given_the_variables_set_for_every_command

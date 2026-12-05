@@ -373,7 +373,7 @@ fn sys_a_file_swapped_for_a_fifo_or_a_link_is_neither_waited_on_nor_followed() {
     let made = std::process::Command::new("mkfifo").arg(&path).status();
     if !made.is_ok_and(|status| status.success()) {
         assert!(!crate::in_ci(), "mkfifo is needed in CI");
-        return cineris_testkit::skip("no mkfifo here: nothing to test");
+        return;
     }
     let refused = {
         let (store, path) = (Arc::clone(&store), path.clone());

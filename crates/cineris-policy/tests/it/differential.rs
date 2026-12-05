@@ -486,7 +486,8 @@ fn sys_powershell_reads_a_modelled_line_as_the_analysis_does() {
     let scratch = cineris_testkit::scratch!("differential_powershell");
     let Some(got) = run_powershell(&lines, &scratch) else {
         assert!(!in_ci(), "`pwsh` is needed in CI");
-        return cineris_testkit::skip("skipped: no `pwsh` here");
+        println!("skipped: no `pwsh` here");
+        return;
     };
     assert_eq!(
         got.len(),

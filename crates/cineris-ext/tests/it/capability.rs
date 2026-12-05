@@ -149,7 +149,7 @@ fn a_link_outside_that_leads_in_is_judged_where_it_leads() {
         &setup.scratch.join("outside/notes.md"),
         false,
     ) {
-        return cineris_testkit::skip("skipped: cannot make a link here");
+        return;
     }
     assert!(refused_by(
         setup.read(&setup.absolute("outside/notes.md")),

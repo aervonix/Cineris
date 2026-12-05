@@ -154,6 +154,9 @@ impl Rerun {
                 "1",
             ])
             .env(CHILD, "1")
+            // A skip of the child is not the test's: it is printed, not
+            // recorded (`crate::skip`).
+            .env_remove(crate::skip::VARIABLE)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
