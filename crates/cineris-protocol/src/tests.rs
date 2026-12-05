@@ -330,9 +330,20 @@ fn the_golden_values_round_trip_exactly() {
                 // hash a yes pins each resource by, absent where there is
                 // none.
                 let request = round_trip::<crate::methods::TrustRequest>(value);
-                assert!(request.resources[0].hash.is_some());
-                assert!(request.resources[2].hash.is_none());
-                assert!(request.proposal.is_some());
+                if let Some(crate::methods::ApprovalProposal::UserConfig { .. }) = request.proposal
+                {
+                    // Since the third: the question about the user's own
+                    // file, whose settings carry no hash, since the yes
+                    // signs the file's whole content.
+                    assert!(request.resources.iter().all(|resource| {
+                        resource.kind == crate::methods::TrustResourceKind::UserSetting
+                            && resource.hash.is_none()
+                    }));
+                } else {
+                    assert!(request.resources[0].hash.is_some());
+                    assert!(request.resources[2].hash.is_none());
+                    assert!(request.proposal.is_some());
+                }
             }
             other => panic!("the values file names a type this test does not read: {other:?}"),
         }
