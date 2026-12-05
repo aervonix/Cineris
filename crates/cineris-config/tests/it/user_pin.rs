@@ -834,7 +834,10 @@ fn awaiting_a_yes_a_providers_destination_waits() {
     assert_eq!(value(&loaded, "providers.corp.idle_timeout"), "\"5m\"");
     let waits = keys_waiting(&loaded);
     for key in ["credentials.store", "http.proxy", "providers.corp.base_url"] {
-        assert!(waits.iter().any(|waiting| waiting == key), "{key}: {waits:?}");
+        assert!(
+            waits.iter().any(|waiting| waiting == key),
+            "{key}: {waits:?}"
+        );
     }
 }
 

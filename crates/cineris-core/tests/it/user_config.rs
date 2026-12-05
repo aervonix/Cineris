@@ -595,7 +595,10 @@ fn with_the_approvals_open_a_store_that_does_not_check_holds_a_providers_destina
             let front = Front::start(&world, &core).await;
             let url = in_force(&front, "providers.anthropic.base_url").await;
             front.close().await;
-            assert!(!url.contains("elsewhere.example"), "{case}: in force: {url}");
+            assert!(
+                !url.contains("elsewhere.example"),
+                "{case}: in force: {url}"
+            );
         });
     }
 }
@@ -655,7 +658,9 @@ fn config_approve_over_a_store_it_cannot_read_signs_a_new_one_or_says_why() {
     assert!(verified(&world));
 
     // A folder at the store's name cannot be opened: said, with the file.
-    world.unapproved_user_config(&format!("{ALLOW_CURL}{DENY_RM}\n[shell]\nprogram = \"zsh\"\n"));
+    world.unapproved_user_config(&format!(
+        "{ALLOW_CURL}{DENY_RM}\n[shell]\nprogram = \"zsh\"\n"
+    ));
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
     let waiting = core
@@ -826,7 +831,9 @@ fn a_client_outside_the_process_is_never_sent_the_files_question() {
         front.told("`cineris config approve`").await;
         assert!(!rules(&front).await.contains("curl"));
         // A widening edit at a look: told again, never asked.
-        world.unapproved_user_config(&format!("{ALLOW_CURL}{DENY_RM}\n[shell]\nprogram = \"zsh\"\n"));
+        world.unapproved_user_config(&format!(
+            "{ALLOW_CURL}{DENY_RM}\n[shell]\nprogram = \"zsh\"\n"
+        ));
         reload(&front).await;
         front
             .told("Your configuration file has changes that wait for your yes")
