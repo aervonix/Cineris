@@ -29,12 +29,12 @@ use crate::document::{self, Document};
 use crate::env::Env;
 use crate::key::KeyPath;
 use crate::layer::{Diagnostic, LayerKind, Origin, Severity, Withheld};
-use crate::managed::{self, Verdict};
 use crate::mcp::ProjectMcpFile;
 use crate::merge::{self, LayerView, Merger, Source};
 use crate::schema::{self, Effect, EnvText, Lookup, Meta, Setting, Settings};
 use crate::user_pin::{UserGate, UserPin, UserPinState};
 use crate::validate::{self, Checked};
+use cineris_base::admin_file::{self, Verdict};
 
 /// A configuration file larger than this is refused. A real one is a few
 /// kilobytes.
@@ -1073,7 +1073,7 @@ pub(crate) fn refuse_unread(
 /// Reads, parses and checks one file, named `file` and read from
 /// `location`. `None`: the file is not there. `Some(None)`: it is there and
 /// is not a layer: it has an error, or, with `administrators_only`, the
-/// user could change it (`crate::managed`); either was reported.
+/// user could change it (`cineris_base::admin_file`); either was reported.
 fn read_layer(
     kind: LayerKind,
     file: &Path,
@@ -1094,7 +1094,7 @@ fn read_layer(
             key: None,
             message,
         };
-        match managed::check(path) {
+        match admin_file::check(path) {
             Verdict::Missing => return None,
             Verdict::Administrators => {}
             Verdict::NotAdministrators(why) => {
