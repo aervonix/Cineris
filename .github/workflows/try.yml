@@ -82,7 +82,7 @@ on:
         required: false
         default: ""
       against:
-        description: "A ref to compare the branch with, both run in turn on one runner (count rounds), for test or perf -p CRATE. Empty: no comparison."
+        description: "A ref to compare the branch with, both run in turn on one runner, for test or perf -p CRATE (count rounds), or startup (count runs a row in each of 5 rounds). Empty: no comparison."
         required: false
         default: ""
       label:

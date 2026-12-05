@@ -91,41 +91,56 @@ pub(crate) struct Request<'a> {
 pub(crate) fn run(request: &Request) -> Result<()> {
     super::check_profile_name(request.profile)?;
     let base = checked_base(request.base)?;
+    let kept = std::env::temp_dir().join(format!("cineris-startup-ab-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&kept);
+    let results = compare(
+        request,
+        &base,
+        &kept,
+        |tree| build(request.profile, tree),
+        |binary| super::measure_once(binary, request.runs, None),
+    );
+    let _ = fs::remove_dir_all(&kept);
+    perf_ab::report_and_keep(&results?, "Start-up of two trees on one runner")
+}
+
+/// Builds each side with `build` (`None` is this tree, the head), copies
+/// each binary to its own folder under `kept` as soon as it is built, so
+/// that the other tree's build, should the two share a build directory,
+/// changes nothing measured, and measures the rounds with `measure`.
+fn compare(
+    request: &Request,
+    base: &Path,
+    kept: &Path,
+    mut build: impl FnMut(Option<&Path>) -> Result<PathBuf>,
+    mut measure: impl FnMut(&Path) -> Result<Vec<(String, Vec<f64>)>>,
+) -> Result<Results> {
     let label = request
         .label
         .map_or_else(|| base.display().to_string(), str::to_owned);
-    // Each side's binary is copied to a folder of this command's own as
-    // soon as it is built, so that the other tree's build, should the two
-    // share a build directory, changes nothing measured.
-    let kept = std::env::temp_dir().join(format!("cineris-startup-ab-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&kept);
-    let outcome = (|| {
-        println!("== building the head (this tree) ==");
-        let head = keep(&build(request.profile, None)?, &kept.join("head"))?;
-        println!("== building the base ({label}) ==");
-        let base = keep(&build(request.profile, Some(&base))?, &kept.join("base"))?;
-        drive(request.rounds, |side, round| {
-            let (name, binary) = match side {
-                Side::Head => ("head (this tree)".to_owned(), &head),
-                Side::Base => (format!("base ({label})"), &base),
-            };
-            println!("== round {round} of {}: the {name} ==", request.rounds);
-            super::measure_once(binary, request.runs, None)
-        })
-    })();
-    let _ = fs::remove_dir_all(&kept);
-    let results = Results {
+    println!("== building the head (this tree) ==");
+    let head = keep(&build(None)?, &kept.join("head"))?;
+    println!("== building the base ({label}) ==");
+    let base = keep(&build(Some(base))?, &kept.join("base"))?;
+    let rounds = drive(request.rounds, |side, round| {
+        let (name, binary) = match side {
+            Side::Head => ("head (this tree)".to_owned(), &head),
+            Side::Base => (format!("base ({label})"), &base),
+        };
+        println!("== round {round} of {}: the {name} ==", request.rounds);
+        measure(binary)
+    })?;
+    Ok(Results {
         label,
         profile: request.profile.to_owned(),
         packages: Vec::new(),
         rounds: request.rounds,
-        series: perf_ab::collect(&outcome?),
+        series: perf_ab::collect(&rounds),
         subject: Some(format!(
             "{SUBJECT}, {} runs a row in each round",
             request.runs
         )),
-    };
-    perf_ab::report_and_keep(&results, "Start-up of two trees on one runner")
+    })
 }
 
 /// The base tree, absolute, refused when it is no workspace or is this one.
@@ -137,6 +152,18 @@ fn checked_base(base: &Path) -> Result<PathBuf> {
     if !base.join("Cargo.toml").is_file() {
         return Err(format!(
             "`--base {}` is not a checkout of the workspace: it has no Cargo.toml",
+            base.display()
+        ));
+    }
+    // The same folder however it is spelled: the case on Windows, a link
+    // to it, a `\\?\` prefix. Both sides would be one binary, and every row
+    // "within noise".
+    let canonical = |path: &Path| fs::canonicalize(path).ok();
+    if crate::workspace::same_tree(&head, &base)
+        || canonical(&head).is_some_and(|head| canonical(&base) == Some(head))
+    {
+        return Err(format!(
+            "`--base {}` is this tree: an A/B compares two checkouts",
             base.display()
         ));
     }
@@ -172,8 +199,118 @@ fn keep(binary: &Path, folder: &Path) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Side, drive, medians, order};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use super::{Request, Side, checked_base, compare, drive, medians, order};
     use crate::perf_ab;
+
+    #[test]
+    fn each_side_measures_its_own_trees_binary_however_the_builds_share_a_folder() {
+        let scratch =
+            std::env::temp_dir().join(format!("cineris-xtask-startup-ab-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&scratch);
+        let built = scratch.join("target").join("dist").join("cineris");
+        fs::create_dir_all(built.parent().unwrap()).unwrap();
+        let base_tree = scratch.join("base-tree");
+        let request = Request {
+            profile: "dist",
+            base: &base_tree,
+            label: Some("main"),
+            rounds: 3,
+            runs: 30,
+        };
+        // Both trees build to one path, as two checkouts sharing a build
+        // folder would; the binary says which tree it was built from.
+        let mut trees: Vec<Option<PathBuf>> = Vec::new();
+        let results = compare(
+            &request,
+            &base_tree,
+            &scratch.join("kept"),
+            |tree| {
+                trees.push(tree.map(Path::to_path_buf));
+                let from = if tree.is_some() { "17" } else { "11" };
+                fs::write(&built, from).unwrap();
+                Ok(built.clone())
+            },
+            |binary| {
+                let value: f64 = fs::read_to_string(binary).unwrap().parse().unwrap();
+                Ok(vec![("`cineris --version`".to_owned(), vec![value; 3])])
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            trees,
+            [None, Some(base_tree.clone())],
+            "the head, then the base"
+        );
+        assert_eq!(results.label, "main");
+        assert_eq!(results.rounds, 3);
+        assert!(results.packages.is_empty());
+        assert!(
+            results
+                .subject
+                .as_deref()
+                .is_some_and(|subject| subject.starts_with("Start-up of `cineris`, 30 runs")),
+            "{:?}",
+            results.subject
+        );
+        assert_eq!(results.series.len(), 1);
+        assert_eq!(results.series[0].base, [17.0, 17.0, 17.0]);
+        assert_eq!(results.series[0].head, [11.0, 11.0, 11.0]);
+
+        // A build that fails ends it with its error, and nothing is measured.
+        let error = compare(
+            &request,
+            &base_tree,
+            &scratch.join("kept-again"),
+            |tree| {
+                if tree.is_some() {
+                    return Err("the base did not build".to_owned());
+                }
+                fs::write(&built, "11").unwrap();
+                Ok(built.clone())
+            },
+            |_| panic!("nothing is measured when a side did not build"),
+        )
+        .unwrap_err();
+        assert_eq!(error, "the base did not build");
+        let _ = fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn this_tree_is_no_base_however_it_is_spelled() {
+        let root = crate::workspace::root();
+        for spelled in [root.clone(), root.join("xtask").join("..")] {
+            let error = checked_base(&spelled).unwrap_err();
+            assert!(
+                error.contains("is this tree: an A/B compares two checkouts"),
+                "{}: {error}",
+                spelled.display()
+            );
+        }
+        // A link to this tree is this tree.
+        #[cfg(unix)]
+        {
+            let links = std::env::temp_dir().join(format!(
+                "cineris-xtask-startup-ab-link-{}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&links);
+            fs::create_dir_all(&links).unwrap();
+            let link = links.join("tree");
+            std::os::unix::fs::symlink(&root, &link).unwrap();
+            let error = checked_base(&link).unwrap_err();
+            assert!(
+                error.contains("is this tree: an A/B compares two checkouts"),
+                "{error}"
+            );
+            let _ = fs::remove_dir_all(&links);
+        }
+        // A folder that is no checkout is no base.
+        let error = checked_base(&root.join("no-such-base-tree")).unwrap_err();
+        assert!(error.contains("is not a checkout"), "{error}");
+    }
 
     #[test]
     fn each_side_goes_first_in_every_other_round() {
