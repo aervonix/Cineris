@@ -125,7 +125,7 @@ caught-by:
 [break] startup-passes-any-profile
 rule: Nothing reaches cargo as a profile that is not a profile's name.
 file: xtask/src/startup.rs
-in: build
+in: check_profile_name
 find: !profile.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 replace: false
 caught-by:

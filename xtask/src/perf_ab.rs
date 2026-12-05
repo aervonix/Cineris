@@ -166,7 +166,7 @@ fn nextest_arguments(request: &Request, no_run: bool) -> Vec<String> {
 
 /// One measurement's figures in one run of one side, by name and unit: a name
 /// that a run prints twice is the median of its values.
-type Numbers = BTreeMap<(String, String), f64>;
+pub(crate) type Numbers = BTreeMap<(String, String), f64>;
 
 /// The measurements in a run's output (`perf: NAME VALUE UNIT`, as
 /// `cineris_testkit::numbers` writes them: the same rules, in a copy of their
@@ -227,6 +227,9 @@ pub(crate) struct Results {
     pub(crate) packages: Vec<String>,
     pub(crate) rounds: usize,
     pub(crate) series: Vec<Series>,
+    /// What was measured, when it is not the `perf_` tests of `packages`:
+    /// `startup`'s A/B says "start-up of `cineris`" here.
+    pub(crate) subject: Option<String>,
 }
 
 /// Puts the rounds' numbers together: `rounds[n]` is what the base and the
@@ -372,12 +375,13 @@ pub(crate) fn render(results: &Results) -> String {
                 .unwrap_or(0)
         })
         .collect();
+    let subject = results
+        .subject
+        .clone()
+        .unwrap_or_else(|| format!("The `perf_` tests of {}", results.packages.join(", ")));
     let mut text = format!(
-        "The `perf_` tests of {} on one machine, the head against {}: {} rounds, `{}` build.\n\n",
-        results.packages.join(", "),
-        results.label,
-        results.rounds,
-        results.profile
+        "{subject} on one machine, the head against {}: {} rounds, `{}` build.\n\n",
+        results.label, results.rounds, results.profile
     );
     for row in &rows {
         let cells: Vec<String> = row
@@ -387,7 +391,7 @@ pub(crate) fn render(results: &Results) -> String {
             .collect();
         let _ = writeln!(text, "{}", cells.join("  ").trim_end());
     }
-    if results.series.is_empty() {
+    if results.series.is_empty() && results.subject.is_none() {
         text.push_str(
             "\nNo test printed a line `perf: NAME VALUE UNIT`, so nothing is compared: \
              `cineris_testkit::numbers::report` prints one.\n",
@@ -410,6 +414,7 @@ pub(crate) fn to_json(results: &Results) -> Value {
         "profile": results.profile,
         "packages": results.packages,
         "rounds": results.rounds,
+        "subject": results.subject,
         "measurements": results.series.iter().map(|series| json!({
             "name": series.name,
             "unit": series.unit,
@@ -476,7 +481,24 @@ pub(crate) fn from_json(text: &str) -> Result<Results> {
             .and_then(|rounds| usize::try_from(rounds).ok())
             .ok_or("a perf-ab record with no `rounds`")?,
         series,
+        subject: value
+            .get("subject")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
     })
+}
+
+/// Prints `results`' report, adds it to the job's summary under `heading`,
+/// and keeps them where `try-result` looks ([`record_path`]).
+pub(crate) fn report_and_keep(results: &Results, heading: &str) -> Result<()> {
+    let table = render(results);
+    println!("\n{table}");
+    crate::steps::append_job_summary(&format!("### {heading}\n\n```text\n{table}```\n"));
+    let path = record_path();
+    let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    std::fs::create_dir_all(&folder)
+        .and_then(|()| std::fs::write(&path, format!("{:#}\n", to_json(results))))
+        .map_err(|error| format!("could not write {}: {error}", path.display()))
 }
 
 /// Where the results are kept, for the workflow to upload: under the head's
@@ -564,17 +586,9 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
         packages: request.packages.clone(),
         rounds: request.rounds,
         series: collect(&rounds),
+        subject: None,
     };
-    let table = render(&results);
-    println!("\n{table}");
-    crate::steps::append_job_summary(&format!(
-        "### Performance tests of two trees on one runner\n\n```text\n{table}```\n"
-    ));
-    let path = record_path();
-    std::fs::create_dir_all(path.parent().unwrap_or(&head))
-        .and_then(|()| std::fs::write(&path, format!("{:#}\n", to_json(&results))))
-        .map_err(|error| format!("could not write {}: {error}", path.display()))?;
-    Ok(())
+    report_and_keep(&results, "Performance tests of two trees on one runner")
 }
 
 #[cfg(test)]
@@ -833,6 +847,7 @@ perf: index.rate 50.5 MB/s
                     numbers(&[("index.warm", 31.5)]),
                 ),
             ]),
+            subject: None,
         }
     }
 
@@ -869,6 +884,26 @@ perf: index.rate 50.5 MB/s
         let one = results();
         let json = format!("{:#}", to_json(&one));
         assert_eq!(from_json(&json).unwrap(), one);
+        // A start-up A/B's says what it measured, and reads it back.
+        let startup = Results {
+            packages: Vec::new(),
+            subject: Some("Start-up of `cineris`, 30 runs a row in each round".to_owned()),
+            ..results()
+        };
+        let json = format!("{:#}", to_json(&startup));
+        assert_eq!(from_json(&json).unwrap(), startup);
+        let text = render(&startup);
+        assert!(
+            text.starts_with(
+                "Start-up of `cineris`, 30 runs a row in each round on one machine, the head against main: 3 rounds, `release` build."
+            ),
+            "{text}"
+        );
+        let empty = render(&Results {
+            series: Vec::new(),
+            ..startup
+        });
+        assert!(!empty.contains("No test printed"), "{empty}");
         assert!(from_json("{\"label\": \"x\"}").is_err());
         assert!(from_json("not json").is_err());
     }

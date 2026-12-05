@@ -1097,6 +1097,10 @@ fn perf_start_to_first_frame_under_both_names() {
             times[(times.len() * 95 / 100).min(times.len() - 1)],
             times[0]
         );
+        // The median as a line `perf-ab` reads, so that `try … -f against=`
+        // compares two trees' first frames on one runner.
+        let median = times[times.len() / 2];
+        cineris_testkit::numbers::report(&format!("first_frame.{name}"), median, "ms");
     }
 }
 

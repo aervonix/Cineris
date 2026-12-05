@@ -9,9 +9,8 @@ This step is not a numbered step of the build plan. CI verification sets the pac
 - **The first frame's A/B.** `perf_start_to_first_frame_under_both_names` (`crates/cineris-cli/tests/system/tui.rs`) is to report its two medians with `cineris_testkit::numbers::report`, so that `perf -p cineris-cli` with `against` compares it on one runner: a change to a product crate's test, outside this step's tooling, made by the maintainers' agreement with part B.
 - **`try`'s inputs in use.** Other sessions use `try` while this step builds it: every input and command form they use keeps working, and a new input is told to the maintainers before it is added.
 
-## Where the step stands (2026-12-04, paused)
+## Where the step stands (2026-12-05)
 
-- **Part A, a `mutate` run shared out** ([parts/a-sharded-mutate.md](parts/a-sharded-mutate.md)): built, reviewed once in full and fixed, with a second review of the fixes under way when the step paused. Its lints and the tests of `mutate`, `try` and `try-result` pass on Linux. Left: the second review's findings, `cargo xtask ci`, the runs on the runners (below), and the pull request.
-- **The runs on the runners, to do next:** `mutate step-12-fixes step-13a` on Linux unshared and with `shards=5`, compared break by break and by wall time; and the same with `os=windows`, `shards=2`.
-- **Part B, a start-up A/B on one runner:** a draft of `startup --base DIR` is on the branch `worktree-step-tooling-13-startup-ab`, not yet wired in. `perf_start_to_first_frame_under_both_names` prints its own line and no `numbers::report` figure, so `perf -p cineris-cli … -f against=REF` does not compare it yet: two lines in that test would, and that is a change to a product crate's test, for the maintainers to answer.
+- **Part A, a `mutate` run shared out** ([parts/a-sharded-mutate.md](parts/a-sharded-mutate.md)): merged.
+- **Part B, a start-up A/B on one runner** ([parts/b-startup-ab.md](parts/b-startup-ab.md)): built; its review, its runs on the runners and its pull request are next.
 - **Then, in order:** reading runs without a local machine (`ci-times --ab` of a `try --final` run, `try-result --output`, `--grep` and `ci-log` on successful runs, `ci-times --sizes`); `try`'s checks of what it is sent; scratch tests on runners; then, as time allows, needs a break or a test cannot meet here, what `size` measured, and the scratch branch and worktree commands.

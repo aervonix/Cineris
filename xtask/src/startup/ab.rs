@@ -1,10 +1,10 @@
 //! `cargo xtask startup --profile PROFILE --base DIR [--label NAME]
 //! [--rounds N] [--runs N]`: the start-up of two trees on one machine.
 //!
-//! Both trees' `cineris` are built in the profile, then every row of
-//! `startup` is measured on each, `--rounds` times, the base first in odd
-//! rounds and the head first in even ones, so that what drifts during the
-//! job (a warmer disk, a busier neighbour) falls on both sides alike. A
+//! Both trees' `cineris` are built in the profile, the same way, then every
+//! row of `startup` is measured on each, `--rounds` times, the base first in
+//! odd rounds and the head first in even ones, so that what drifts during
+//! the job (a warmer disk, a busier neighbour) falls on both sides alike. A
 //! row's figure for a side in a round is the median of its `--runs` runs;
 //! the report gives each row's median over the rounds for each side, with
 //! the least and the most, and the change, in the form `perf-ab` prints
@@ -16,13 +16,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::Result;
-use crate::perf_ab::{self, Results};
+use crate::perf_ab::{self, Numbers, Results};
 
 /// The rounds when `--rounds` is not given.
 pub(crate) const ROUNDS: usize = 5;
 
+/// The fewest and the most rounds `--rounds` takes: with fewer than two,
+/// one side would never go first.
+pub(crate) const FEWEST_ROUNDS: usize = 2;
+pub(crate) const MOST_ROUNDS: usize = 20;
+
 /// What the report says was measured.
-pub(crate) const SUBJECT: &str = "Start-up of `cineris`";
+const SUBJECT: &str = "Start-up of `cineris`";
 
 /// Which tree a measurement is of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,7 +47,7 @@ fn order(round: usize) -> [Side; 2] {
 }
 
 /// One side's rows in one round: each row's median over its runs, in ms.
-fn medians(rows: &[(String, Vec<f64>)]) -> perf_ab::Numbers {
+fn medians(rows: &[(String, Vec<f64>)]) -> Numbers {
     rows.iter()
         .filter(|(_, times)| !times.is_empty())
         .map(|(what, times)| {
@@ -54,54 +59,73 @@ fn medians(rows: &[(String, Vec<f64>)]) -> perf_ab::Numbers {
         .collect()
 }
 
-/// Runs the A/B: builds both trees' `cineris` in `profile`, measures
-/// `rounds` rounds of `runs` runs a row on each, prints the report and
-/// keeps the results.
-pub(crate) fn run(profile: &str, base: &Path, label: &str, rounds: usize, runs: usize) -> Result<()> {
-    let base = checked_base(base)?;
-    let head = super::build(profile)?;
-    let base_binary = build_base(profile, &base)?;
-    // Each side's binary in a folder of this command's own, so that a build
-    // of either tree while it runs changes nothing measured.
+/// The rounds: `measure(side)` measures one side's rows once. Each round's
+/// two sides go in [`order`]; the first measurement that fails ends it.
+fn drive(
+    rounds: usize,
+    mut measure: impl FnMut(Side, usize) -> Result<Vec<(String, Vec<f64>)>>,
+) -> Result<Vec<(Numbers, Numbers)>> {
+    let mut all = Vec::with_capacity(rounds);
+    for round in 1..=rounds {
+        let mut numbers = [Numbers::new(), Numbers::new()];
+        for side in order(round) {
+            numbers[usize::from(side == Side::Head)] = medians(&measure(side, round)?);
+        }
+        let [base, head] = numbers;
+        all.push((base, head));
+    }
+    Ok(all)
+}
+
+/// What an A/B is asked for.
+pub(crate) struct Request<'a> {
+    pub(crate) profile: &'a str,
+    pub(crate) base: &'a Path,
+    pub(crate) label: Option<&'a str>,
+    pub(crate) rounds: usize,
+    pub(crate) runs: usize,
+}
+
+/// Runs the A/B: builds both trees' `cineris` in the profile, measures the
+/// rounds, prints the report and keeps the results.
+pub(crate) fn run(request: &Request) -> Result<()> {
+    super::check_profile_name(request.profile)?;
+    let base = checked_base(request.base)?;
+    let label = request
+        .label
+        .map_or_else(|| base.display().to_string(), str::to_owned);
+    // Each side's binary is copied to a folder of this command's own as
+    // soon as it is built, so that the other tree's build, should the two
+    // share a build directory, changes nothing measured.
     let kept = std::env::temp_dir().join(format!("cineris-startup-ab-{}", std::process::id()));
     let _ = fs::remove_dir_all(&kept);
     let outcome = (|| {
-        let binaries = [
-            keep(&base_binary, &kept.join("base"))?,
-            keep(&head, &kept.join("head"))?,
-        ];
-        let mut all = Vec::with_capacity(rounds);
-        for round in 1..=rounds {
-            let mut numbers = [perf_ab::Numbers::new(), perf_ab::Numbers::new()];
-            for side in order(round) {
-                let which = usize::from(side == Side::Head);
-                println!(
-                    "round {round} of {rounds}: the {} ({}) ...",
-                    if side == Side::Head { "head" } else { "base" },
-                    if side == Side::Head { "this tree" } else { label }
-                );
-                let rows = super::measure_once(&binaries[which], runs, None)?;
-                numbers[which] = medians(&rows);
-            }
-            let [base_numbers, head_numbers] = numbers;
-            all.push((base_numbers, head_numbers));
-        }
-        Ok(all)
+        println!("== building the head (this tree) ==");
+        let head = keep(&build(request.profile, None)?, &kept.join("head"))?;
+        println!("== building the base ({label}) ==");
+        let base = keep(&build(request.profile, Some(&base))?, &kept.join("base"))?;
+        drive(request.rounds, |side, round| {
+            let (name, binary) = match side {
+                Side::Head => ("head (this tree)".to_owned(), &head),
+                Side::Base => (format!("base ({label})"), &base),
+            };
+            println!("== round {round} of {}: the {name} ==", request.rounds);
+            super::measure_once(binary, request.runs, None)
+        })
     })();
     let _ = fs::remove_dir_all(&kept);
-    let all = outcome?;
     let results = Results {
-        label: label.to_owned(),
-        profile: profile.to_owned(),
+        label,
+        profile: request.profile.to_owned(),
         packages: Vec::new(),
-        rounds,
-        series: perf_ab::collect(&all),
-        subject: Some(format!("{SUBJECT}, {runs} runs a row in each round")),
+        rounds: request.rounds,
+        series: perf_ab::collect(&outcome?),
+        subject: Some(format!(
+            "{SUBJECT}, {} runs a row in each round",
+            request.runs
+        )),
     };
-    let report = perf_ab::render(&results);
-    println!("\n{report}");
-    crate::steps::append_job_summary(&format!("```text\n{report}```\n"));
-    perf_ab::write_record(&results)
+    perf_ab::report_and_keep(&results, "Start-up of two trees on one runner")
 }
 
 /// The base tree, absolute, refused when it is no workspace or is this one.
@@ -120,19 +144,18 @@ fn checked_base(base: &Path) -> Result<PathBuf> {
     Ok(base)
 }
 
-/// Builds the base tree's `cineris` in `profile`, in its own build
-/// directory, and returns where it is.
-fn build_base(profile: &str, base: &Path) -> Result<PathBuf> {
-    super::check_profile_name(profile)?;
+/// Builds `tree`'s `cineris` (this tree's when `None`) in `profile`, the
+/// same way for both sides, and returns where it is.
+fn build(profile: &str, tree: Option<&Path>) -> Result<PathBuf> {
     crate::shipped::build_with(&crate::shipped::Options {
         profile,
         target: None,
-        tree: Some(base),
+        tree,
         target_dir: None,
         variables: &[],
     })?;
-    let metadata = crate::workspace::metadata(base)?;
-    Ok(metadata
+    let root = tree.map_or_else(crate::workspace::root, Path::to_path_buf);
+    Ok(crate::workspace::metadata(&root)?
         .target_directory
         .join(super::profile_directory(profile))
         .join(format!("cineris{}", std::env::consts::EXE_SUFFIX)))
@@ -149,7 +172,8 @@ fn keep(binary: &Path, folder: &Path) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Side, medians, order};
+    use super::{Side, drive, medians, order};
+    use crate::perf_ab;
 
     #[test]
     fn each_side_goes_first_in_every_other_round() {
@@ -167,12 +191,55 @@ mod tests {
     #[test]
     fn a_rounds_figure_for_a_row_is_the_median_of_its_runs_in_ms() {
         let rows = vec![
-            ("`cineris --version`".to_owned(), vec![3.0, 1.0, 2.0, 9.0, 4.0]),
+            (
+                "`cineris --version`".to_owned(),
+                vec![3.0, 1.0, 2.0, 9.0, 4.0],
+            ),
             ("empty".to_owned(), Vec::new()),
         ];
         let numbers = medians(&rows);
         assert_eq!(numbers.len(), 1, "a row with no runs has no figure");
         let value = numbers[&("`cineris --version`".to_owned(), "ms".to_owned())];
         assert!((value - 3.0).abs() < f64::EPSILON, "{value}");
+    }
+
+    #[test]
+    fn each_round_measures_both_sides_in_turn_and_each_rows_figures_go_to_its_side() {
+        let mut seen = Vec::new();
+        let rounds = drive(3, |side, round| {
+            seen.push((round, side));
+            // The base is 10 ms a run, the head 12, and a round adds its
+            // number, so that each figure says where it came from.
+            let base = if side == Side::Base { 10.0 } else { 12.0 };
+            let at = base + round as f64;
+            Ok(vec![("`cineris --version`".to_owned(), vec![at, at, at])])
+        })
+        .unwrap();
+        assert_eq!(
+            seen,
+            [
+                (1, Side::Base),
+                (1, Side::Head),
+                (2, Side::Head),
+                (2, Side::Base),
+                (3, Side::Base),
+                (3, Side::Head),
+            ]
+        );
+        let series = perf_ab::collect(&rounds);
+        assert_eq!(series.len(), 1);
+        assert_eq!(series[0].unit, "ms");
+        assert_eq!(series[0].base, [11.0, 12.0, 13.0]);
+        assert_eq!(series[0].head, [13.0, 14.0, 15.0]);
+
+        // A measurement that fails ends the A/B with its error.
+        let error = drive(3, |side, round| {
+            if round == 2 && side == Side::Base {
+                return Err("the base did not start".to_owned());
+            }
+            Ok(Vec::new())
+        })
+        .unwrap_err();
+        assert_eq!(error, "the base did not start");
     }
 }
