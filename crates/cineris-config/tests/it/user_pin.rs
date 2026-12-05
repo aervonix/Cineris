@@ -108,8 +108,11 @@ fn every_key_has_a_user_class() {
 /// as one of those free ones is a key of the schema.
 #[test]
 fn a_free_key_grants_nothing() {
-    const NAMED_FREE: [&str; 13] = [
+    const NAMED_FREE: [&str; 14] = [
         "terminal.",
+        // The interface's own look and feel (the signed approvals' third
+        // pull request); its key bindings stay pinned.
+        "tui.",
         "usage.week_start",
         "usage.ranges",
         "providers.*.idle_timeout",
@@ -180,6 +183,9 @@ fn a_free_key_grants_nothing() {
         "http.*",
         "tools.*",
         "providers.*.capabilities.*",
+        // The interface's key bindings stay pinned: a binding can send a
+        // prompt or an answer (the signed approvals' third pull request).
+        "keys.editor",
     ] {
         let info = keys
             .iter()
@@ -236,8 +242,8 @@ fn the_canonical_form_is_fixed() {
 }
 
 /// The loaded configuration gives the file's pin as it stands now, which
-/// is what a yes would sign; and with the file taken as it is (the default
-/// until every caller chooses), nothing is judged.
+/// is what a yes would sign; and with the file taken as it is (as the test
+/// machine loads it), nothing is judged.
 #[test]
 fn the_file_as_it_is_is_judged_by_nothing() {
     let machine = Machine::new("user_pin_as_is");
@@ -517,6 +523,29 @@ fn hooks_run_as_pinned() {
         loaded.origin(&key("hooks.gate.command")).detail.as_deref(),
         Some(KEPT)
     );
+
+    // A pinned gate changed to cover more tools: it runs as pinned, and the
+    // tools added wait, each asking (the waiting list carries them).
+    let wider = GATE.replace(r#"["exec"]"#, r#"["exec", "write", "edit"]"#);
+    let (_, loaded) = judged("user_pin_hooks_wider", GATE, &wider);
+    assert_eq!(loaded.settings.hooks["gate"].tools, ["exec"]);
+    let gates: Vec<(&str, Vec<String>)> = loaded
+        .user_gates_waiting
+        .iter()
+        .map(|gate| (gate.name.as_str(), gate.tools.clone()))
+        .collect();
+    assert_eq!(
+        gates,
+        [("gate", vec!["write".to_owned(), "edit".to_owned()])]
+    );
+    // Its list emptied, it gates every tool: every tool waits.
+    let every = GATE.replace("tools = [\"exec\"]\n", "");
+    let (_, loaded) = judged("user_pin_hooks_every", GATE, &every);
+    assert_eq!(loaded.user_gates_waiting.len(), 1);
+    assert!(loaded.user_gates_waiting[0].tools.is_empty());
+    // Narrowed to fewer tools: nothing waits.
+    let (_, loaded) = judged("user_pin_hooks_fewer", &wider, GATE);
+    assert!(loaded.user_gates_waiting.is_empty());
 }
 
 /// An extension turned off where the pin has it on stays on, its gates

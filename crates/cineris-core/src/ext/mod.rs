@@ -47,7 +47,7 @@ pub mod checks;
 mod exec;
 pub(crate) mod found;
 mod hook_command;
-mod hook_points;
+pub(crate) mod hook_points;
 pub(crate) mod hooks;
 #[cfg_attr(
     not(feature = "scripts"),

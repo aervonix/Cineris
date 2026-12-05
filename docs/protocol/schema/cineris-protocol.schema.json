@@ -8607,7 +8607,7 @@
       "type": "object"
     },
     "TrustRequest": {
-      "description": "`trust/request`: may this project's executable resources be used?",
+      "description": "`trust/request`: may this project's executable resources be used?\n\nSince the signed approvals' third pull request it also asks about the\nperson's own configuration file, when the file widens what runs without\nasking them past what they approved: its `proposal` is then of the unit\n`user_config`, its `workspace` is the file, its resources are each of\nthe kind `user_setting`, and it is answered yes, signed, or not now\n(`trusted` false, with neither `never` nor `keep`, which are refused).\nNot now goes on as approved: the narrowings apply, and what widens\nwaits.",
       "properties": {
         "proposal": {
           "anyOf": [
@@ -8643,7 +8643,7 @@
           "type": "boolean"
         },
         "workspace": {
-          "description": "The project's workspace root.",
+          "description": "The project's workspace root; for a question about the person's own\nconfiguration, that file, as a person reads it.",
           "type": "string"
         }
       },
@@ -8722,6 +8722,10 @@
         {
           "const": "settings",
           "description": "A setting of the project's that raises cost or widens access, held back until the project is trusted (since step 23)."
+        },
+        {
+          "const": "user_setting",
+          "description": "A change in the person's own configuration file that widens what runs without asking them, waiting for their signed yes: in the question about that file, whose `proposal` is of the unit `user_config` (since the signed approvals' third pull request). Its `name` is the key (a profile's as `profiles.<name>.<key>`, a hook's as `hooks.<name>`); its `detail` the value the file gives, what is in force meanwhile, and where the file sets it."
         },
         {
           "description": "A value this version of the protocol does not know. Receivers need a default branch.",

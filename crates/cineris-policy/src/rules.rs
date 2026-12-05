@@ -158,6 +158,13 @@ pub struct RuleContext<'a> {
     pub home: Option<&'a AbsPath>,
     /// Whether the user has trusted the project.
     pub trusted: bool,
+    /// The `allow` rules of the user's own configuration the person
+    /// approved (the signed approvals' third pull request): a rule of the
+    /// user's ([`RuleSource::User`]) that allows and is not among them is
+    /// set aside, as a project's is when the project is not trusted, the
+    /// loader's judgment checked again. A rule is its effect, its match and
+    /// its action together. `None`: the user's own file is not judged.
+    pub user_allows: Option<&'a [Rule]>,
 }
 
 /// The harness's own files, which nothing may reach through a tool.
@@ -345,6 +352,15 @@ impl RuleSet {
                 withheld.push(rule);
                 continue;
             }
+            if rule.rule.action == RuleAction::Allow
+                && rule.source == RuleSource::User
+                && context
+                    .user_allows
+                    .is_some_and(|approved| !approved.contains(&rule.rule))
+            {
+                withheld.push(rule);
+                continue;
+            }
             let pattern = rule.rule.pattern.as_str();
             let matcher = match &rule.rule.effect {
                 Effect::Read | Effect::Write => PathGlob::compile(pattern, anchors, Case::Exact)
@@ -402,7 +418,8 @@ impl RuleSet {
         }
     }
 
-    /// The allow rules set aside because the project is not trusted.
+    /// The allow rules set aside: a project's because the project is not
+    /// trusted, and the user's that the person has not approved.
     #[must_use]
     pub fn withheld(&self) -> &[SourcedRule] {
         &self.withheld

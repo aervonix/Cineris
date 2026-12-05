@@ -744,7 +744,8 @@ fn users_docs(test: &str, project: Option<&str>) -> ServerDefinition {
     if let Some(project) = project {
         world.project_config(project);
     }
-    let mut options = cineris_config::LoadOptions::new(world.env.clone());
+    let mut options =
+        cineris_config::LoadOptions::new(world.env.clone(), cineris_config::UserPinState::FileAsIs);
     options.dirs = world.dirs();
     options.workspace = Some(world.workspace.clone());
     options.trust = cineris_config::ProjectTrust::Untrusted;

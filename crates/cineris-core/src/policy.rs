@@ -1582,6 +1582,14 @@ impl EnginePolicy {
             // at once, as always.
             let waits = self.waits_for_a_client && subscribers.is_empty();
             if asked.is_empty() && !waits {
+                // The hooks that asked say why beside the engine's reasons:
+                // the refusal names them (a gate of the user's that waits
+                // for their yes, the signed approvals' third pull request).
+                question.reasons.extend(
+                    hooked
+                        .map(cineris_agent::HookQuestion::reasons)
+                        .unwrap_or_default(),
+                );
                 return self.nobody(&call, &question, host.is_none());
             }
             cineris_base::hook::await_point!(BEFORE_THE_APPROVAL_IS_OPEN);

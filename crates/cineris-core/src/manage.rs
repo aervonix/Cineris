@@ -21,9 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cineris_base::{ContentHash, PathOptions, PathResolver, Secret};
-use cineris_config::{
-    CredentialStatus, LoadOptions, Loaded, ProjectTrust as ConfigTrust, StateDir, Withheld,
-};
+use cineris_config::{CredentialStatus, Loaded, ProjectTrust as ConfigTrust, StateDir, Withheld};
 use cineris_policy::signed::PersonKey;
 use cineris_policy::{ApprovalStore, Definition, TrustChange, TrustError, TrustStore};
 use cineris_protocol::lease::Rule;
@@ -346,7 +344,7 @@ impl Core {
     pub fn default_model(&self, provider: &str) -> Option<String> {
         self.inner
             .providers
-            .catalog
+            .catalog_now()
             .models()
             .iter()
             .find(|entry| entry.default && entry.info.provider.as_str() == provider)
@@ -360,10 +358,8 @@ impl Core {
     /// pull request).
     #[must_use]
     pub fn model_shared(&self, model: &str) -> bool {
-        let mut providers = self
-            .inner
-            .providers
-            .catalog
+        let catalog = self.inner.providers.catalog_now();
+        let mut providers = catalog
             .models()
             .iter()
             .filter(|entry| entry.info.id.as_str() == model)
@@ -1174,10 +1170,7 @@ impl Core {
         strict: bool,
     ) -> Result<Loaded, OpError> {
         let options = &self.inner.options;
-        let mut load = LoadOptions::new(options.env.clone());
-        if let Some(dirs) = &options.dirs {
-            load.dirs = dirs.clone();
-        }
+        let mut load = crate::user_config::options(&self.inner, &options.env);
         load.workspace = Some(project.root.clone());
         load.profile.clone_from(&options.profile);
         load.overrides.clone_from(&options.overrides);
@@ -1213,10 +1206,7 @@ impl Core {
         trust: ConfigTrust,
     ) -> Result<Loaded, OpError> {
         let options = &self.inner.options;
-        let mut load = LoadOptions::new(options.env.clone());
-        if let Some(dirs) = &options.dirs {
-            load.dirs = dirs.clone();
-        }
+        let mut load = crate::user_config::options(&self.inner, &options.env);
         load.workspace = Some(project.root.clone());
         load.profile = Some(profile.to_owned());
         load.overrides.clone_from(&options.overrides);
