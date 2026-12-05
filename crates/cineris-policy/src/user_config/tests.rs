@@ -236,10 +236,15 @@ fn an_unreadable_or_truncated_store_is_no_pin_and_says_why() {
             "{text:?}: {why:?}"
         );
         assert!(why.to_string().contains("not understood"), "{why}");
-        // The keyless read and a proposal fail the same way, and the file is
-        // left as it is.
+        // The keyless read fails the same way, and the file is left as it
+        // is: a proposal is worked out over it, at a fresh revision, and
+        // nothing is written until the yes.
         assert!(store.unchecked().is_err());
-        assert!(store.propose(CONTENT, &person.verifier()).is_err());
+        let proposal = store
+            .propose(CONTENT, &person.verifier())
+            .unwrap()
+            .expect("a yes over a file not understood");
+        assert_eq!(proposal.revision(), 1);
         assert_eq!(std::fs::read_to_string(store.path()).unwrap(), text);
     }
     // A key this build does not know refuses the whole file.
@@ -248,12 +253,61 @@ fn an_unreadable_or_truncated_store_is_no_pin_and_says_why() {
         store.verified(Some(&person.verifier())),
         Err(NoPin::NotRead(UserConfigError::NotUnderstood { .. }))
     ));
-    // A folder at its name is not read.
+    // A folder at its name is not read, and no yes is worked out over it.
     std::fs::remove_file(store.path()).unwrap();
     std::fs::create_dir(store.path()).unwrap();
     assert!(matches!(
         store.verified(Some(&person.verifier())),
         Err(NoPin::NotRead(UserConfigError::Read { .. }))
+    ));
+    assert!(matches!(
+        store.propose(CONTENT, &person.verifier()),
+        Err(UserConfigError::Read { .. })
+    ));
+}
+
+/// A store that is not the person's never stops an approval: one this
+/// build does not understand, and one unsigned at the last revision a file
+/// may hold, are each overwritten by the person's yes at a fresh revision.
+/// The person's own pin at the last revision is full.
+#[test]
+fn a_store_that_is_not_the_persons_is_overwritten_by_a_yes() {
+    let scratch = Scratch::new();
+    let store = store(&scratch);
+    let person = Person::new();
+    let other = Person::with_password("another program's own password");
+    let last = MAX_REVISION;
+    for text in [
+        "version = 2\n".to_owned(),
+        "\u{0} not text \u{7f}".to_owned(),
+        file_text(1, last, "{}", None),
+        file_text(
+            1,
+            last,
+            CONTENT,
+            Some(&other.sign(&user_config_statement(last, CONTENT))),
+        ),
+    ] {
+        put(&store, &text);
+        let approved = approve(&store, &person, CONTENT);
+        assert_eq!(
+            (approved.revision(), approved.content()),
+            (1, CONTENT),
+            "{text:?}"
+        );
+        assert_eq!(store.verified(Some(&person.verifier())).unwrap(), approved);
+    }
+    // Unsigned, below the last: past its revision, as before.
+    put(&store, &file_text(1, 7, "{}", None));
+    assert_eq!(approve(&store, &person, CONTENT).revision(), 8);
+    // The person's own, at the last: full, and nothing is written.
+    put(
+        &store,
+        &file_text(1, last, CONTENT, Some(&person.sign(&user_config_statement(last, CONTENT)))),
+    );
+    assert!(matches!(
+        store.propose(WIDER, &person.verifier()),
+        Err(UserConfigError::Full { .. })
     ));
 }
 

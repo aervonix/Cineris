@@ -886,6 +886,9 @@ fn reset_text(key: &str, report: &cineris_core::ResetReport) -> String {
             report.learned
         ));
     }
+    if let Some(aside) = &report.user_config_set_aside {
+        text.push_str(&format!("{}\n", crate::visible(aside)));
+    }
     for left in &report.left {
         text.push_str(&format!("Left as it was: {}\n", crate::visible(left)));
     }

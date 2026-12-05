@@ -284,6 +284,11 @@ pub struct ResetReport {
     /// signature, now taken off: what widens in the file waits for the
     /// person's yes again (the signed approvals' third pull request).
     pub user_config: bool,
+    /// The approval of the user's own configuration file, when it could not
+    /// be read and was moved aside: a sentence that names where it went
+    /// (under `~`). It pinned nothing, so moving it lifts nothing; the next
+    /// yes writes a new one.
+    pub user_config_set_aside: Option<String>,
     /// Each store the reset left as it was, a sentence that names its file
     /// (under `~`) and why: it could not be read (another program wrote what
     /// this version does not understand, or put a folder or a link at its
@@ -954,9 +959,30 @@ impl Core {
         // The approval of the user's own configuration file: its signature
         // taken off as the other stores' are, the content kept to show what
         // was approved (the signed approvals' third pull request).
+        // One that cannot be read pins nothing, and is moved aside, as a
+        // lock is: nothing it held counted, so moving it lifts nothing, and
+        // the next yes writes a new one (the review of the third pull
+        // request, finding 3).
         let user_config_file = state.user_config_file();
+        let user_store = cineris_policy::UserConfigStore::new(&user_config_file, Arc::clone(&clock));
         let user_config = free_within(&user_config_file, wait).and_then(|()| {
-            cineris_policy::UserConfigStore::new(&user_config_file, Arc::clone(&clock))
+            if user_store.unchecked().is_err() {
+                return set_aside(&user_config_file).map(|aside| {
+                    report.user_config_set_aside = aside.map(|aside| {
+                        shown(
+                            format!(
+                                "The approval of your own configuration could not be read, so it \
+                                 counted for nothing, and it was moved aside to `{}`: your next \
+                                 yes writes a new one.",
+                                aside.display()
+                            ),
+                            &aside,
+                        )
+                    });
+                    false
+                });
+            }
+            user_store
                 .strip_signature()
                 .map_err(|failure| failure.to_string())
         });
@@ -1077,9 +1103,11 @@ fn beside(path: &Path, what: &str, rng: &mut SystemRng) -> PathBuf {
 
 /// Moves whatever stands at `path` aside (a file, read-only or not, a
 /// folder, a link, which is not followed) to a new name beside it, and gives
-/// that name; `None` when nothing stands there. Only the key file's name and
-/// the locks' are moved aside, never a store's: one that cannot be read is
-/// left as it is.
+/// that name; `None` when nothing stands there. Only the key file's name,
+/// the locks' and an unreadable approval of the user's own file are moved
+/// aside, never another store: one of those that cannot be read is left as
+/// it is, since what it pins keeps its gates. The user's file's pins
+/// nothing once unreadable, so moving it lifts nothing.
 fn set_aside(path: &Path) -> Result<Option<PathBuf>, String> {
     #[allow(
         clippy::disallowed_methods,
