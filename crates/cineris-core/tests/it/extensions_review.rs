@@ -560,10 +560,12 @@ fn what_the_session_was_told_is_not_said_again_at_a_later_look() {
 
 /// A cached entry that does not fit the extension as it was read (a hook
 /// on an event its manifest does not list; a prompt that is not its prompt
-/// file's text) is not used: the extension is registered again, the
-/// user's and a trusted project's alike, and what is kept then fits. One
-/// that fits is taken, and nothing is evaluated; for a project's, the
-/// question kept its prompt file to check it by.
+/// file's text) is not used, even where the pin signed it: the extension is
+/// registered again, the user's and a trusted project's alike. What its
+/// script registers then is not the misfit its pin signed, so it is not
+/// loaded, and the session says so (call 8: a lie fails closed). One that
+/// fits is taken, and nothing is evaluated; for a project's, the question
+/// kept its prompt file to check it by.
 #[test]
 fn a_cached_entry_that_does_not_fit_the_extension_is_not_used() {
     // Six extensions side by side in one world, each its own name: for the
@@ -645,8 +647,24 @@ fn a_cached_entry_that_does_not_fit_the_extension_is_not_used() {
         front.turn("look for the tools").await;
         let results = front.results();
         let (_, _, found) = results.last().expect("the search ran");
-        for (name, _, _) in cases {
-            assert!(found.contains(&format!("{name}/echo")), "{name}: {found}");
+        let notices = front.notices();
+        for (name, misfit, _) in cases {
+            let tool = format!("{name}/echo");
+            if misfit == "none" {
+                assert!(found.contains(&tool), "{name}: {found}");
+                continue;
+            }
+            assert!(
+                !found.contains(&tool),
+                "{name}: the misfit was used: {found}"
+            );
+            assert!(
+                notices.iter().any(|notice| {
+                    notice.starts_with(&format!("The extension `{name}`"))
+                        && notice.contains("is not what the person approved")
+                }),
+                "{name}: {notices:?}"
+            );
         }
         front.close().await;
     });
@@ -657,6 +675,9 @@ fn a_cached_entry_that_does_not_fit_the_extension_is_not_used() {
     );
     let kept = cache_file(&world).load().cache;
     for (name, hash) in hashes {
+        if !name.ends_with("fits") {
+            continue;
+        }
         let entry = kept.get(&hash).expect("kept");
         assert_eq!(entry.prompt.as_deref(), Some("Use the probe."), "{name}");
         assert!(entry.registration.hooks.is_empty(), "{name}");

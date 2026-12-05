@@ -300,6 +300,9 @@ impl LoadedExtension {
                 path: self.approved.folder.clone(),
                 pinned: self.approved.hash,
             },
+            // Its start waits for an older version's thread being stopped
+            // (step 29's design, section 5).
+            Some(self.approved.source),
             Some(self.approved.registration.clone()),
             self.parts.timer.as_ref(),
             watch,
@@ -740,7 +743,7 @@ pub(crate) fn register(
         match registry.set_source(&name, SourceKind::Extension, &description, tools) {
             // Its hooks are the extension's: on their events only while it
             // is loaded as it was approved.
-            Ok(()) => hooks.add(&loaded),
+            Ok(()) => hooks.put(&loaded),
             Err(error) => left_out.push((
                 name.clone(),
                 format!("The extension `{name}` is not loaded: {error}"),

@@ -144,12 +144,38 @@ const THREAD_ENDED: u8 = 3;
 /// more and nothing waits for it.
 const THREAD_BACK: u8 = 4;
 
+/// What a start or a call waits for a thread of: the snapshot's hash, and
+/// the extension it is a version of (where it was found and its name), when
+/// its start said ([`ScriptRuntime::start_watched`]).
+///
+/// A thread is waited for when it is of the same hash, or of the same
+/// extension under any hash: a version approved again (hot-reloaded) has a
+/// new hash, and its start waits, within the grace, for the old version's
+/// thread, told to stop as its runtime was dropped (step 29's design,
+/// section 5: no old thread is left uncounted). A start with no extension
+/// named (the pre-review checks' snapshot, [`ScriptRuntime::start_within`])
+/// waits by its hash alone. What is disabled stays keyed by the hash alone,
+/// so that a new version the person approves starts fresh.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Key {
+    hash: ContentHash,
+    extension: Option<(crate::source::Source, String)>,
+}
+
+impl Key {
+    /// Whether a start or a call of `self` waits for a thread of `other`
+    /// being stopped.
+    fn waits_for(&self, other: &Self) -> bool {
+        other.hash == self.hash || (self.extension.is_some() && other.extension == self.extension)
+    }
+}
+
 /// A runtime's thread, shared by the runtime, its start and the thread
 /// itself, which says when it ends: what [`MAX_ABANDONED`] counts. Every
 /// change of its state is made under [`BEING_STOPPED`]'s lock.
 #[derive(Debug)]
 pub(crate) struct Watched {
-    hash: ContentHash,
+    key: Key,
     state: AtomicU8,
 }
 
@@ -165,9 +191,9 @@ fn being_stopped() -> std::sync::MutexGuard<'static, Vec<Arc<Watched>>> {
 }
 
 impl Watched {
-    fn new(hash: ContentHash) -> Arc<Self> {
+    fn new(key: Key) -> Arc<Self> {
         Arc::new(Self {
-            hash,
+            key,
             state: AtomicU8::new(THREAD_RUNS),
         })
     }
@@ -214,7 +240,7 @@ impl Watched {
                     self.state.store(THREAD_LEFT, Ordering::SeqCst);
                     stopping.retain(|other| !std::ptr::eq(Arc::as_ptr(other), self));
                     ABANDONED.fetch_add(1, Ordering::SeqCst);
-                    disable(self.hash);
+                    disable(self.key.hash);
                     Some(true)
                 }
                 THREAD_LEFT => Some(false),
@@ -261,12 +287,13 @@ pub fn threads_being_stopped() -> usize {
     being_stopped().len()
 }
 
-/// Whether a start or a call of the extension of `hash` must wait: a thread
-/// of that extension is being stopped, or the threads being stopped would,
-/// with those left running and the starts let go, reach the cap.
-fn must_wait(hash: &ContentHash) -> bool {
+/// Whether a start or a call of `key` must wait: a thread of its hash, or of
+/// its extension under any hash, is being stopped ([`Key::waits_for`]), or
+/// the threads being stopped would, with those left running and the starts
+/// let go, reach the cap.
+fn must_wait(key: &Key) -> bool {
     let stopping = being_stopped();
-    if stopping.iter().any(|watched| watched.hash == *hash) {
+    if stopping.iter().any(|watched| key.waits_for(&watched.key)) {
         return true;
     }
     let abandoned = ABANDONED.load(Ordering::SeqCst);
@@ -275,8 +302,8 @@ fn must_wait(hash: &ContentHash) -> bool {
         && abandoned + stopping.len() + LET_GO.load(Ordering::SeqCst) >= MAX_ABANDONED
 }
 
-/// Waits, on `timer`, while a start or a call of the extension of `hash`
-/// must ([`must_wait`]). Each thread being stopped is given a [`GRACE`] of
+/// Waits, on `timer`, while a start or a call of `key` must
+/// ([`must_wait`]). Each thread being stopped is given a [`GRACE`] of
 /// its own from when this wait first sees it, and is left running when
 /// that grace has passed and it has not ended, judged here as its own call
 /// would judge it: a thread whose call or start was given up, or whose
@@ -289,7 +316,7 @@ fn must_wait(hash: &ContentHash) -> bool {
 /// The timer has no clock, and a thread may be told where no timer is (a
 /// runtime dropped): the grace runs from when the wait sees the thread,
 /// which is never before it was told, so a thread is never judged early.
-async fn settle(hash: &ContentHash, timer: &dyn Timer) {
+async fn settle(key: &Key, timer: &dyn Timer) {
     let mut watching: Vec<(Arc<Watched>, cineris_base::Sleep)> = Vec::new();
     loop {
         let mut settled = pin!(SETTLED.notified());
@@ -304,7 +331,7 @@ async fn settle(hash: &ContentHash, timer: &dyn Timer) {
                 }
             }
         }
-        if !must_wait(hash) {
+        if !must_wait(key) {
             return;
         }
         let graced: Vec<Arc<Watched>> = poll_fn(|cx| {
@@ -758,11 +785,27 @@ impl ScriptRuntime {
         expected: Option<Registration>,
         timer: &dyn Timer,
     ) -> Result<Self, LoadError> {
-        Self::start_watched(name, source, expected, timer, &StartWatch::default()).await
+        Self::start_inner(
+            name,
+            source,
+            None,
+            expected,
+            timer,
+            &StartWatch::default(),
+            EVALUATION_TIME,
+        )
+        .await
     }
 
     /// [`start`](Self::start), told by `watch` when nobody waits for it any
     /// more: it then counts toward [`MAX_ABANDONED`] until it ends.
+    ///
+    /// `found` is where the extension was found: with `name`, the extension
+    /// this runtime is a version of. Its start, and each of its calls, waits
+    /// within the grace for a thread of that extension being stopped under
+    /// any hash, an older version's dropped at a reload included, as it waits
+    /// for one of its own hash. `None` waits by the hash alone, as
+    /// [`start`](Self::start) does.
     ///
     /// # Errors
     ///
@@ -772,16 +815,18 @@ impl ScriptRuntime {
     pub async fn start_watched(
         name: &str,
         source: Source,
+        found: Option<crate::source::Source>,
         expected: Option<Registration>,
         timer: &dyn Timer,
         watch: &StartWatch,
     ) -> Result<Self, LoadError> {
-        Self::start_inner(name, source, expected, timer, watch, EVALUATION_TIME).await
+        Self::start_inner(name, source, found, expected, timer, watch, EVALUATION_TIME).await
     }
 
     /// [`start`](Self::start) with `evaluation` as the main module's time,
     /// at most [`EVALUATION_TIME`]: the pre-review checks give 2 s (step
-    /// 29). Everything else is the start's.
+    /// 29). Everything else is the start's: it names no extension, and waits
+    /// by its snapshot's hash alone.
     ///
     /// # Errors
     ///
@@ -796,6 +841,7 @@ impl ScriptRuntime {
         Self::start_inner(
             name,
             source,
+            None,
             expected,
             timer,
             &StartWatch::default(),
@@ -807,6 +853,7 @@ impl ScriptRuntime {
     async fn start_inner(
         name: &str,
         source: Source,
+        found: Option<crate::source::Source>,
         expected: Option<Registration>,
         timer: &dyn Timer,
         watch: &StartWatch,
@@ -819,12 +866,17 @@ impl ScriptRuntime {
             Source::Folder { pinned, .. } => *pinned,
             Source::Snapshot(snapshot) => snapshot.hash(),
         };
-        // A thread of this extension being stopped (one in its grace) is
-        // judged before another of it starts, and threads being stopped
-        // count toward the cap (the review of step 28's close: a runtime
-        // started in another's grace, before the extension was disabled,
-        // left a second thread).
-        settle(&hash, timer).await;
+        let key = Key {
+            hash,
+            extension: found.map(|found| (found, name.to_owned())),
+        };
+        // A thread of this extension being stopped (one in its grace), of
+        // this version or an older one, is judged before another of it
+        // starts, and threads being stopped count toward the cap (the
+        // review of step 28's close: a runtime started in another's grace,
+        // before the extension was disabled, left a second thread; step
+        // 29: a version approved again started beside the old one's).
+        settle(&key, timer).await;
         let abandoned = ABANDONED.load(Ordering::SeqCst);
         if abandoned >= MAX_ABANDONED {
             return Err(LoadError::TooManyAbandoned(abandoned));
@@ -841,7 +893,7 @@ impl ScriptRuntime {
         watch.began();
         let stop = Arc::new(AtomicBool::new(false));
         let alive = Arc::new(AtomicBool::new(true));
-        let watched = Watched::new(hash);
+        let watched = Watched::new(key);
         let (ready, readied) = oneshot::channel();
         let source = match source {
             Source::Folder { path, pinned } => thread::Source::Folder { path, pinned },
@@ -1043,7 +1095,7 @@ impl ScriptRuntime {
         // reached, left one more thread). The wait is within a hook's time
         // and ends at the call's cancel: nothing has been sent.
         {
-            let mut settling = pin!(settle(&self.loaded.hash, cx.timer));
+            let mut settling = pin!(settle(&self.watched.key, cx.timer));
             let waited = poll_fn(|context| {
                 if settling.as_mut().poll(context).is_ready() {
                     return Poll::Ready(None);
@@ -1385,6 +1437,36 @@ pub async fn register(
 ) -> Result<(Manifest, Registration), LoadError> {
     let name = Manifest::of(&snapshot)?.name;
     let runtime = ScriptRuntime::start(&name, Source::Snapshot(snapshot), None, timer).await?;
+    Ok((
+        runtime.loaded.manifest.clone(),
+        runtime.loaded.registration.clone(),
+    ))
+}
+
+/// [`register`], of the extension found in `found` under its manifest's
+/// name: its start waits for a thread of that extension being stopped
+/// under any hash, an older version's dropped at a reload included, as a
+/// start of it to load waits ([`ScriptRuntime::start_watched`]). What a
+/// session registers when the cache misses an approved extension.
+///
+/// # Errors
+///
+/// As [`register`].
+pub async fn register_found(
+    snapshot: Arc<Snapshot>,
+    found: crate::source::Source,
+    timer: &dyn Timer,
+) -> Result<(Manifest, Registration), LoadError> {
+    let name = Manifest::of(&snapshot)?.name;
+    let runtime = ScriptRuntime::start_watched(
+        &name,
+        Source::Snapshot(snapshot),
+        Some(found),
+        None,
+        timer,
+        &StartWatch::default(),
+    )
+    .await?;
     Ok((
         runtime.loaded.manifest.clone(),
         runtime.loaded.registration.clone(),

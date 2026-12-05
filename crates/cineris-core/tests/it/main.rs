@@ -46,6 +46,8 @@ mod extensions;
 #[cfg(feature = "scripts")]
 mod extensions_approvals;
 #[cfg(feature = "scripts")]
+mod extensions_approving;
+#[cfg(feature = "scripts")]
 mod extensions_found;
 #[cfg(feature = "scripts")]
 mod extensions_hooks;
@@ -78,6 +80,8 @@ mod mcp_sources;
 #[cfg(not(feature = "scripts"))]
 mod no_engine;
 mod plan;
+#[cfg(feature = "scripts")]
+mod proposing;
 mod provider;
 mod put_back;
 mod redecide;

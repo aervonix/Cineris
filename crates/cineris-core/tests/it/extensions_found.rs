@@ -500,14 +500,16 @@ fn an_approved_extension_the_cache_misses_is_registered_and_the_first_turn_waits
     let world = World::new("found_cache_missed", searches());
     let folder = users(&world);
     write_extension(&folder, "", "Gives its arguments back");
-    // Its pin carries what `ext add` saw it register, which the cache does
-    // not hold: a miss, said.
-    pin_registered(
-        &world,
-        definition(&folder),
-        Some(ContentHash::of(b"what ext add saw")),
-    );
-    let hash = definition(&folder).hash;
+    // Its pin carries what `ext add` saw it register, the registration its
+    // script makes, and the cache does not hold it: a miss, said, which the
+    // evaluation matches, so it is loaded. (One whose script registers
+    // otherwise than its pin signed is not loaded:
+    // `extensions_approving::a_live_registration_other_than_the_signed_one_is_not_loaded`.)
+    let hash = cache(&world, &folder);
+    let registration = registration_of(&world, &hash);
+    assert!(registration.is_some());
+    std::fs::remove_file(state(&world).registration_cache_file()).unwrap();
+    pin_registered(&world, definition(&folder), registration);
     let core = world.core();
     let made = cineris_ext::engine::runtimes_made();
     let registering = Hold::new(cineris_core::ext::BEFORE_AN_EXTENSION_IS_REGISTERED);

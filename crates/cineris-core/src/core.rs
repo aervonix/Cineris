@@ -345,6 +345,13 @@ pub struct CoreOptions {
     /// servers. Empty by default.
     #[cfg(feature = "mcp")]
     pub mcp: crate::mcp::Given,
+    /// Whether a person may review what the model proposes in this core's
+    /// sessions, so that they declare `propose_extension` (step 29): the
+    /// interactive application's and `serve`'s, never a headless run's,
+    /// which has no person. Used only where one of a session's `user`
+    /// clients declares `reviews`, and only in a build with the script
+    /// engine. Off by default.
+    pub reviews: bool,
 }
 
 /// A test's look at a session's registry of dynamic tools
@@ -420,6 +427,7 @@ impl CoreOptions {
             on_registry: None,
             #[cfg(feature = "mcp")]
             mcp: crate::mcp::Given::default(),
+            reviews: false,
         }
     }
 }
@@ -467,6 +475,17 @@ pub(crate) struct Live {
     /// registered before it starts, and its start looks again at what they
     /// were found in (step 28).
     pub(crate) extensions: Arc<crate::ext::found::Extensions>,
+    /// What a signed yes to a self-written extension does in this session
+    /// (step 29): `propose_extension`'s, bound to its extensions.
+    #[cfg(feature = "scripts")]
+    #[cfg_attr(
+        not(feature = "test-hooks"),
+        expect(
+            dead_code,
+            reason = "read by the tests' seam until the tool that proposes an extension is given it"
+        )
+    )]
+    pub(crate) approve: Arc<crate::ext::approving::SessionApprove>,
     /// One turn's start at a time: the looks at its start and the prompt's
     /// handing to the loop are one step (step 28).
     pub(crate) turn_start: tokio::sync::Mutex<()>,
@@ -629,6 +648,10 @@ pub(crate) struct Inner {
     /// step, `crate::person`): shared with each session's MCP stores, which
     /// read it at each proposal, commit and look.
     pub(crate) person: Arc<crate::person::Opened>,
+    /// What a signed yes to a self-written extension does, in place of the
+    /// session's own approval: a test's recorder (`Core::approve_with`).
+    #[cfg(all(feature = "scripts", feature = "test-hooks"))]
+    pub(crate) approve: Mutex<Option<Arc<dyn crate::ext::approving::Approve>>>,
 }
 
 /// What a shell was looked for with: `shell.program` and `shell.args`.
@@ -744,8 +767,19 @@ impl Core {
                 day: Mutex::new(None),
                 not_now: Mutex::new(std::collections::HashSet::new()),
                 person: Arc::default(),
+                #[cfg(all(feature = "scripts", feature = "test-hooks"))]
+                approve: Mutex::new(None),
             }),
         })
+    }
+
+    /// Hands every signed yes to a self-written extension in the sessions
+    /// opened from now on to `recorder`, in place of the session's own
+    /// approval: the seam of the harness's own tests, built only with the
+    /// test hooks.
+    #[cfg(all(feature = "scripts", feature = "test-hooks"))]
+    pub fn approve_with(&self, recorder: Arc<crate::ext::approvals_recording::Recorder>) {
+        *lock(&self.inner.approve) = Some(recorder);
     }
 
     /// Connects a front end.
@@ -993,6 +1027,8 @@ impl Core {
             command_hooks,
             #[cfg(feature = "mcp")]
             mcp,
+            #[cfg(feature = "scripts")]
+            approve,
         } = assembled;
         // The client is listening before the session can say anything.
         sink.subscribe(client.0, queue);
@@ -1025,6 +1061,8 @@ impl Core {
             finding
         });
         let extensions = crate::ext::found::start(extensions);
+        #[cfg(feature = "scripts")]
+        approve.bind(&extensions);
         // The repository index's first pass, now that the loop runs: never
         // on the path that puts the session together. With no map there is
         // nothing to make ahead: the `outline` tool reads what it needs.
@@ -1058,6 +1096,8 @@ impl Core {
             command_hooks,
             #[cfg(feature = "mcp")]
             mcp,
+            #[cfg(feature = "scripts")]
+            approve,
             turn_start: tokio::sync::Mutex::new(()),
             running_commands: Mutex::new(Vec::new()),
             sent_commands: Mutex::new(Vec::new()),

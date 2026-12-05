@@ -1873,6 +1873,18 @@ impl App {
             }
             ServerRequest::Trust(trust) => Dialog::trust(id, trust),
             ServerRequest::Question(question) => Dialog::question(id, question),
+            // The interface does not declare `reviews` yet, so the core
+            // never puts it one: a review that arrives anyway approves
+            // nothing.
+            ServerRequest::ExtensionReview(_) => {
+                self.link.respond(
+                    id,
+                    ServerResponse::ExtensionReview(
+                        cineris_protocol::methods::ExtensionReviewResponse::default(),
+                    ),
+                );
+                return;
+            }
         };
         self.show_dialog(dialog);
     }

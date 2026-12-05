@@ -368,6 +368,7 @@ fn initialize() -> InitializeParams {
             approvals: true,
             questions: true,
             trust: true,
+            reviews: false,
             deltas: true,
             experimental: Vec::new(),
         },

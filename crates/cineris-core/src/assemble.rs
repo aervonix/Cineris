@@ -326,6 +326,11 @@ pub(crate) struct Assembled {
     /// The session's MCP servers, none started yet (step 30).
     #[cfg(feature = "mcp")]
     pub(crate) mcp: Option<Arc<crate::mcp::lifecycle::Servers>>,
+    /// What a signed yes to a self-written extension does in the session
+    /// (step 29, `ext::approving`): bound to its extensions once their
+    /// finding starts.
+    #[cfg(feature = "scripts")]
+    pub(crate) approve: Arc<crate::ext::approving::SessionApprove>,
 }
 
 /// The root of the workspace at `path`, as a session opened there would
@@ -3283,7 +3288,10 @@ pub(crate) fn assemble(
     // The key the stores' signatures are checked with, for the session's
     // first look: the one the person's approvals are open with now, read
     // once. The held table's stores read it again at each later look,
-    // proposal and commit.
+    // proposal and commit. A session's extensions read it live when the
+    // script engine finds them, so only the MCP servers and a build
+    // without the engine take it here.
+    #[cfg(any(feature = "mcp", not(feature = "scripts")))]
     let verifier = inner.person.verifier();
     // The held tools of the session's MCP servers, and where a person's yes
     // pins one: the user's pins for the user's servers, the project's trust
@@ -3520,6 +3528,11 @@ pub(crate) fn assemble(
         Arc::clone(&hook_commands),
         Arc::clone(&resolver),
     ));
+    // What a signed yes to a self-written extension does, beside the
+    // extensions it settles: its pin's signature checked with the core's
+    // key, as the person opened their approvals.
+    #[cfg(feature = "scripts")]
+    let approve = crate::ext::approving::SessionApprove::new(Arc::clone(&inner.person));
     #[cfg(feature = "scripts")]
     for (_, left_out) in crate::ext::register(
         options.extensions.clone(),
@@ -3542,7 +3555,10 @@ pub(crate) fn assemble(
     let uncounted = stored.as_ref().and_then(crate::ext::found::Uncounted::of);
     // What a build without the script engine judges the session's
     // extensions from, as the finding would look: the user's folder, and the
-    // project's while it is trusted.
+    // project's while it is trusted. It judges them once, as the session
+    // opens, with the key read above, and loads none: a key opened later
+    // lifts no gate it holds. With the engine the finding reads the key
+    // live, at each look.
     #[cfg(not(feature = "scripts"))]
     let without_engine = crate::ext::without_engine::SessionView {
         resolver: Arc::clone(&resolver),
@@ -3670,7 +3686,7 @@ pub(crate) fn assemble(
             .map(|run| run.extensions.clone())
             .unwrap_or_default(),
         trust_project: options.trust_project,
-        verifier,
+        person: Arc::clone(&inner.person),
         uncounted,
         disabled: settings
             .extensions
@@ -3710,6 +3726,44 @@ pub(crate) fn assemble(
             // proposed is kept for the session and no longer.
             None => Arc::new(MemoryProposals::new()),
         }));
+    // `propose_extension` (step 29), where a person may review what the
+    // model proposes: the application's sessions and `serve`'s, never a
+    // headless run's. Its definition is fixed text; whether a client of the
+    // session can sign is asked at each call.
+    #[cfg(feature = "scripts")]
+    if options.reviews {
+        // The session's own approval, or a test's recorder where one was
+        // given (`Core::approve_with`).
+        let session_approves = Arc::clone(&approve) as Arc<dyn crate::ext::approving::Approve>;
+        #[cfg(feature = "test-hooks")]
+        let to_approve: Arc<dyn crate::ext::approving::Approve> = inner
+            .approve
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .unwrap_or(session_approves);
+        #[cfg(not(feature = "test-hooks"))]
+        let to_approve = session_approves;
+        toolbox.insert(Arc::new(crate::ext::propose::ProposeTool::new(
+            crate::ext::propose::ProposeParts {
+                core: Arc::downgrade(inner),
+                policy: Arc::clone(&policy),
+                sandbox: Arc::clone(&sandbox),
+                resolver: Arc::clone(&resolver),
+                registry: Arc::clone(&registry),
+                pins: state_dir.as_ref().map(cineris_config::StateDir::pins_file),
+                config: load.dirs.config.clone(),
+                clock: Arc::clone(&clock),
+                state: state_dir.clone(),
+                users: crate::ext::found::user_extensions_folder(
+                    load.dirs.config.as_deref(),
+                    &resolver,
+                ),
+                home: env.home(),
+            },
+            to_approve,
+        )));
+    }
     // The session's shell, which the project's checks run through too.
     let mut checks_shell: Option<Arc<RecordingShell>> = None;
     let repository = Arc::new(std::sync::atomic::AtomicBool::new(repository_trusted));
@@ -4059,6 +4113,8 @@ pub(crate) fn assemble(
         command_hooks,
         #[cfg(feature = "mcp")]
         mcp,
+        #[cfg(feature = "scripts")]
+        approve,
     })
 }
 

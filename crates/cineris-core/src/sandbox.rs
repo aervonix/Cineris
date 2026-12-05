@@ -451,10 +451,13 @@ impl SessionSandbox {
     /// what the harness's own program needs to start. `None` where it does
     /// not enforce, where the child's own shedding still holds. Blocks:
     /// each path it reads is found where it really is.
-    #[expect(
-        dead_code,
-        reason = "the `propose_extension` tool, step 29's next pull request, starts its checks \
-                  through it"
+    #[cfg_attr(
+        not(feature = "scripts"),
+        expect(
+            dead_code,
+            reason = "`propose_extension`, which starts its checks through it, is built with the \
+                      script engine"
+        )
     )]
     pub(crate) fn bare_launcher(&self) -> Option<SandboxLauncher> {
         let (program, prefix, landlock) = self.made_with.as_ref()?;

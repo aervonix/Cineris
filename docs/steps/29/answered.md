@@ -145,6 +145,7 @@ Steps 4 and 5 run in the child process below. The core checks everything the chi
 **The request carries:**
 
 - **The proposal's files, whole,** and its hash. For a change, it also carries the approved version's files and their hash (section 5).
+- **What a yes replaces,** as data the front end words: the destination folder, under `~`, and what is there now (nothing, a link, a file, a folder by its hash read unfollowed, or what could not be read), read again at each ask, so that a hand-made folder the user never approved is named before a yes replaces it.
 - **The proposal to sign:** the user's pins with this extension pinned (`PinStore::propose`, `PinChange::Pin(Approved { definition, registration: Some(hash) })`). The registration's hash is known because the checks evaluated the script before the question, so it is signed with the pin (call 8).
 - **What it registered.** Each tool and command comes with its author's description, quoted and escaped as its author's words. Each hook comes with what it lets the extension see.
 - **The checks' results:** each test, passed, with the host calls it made and their answers. Above them, the sentence that the tests ran with the host's functions simulated, and show what the script asked for in those cases, not what it will do.
@@ -400,10 +401,21 @@ Settled by the maintainers on 2026-12-03, each as recommended above, with the re
 | 5 | A second confirmation of a broad capability | None: the flags lead the dialog and the password row, and the password is the second act |
 | 6 | Approve for this project | Deferred to an item |
 | 7 | `cineris ext review` | Not added |
-| 8 | The registration's hash in the pin | Signed in the pin, its function agreed with the signed approvals for their second pull request: `cineris_ext::cache::Entry::hash`, SHA-256 through `cineris_base::ContentHasher` with no label of its own (the statement labels the field), over the entry (name, `api`, registration, prompt) as its JSON value, written compact with every object's keys sorted by their UTF-8 bytes at every level, the tools' `input` schemas included. The sort is the function's own, not the JSON library's map order. It is not the bytes of `registered.json`. The core computes it from the entry evaluated before the question. Whichever of the two lands first adds it, with a golden test of one fixed entry's hash |
+| 8 | The registration's hash in the pin | Signed in the pin, its function agreed with the signed approvals for their second pull request: `cineris_ext::cache::Entry::hash`, SHA-256 through `cineris_base::ContentHasher` with no label of its own (the statement labels the field), over the entry (name, `api`, registration, prompt) as its JSON value, written compact with every object's keys sorted by their UTF-8 bytes at every level, the tools' `input` schemas included. The sort is the function's own, not the JSON library's map order. It is not the bytes of `registered.json`. The core computes it from the entry evaluated before the question. Whichever of the two lands first adds it, with a golden test of one fixed entry's hash. `propose_extension`'s pins sign it from this step's second pull request; `cineris ext add`'s pin keeps none in this step, and the signed approvals' second pull request fills the registration's hash for every pin, `ext add`'s included, with this function, so that it lands once, in one place |
 | 9 | `serve` | Declared in its sessions, used only where a user client declares `reviews`, and never over RPC unsigned |
 
 Also agreed: `propose_extension` is refused at `read-only`, and is not declared in a headless run.
+
+## Settled while building
+
+Settled by the maintainers on 2026-12-04, each as recommended:
+
+| # | Call | Answered |
+|---|---|---|
+| 10 | The person's key, in a session that opened before the approvals were | **Read at each look, never once at the session's start.** In the application the approvals open at the person's first signature, in the middle of a session. Only the open key counts, and no other is opened beside it. An extension that starts counting loads as one approved in another process: its held gates are kept until its hooks come in, its tools are callable at once, and its prompt text waits for the next epoch. A project's trust given again, and a build without the script engine, stay as the session opened (12-extensions, "The user's own pins, signed") |
+| 11 | The MCP held tools' key | **Read at each look too, by the same means.** The signed approvals added the stores' key in that shape when they took step 30's stores |
+| 12 | `propose_extension` while the approvals are locked | **Refused at once in the second pull request,** with nothing written, because `PinStore::propose` needs the open key. **The third pull request's dialog unlocks first:** the whole review is shown, the password is asked once, the approvals open in the process, the core proposes, and the front end signs the fresh proposal, refusing if its hash or files differ from what was shown. Over `serve` and `attach` nothing unlocks, so the refusal stands unless the core's approvals are already open |
+| 13 | The tool's definition, measured at 2,079 bytes (about 693 tokens by the harness's estimate of 3 bytes a token) against the 400 tokens estimated | **Kept as it is.** Most of it is the description, which teaches the manifest and the tests the checks hold a proposal to. It is in the prefix only of the sessions that declare the tool, and it does not change there |
 
 ## The review of the design
 
