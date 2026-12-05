@@ -2,10 +2,12 @@
 
 Part of the signed approvals step's third pull request (answer 3: "pinned whole"). This note is written before anything is built. B1 to B3 and B4 (iii) were settled by the maintainers on 2026-12-05. **B4 (i) and (ii) wait for the owner;** they are built with the recommendation as the default, and (ii) is kept to one switch point, in a commit of its own.
 
-**Revised after an independent early read.** The first draft pinned a list of grants, and the list had holes: `shell.program` and `shell.args`, `verify.commands`, `permissions.read_skill_folders`, `shell.env_remove` and the `profile` key could each widen with no password. It also gave a rule's identity wrongly. The revision classes every key of the schema for the user's own file, so that a key added later cannot be left out. **Three points change what the maintainers settled, and come back to them:**
+**Revised after an independent early read.** The first draft pinned a list of grants, and the list had holes: `shell.program` and `shell.args`, `verify.commands`, `permissions.read_skill_folders`, `shell.env_remove` and the `profile` key could each widen with no password. It also gave a rule's identity wrongly. The revision classes every key of the schema for the user's own file, so that a key added later cannot be left out. **Three points changed what the maintainers had settled, and they settled them again on 2026-12-05, as recommended:**
 - what is pinned (B1), which is now every key except a named list of free ones;
 - where a provider's key may be sent (new);
 - a gate hook with no pin (B2).
+
+A last round of the same review settled the rest before building: instruction names stay free, with the reason; `[http]` and `credentials.store` follow the providers' exception; an extension turned on is a widening; a gate is any hook whose decision is read, on `prompt.submit` too.
 
 ## What is open
 
@@ -19,7 +21,7 @@ Each key in the schema gets a second class beside its project class: what the us
 
 | Class | Keys | In force |
 |---|---|---|
-| **Free:** spends, waits or shows, and grants nothing | Every key whose project class is preference, raises cost or tighten only, except the protective ones below. Also these user-only keys: `terminal.*`, `usage.week_start`, `usage.ranges`, `providers.*.idle_timeout`, `providers.*.first_event_timeout`, `context.background`, `stats.*`, `index.map_wait`, `session.durability`, `rpc.approval_timeout`, `rpc.stalled_client`, `adapt.variants.*`, `managed.locked` (read only from the managed file) | The file's, at once |
+| **Free:** spends, waits or shows, and grants nothing | Every key whose project class is preference, raises cost or tighten only, except the protective ones below. That includes `context.instruction_names`: an instruction file is read only where the agent could read it unasked, not where a rule denies it or it looks like a secret ([security.md](../../../security.md), "An instruction file is read as the agent would read it"), so a name added sends nothing the agent could not read itself. Also these user-only keys: `terminal.*`, `usage.week_start`, `usage.ranges`, `providers.*.idle_timeout`, `providers.*.first_event_timeout`, `context.background`, `stats.*`, `index.map_wait`, `session.durability`, `rpc.approval_timeout`, `rpc.stalled_client`, `adapt.variants.*`, `managed.locked` (read only from the managed file) | The file's, at once |
 | **Protective:** has a narrow side | `permissions.rules`, `permissions.mode`, `verify.mode`, `sandbox.enabled`, `sandbox.network`, `sandbox.sysv_ipc`, `sandbox.protect`, `shell.env_remove`, `hooks.*`, `extensions.*.enabled` | The narrower of the file and the pin (the table below) |
 | **Pinned:** any change waits | Every other key. That is `shell.program`, `shell.args`, `verify.commands`, `sandbox.write`, `permissions.read_skill_folders`, `profile`, `credentials.store`, `session.data_dir`, `compat.*`, `project.learn`, `log.level`, `usage.refresh` and `providers.*` (see "A provider's key", below). It includes every reserved section (`[http]`, `[tools]`, `[runs]`, `[skills]`, `[models]`, `[providers.*.capabilities]`) and any key the schema does not know | The pinned value. With no pin, the default |
 
@@ -48,24 +50,25 @@ A rule is identified by all three of its fields (`effect`, `match`, `action`). A
 | `sandbox.network = "full"` or `sysv_ipc = true` where the pin has them off | Off | Turning it on |
 | A `sandbox.protect` or `shell.env_remove` entry the file dropped | Still used, from the pin | Its removal |
 | A hook the pin lacks, or one changed in any way (compared after defaults, so an omitted `enabled` is `true`) | Not run; a changed hook runs as pinned | The hook, or its change |
-| A hook the pin lacks, of `tool.before` and not `observe` (a gate) | **Its tools ask**, each call, as if the gate said "ask"; its code does not run | The hook |
+| A gate the pin lacks: a hook whose decision is read, on `tool.before` or `prompt.submit`, not `observe` | **What it gates is held for the person:** each of its tools asks, each call, as if it had said "ask" (every tool, where its `tools` list is empty); each prompt asks whether to be sent without it. Its code does not run | The hook |
 | A hook the file dropped | Still run, as pinned, since a hook can hold a gate | Its removal |
 | `[extensions.<name>] enabled = false` where the pin has it on | On, its gates held | Turning it off |
+| `[extensions.<name>] enabled = true` where the pin has it off | Off: the person turned it off, perhaps because it misbehaved, and its code is not to run again on the file's word | Turning it on |
 | Any pinned key, changed | The pinned value | The change |
 
 - **A narrowing applies with no password** (B4 iii), when the key itself takes effect: at once for the rules, the level and the network; at the next session for `sandbox.enabled`, `protect`, the hooks and the extensions (the reference's "Takes effect" column). A narrowing is not signed. A later yes signs the file as it then is, the narrowing with it, and undoing a narrowing is a widening, which waits.
 - **A yes takes effect when the key does,** in the same way.
-- **With no verified pin,** the pin counts as the built-in defaults. That is the case before the password, when no password is set up, in a headless run with no terminal, and when the store does not check (unsigned, another key's, another user's). The file's narrowings then apply, every widening waits, and every pinned key has its default. **Except the providers' destinations:** see the next section.
-- **A gate hook with no pin (revised).** The first draft let a `tool.before` gate the pin lacks simply not run. A user's own gate, of a person who has not set up approvals, then stopped blocking anything. Its tools now ask instead, so the narrowing holds and its code does not run unapproved. In a headless run, "ask" is a refusal.
+- **With no verified pin,** the pin counts as the built-in defaults. That is the case before the password, when no password is set up, in a headless run with no terminal, and when the store does not check (unsigned, another key's, another user's). The file's narrowings then apply, every widening waits, and every pinned key has its default. **Except where the provider's key is read and sent:** see the next section. Every other pinned key does take its default there, and the texts below say so: `shell.program` and `shell.args`, `session.data_dir` (sessions are kept in the default folder), `profile`, `compat.*`, `verify.commands`.
+- **A gate with no pin (revised).** The first draft let a gate the pin lacks simply not run, so a user's own gate, for a person who has not set up approvals, stopped blocking anything. What it gates now waits for the person instead, so the narrowing holds and its code does not run unapproved. The gates are the hooks whose answer carries a `decision` ([12-extensions.md](../../../architecture/12-extensions.md), "The answer is read by its event's contract"): `tool.before` and `prompt.submit`. The other events only add context, and an unpinned one does not run. In a headless run a question is a refusal: a gate with an empty `tools` list refuses every tool, and an unpinned `prompt.submit` gate refuses the run's prompt.
 - **What waits is listed** with its value, its file and its line, as the trust question lists a project's settings (`Loaded::withheld`, with a new class: the user's own, waiting for the person's yes).
 
 ## A provider's key (new, for the maintainers)
 
-`providers.*.base_url`, `headers` and `key_env`, and `[http]`'s proxy and certificate authorities, decide where the provider's key is sent. They also decide what answers the model's turns, at whatever level is pinned. With the model's code able to write the file, a redirected endpoint takes the key in the next session.
+`providers.*.base_url`, `headers`, `key_env`, `protocol` and `enabled`, `credentials.store`, and the reserved `[http]` (its proxy and certificate authorities) decide where the provider's key is read and where it is sent. They also decide what answers the model's turns, at whatever level is pinned. With the model's code able to write the file, a redirected endpoint takes the key in the next session.
 
 Pinning these the same way breaks every run with no pin: a user with no approvals set up, every headless run. The model could not be reached at all.
 
-**Recommendation:** pinned where there is a verified pin, and the file's as it is where there is none. The open's question lists a changed destination like any other widening. Where there is no pin, `security.md` states that the model's code can send the key elsewhere, a residual of the runs with nobody to approve. The alternative, a residual everywhere, is the draft's position.
+**Settled (the maintainers, 2026-12-05):** pinned where there is a verified pin, and the file's as it is where there is none. The open's question lists a changed destination like any other widening. Where there is no pin, `security.md` states that the model's code can send the key elsewhere, a residual of the runs with nobody to approve. The alternative, a residual everywhere, is the draft's position.
 
 ## Where it is judged
 
@@ -127,13 +130,13 @@ Where there is no pin, "approved" reads "default".
 
 With **no approvals set up**:
 
-> Your configuration file's allow rules, a level above the default, its sandbox, shell, checks and hooks wait until you set up your approvals' password: run `cineris approvals setup` at a terminal. Its deny and ask rules, a lower level and its protected paths apply now, and a hook that blocks tools makes them ask.
+> Your configuration file's allow rules, a level above the default, its sandbox, its shell, its checks, its hooks, its data folder, its profile and its other settings that are not preferences wait until you set up your approvals' password: run `cineris approvals setup` at a terminal. Its deny and ask rules, a lower level and its protected paths apply now, and a hook of yours that decides tools or prompts makes them ask. Your providers are used as the file says.
 
-The owner should see plainly what this means: **every user who has not set up approvals loses their allow rules, shell settings, checks and hooks** at the upgrade, until they do.
+The owner should see plainly what this means: **every user who has not set up approvals loses their allow rules, shell settings, checks, hooks, data folder and profile** at the upgrade, until they do; their sessions kept in a folder of their own are not found until then.
 
 **A headless run with no terminal (B4 ii)**, in place of `NO_TERMINAL`:
 
-> no terminal to ask your approvals' password at: your extensions, this project's trust and what your own configuration widens (its allow rules, a raised level, the sandbox, the shell, its checks and its hooks) are not used in this run, and a tool a hook of yours would decide is refused; its deny and ask rules, a lower level and its protected paths are used
+> no terminal to ask your approvals' password at: your extensions, this project's trust and what your own configuration widens (its allow rules, a raised level, the sandbox, the shell, its checks, its hooks, its data folder and its profile) are not used in this run, and a tool or prompt a hook of yours would decide is refused; its deny and ask rules, a lower level, its protected paths and its providers are used
 
 **The release note:**
 
@@ -159,7 +162,9 @@ The headless run with no terminal chooses the user pin in one place: `cineris-cl
   - a profile's widening is held, and a `profile` key choosing a wider pinned profile waits;
   - `CINERIS_CONFIG` is judged against the same pin;
   - no pin is judged against the defaults, providers excepted;
-  - an unpinned gate hook makes its tools ask;
+  - an unpinned `tool.before` gate makes its tools ask (every tool with an empty list), and an unpinned `prompt.submit` gate holds the prompt; headless, both refuse;
+  - an extension turned on where the pin has it off stays off;
+  - with no pin, `providers.*`, `credentials.store` and `[http]` are the file's, and every other pinned key its default;
   - a yes for a key of the next session applies then.
 - **The store:**
   - signed, unsigned, another key's, unreadable;
