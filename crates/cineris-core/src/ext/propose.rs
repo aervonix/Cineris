@@ -504,8 +504,12 @@ struct Asking<'a> {
     session: SessionId,
     /// The turn whose call proposed it; none for a hand edit's.
     turn: Option<TurnId>,
-    /// A hand edit's review: files changed outside a proposal.
+    /// A hand edit's review: files changed outside a proposal. Put so that
+    /// it ends when no reviewer is left in the session, or the session ends
+    /// (`Policy::put_review`): it belongs to no turn that would end it.
     changed_outside: bool,
+    /// When the session is settled after a yes.
+    settle: crate::ext::approving::Settle,
     cancel: &'a CancelToken,
     person: &'a Arc<crate::person::Opened>,
     pins_file: &'a Path,
@@ -793,6 +797,7 @@ impl ProposeTool {
                 session: call.session.clone(),
                 turn: Some(call.turn.clone()),
                 changed_outside: false,
+                settle: crate::ext::approving::Settle::Now,
                 cancel: &cx.cancel,
                 person: &person,
                 pins_file: &pins_file,
@@ -833,6 +838,7 @@ impl ProposeTool {
             session,
             turn,
             changed_outside,
+            settle,
             cancel,
             person,
             pins_file,
@@ -919,7 +925,10 @@ impl ProposeTool {
                 &passed.report,
             );
             request.changed_outside = changed_outside;
-            let Some(answered) = cancel.race(self.parts.policy.put_review(request)).await else {
+            let Some(answered) = cancel
+                .race(self.parts.policy.put_review(request, changed_outside))
+                .await
+            else {
                 return Asked::Interrupted;
             };
             let Some(answer) = answered else {
@@ -985,6 +994,7 @@ impl ProposeTool {
                 );
             };
             let approval = Approval {
+                settle: settle.clone(),
                 name: name.to_owned(),
                 snapshot: snapshot.clone(),
                 entry: passed.entry.clone(),
@@ -1759,6 +1769,7 @@ pub mod recording {
                             ..Loaded::default()
                         }),
                         left_aside: None,
+                        at_next_turn: false,
                     }),
                     Some(Then::Moved) => Err(NotApproved::Moved("the pins moved".to_owned())),
                     Some(Then::NotSigned) => {
@@ -1792,6 +1803,7 @@ mod tests {
             written,
             loaded,
             left_aside: None,
+            at_next_turn: false,
         };
         let text = approved_result("probe", &approved(true, Ok(Loaded::default()))).text();
         assert!(text.contains("It was written to"), "{text}");

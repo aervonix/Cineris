@@ -161,3 +161,57 @@ find: if matches!(op, Op::ExtensionsReview(_)) {
 replace: if matches!(op, Op::ExtensionsReview(_)) && false {
 caught-by:
     cineris-rpc lane::tests::a_hand_edits_review_runs_beside_the_lane_always
+
+# ------------------------------------------- the fixes of the independent review
+
+[break] a-hand-edits-yes-settles-under-a-running-turn
+rule: A hand edit's yes settles the session at once only when no turn runs: nothing is reloaded under a running call.
+file: crates/cineris-core/src/core.rs
+find: if live.handle.turn_running() {
+replace: if live.handle.turn_running() && false {
+caught-by:
+    cineris-core::it hand_edits::a_yes_while_a_turn_runs_loads_at_the_next_turns_start
+
+[break] a-hand-edits-yes-never-settles-at-once
+rule: With no turn running, a hand edit's yes loads it in the session at once.
+file: crates/cineris-core/src/ext/found/pipeline.rs
+find: (guard.is_some(), guard)
+replace: (false, guard)
+caught-by:
+    cineris-core::it hand_edits::a_hand_edit_is_reviewed_approved_and_loaded_with_its_gates_never_absent
+    cineris-core::it hand_edits::a_folder_never_approved_is_reviewed_and_loaded
+
+[break] a-hand-edits-review-outlives-its-reviewers-and-session
+rule: A hand edit's review ends as no answer when no reviewer is left in the session, and when the session ends.
+file: crates/cineris-core/src/policy.rs
+find: self.clients.ask_people_once(&session, &asked, put)
+replace: self.clients.ask_people(&session, &asked, put)
+caught-by:
+    cineris-core::it hand_edits::a_review_ends_when_no_reviewer_is_left
+    cineris-core::it hand_edits::a_review_ends_with_its_session
+
+[break] a-hand-edits-review-outlives-its-last-reviewer
+rule: A request that ends with its askers ends when the last of them disconnects, a hand edit's review among them.
+file: crates/cineris-core/src/clients.rs
+in: Clients::disconnect
+find: !open.ends_with_askers || open.asked.iter().any(|asked| clients.contains_key(asked))
+replace: true
+caught-by:
+    cineris-core::it hand_edits::a_review_ends_when_no_reviewer_is_left
+
+[break] the-approved-version-is-read-as-a-proposal
+rule: The approved version a change is diffed against is read as a folder, within the folder's caps, not held to a proposal's rules.
+file: crates/cineris-core/src/ext/review.rs
+find: let hash = folder_of(before)
+replace: let hash = snapshot_of(before)
+packages: cineris-cli
+caught-by:
+    cineris-cli::bin/cineris review::tests::an_approved_version_is_read_as_a_folder
+
+[break] a-folder-that-holds-what-was-shown-is-written-again
+rule: A yes leaves in place, unwritten, a folder that still holds what was shown.
+file: crates/cineris-core/src/ext/approving/session.rs
+find: .is_ok_and(|there| there.hash() == hash)
+replace: .is_ok_and(|_| false)
+caught-by:
+    cineris-core::it hand_edits::a_hand_edit_is_reviewed_approved_and_loaded_with_its_gates_never_absent

@@ -64,6 +64,35 @@ The design is the step's ([../answered.md](../answered.md), sections 3, 5, 7 and
 
 The refactor of `propose_extension`'s ask moved code that eight older breaks named, so they were updated to the code as it is now: five in `step-29-signing`, which now name `ProposeTool::ask`; one each in `step-29-tool`, `step-29-dialog` and `step-28`.
 
+## What the independent review found, and how it is fixed
+
+The independent review of the fourth pull request found two faults in the hand edit's review, and asked for three more breaks.
+
+- **A hand edit's yes reloaded the extension in the middle of a turn** (medium-low).
+  - `extensions/review` runs beside the lane, and its yes settled the session at once, under the extensions' lock only.
+  - A proposal's call is exclusive, so no extension's tool runs while it reloads (section 6). A hand edit's review belongs to no turn.
+  - So a person who edited `probe` while the model called `probe/x`, then approved the review, had its source replaced, and its old runtime stopped under the running call.
+  - **Fixed:** a hand edit's yes commits at once: the copy, the cache's entry, the pin and the folder. It settles the session at once only when no turn runs (`Settle::WhenIdle`). It takes the lock a turn's start holds while it looks at the extensions, so that no turn starts meanwhile. That lock is taken before the extensions' lock, in a turn start's order.
+  - While a turn runs, the next turn's start settles the session, since it finds the pins file changed. Until then the extension stays held, its gates failing, with no gap.
+  - The result tells the person which: loaded now, or at the next turn's start.
+  - `docs/steps/29/answered.md` section 5, `12-extensions.md` and `09-tui.md` say so.
+  - **Tests:**
+    - `hand_edits::a_yes_while_a_turn_runs_loads_at_the_next_turns_start`: a second call of the old version's tool, its runtime started by a first, waits for its approval while the person approves the hand edit. The call then runs in the old runtime and succeeds, the gate is held throughout, and the next turn's start loads the new version.
+    - The first test checks that with no turn running it loads at once.
+- **A hand edit's review could stay open indefinitely** (low).
+  - Its cancel token was its own, and the review was put as a person's question, which does not end when its askers leave.
+  - So a review whose reviewer left, or whose session ended, held the session's one review open: later proposals waited, and later hand edits were refused.
+  - **Fixed:** a hand edit's review is put as a request that ends with its askers (`Clients::ask_people_once`). It ends as no answer when no `user` client that declared `reviews` is left in the session, and when the session ends, which withdraws such requests.
+  - **Tests:** `hand_edits::a_review_ends_when_no_reviewer_is_left`, where a person's other front end asks, the reviewer disconnects, and the next review is put; and `hand_edits::a_review_ends_with_its_session`.
+- **The approved version read as a folder had no break.** `review::tests::an_approved_version_is_read_as_a_folder` (in `cineris-cli`) reads a change whose approved version holds a name a proposal may not have. The new break, which reads it as a proposal's, is caught by it.
+- **A folder left in place, not rewritten (the part's question 7).** The first test puts an empty folder of the user's own beside the extension's files, which no snapshot holds. A yes leaves it there, since the folder still holds what was shown. The new break makes the yes write the folder again.
+
+Six breaks were added for these, so the list now has 25. Two of `step-29-tool`'s breaks were updated to the new code: the interrupt's, for `put_review`'s new argument, and the people-only path's.
+
+A seventh break was tried and dropped: one that kept a session's end from withdrawing its open requests. A session ends only once every client has left it, or at a shutdown that withdraws every request first, so a review has always lost its reviewers before its session ends. That break is caught only by the undo's test of the same path, `asking::an_undos_question_put_as_its_session_ends_is_withdrawn_by_the_end`.
+
+All 25 breaks are caught, each by the tests the list names (`mutate step-29-hand-edits --jobs 2`).
+
 ## Stress
 
 `stress --count 300` was run on the runners, and no test failed in any iteration it reached. The job's time limit ended the slower ones early:
@@ -75,6 +104,6 @@ The refactor of `propose_extension`'s ask moved code that eight older breaks nam
 
 ## Left open, and asked
 
-- **Two notices for a gated hand edit.** A changed extension of the user's that holds a gate is told twice at its session's start: the not-loaded notice, and the gate's notice. Both now name the way back. A build without the engine tells it once, combined. Folding the engine build's two into one, the gate's, is a change to step 28's finding and is left to the maintainers.
+- **Two notices for a gated hand edit.** A changed extension of the user's that holds a gate is told twice at its session's start: the not-loaded notice, and the gate's notice. Both now name the way back. A build without the engine tells it once, combined. It is an item for step 32: [a changed extension that holds a gate is told twice](../../../outstanding/a-changed-extension-that-holds-a-gate-is-told-twice.md).
 - **Before the session's extensions are found** (its first turn), `extensions/review` judges only the user's own extensions, as `extensions/status` does. An untrusted project's extension of the name is then refused as unknown, not as a project's.
 - **No review in a build without the script engine.** It is refused, with words, and that build's notice (`without_engine.rs`) is left as it was: it names only the ways out that work there.

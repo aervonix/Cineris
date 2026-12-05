@@ -553,7 +553,7 @@ pub(crate) struct Live {
     pub(crate) reviews: Option<Arc<crate::ext::propose::ProposeTool>>,
     /// One turn's start at a time: the looks at its start and the prompt's
     /// handing to the loop are one step (step 28).
-    pub(crate) turn_start: tokio::sync::Mutex<()>,
+    pub(crate) turn_start: Arc<tokio::sync::Mutex<()>>,
     /// The tokens of each command sent in a `turn/start` whose step has
     /// not ended, by its run: an interrupt cancels them without waiting
     /// behind the step, and a second one kills their programs
@@ -1250,7 +1250,7 @@ impl Core {
             approve,
             #[cfg(feature = "scripts")]
             reviews,
-            turn_start: tokio::sync::Mutex::new(()),
+            turn_start: Arc::new(tokio::sync::Mutex::new(())),
             running_commands: Mutex::new(Vec::new()),
             sent_commands: Mutex::new(Vec::new()),
             interrupts_sent: Mutex::new(Vec::new()),
@@ -2724,7 +2724,9 @@ impl Core {
             let (listed, _) =
                 Self::blocking(move || Ok(crate::ext::manage::listed_now(&core, view.as_ref())))
                     .await?;
-            tool.review_hand_edit(&params.session_id, &params.name, &listed)
+            let idle =
+                crate::ext::approving::Settle::WhenIdle(Arc::new(LiveIdle(Arc::downgrade(&live))));
+            tool.review_hand_edit(&params.session_id, &params.name, &listed, idle)
                 .await
                 .map_err(refused)
         }
@@ -3582,6 +3584,27 @@ fn not_settled(why: &str) -> OpError {
             cineris_base::visible(why)
         ),
     ))
+}
+
+/// A session's idleness, for a hand edit's yes (step 29): no turn running,
+/// and none starting while its guard lives.
+#[cfg(feature = "scripts")]
+struct LiveIdle(std::sync::Weak<Live>);
+
+#[cfg(feature = "scripts")]
+impl crate::ext::approving::Idle for LiveIdle {
+    fn idle(&self) -> BoxFuture<'_, Option<Box<dyn std::any::Any + Send>>> {
+        Box::pin(async move {
+            let live = self.0.upgrade()?;
+            // A turn's start looks at the extensions under this lock, and
+            // only when no turn runs: the same look, held the same way.
+            let starting = Arc::clone(&live.turn_start).lock_owned().await;
+            if live.handle.turn_running() {
+                return None;
+            }
+            Some(Box::new(starting) as Box<dyn std::any::Any + Send>)
+        })
+    }
 }
 
 #[cfg(test)]
