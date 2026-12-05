@@ -17,6 +17,14 @@ use super::Violation;
 const REPORT_JOB: &str = "report";
 const REPORT_PERMISSION: &str = "issues";
 
+/// The other job that may write, and what: the main branch's superseded
+/// caches deleted (`actions: write`), in a workflow that does not run on
+/// pull requests. It may use no action, a checkout included, so that it runs
+/// no code of the repository's and no one else's: its steps are `run:`
+/// scripts of `gh` alone, which the review of the workflow reads whole.
+const PRUNE_JOB: &str = "prune-caches";
+const PRUNE_PERMISSION: &str = "actions";
+
 pub(crate) fn check(file: &str, text: &str) -> Vec<Violation> {
     let mut violations = Vec::new();
     let on_pull_requests = runs_on_pull_requests(text);
@@ -28,6 +36,9 @@ pub(crate) fn check(file: &str, text: &str) -> Vec<Violation> {
     let mut job: Option<&str> = None;
     // The indent of the `permissions:` key whose entries the lines are.
     let mut permissions_block: Option<usize> = None;
+    // The pruning job's lines that it may not have.
+    let mut prune_shape = PruneShape::default();
+    let mut prune_refused: Vec<(usize, String)> = Vec::new();
     // The indent of the `run:` key whose script the lines are in.
     let mut script: Option<usize> = None;
 
@@ -161,8 +172,16 @@ pub(crate) fn check(file: &str, text: &str) -> Vec<Violation> {
             violations.push(secret_on_pull_requests(file, line_number));
         }
 
+        if job == Some(PRUNE_JOB)
+            && let Some(key_indent) = job_indent
+            && let Some(refused) = prune_shape.refuses(line, indent, key_indent)
+        {
+            prune_refused.push((index + 1, refused));
+        }
+
         if let Some(permission) = written {
             let in_report_job = job == Some(REPORT_JOB);
+            let in_prune_job = job == Some(PRUNE_JOB);
             if on_pull_requests {
                 violations.push(Violation::new(
                     file,
@@ -170,6 +189,8 @@ pub(crate) fn check(file: &str, text: &str) -> Vec<Violation> {
                     "a workflow that runs on pull requests has a read-only token. Work that \
                      must write belongs in a workflow that does not run on pull requests.",
                 ));
+            } else if permission == PRUNE_PERMISSION && in_prune_job {
+                // Its shape is checked below, whether it holds it or not.
             } else if permission != REPORT_PERMISSION || !in_report_job {
                 violations.push(Violation::new(
                     file,
@@ -179,11 +200,32 @@ pub(crate) fn check(file: &str, text: &str) -> Vec<Violation> {
                          read-only, with one exception: the job named `{REPORT_JOB}` of a \
                          workflow that does not run on pull requests may have \
                          `{REPORT_PERMISSION}: write`, to open or update an issue when the \
-                         workflow fails. It is given to that job alone, so that no job which \
-                         builds or runs code holds a token that can write."
+                         workflow fails, and the job named `{PRUNE_JOB}` may have \
+                         `{PRUNE_PERMISSION}: write`, to delete the main branch's superseded \
+                         caches. Each is given to its job alone, so that no job which builds \
+                         or runs code holds a token that can write."
                     ),
                 ));
             }
+        }
+    }
+
+    {
+        for (line_number, refused) in prune_refused {
+            violations.push(Violation::new(
+                file,
+                Some(line_number),
+                format!(
+                    "the job `{PRUNE_JOB}` may hold `{PRUNE_PERMISSION}: write`, so it uses no \
+                     action, a checkout included, and no container or service: its steps are \
+                     `run:` scripts of `gh` alone, and no code of the repository's or anyone \
+                     else's runs with its token. Its keys are {}, and its steps' {}, each \
+                     written `key: value` on a line of its own, in block style; `{refused}` \
+                     is not one of them.",
+                    PRUNE_JOB_KEYS.join(", "),
+                    PRUNE_STEP_KEYS.join(", "),
+                ),
+            ));
         }
     }
 
@@ -592,6 +634,93 @@ fn runs_on_pull_requests(text: &str) -> bool {
             line.starts_with("pull_request")
                 || (line.starts_with("on:") && line.contains("pull_request"))
         })
+}
+
+/// The keys the pruning job may have: none that runs code of anyone's
+/// (`uses`, `container`, `services`), and none that brings in other text
+/// (a merge key).
+const PRUNE_JOB_KEYS: [&str; 9] = [
+    "name",
+    "if",
+    "needs",
+    "runs-on",
+    "timeout-minutes",
+    "permissions",
+    "steps",
+    "env",
+    "concurrency",
+];
+
+/// The keys the pruning job's steps may have: no `uses`, no `with`.
+const PRUNE_STEP_KEYS: [&str; 9] = [
+    "name",
+    "if",
+    "id",
+    "env",
+    "run",
+    "shell",
+    "working-directory",
+    "timeout-minutes",
+    "continue-on-error",
+];
+
+/// Where the reading of the pruning job is: in its steps or not, and the
+/// indent of its steps' items.
+#[derive(Default)]
+struct PruneShape {
+    in_steps: bool,
+    step_indent: Option<usize>,
+}
+
+impl PruneShape {
+    /// A line of the pruning job, below its name, that it may not have, as
+    /// written: a key at the job's level or a step's that is not one of
+    /// [`PRUNE_JOB_KEYS`] or [`PRUNE_STEP_KEYS`], or one written other than
+    /// as a plain `key: value` in block style (a flow mapping, a quoted key,
+    /// an alias). The values below a step's keys (its `env:` entries) are
+    /// its own.
+    fn refuses(&mut self, line: &str, indent: usize, key_indent: usize) -> Option<String> {
+        let text = line.trim();
+        if indent < key_indent {
+            return Some(text.to_owned());
+        }
+        if indent == key_indent {
+            let key = plain_entry(text);
+            self.in_steps = key == Some("steps");
+            self.step_indent = None;
+            return (!key.is_some_and(|key| PRUNE_JOB_KEYS.contains(&key)))
+                .then(|| text.to_owned());
+        }
+        if !self.in_steps {
+            return None;
+        }
+        let step = *self.step_indent.get_or_insert(indent);
+        let key = if indent == step {
+            text.strip_prefix("- ").and_then(plain_entry)
+        } else if indent == step + 2 {
+            plain_entry(text)
+        } else if indent > step + 2 {
+            return None;
+        } else {
+            None
+        };
+        (!key.is_some_and(|key| PRUNE_STEP_KEYS.contains(&key))).then(|| text.to_owned())
+    }
+}
+
+/// A line's key, when the line is a plain `key: value` in block style: the
+/// key lowercase letters and hyphens, and the value not a flow collection,
+/// an alias, an anchor or a tag.
+fn plain_entry(text: &str) -> Option<&str> {
+    let (key, rest) = text.split_once(':')?;
+    let value = rest.trim();
+    (!key.is_empty()
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte == b'-')
+        && (rest.is_empty() || rest.starts_with(' '))
+        && !value.starts_with(['{', '[', '*', '&', '!']))
+    .then_some(key)
 }
 
 /// A YAML scalar's text, its quotes taken off.
@@ -1068,6 +1197,167 @@ mod tests {
         assert_eq!(
             messages(".github/workflows/nightly.yml", &text),
             Vec::<String>::new()
+        );
+    }
+
+    /// A workflow that pull requests cannot trigger, with a job that prunes
+    /// caches, its steps `steps`.
+    fn pruning(steps: &str) -> String {
+        format!(
+            "name: main\non:\n  push:\n    branches: [main]\npermissions:\n  contents: read\njobs:\n  size:\n    steps:\n      - run: cargo build\n  prune-caches:\n    permissions:\n      actions: write\n    steps:\n{steps}"
+        )
+    }
+
+    #[test]
+    fn the_pruning_job_may_delete_caches_and_run_nothing_of_anyones() {
+        let gh = "      - run: gh api -X DELETE repos/o/r/actions/caches/1\n";
+        assert_eq!(
+            messages(".github/workflows/main.yml", &pruning(gh)),
+            Vec::<String>::new()
+        );
+        // A checkout, a local action or anyone's action in it.
+        for used in [
+            "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n",
+            "      - uses: ./.github/actions/changes\n",
+        ] {
+            let found = messages(
+                ".github/workflows/main.yml",
+                &pruning(&format!("{used}{gh}")),
+            );
+            assert_eq!(found.len(), 1, "{used}: {found:?}");
+            assert!(
+                found[0].contains("main.yml:15: the job `prune-caches` may hold `actions: write`, so it uses no action"),
+                "{}",
+                found[0]
+            );
+        }
+        // Its keys and its steps' alone, each in block style: no action
+        // however it is written, no container, no service, no reusable
+        // workflow, nothing brought in from elsewhere.
+        let checkout = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
+        let shaped = |job: &str, steps: &str| {
+            pruning(&format!("{steps}{gh}")).replace(
+                "    permissions:\n      actions: write\n",
+                &format!("    permissions:\n      actions: write\n{job}"),
+            )
+        };
+        let fine = shaped(
+            "    if: github.ref == 'refs/heads/main'\n    runs-on: ubuntu-latest\n    timeout-minutes: 5\n",
+            "      - name: List\n        env:\n          GH_TOKEN: ${{ github.token }}\n        shell: bash\n        run: |\n          gh api x\n",
+        );
+        assert_eq!(
+            messages(".github/workflows/main.yml", &fine),
+            Vec::<String>::new()
+        );
+        for (job, steps, refused) in [
+            (
+                "",
+                &*format!("      - {{ uses: {checkout} }}\n"),
+                "- { uses: ",
+            ),
+            (
+                "",
+                &*format!("      - \"uses\": {checkout}\n"),
+                "- \"uses\": ",
+            ),
+            ("", &*format!("      - uses : {checkout}\n"), "- uses : "),
+            (
+                "",
+                &*format!("      - name: x\n        uses: {checkout}\n"),
+                "uses: ",
+            ),
+            (
+                "",
+                "      - name: x\n        with:\n          a: b\n",
+                "with:",
+            ),
+            ("", "      - *checkout\n", "- *checkout"),
+            ("    container: node:20\n", "", "container: node:20"),
+            (
+                "    services:\n      db:\n        image: x\n",
+                "",
+                "services:",
+            ),
+            ("    uses: ./.github/workflows/other.yml\n", "", "uses: ./"),
+            ("    <<: *job\n", "", "<<: *job"),
+            ("    \"container\": node:20\n", "", "\"container\": "),
+        ] {
+            let found = messages(".github/workflows/main.yml", &shaped(job, steps));
+            assert_eq!(found.len(), 1, "{job}{steps}: {found:?}");
+            assert!(
+                found[0].contains("so it uses no action, a checkout included, and no container")
+                    && found[0].contains(&format!("; `{refused}")),
+                "{job}{steps}: {}",
+                found[0]
+            );
+        }
+        // Steps written as a flow sequence on the key's own line.
+        let flow = pruning(gh).replace(
+            "    steps:\n",
+            &format!("    steps: [{{ uses: {checkout} }}]\n    env:\n"),
+        );
+        let found = messages(".github/workflows/main.yml", &flow);
+        assert!(
+            found.iter().any(|each| each.contains("; `steps: [")),
+            "{found:?}"
+        );
+
+        // Its keys at another indent are read at theirs, and its shape is
+        // checked whether its write was read or not.
+        let head = "name: main\non:\n  push:\n    branches: [main]\npermissions:\n  contents: read\njobs:\n";
+        for (job, refused) in [
+            (
+                "  prune-caches:\n      permissions:\n        actions: write\n      container: node:20\n      steps:\n        - run: gh api x\n".to_owned(),
+                "container: node:20",
+            ),
+            (
+                format!("  prune-caches:\n   permissions:\n     actions: write\n   steps:\n     - uses: {checkout}\n"),
+                "- uses: ",
+            ),
+            (
+                format!("  prune-caches:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: {checkout}\n"),
+                "- uses: ",
+            ),
+            (
+                "  prune-caches:\n      runs-on: ubuntu-latest\n    container: x\n".to_owned(),
+                "container: x",
+            ),
+        ] {
+            let found = messages(".github/workflows/main.yml", &format!("{head}{job}"));
+            assert!(
+                found.iter().any(|each| each.contains(&format!("; `{refused}"))),
+                "{job}: {found:?}"
+            );
+        }
+
+        // Another job with the permission, or the job with another one.
+        let elsewhere = pruning(gh).replace(
+            "  size:\n",
+            "  size:\n    permissions:\n      actions: write\n",
+        );
+        let found = messages(".github/workflows/main.yml", &elsewhere);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].contains("`actions: write` is not allowed here"),
+            "{}",
+            found[0]
+        );
+        let other = pruning(gh).replace("      actions: write\n", "      contents: write\n");
+        let found = messages(".github/workflows/main.yml", &other);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].contains("`contents: write` is not allowed here"),
+            "{}",
+            found[0]
+        );
+        // And never in a workflow that runs on pull requests.
+        let on_pulls = pruning(gh).replace("  push:\n    branches: [main]\n", "  pull_request:\n");
+        let found = messages(".github/workflows/ci.yml", &on_pulls);
+        assert!(
+            found
+                .iter()
+                .any(|each| each.contains("has a read-only token")),
+            "{found:?}"
         );
     }
 

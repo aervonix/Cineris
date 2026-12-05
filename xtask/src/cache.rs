@@ -12,7 +12,8 @@
 //! cached").
 //!
 //! It reads by default, and deletes only with `--delete`, with the token of
-//! whoever runs it: no workflow holds a token that can delete a cache.
+//! whoever runs it. The main workflow's `prune-caches` job does the same
+//! after each push to main, with a token that can write the caches alone.
 
 use std::fmt::Write as _;
 

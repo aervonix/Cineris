@@ -6,7 +6,8 @@
 # or adds a comment to the one that is open. The layout and the reasons are
 # in docs/testing-and-ci.md, "Not blocking". `cargo xtask rules` checks this
 # file: actions pinned by commit hash, a read-only token, and `issues: write`
-# for the `report` job alone.
+# for the `report` job alone, with `actions: write` for `prune-caches`, which
+# uses no action.
 name: main
 
 on:
@@ -102,7 +103,65 @@ jobs:
           if-no-files-found: ignore
           retention-days: 90
 
-  # The only job with a token that can write, and all it can write is issues.
+  # The main branch's caches that no run will read again, deleted: of the
+  # Windows build (`workspace-build-<OS>-…`, one an entry for each push,
+  # docs/testing-and-ci.md, "The workspace's own build, cached"), all but each
+  # OS's newest; of rust-cache's (`v0-rust-<job>-<OS>-<arch>-<environment>-
+  # <lockfile>`), all but the newest of each key without its lockfile's
+  # hash, which is the one a run restores. Without it the superseded entries
+  # filled the repository's 10 GB, and GitHub's eviction then chose what
+  # went. The newest are kept while ci's saves for this push are still being
+  # made, so at most two of each are kept for a moment.
+  #
+  # One of the two jobs whose token can write, and all it can write is the
+  # Actions caches. It uses no action, a checkout included (`cargo xtask
+  # rules` checks it): its one step is `gh`, and no code of the repository's
+  # runs with its token.
+  prune-caches:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Delete the main branch's superseded caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # Newest first, every page: each entry's id, key and size.
+          gh api --paginate \
+            "repos/$GH_REPO/actions/caches?ref=refs/heads/main&sort=created_at&direction=desc&per_page=100" \
+            --jq '.actions_caches[] | "\(.id) \(.key) \(.size_in_bytes)"' > "$RUNNER_TEMP/caches"
+          seen=" "
+          ids=" "
+          kept=0
+          deleted=0
+          while read -r id key size; do
+            # Pages are asked for by number: an entry saved between two
+            # moves the rest down, and the last of a page comes again.
+            case "$ids" in *" $id "*) continue ;; esac
+            ids="$ids$id "
+            case "$key" in
+              workspace-build-*) group=$(cut -d- -f1-3 <<< "$key") ;;
+              v0-rust-*) group=${key%-*} ;;
+              *) continue ;;
+            esac
+            case "$seen" in
+              *" $group "*)
+                echo "deleting $key ($((size / 1048576)) MB)"
+                gh api -X DELETE "repos/$GH_REPO/actions/caches/$id" > /dev/null
+                deleted=$((deleted + size)) ;;
+              *)
+                echo "keeping $key ($((size / 1048576)) MB)"
+                seen="$seen$group "
+                kept=$((kept + size)) ;;
+            esac
+          done < "$RUNNER_TEMP/caches"
+          echo "kept $((kept / 1048576)) MB, deleted $((deleted / 1048576)) MB"
+
+  # The only job with a token that can write issues, and all it can write.
   # Only for a run on the main branch: one dispatched on a branch must not
   # add to the main branch's issue.
   report:

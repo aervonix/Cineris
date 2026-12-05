@@ -841,3 +841,47 @@ replace: } else if in_jobs && job.is_some() && indent == 4 {
 caught-by:
     rules::workflows::tests::a_permission_is_read_however_it_is_quoted_and_never_from_a_flow_mapping
 
+[break] prune-job-may-use-an-action
+rule: The job that holds actions: write uses no action, a checkout included: its steps have the allowed keys alone.
+file: xtask/src/rules/workflows.rs
+in: refuses
+find: (!key.is_some_and(|key| PRUNE_STEP_KEYS.contains(&key))).then(|| text.to_owned())
+replace: (key.is_none()).then(|| text.to_owned())
+caught-by:
+    rules::workflows::tests::the_pruning_job_may_delete_caches_and_run_nothing_of_anyones
+
+[break] prune-job-may-run-a-container
+rule: The job that holds actions: write has the allowed job keys alone: no container, service or reusable workflow.
+file: xtask/src/rules/workflows.rs
+in: refuses
+find: return (!key.is_some_and(|key| PRUNE_JOB_KEYS.contains(&key)))
+replace: return (key.is_none())
+caught-by:
+    rules::workflows::tests::the_pruning_job_may_delete_caches_and_run_nothing_of_anyones
+
+[break] prune-job-flow-steps-read-as-plain
+rule: A key of the pruning job whose value is a flow collection, an alias or an anchor is not plain.
+file: xtask/src/rules/workflows.rs
+in: plain_entry
+find: && !value.starts_with(['{', '[', '*', '&', '!'])
+replace: && !value.starts_with('&')
+caught-by:
+    rules::workflows::tests::the_pruning_job_may_delete_caches_and_run_nothing_of_anyones
+
+[break] prune-permission-in-any-job
+rule: actions: write is allowed in the job named prune-caches alone.
+file: xtask/src/rules/workflows.rs
+in: check
+find: } else if permission == PRUNE_PERMISSION && in_prune_job {
+replace: } else if permission == PRUNE_PERMISSION {
+caught-by:
+    rules::workflows::tests::the_pruning_job_may_delete_caches_and_run_nothing_of_anyones
+
+[break] prune-job-keys-at-four-alone
+rule: The pruning job's keys are read at the job's own key indent, whatever it is.
+file: xtask/src/rules/workflows.rs
+in: refuses
+find: if indent < key_indent {
+replace: if indent < key_indent && key_indent == 4 {
+caught-by:
+    rules::workflows::tests::the_pruning_job_may_delete_caches_and_run_nothing_of_anyones
