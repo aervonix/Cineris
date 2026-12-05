@@ -1,0 +1,67 @@
+# Signed approvals, the fourth pull request: the repository's rule that
+# only the named makers build a `Verifier` or an `Anchor` (the design
+# review's finding 10, and C4's one exception), read by token in
+# `cargo xtask rules`. It took the place of a test that read
+# `cineris-policy`'s sources line by line, whose blind spots its review
+# found: a maker told by its name alone, a tuple struct built with braces,
+# a renamed type, a `const` after a maker, a maker passed as a value.
+
+[break] a-maker-told-by-its-name-alone
+rule: A kept type is built only inside its makers, told apart by their file and the `impl` they are in as well as their name.
+file: xtask/src/rules/makers.rs
+packages: xtask
+in: in_file
+find: kept.makers.contains(&(file, in_impl, in_fn))
+replace: kept.makers.iter().any(|maker| maker.2 == in_fn)
+caught-by:
+    xtask::bin/xtask rules::makers::tests::a_verifier_from_the_key_file_under_an_allowed_name_is_refused
+
+[break] a-build-through-self-not-looked-for
+rule: `Self(…)` and `Self { … }` in an `impl` of a kept type are builds of it.
+file: xtask/src/rules/makers.rs
+packages: xtask
+in: in_file
+find: (named || (word == "Self" && in_impl == kept.name))
+replace: named
+caught-by:
+    xtask::bin/xtask rules::makers::tests::a_verifier_in_brace_form_is_refused
+
+[break] a-renamed-kept-type-let-through
+rule: A kept type is not renamed with `use … as`, which would hide a build of it.
+file: xtask/src/rules/makers.rs
+packages: xtask
+in: in_file
+find: (named && next == Some("as"))
+replace: (named && next == Some("as") && false)
+caught-by:
+    xtask::bin/xtask rules::makers::tests::a_kept_type_renamed_is_refused
+
+[break] the-anchors-maker-passed-as-a-value
+rule: `anchor_from_text` is named only where it is declared and in `Anchor::read`'s call: never passed on as a value.
+file: xtask/src/rules/makers.rs
+packages: xtask
+in: in_file
+find: next == Some("(") && file == only.file && (in_impl, in_fn) == only.caller
+replace: file == only.file
+caught-by:
+    xtask::bin/xtask rules::makers::tests::the_anchors_maker_passed_as_a_value_or_called_elsewhere_is_refused
+
+[break] a-derived-default-let-through
+rule: A kept type derives neither `Default` nor `Deserialize`.
+file: xtask/src/rules/makers.rs
+packages: xtask
+in: declaration
+find: matches!(*word, "Default" | "Deserialize")
+replace: matches!(*word, "Deserialize")
+caught-by:
+    xtask::bin/xtask rules::makers::tests::a_public_field_or_a_derived_maker_is_refused
+
+[break] a-making-trait-let-through
+rule: Nothing implements `Default`, `Deserialize`, `From`, `TryFrom` or `FromStr` for a kept type.
+file: xtask/src/rules/makers.rs
+packages: xtask
+in: in_file
+find: .find(|word| MAKING_TRAITS.contains(word))
+replace: .find(|word| MAKING_TRAITS.contains(word) && *word != "From")
+caught-by:
+    xtask::bin/xtask rules::makers::tests::a_making_trait_implemented_for_a_kept_type_is_refused
