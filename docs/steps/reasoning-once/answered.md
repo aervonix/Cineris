@@ -1,6 +1,6 @@
 # Answered in the reasoning-once step, on 2026-12-05
 
-A small step of its own outside the numbered steps: keep each reasoning's text once in the session, so that the inline presenter comes back within its 40 MB after 200 turns with reasoning, then measure what is left. It works on the open item [two-hundred-turns-of-reasoning-pass-the-inline-budget](../../outstanding/two-hundred-turns-of-reasoning-pass-the-inline-budget.md).
+A small step of its own outside the numbered steps: keep each reasoning's text once in the session, so that the inline presenter comes back within its 40 MB after 200 turns with reasoning, then measure what is left. It worked on the open item `two-hundred-turns-of-reasoning-pass-the-inline-budget`, and settles it: the item is deleted.
 
 ## What was measured first
 
@@ -63,3 +63,52 @@ The full screen, the same day: 51.0 resident after the turns (55.1 after scrolli
 ### What is reversible
 
 (a) changes no file format and no protocol: it can be taken back by reverting the change. Requirement 4, if it is needed, changes no format either.
+
+## Settled by the maintainers
+
+- **The session log: (a), memory only.** The log stays at version 1, untouched: a reasoning part is written with its text and its whole block, and split when it is read.
+- **No change to the RPC protocol**, confirmed after building: `cargo xtask schema` makes no change, the golden files are not touched, and a part's serialised form is the one `main` writes, for a block that holds its text and for one that does not (`cineris-protocol`'s `a_reasoning_part_holds_its_text_once_and_gives_its_block_back_whole` and `a_reasoning_block_without_its_text_is_held_whole`).
+- **Reasoning only.** Text parts and tool calls keep their second copy, in an item of their own: [a-reply-text-or-a-tool-call-held-twice-in-the-session](../../outstanding/a-reply-text-or-a-tool-call-held-twice-in-the-session.md), with the 0.5 MB over 200 turns measured above.
+- **The request's peak, requirement 4, in three parts, all built:** a part's text shared by its clones; the `anthropic-messages` writer writing each stored block straight into the body, borrowed from the request, a reasoning's from its frame and text; and each request given the context's own list of messages in place of a copy. The `openai-chat` writer is left as it was, in an item of its own: [the-openai-chat-writer-copies-each-stored-block](../../outstanding/the-openai-chat-writer-copies-each-stored-block.md).
+- **The cost per request on text dense in escapes is accepted.** A replayed reasoning's text is escaped again at every request, where `main` copied the stored block. On reasoning written as prose it costs nothing measurable; on text with a quote, a backslash and a line break in every line of 70 bytes the build of a request after 200 turns is 1.18 to 1.38 ms against `main`'s 1.06 to 1.18 ms. The maintainers accepted it: the whole session's CPU is lower, the slowest builds are faster, and only that worst case is slower (below).
+
+## What was built
+
+- **`ReasoningPart`** (`cineris-protocol`, `message.rs`) has private fields: `new(text, raw)`, `text()`, `raw()` (the whole block, rebuilt, as a `Cow`), `raw_json()`, `write_raw`, `write_raw_object` (the block as a request sends it: without the white space around it, and only when it is one JSON object, checked once when the part is made), `raw_object_len`, `has_raw`, `without_raw`, and, for the tests that count what a session holds, `held_bytes` and `shares_text_with`. The text is an `Arc<str>`, shared by the part's clones. The block is held as a frame: the block with each place its text stood, written by the shared escaper, taken out, and the offsets of those places; a text under 64 bytes, or one the block does not hold, leaves the block whole. `Serialize` writes `text` and the whole block as before; `Deserialize` reads them and goes through `new`; `Debug` prints what it printed.
+- **The shared escaper**, `write_json_string_contents`, moved from `cineris-llm`'s `json::string` into `cineris-protocol`, where the frame and both decoders use it. It looks at eight bytes at a time for a byte that needs an escape, and writes the same bytes as before.
+- **The `anthropic-messages` body** (`request.rs`) borrows every stored block from the request (text, tool call, provider block, reasoning) where it copied each one, and writes a reasoning's block from the part with `write_raw_object`, with no copy of it on the way. The bytes of every body are what they were (`conversation.rs`'s `each_request_is_the_one_the_real_api_was_sent`, against the recorded requests).
+- **`ModelRequest::messages`** is an `Arc<Vec<Message>>`, and so are the context's history and `Assembled::messages`. A request is given the history's own list; the history changes it in place (`Arc::make_mut`), which copies it only while a request still holds it. The loop drops a request (the client's stream holds it) when its response ends, before the response is added to the history, so no turn copies it. The image loader copies a request's list only when the list has an image to load.
+- **The secret check before a message is written to disk** (`cineris-core`, `redact.rs`, `has_secret_in_raw`) reads the rebuilt block, so a secret in a reasoning's text is still a secret in its block.
+
+**Every reader of a stored reasoning block, by search,** outside tests: the two request writers (`anthropic/request.rs`, `write_raw_object`; `openai_chat/request.rs`, `raw`), the secret check (`redact.rs`, `raw` and `has_raw`), and the part's own `Serialize` (the session log, events, `session/read`). The transcript viewer, the interface's items, exports, the context's byte counts and the decoders read `text()` or build a part with `new`. Nothing outside `cineris-protocol` can reach a frame.
+
+## Measured after
+
+The same test, the same machine, otherwise idle, 2026-12-05, beside `main` at `06722012` measured the same day; resident after the 200 turns and the peak, in MB, and the binary's CPU over the turns:
+
+| | Inline | Full screen | CPU, inline |
+|---|---|---|---|
+| `main`, 16 KiB of reasoning a turn | 50.3, 65.0 | 50.8 (55.0 after scrolling), 65.7 | 10.8 s |
+| The text held once (`67ce7682`) | 43.4, 58.9 | 44.0 (48.1), 60.4 | 11.5 s |
+| With the text shared and the body written from the parts (`1032659b`) | 39.7 to 39.8, 51.2 to 52.6 | 39.8 to 40.1 (44.1 to 44.3), 50.9 to 51.7 | 9.8 to 9.9 s |
+| With the messages shared (the step) | 38.2, 46.6 to 46.9 | 38.5 (43.3), 45.6 to 47.1 | 9.3 to 9.4 s |
+| The step, no reasoning | 32.8, 37.7 | 33.2 (36.2), 37.3 | 7.3 s |
+
+The inline presenter is within its 40 MB, by 1.8 MB, and the peaks are 18 MB lower than `main`'s. Of the 5.4 MB the reasoning still holds over the run without it, 3.3 MB is the text itself, once, and at most 1.6 MB the interface's. The tree with no reasoning is lower than `main`'s too (32.8 against 34.5), since a request no longer copies the conversation.
+
+**Building a request** (`cineris-llm`'s `anthropic/measure.rs`, a release build, medians of 15, three or four runs of each tree):
+
+| History | The step | `main` |
+|---|---|---|
+| 3,000 messages of tool rounds, 962 KB | 0.84 to 0.97 ms | 1.09 to 1.19 ms |
+| 200 turns of 16 KiB of reasoning written as prose, 3.5 MB | 0.49 to 0.52 ms (slowest 0.98 to 1.67) | 0.49 to 0.51 ms (1.58 to 1.65) |
+| 200 turns of reasoning dense in escapes, 3.6 MB | 1.18 to 1.38 ms (slowest 1.36 to 1.98) | 1.06 to 1.18 ms (1.76 to 2.36) |
+
+An escaper that handled every byte of a word it had flagged, in place of finding the next one, was tried and took 2.12 ms on the dense text; it was not kept.
+
+## Compatibility, and the tests that hold it
+
+- **The provider is sent the block it sent, byte for byte:** `cineris-llm`'s `anthropic::request::a_replayed_thinking_block_is_the_block_the_provider_sent` (a streamed thinking block with every kind of escape, from memory and from the log's form) and `anthropic::conversation::each_request_is_the_one_the_real_api_was_sent`; for `openai-chat`, `openai_chat::request::reasoning_that_came_twice_is_held_once_and_sent_back_as_it_came` (OpenRouter's `reasoning` and `reasoning_details`, both holding the text). `cineris-protocol`'s `a_reasoning_block_is_rebuilt_exactly_whatever_it_holds` rebuilds 2,000 random blocks made of the text, pieces of it, the text twice over and noise, and `the_shared_escaper_writes_the_bytes_every_body_has_been_written_in` holds the escaper to the bytes requests have always been written in.
+- **A version 1 log with reasoning is read, resumed and replayed:** `cineris-session`'s `store::a_reasoning_is_logged_whole_and_resumed_held_once` (the line has `v` 1, the text and the whole block; read back, the part holds its text once and gives the block back), and the Anthropic test above, which sends the logged form.
+- **A secret in a reasoning's text sends the message to disk as its neutral projection:** `cineris-core`'s `redact::tests::a_secret_in_the_text_a_reasoning_block_holds_counts`.
+- **A request shares the context's messages and keeps what it was given:** `cineris-agent`'s `context::tests::a_request_shares_the_context_messages_and_keeps_what_it_was_given`.
