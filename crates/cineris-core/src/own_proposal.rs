@@ -47,7 +47,7 @@ use crate::core::{Core, OpError, error};
 
 /// A new session's opening in `workspace`, as the front end's own
 /// question is worked out: an ephemeral session with the default settings.
-fn own_wanted(workspace: &Path) -> Wanted {
+pub(crate) fn own_wanted(workspace: &Path) -> Wanted {
     Wanted {
         which: Which::New {
             id: cineris_protocol::SessionId::from("own-proposal"),
@@ -82,7 +82,7 @@ pub struct OwnProposal {
 impl Core {
     /// Opens this core's approvals with `key`, once it may sign
     /// (`Core::signing_key_refusal`): what the stores are read with here.
-    fn own_key(&self, key: &PersonKey) -> Result<(), OpError> {
+    pub(crate) fn own_key(&self, key: &PersonKey) -> Result<(), OpError> {
         let refused = |refusal: &dyn std::fmt::Display| {
             error(ErrorKind::Usage, "key_refused", refusal.to_string())
         };

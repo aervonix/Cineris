@@ -1625,6 +1625,14 @@ fn a_key_signs_only_as_the_person_and_what_is_read_without_one_opens_nothing() {
         // session has nothing to ask the password for.
         pins.strip_signature().unwrap();
         trust.strip_signatures().unwrap();
+        // The user's own file's approval too, which the world's set-up
+        // signed (the signed approvals' third pull request: it counts).
+        cineris_policy::UserConfigStore::new(
+            state.user_config_file(),
+            std::sync::Arc::new(world.clock.clone()),
+        )
+        .strip_signature()
+        .unwrap();
         let held = core.approvals_held(Some(&project)).unwrap();
         assert_eq!((held.pins, held.pins_carry_signature), (1, false));
         assert_eq!((held.projects_carrying, held.projects_not_carrying), (0, 2));

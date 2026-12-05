@@ -329,8 +329,11 @@ const TOPICS: [&str; 14] = [
 /// (`None`), or those named. A topic with actions not named here only reads.
 /// `mcp`'s four write a server's entry or pin it and its tools (since step
 /// 30); its `list` and `inspect` only read.
-const APPROVING: [(&str, Option<&[&str]>); 10] = [
+const APPROVING: [(&str, Option<&[&str]>); 11] = [
     ("ext", Some(&["add", "remove", "disable"])),
+    // Signs the user's own configuration file (the signed approvals' third
+    // pull request); `show`, `check` and `defaults` only read.
+    ("config", Some(&["approve"])),
     ("mcp", Some(&["add", "import", "approve", "remove"])),
     (
         "permissions",

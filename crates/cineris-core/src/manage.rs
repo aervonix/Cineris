@@ -1102,7 +1102,24 @@ impl Core {
         } else {
             ConfigTrust::Untrusted
         };
-        self.load_with(project, trust, strict)
+        self.load_with(project, trust, strict, false)
+    }
+
+    /// [`configuration`](Self::configuration), with the user's own file
+    /// judged, while the person's approvals are not open, against the
+    /// approval its store holds read with no key (the signed approvals'
+    /// third pull request): what a session opened with the approvals would
+    /// apply, for a command that says what applies without asking for the
+    /// password. It approves nothing.
+    pub(crate) fn configuration_shown(&self, project: &Project) -> Result<Loaded, OpError> {
+        let trusted =
+            self.inner.options.trust_project || self.project_trust(project)?.rules_trusted();
+        let trust = if trusted {
+            ConfigTrust::Trusted
+        } else {
+            ConfigTrust::Untrusted
+        };
+        self.load_with(project, trust, false, true)
     }
 
     pub(crate) fn resolver(&self, directory: &Path) -> Result<PathResolver, OpError> {
@@ -1160,17 +1177,26 @@ impl Core {
     }
 
     pub(crate) fn load(&self, project: &Project, trust: ConfigTrust) -> Result<Loaded, OpError> {
-        self.load_with(project, trust, false)
+        self.load_with(project, trust, false, false)
     }
 
+    /// A load of `project`'s configuration; `keyless`: the user's own file
+    /// judged as [`configuration_shown`](Self::configuration_shown) says.
     fn load_with(
         &self,
         project: &Project,
         trust: ConfigTrust,
         strict: bool,
+        keyless: bool,
     ) -> Result<Loaded, OpError> {
         let options = &self.inner.options;
         let mut load = crate::user_config::options(&self.inner, &options.env);
+        if keyless && self.inner.person.verifier().is_none() {
+            load.user_pin = crate::user_config::unchecked_pin(
+                &self.inner,
+                cineris_config::StateDir::from_dirs(&load.dirs).as_ref(),
+            );
+        }
         load.workspace = Some(project.root.clone());
         load.profile.clone_from(&options.profile);
         load.overrides.clone_from(&options.overrides);

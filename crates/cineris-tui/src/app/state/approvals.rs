@@ -683,8 +683,14 @@ impl App {
     fn not_signed(&mut self, id: RequestId, signing: &Signing, why: &str) {
         self.forget_reviewed(&id);
         match signing {
-            Signing::Trust(_) => {
-                self.say(&format!("The project was not trusted: {why}"));
+            Signing::Trust(request) => {
+                // The question about the user's own file is no project's
+                // (the signed approvals' third pull request).
+                if crate::view::dialog::of_user_config(request) {
+                    self.say(&format!("Your configuration file was not approved: {why}"));
+                } else {
+                    self.say(&format!("The project was not trusted: {why}"));
+                }
                 self.trust_not_now(id);
             }
             Signing::Held { choice, .. } => {

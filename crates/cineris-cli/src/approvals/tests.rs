@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 
 use cineris_base::secret_buf::SecretBuf;
-use cineris_core::{ApprovalsHeld, HeldKey};
+use cineris_core::{ApprovalsHeld, HeldKey, UserFileWithoutPin};
 use cineris_protocol::ids::Timestamp;
 
 use super::*;
@@ -9,6 +9,7 @@ use crate::test_home::{Home, PASSWORD};
 
 fn held(key: HeldKey) -> ApprovalsHeld {
     ApprovalsHeld {
+        user_config_carries: false,
         key,
         pins: 0,
         pins_held: Vec::new(),
@@ -505,7 +506,12 @@ fn a_headless_runs_password_opens_the_approvals_or_goes_on_without_them() {
     let home = Home::new("approvals_headless_prompt");
     let project = home.core.project(&home.workspace).unwrap();
     assert_eq!(
-        open_at_start(&home.core, Some(&project), None),
+        open_at_start(
+            &home.core,
+            Some(&project),
+            None,
+            UserFileWithoutPin::Defaults
+        ),
         AtStart::GoesOn(None),
         "nothing to use"
     );
@@ -515,7 +521,7 @@ fn a_headless_runs_password_opens_the_approvals_or_goes_on_without_them() {
 
     let core = home.another_core();
     assert_eq!(
-        open_at_start(&core, Some(&project), None),
+        open_at_start(&core, Some(&project), None, UserFileWithoutPin::Defaults),
         AtStart::GoesOn(Some(NO_TERMINAL.to_owned()))
     );
     let mut script = Script::new(&[Typed::Password(WRONG), Typed::Password(PASSWORD)]);
