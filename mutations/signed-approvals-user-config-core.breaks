@@ -186,8 +186,8 @@ rule: When the listing with the key differs from what was shown, it is given bac
 file: crates/cineris-core/src/user_config.rs
 packages: cineris-core
 in: approve_user_config
-find: resources: question.resources.clone(),
-replace: resources: Vec::new(),
+find: resources: question.resources.clone()
+replace: resources: Vec::new()
 caught-by:
     cineris-core::it user_config::a_listing_that_changed_since_it_was_shown_is_given_back_to_ask_again
 

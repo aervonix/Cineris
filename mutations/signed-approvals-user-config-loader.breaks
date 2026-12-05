@@ -230,8 +230,8 @@ caught-by:
 rule: With no verified pin and the approvals open, where a provider's key is sent is judged against the defaults: it waits for the yes.
 file: crates/cineris-config/src/merge.rs
 in: Merger::judging_for
-find: providers_as_is: self.user_pin == UserPinState::NoPin,
-replace: providers_as_is: self.user_pin != UserPinState::FileAsIs,
+find: providers_as_is: self.user_pin == UserPinState::NoPin
+replace: providers_as_is: self.user_pin != UserPinState::FileAsIs
 caught-by:
     cineris-config::it user_pin::awaiting_a_yes_a_providers_destination_waits
 
