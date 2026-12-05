@@ -265,6 +265,7 @@ One line an item: what it covers and who settles it. It is the place to look fir
 
 ### Windows
 
+- [a-file-rewritten-at-its-size-within-one-clock-step-goes-unseen-on-windows](a-file-rewritten-at-its-size-within-one-clock-step-goes-unseen-on-windows.md): On Windows, a reader that tells a changed file by its modification time and size alone misses a rewrite of the same size inside one step of the file system's clock, and the knowledge store is one. Owner: the maintainers.
 - [key-latency-over-conpty](key-latency-over-conpty.md): A key through ConPTY on a hosted Windows runner takes 16 ms at the median, against 2 ms. Owner: the owner; before step 23.
 - [the-windows-terminal-check-of-step-25](the-windows-terminal-check-of-step-25.md): The checklist for the real interface on Windows Terminal, step 25's `pr3-wt-checklist.md`, has not been run. Owner: the owner (Windows Terminal check).
 
