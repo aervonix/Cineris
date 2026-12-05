@@ -1,0 +1,519 @@
+# From mutations/signed-approvals-admin-anchor-base.breaks (part `base`).
+# Signed approvals, fourth pull request, first part: the administrator's
+# anchor's check, its type and where it holds
+# (docs/steps/signed-approvals/parts/admin-anchor-base.md). The session
+# merges this list into the step's.
+
+[break] admin-file-read-unchecked
+rule: An administrator's file is read only when the check finds that no one but an administrator can change it.
+file: crates/cineris-base/src/admin_file.rs
+in: read
+find: read_after(path, check(path))
+replace: read_after(path, Verdict::Administrators)
+caught-by:
+    cineris-base admin_file::tests::on_linux_a_file_of_the_users_is_refused_and_one_of_roots_passes
+
+[break] anchor-read-unchecked
+rule: The anchor is read only through the administrator's check: a file of the user's at its place is refused, and nothing there is no anchor.
+file: crates/cineris-policy/src/signed/anchor.rs
+find: let bytes = match admin_file::read_below(root, path) {
+replace: let bytes = match std::fs::read(path).map_err(|source| AdminFileError::Unreadable { path: String::new(), source }) {
+caught-by:
+    cineris-policy signed::anchor::tests::an_anchor_the_user_could_change_is_refused
+
+[break] chain-grandparent-not-checked
+rule: On Windows the anchor's check asks of every folder from `<program data>\cineris` down to the anchor's own, not only the folder the file is in.
+file: crates/cineris-base/src/admin_file.rs
+in: chain_below
+find: .take_while(|folder| folder.starts_with(root))
+replace: .take_while(|folder| folder.starts_with(root) && *folder != root)
+caught-by:
+    cineris-base admin_file::tests::below_a_root_every_folder_from_the_root_down_is_asked
+    cineris-base admin_file::tests::on_windows_a_cineris_folder_of_the_users_or_a_link_refuses_the_chain
+
+[break] read-not-asking-holds-here
+rule: `Anchor::read` asks where it runs before it reads anything, and refuses where the anchor does not hold.
+file: crates/cineris-policy/src/signed/anchor.rs
+in: Anchor::read
+find: read(path, &holds_here())
+replace: read(path, &Holding::default())
+caught-by:
+    cineris-policy signed::anchor::tests::reading_the_anchor_asks_where_it_runs
+
+[break] refusal-not-heeded-before-reading
+rule: Where the anchor does not hold, nothing is read: the refusal is returned before any file is looked at.
+file: crates/cineris-policy/src/signed/anchor.rs
+find: if let Some(reason) = &holding.refusal {
+replace: if let Some(reason) = holding.warnings.first() {
+caught-by:
+    cineris-policy signed::anchor::tests::where_the_anchor_does_not_hold_nothing_is_read
+
+[break] namespace-not-checked
+rule: The anchor does not hold in a user namespace, where a file of the namespace's root passes as an administrator's.
+file: crates/cineris-policy/src/signed/anchor.rs
+in: holding
+find: namespace_refusal(linux.uid_map.as_deref())
+replace: None::<String>
+caught-by:
+    cineris-policy signed::anchor::tests::the_place_holds_only_when_every_fact_allows_it
+
+[break] initial-map-not-required
+rule: Only the initial user map, one line of 0, 0 and 4294967295, is outside a user namespace.
+file: crates/cineris-policy/src/signed/anchor.rs
+in: namespace_refusal
+find: numbers == [Some(0), Some(0), Some(4_294_967_295)]
+replace: !numbers.is_empty()
+caught-by:
+    cineris-policy signed::anchor::tests::only_the_initial_user_map_holds
+
+[break] root-passed
+rule: A harness run as root (its effective user, or the real or saved one it can return to) does not hold the anchor.
+file: crates/cineris-policy/src/signed/anchor.rs
+in: root_refusal
+find: if ids.contains(&Some(0)) {
+replace: if ids.is_empty() {
+caught-by:
+    cineris-policy signed::anchor::tests::root_or_a_capability_refuses_the_anchor
+    cineris-policy signed::anchor::tests::the_place_holds_only_when_every_fact_allows_it
+
+[break] capabilities-not-read
+rule: A harness holding a capability, in its effective, permitted or ambient set, does not hold the anchor.
+file: crates/cineris-policy/src/signed/anchor.rs
+in: root_refusal
+find: for set in ["CapEff", "CapPrm", "CapAmb"] {
+replace: for set in [""; 0] {
+caught-by:
+    cineris-policy signed::anchor::tests::root_or_a_capability_refuses_the_anchor
+    cineris-policy signed::anchor::tests::the_place_holds_only_when_every_fact_allows_it
+
+[break] wsl-taken-as-holding
+rule: The anchor does not hold anywhere under WSL, whatever Windows interop's state: through the Windows drives, code there can make Windows run `wsl.exe -u root` at the next log-on.
+file: crates/cineris-policy/src/signed/anchor.rs
+in: wsl_refusal
+find: on_wsl.then(|| {
+replace: (on_wsl && false).then(|| {
+caught-by:
+    cineris-policy signed::anchor::tests::wsl_is_refused_whatever_its_interop_by_its_release_or_either_variable
+    cineris-policy signed::anchor::tests::the_place_holds_only_when_every_fact_allows_it
+
+[break] wsl-mark-dropped
+rule: WSL is told by its marks too (`WSLInterop` and `WSLInterop-late` in `binfmt_misc`, and `/run/WSL`), so that a WSL 2 with a custom kernel and a cleared environment still refuses the anchor.
+file: crates/cineris-policy/src/signed/anchor.rs
+in: wsl_refusal
+find: || facts.run_wsl
+replace: || false
+caught-by:
+    cineris-policy signed::anchor::tests::wsl_is_told_by_each_of_its_marks_alone
+
+[break] uac-linked-token-test-put-back
+rule: On Windows only a standard user, not elevated, holds the anchor; the first draft's test for a token linked to an elevated one passes an administrator with UAC turned off.
+file: crates/cineris-policy/src/signed/anchor.rs
+in: token_refusal
+find: let standard = token.elevation_type == ElevationType::Default && !token.elevated && !token.administrators_enabled && !token.administrators_deny_only;
+replace: let standard = token.elevation_type != ElevationType::Limited;
+caught-by:
+    cineris-policy signed::anchor::tests::on_windows_only_a_standard_user_not_elevated_holds
+
+[break] privilege-allow-list-widened
+rule: On Windows every privilege a token holds, enabled or not, must be one of a standard user's: any other refuses the anchor.
+file: crates/cineris-policy/src/signed/anchor.rs
+in: token_refusal
+find: .find(|privilege| !admin_file::STANDARD_USER_PRIVILEGES.contains(&privilege.as_str()))
+replace: .find(|privilege| !admin_file::STANDARD_USER_PRIVILEGES.contains(&privilege.as_str()) && privilege.as_str() != "SeDebugPrivilege")
+caught-by:
+    cineris-policy signed::anchor::tests::on_windows_only_a_standard_user_not_elevated_holds
+
+[break] hyper-v-administrators-not-asked
+rule: On Windows a token holding Hyper-V Administrators, enabled or for deny only, does not hold the anchor.
+file: crates/cineris-policy/src/signed/anchor.rs
+in: token_refusal
+find: if token.hyper_v_administrators {
+replace: if false && token.hyper_v_administrators {
+caught-by:
+    cineris-policy signed::anchor::tests::on_windows_only_a_standard_user_not_elevated_holds
+
+[break] one-group-dropped
+rule: A Linux user holding or listed in `disk`, as in each of the groups that give root with no password, does not hold the anchor.
+file: crates/cineris-policy/src/signed/anchor.rs
+in: ROOT_GROUPS
+in-string: disk
+replace: disc
+caught-by:
+    cineris-policy signed::anchor::tests::a_group_that_gives_root_refuses_held_or_listed
+
+[break] microk8s-dropped
+rule: A Linux user holding or listed in `microk8s` does not hold the anchor: the group gives root with no password.
+file: crates/cineris-policy/src/signed/anchor.rs
+in: ROOT_GROUPS
+in-string: microk8s
+replace: microk8z
+caught-by:
+    cineris-policy signed::anchor::tests::a_group_that_gives_root_refuses_held_or_listed
+    cineris-policy signed::anchor::tests::the_place_holds_only_when_every_fact_allows_it
+
+[break] listed-group-not-asked
+rule: A group the user is listed in and does not hold now still refuses the anchor: a new login would hold it.
+file: crates/cineris-policy/src/signed/anchor.rs
+in: group_refusal
+find: members.split(',').any(|member| member.trim() == user)
+replace: false
+caught-by:
+    cineris-policy signed::anchor::tests::a_group_that_gives_root_refuses_held_or_listed
+
+[break] another-verifier-constructor
+rule: Nothing makes a Verifier but a typed password's key and the administrator's anchor (the review's finding 10, and its one exception).
+file: crates/cineris-policy/src/signed/verifier.rs
+in: Verifier::fingerprint
+find: to_hex(&self.0[..8])
+replace: to_hex(&Self(self.0).0[..8])
+packages: xtask
+caught-by:
+    xtask::bin/xtask rules::tests::sys_the_repository_follows_its_own_rules
+
+# C4, the owner's call: built in a commit of its own.
+
+[break] anchor-not-used-at-the-open
+rule: With an anchor that holds and no typed key, a session opens with the anchor's key and asks no password.
+file: crates/cineris-policy/src/signed/anchor.rs
+in: opening_verifier
+find: (None, Some(anchor)) => Some(Verifier::from_anchor(anchor))
+replace: (None, Some(_)) => None
+caught-by:
+    cineris-policy signed::anchor::tests::what_the_anchors_key_signed_verifies_with_the_anchor_alone
+    cineris-policy signed::anchor::tests::a_key_file_rewritten_to_an_old_anchors_key_changes_nothing
+
+[break] another-key-taken-for-the-anchors
+rule: Only a key the password makes that is the anchor's is the anchor's: a yes with another key is refused.
+file: crates/cineris-policy/src/signed/anchor.rs
+in: Anchor::is_made_by
+find: key.verifier().as_bytes() == &made::anchor_key(self)
+replace: true
+caught-by:
+    cineris-policy signed::anchor::tests::what_the_anchors_key_signed_verifies_with_the_anchor_alone
+    cineris-policy signed::anchor::tests::a_key_file_rewritten_to_an_old_anchors_key_changes_nothing
+
+# From mutations/signed-approvals-admin-anchor-core.breaks (part `core`).
+# Signed approvals, fourth pull request, second part: the administrator's
+# anchor in the core and at the command line: its open, its fallback, the
+# yes's check, its set-up, status and reset, and its test hook
+# (docs/steps/signed-approvals/parts/admin-anchor-core.md). The session
+# merges this list into the step's.
+
+[break] set-up-offers-where-it-does-not-hold
+rule: Set-up offers the administrator's anchor only where it holds: a place that refuses it is said, and nothing is offered.
+file: crates/cineris-cli/src/approvals/anchor.rs
+in: offer
+find: if let Some(why) = &holding.refusal {
+replace: if let Some(why) = None::<&String> {
+caught-by:
+    cineris-cli::bin/cineris approvals::anchor::tests::set_up_offers_the_anchor_only_where_it_holds
+
+[break] sudo-k-dropped
+rule: The command that installs the anchor on Linux ends with `sudo -k`, so that the terminal it ran in keeps no credential for another program of the person's to use.
+file: crates/cineris-cli/src/approvals/anchor.rs
+in: install_command
+in-string: END\nsudo -k\n
+replace: END\n
+caught-by:
+    cineris-cli::bin/cineris approvals::anchor::tests::the_linux_commands_install_as_root_and_end_with_sudo_k
+
+[break] windows-command-leaves-out-cineris
+rule: The Windows command makes or takes both folders, `cineris` and `cineris\anchors`: a `cineris` the user made first, left theirs, would let them replace the anchors' folder.
+file: crates/cineris-cli/src/approvals/anchor.rs
+in: install_command
+in-string: @({cineris}, {anchors})
+replace: @({anchors})
+caught-by:
+    cineris-cli::bin/cineris approvals::anchor::tests::the_windows_command_takes_both_folders_by_well_known_sids
+
+[break] test-hooks-variable-without-the-feature
+rule: Only a build with the core's `test-hooks` feature moves the anchors' folder by a variable: the shipped build takes the managed folder's file whatever the environment says. Its test runs in the crate's own build, which has no `test-hooks`.
+file: crates/cineris-core/src/anchor.rs
+in: moved
+find: #[cfg(feature = "test-hooks")]
+replace: #[cfg(all())]
+packages: cineris-core
+caught-by:
+    cineris-core anchor::tests::the_anchors_folder_moves_only_in_a_build_for_tests
+
+# C4, the owner's call, and the fallback (C5) that exists only with it:
+# these breaks go with the commit "C4 is the owner's: ..." in the core.
+
+[break] key-file-compared-with-the-anchor
+rule: The anchor alone decides what a core opens with: the key file is the user's, which the model's code could rewrite to an old anchor's key, and is never compared with the anchor to choose between them.
+file: crates/cineris-core/src/anchor.rs
+in: at_start
+find: let (key, warning) = read(options);
+replace: let (key, warning) = read(options); let key = key.filter(|key| state.and_then(|state| cineris_policy::signed::KeyFile::read(&state.root().join(cineris_policy::signed::KEY_FILE)).ok().flatten()).is_none_or(|file| file.fingerprint() == key.fingerprint()));
+caught-by:
+    cineris-core anchor::tests::a_key_file_rewritten_to_an_old_anchors_key_changes_nothing
+
+[break] yes-with-another-key-taken
+rule: Where the administrator's anchor holds, a yes signs only with the anchor's key: one the password makes otherwise is refused, saying the anchor must be replaced.
+file: crates/cineris-core/src/person.rs
+in: anchor_refuses
+find: Some(anchor) if anchor != key.verifier() =>
+replace: Some(anchor) if false && anchor != key.verifier() =>
+packages: cineris-core,cineris-cli
+caught-by:
+    cineris-core anchor::tests::a_yes_with_another_key_than_the_anchors_is_refused
+    cineris-cli::bin/cineris approvals::tests::a_yes_that_sets_a_key_up_is_held_to_the_anchor
+
+[break] anchor-not-read-at-the-open
+rule: Where the administrator's anchor holds and every store checks with its key, the core's approvals open at its start, with no password.
+file: crates/cineris-core/src/core.rs
+in: start
+find: let opened_with = anchor.opens();
+replace: let opened_with = None::<cineris_policy::signed::Verifier>;
+packages: cineris-core,cineris-cli
+caught-by:
+    cineris-core anchor::tests::an_anchor_opens_the_approvals_without_a_password_and_checks_the_stores
+    cineris-cli::bin/cineris approvals::tests::an_anchor_opens_without_asking_and_its_fallback_asks_saying_why
+
+[break] fallback-not-taken
+rule: Where a store that carries a signature does not check with the anchor's key, the approvals do not open with it, and the password is asked.
+file: crates/cineris-core/src/anchor.rs
+in: at_start
+find: a_store_does_not_check(state, &options.clock, &key).then(|| FALLBACK.to_owned())
+replace: None
+packages: cineris-core,cineris-cli
+caught-by:
+    cineris-core anchor::tests::a_store_another_key_signed_falls_back_to_the_password_with_its_reason
+    cineris-cli::bin/cineris approvals::tests::an_anchor_opens_without_asking_and_its_fallback_asks_saying_why
+
+[break] fallback-reason-dropped
+rule: A password asked at the open where the anchor holds says why above it: a store does not check with the administrator's key.
+file: crates/cineris-cli/src/approvals.rs
+in: unlock_with
+find: let mut warning: Option<String> = core.anchor_fallback().map(str::to_owned);
+replace: let mut warning: Option<String> = None;
+caught-by:
+    cineris-cli::bin/cineris approvals::tests::an_anchor_opens_without_asking_and_its_fallback_asks_saying_why
+
+[break] fallback-reason-dropped-in-the-application
+rule: The application's password at the open says why it is asked where the anchor holds, as the command line's does.
+file: crates/cineris-tui/src/app/state.rs
+find: let why = self.why_asked();
+replace: let why: Option<String> = None;
+caught-by:
+    cineris-tui app::state::approvals::tests::an_anchors_open_asks_nothing_and_its_fallback_says_why
+
+[break] after-a-fallback-the-anchors-key-opens
+rule: After a fallback the typed key alone checks every store: the anchor's key does not open the approvals, and is not tried in turn.
+file: crates/cineris-core/src/anchor.rs
+in: opens
+find: if self.fallback.is_some() {
+replace: if false {
+packages: cineris-core,cineris-cli
+caught-by:
+    cineris-core anchor::tests::a_store_another_key_signed_falls_back_to_the_password_with_its_reason
+    cineris-cli::bin/cineris approvals::tests::an_anchor_opens_without_asking_and_its_fallback_asks_saying_why
+
+[break] open-read-as-the-person-typing
+rule: Approvals open from the program's start were opened by the anchor, not by a password the person just typed: what was typed before the first frame (a password, out of habit) is thrown away and never reaches the input box.
+file: crates/cineris-tui/src/app/state/approvals.rs
+find: ApprovalsState::Locked | ApprovalsState::Open
+replace: ApprovalsState::Locked
+caught-by:
+    cineris-tui app::state::approvals::tests::an_anchors_open_asks_nothing_and_its_fallback_says_why
+
+[break] headless-open-said-without-a-terminal
+rule: A headless run with no terminal whose approvals the anchor opened goes on with them, and does not say it went without them.
+file: crates/cineris-cli/src/approvals.rs
+in: open_at_start
+find: !core.approvals_open() &&
+replace: true &&
+caught-by:
+    cineris-cli::bin/cineris approvals::tests::an_anchor_opens_without_asking_and_its_fallback_asks_saying_why
+
+[break] server-asks-though-open
+rule: A server whose approvals the anchor opened asks for no password, with a terminal or none.
+file: crates/cineris-cli/src/approvals.rs
+in: open_for_serve
+find: if core.approvals_open() {
+replace: if false {
+caught-by:
+    cineris-cli::bin/cineris approvals::tests::an_anchor_opens_without_asking_and_its_fallback_asks_saying_why
+
+[break] the-sudo-caution-not-said
+rule: Set-up's offer says on Linux, before it asks, that the anchor is only as strong as root is out of the reach of the person's programs, and where to install it from when they type `sudo` in the shell they run Cineris in.
+file: crates/cineris-cli/src/approvals/anchor.rs
+in: sudo_caution
+find: (!windows).then_some(
+replace: (windows && false).then_some(
+caught-by:
+    cineris-cli::bin/cineris approvals::anchor::tests::set_up_says_where_to_install_the_anchor_from_when_sudo_is_typed_here
+
+# From mutations/signed-approvals-admin-anchor-rule.breaks (part `rule`).
+# Signed approvals, the fourth pull request: the repository's rule that
+# only the named makers build a `Verifier` or an `Anchor` (the design
+# review's finding 10, and C4's one exception), read by token in
+# `cargo xtask rules`. It took the place of a test that read
+# `cineris-policy`'s sources line by line, whose blind spots its first
+# review found. Its second review found five more (a kept type's name or
+# `Self` passed as a function, a maker nested in another function or in a
+# trait's `impl`, a field written); each kept type now lives in a module of
+# its own, whose fields only it reaches, and the rule holds that module and
+# the callers of its one maker.
+
+[break] a-caller-told-by-its-name-alone
+rule: A maker's callers are told apart by their file and the `impl` they are in as well as their name.
+file: xtask/src/rules/makers.rs
+packages: xtask
+in: in_file
+find: next == Some("(") && only.callers.contains(&(file, at.0, at.1))
+replace: next == Some("(") && only.callers.iter().any(|caller| caller.2 == at.1)
+caught-by:
+    xtask::bin/xtask rules::makers::tests::a_verifier_from_the_key_file_under_an_allowed_name_is_refused
+    xtask::bin/xtask rules::makers::tests::a_traits_method_named_as_a_caller_is_refused
+
+[break] a-nested-function-taken-for-its-name
+rule: A function declared inside another is never taken for a maker or a caller of the same name.
+file: xtask/src/rules/makers.rs
+packages: xtask
+in: Places::at
+find: .map(|function| function.name.as_str()).collect::<Vec<_>>().join("::")
+replace: .map(|function| function.name.as_str()).next_back().unwrap_or_default().to_owned()
+caught-by:
+    xtask::bin/xtask rules::makers::tests::a_maker_nested_in_another_function_is_refused
+
+[break] a-traits-method-taken-for-an-inherent-one
+rule: A method of a trait's `impl` is never taken for a maker or a caller of the same name.
+file: xtask/src/rules/makers.rs
+packages: xtask
+in: Impl::shown
+find: Some(name) => format!("<{} as {name}>", self.name)
+replace: Some(_) => self.name.clone()
+caught-by:
+    xtask::bin/xtask rules::makers::tests::a_traits_method_named_as_a_caller_is_refused
+
+[break] an-inline-module-not-named
+rule: A type of the same name in an inline module is never taken for a maker's or a caller's.
+file: xtask/src/rules/makers.rs
+packages: xtask
+in: Places::at
+find: .filter(|(body, _)| body.contains(&outermost))
+replace: .filter(|(body, _)| body.contains(&outermost) && false)
+caught-by:
+    xtask::bin/xtask rules::makers::tests::a_caller_of_the_same_name_in_an_inline_module_is_refused
+
+[break] a-build-through-self-not-looked-for
+rule: `Self(…)` and `Self { … }` in an `impl` of a kept type are builds of it.
+file: xtask/src/rules/makers.rs
+packages: xtask
+in: in_file
+find: let this_type = named || (word == "Self" && place.self_type == kept.name);
+replace: let this_type = named;
+caught-by:
+    xtask::bin/xtask rules::makers::tests::self_as_a_function_in_its_own_module_is_refused
+
+[break] the-name-in-code-let-through
+rule: In a kept type's own module, outside its maker, its name is in code only in a path: never a function, a pattern or a value.
+file: xtask/src/rules/makers.rs
+packages: xtask
+in: in_file
+find: if (built || in_code) && !in_maker {
+replace: if built && !in_maker {
+caught-by:
+    xtask::bin/xtask rules::makers::tests::the_name_as_a_function_in_its_own_module_is_refused
+    xtask::bin/xtask rules::makers::tests::the_name_held_in_a_value_in_its_own_module_is_refused
+
+[break] a-renamed-kept-type-let-through
+rule: A kept type is not renamed with `use … as`, which would hide a build of it.
+file: xtask/src/rules/makers.rs
+packages: xtask
+in: in_file
+find: (named && next == Some("as"))
+replace: (named && next == Some("as") && false)
+caught-by:
+    xtask::bin/xtask rules::makers::tests::a_kept_type_renamed_is_refused
+
+[break] a-maker-passed-as-a-value
+rule: A maker is named only where it is declared and in a call from its callers: never passed on as a value, even by a caller.
+file: xtask/src/rules/makers.rs
+packages: xtask
+in: in_file
+find: next == Some("(") && only.callers.contains(&(file, at.0, at.1))
+replace: only.callers.contains(&(file, at.0, at.1))
+caught-by:
+    xtask::bin/xtask rules::makers::tests::the_makers_passed_as_a_value_or_called_elsewhere_are_refused
+
+[break] a-public-maker-let-through
+rule: A maker is not public, so no other crate can call it.
+file: xtask/src/rules/makers.rs
+packages: xtask
+in: in_file
+find: if declaration && is_public(source, &all, index - 1) {
+replace: if declaration && false {
+caught-by:
+    xtask::bin/xtask rules::makers::tests::a_public_maker_is_refused
+
+[break] a-derive-outside-the-list-let-through
+rule: A kept type derives only what makes none: not `Default`, `Deserialize` or another crate's derive.
+file: xtask/src/rules/makers.rs
+packages: xtask
+in: declaration
+find: .find(|word| !DERIVES.contains(word))
+replace: .find(|word| !DERIVES.contains(word) && *word != "Zeroable")
+caught-by:
+    xtask::bin/xtask rules::makers::tests::a_public_field_or_a_derived_maker_is_refused
+
+[break] a-making-trait-let-through
+rule: Nothing implements `Default`, `Deserialize`, `From`, `TryFrom` or `FromStr` for a kept type.
+file: xtask/src/rules/makers.rs
+packages: xtask
+in: in_file
+find: .find(|word| MAKING_TRAITS.contains(word))
+replace: .find(|word| MAKING_TRAITS.contains(word) && *word != "From")
+caught-by:
+    xtask::bin/xtask rules::makers::tests::a_making_trait_implemented_for_a_kept_type_is_refused
+
+[break] a-field-write-let-through
+rule: In a kept type's own module, outside its maker, nothing writes a field.
+file: xtask/src/rules/makers.rs
+packages: xtask
+in: changes
+find: (Some("="), second, _) if !matches!(second, Some("=" | ">")) => Some("writes"),
+replace: (Some("="), second, _) if second == Some("never") => Some("writes"),
+caught-by:
+    xtask::bin/xtask rules::makers::tests::a_field_changed_in_its_own_module_is_refused
+
+[break] a-changing-method-let-through
+rule: In a kept type's own module, outside its maker, no method changes a field: one whose name holds `mut` is one.
+file: xtask/src/rules/makers.rs
+packages: xtask
+in: changes
+find: method.contains("mut")
+replace: method.contains("never")
+caught-by:
+    xtask::bin/xtask rules::makers::tests::a_field_changed_in_its_own_module_is_refused
+
+[break] mut-let-through
+rule: In a kept type's own module, outside its maker, no code is `mut`.
+file: xtask/src/rules/makers.rs
+packages: xtask
+in: in_its_own_module
+find: "mut" if place.in_code && !in_maker => return Some("is `mut`".to_owned()),
+replace: "mut" if place.in_code && !in_maker && false => return Some("is `mut`".to_owned()),
+caught-by:
+    xtask::bin/xtask rules::makers::tests::mut_in_its_own_module_outside_its_maker_is_refused
+
+[break] unsafe-let-through
+rule: Nothing in a kept type's own module is `unsafe`.
+file: xtask/src/rules/makers.rs
+packages: xtask
+in: in_its_own_module
+find: "unsafe" => return Some("is `unsafe`".to_owned()),
+replace: "unsafe" => return None,
+caught-by:
+    xtask::bin/xtask rules::makers::tests::unsafe_a_module_a_macro_or_an_attribute_in_its_own_module_is_refused
+
+[break] a-macro-taking-a-kept-modules-macro-name
+rule: No macro in a kept type's crate takes the name of one its own module calls.
+file: xtask/src/rules/makers.rs
+packages: xtask
+in: in_file
+find: && LEAF_MACROS.contains(&text(index + 2))
+replace: && LEAF_MACROS.contains(&text(index + 2)) && false
+caught-by:
+    xtask::bin/xtask rules::makers::tests::unsafe_a_module_a_macro_or_an_attribute_in_its_own_module_is_refused
