@@ -381,10 +381,9 @@ fn a_users_hooks_hold_their_events_and_start_nothing_a_rule_holds_back() {
             let refused = front
                 .op(Op::TurnStart(TurnStartParams {
                     session_id: front.session.clone(),
-                    input: vec![Part::Reasoning(cineris_protocol::message::ReasoningPart {
-                        text: "planted".to_owned(),
-                        raw: None,
-                    })],
+                    input: vec![Part::Reasoning(
+                        cineris_protocol::message::ReasoningPart::new("planted".to_owned(), None),
+                    )],
                     delivery: None,
                     command: None,
                 }))

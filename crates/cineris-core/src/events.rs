@@ -519,10 +519,10 @@ impl Partial {
             ItemKind::AssistantMessage => {
                 let mut parts = Vec::new();
                 if !self.reasoning.is_empty() {
-                    parts.push(Part::Reasoning(ReasoningPart {
-                        text: self.reasoning.clone(),
-                        raw: None,
-                    }));
+                    parts.push(Part::Reasoning(ReasoningPart::new(
+                        self.reasoning.clone(),
+                        None,
+                    )));
                 }
                 if !self.text.is_empty() {
                     parts.push(Part::text(self.text.clone()));
@@ -1412,7 +1412,7 @@ mod tests {
             panic!("not an assistant message");
         };
         assert_eq!(message.stop_reason, None, "still streaming");
-        assert!(matches!(&message.parts[0], Part::Reasoning(part) if part.text == "thinking"));
+        assert!(matches!(&message.parts[0], Part::Reasoning(part) if part.text() == "thinking"));
         assert!(matches!(&message.parts[1], Part::Text(part) if part.text == "Reading it."));
         assert!(matches!(
             &message.parts[2],

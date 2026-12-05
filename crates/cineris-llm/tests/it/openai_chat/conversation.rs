@@ -242,7 +242,7 @@ fn a_change_to_earlier_content_breaks_the_prefix_and_the_test_can_tell() {
             Box::new(|request| {
                 for part in &mut request.messages[1].parts {
                     if let Part::Reasoning(reasoning) = part {
-                        reasoning.raw = None;
+                        *reasoning = reasoning.clone().without_raw();
                     }
                 }
             }),
@@ -453,7 +453,7 @@ fn and_back_to_the_anthropic_model_with_reasoning_dropped_and_everything_else_ke
         .iter()
         .flat_map(|message| &message.parts)
         .filter_map(|part| match part {
-            Part::Reasoning(reasoning) => Some(reasoning.text.as_str()),
+            Part::Reasoning(reasoning) => Some(reasoning.text()),
             _ => None,
         })
         .filter(|text| !text.is_empty())

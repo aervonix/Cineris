@@ -184,10 +184,9 @@ pub(crate) fn assistant(events: &[ModelEvent], request: &ModelRequest) -> Messag
                 text: block.text,
                 raw: block.raw,
             }),
-            cineris_llm::BlockKind::Reasoning => Part::Reasoning(ReasoningPart {
-                text: block.text,
-                raw: block.raw,
-            }),
+            cineris_llm::BlockKind::Reasoning => {
+                Part::Reasoning(ReasoningPart::new(block.text, block.raw))
+            }
             cineris_llm::BlockKind::ToolCall => {
                 let (id, name) = block.call.expect("a tool call that was named");
                 let arguments = if block.arguments.is_empty() {

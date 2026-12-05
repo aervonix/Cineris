@@ -8,7 +8,7 @@ use std::sync::Arc;
 use cineris_base::ContentHash;
 use cineris_protocol::ids::RawJson;
 use cineris_protocol::ids::{ArtifactId, SessionId};
-use cineris_protocol::message::{Part, TextPart};
+use cineris_protocol::message::{Part, ReasoningPart, TextPart};
 use cineris_session::{DiskStore, Redactor, SessionError, SessionOptions};
 
 use crate::{World, assistant, user};
@@ -185,6 +185,58 @@ fn the_redactor_sees_entries_and_text_artifacts_but_not_raw_blocks_or_contents()
         b"hunter2",
         "file contents are exact"
     );
+}
+
+/// Since the reasoning-once step a reasoning part holds its text once, and
+/// its block without it. The log is not changed by it (format version 1):
+/// the line holds the text and the whole block, as before, and a resumed
+/// session reads the block back whole and holds the text once again.
+#[test]
+fn a_reasoning_is_logged_whole_and_resumed_held_once() {
+    let world = World::new("reasoning-once");
+    let text: String = (0..40)
+        .map(|n| format!("Step {n}: \"a\" \\ b\tc\u{1} é 数字.\n\n"))
+        .collect();
+    let mut block = String::from(r#"{"type":"thinking","thinking":""#);
+    cineris_protocol::message::write_json_string_contents(&mut block, &text);
+    block.push_str(r#"","signature":"EqQBCgIYAhIM+/="}"#);
+    let part = ReasoningPart::new(text.as_str(), Some(RawJson::new(block.as_str())));
+    assert!(part.held_bytes() < text.len() + 128, "the text is held twice");
+
+    let mut session = world.create("s_1");
+    session.append(None, user("Think.")).unwrap();
+    let mut reply = assistant("i_2", "Done.", &[]);
+    if let cineris_session::Body::Assistant { item, .. } = &mut reply {
+        item.parts.insert(0, Part::Reasoning(part.clone()));
+    }
+    session.append(None, reply).unwrap();
+    drop(session);
+
+    // The line, as version 1 writes it: the text, and the block with the
+    // text in it.
+    let log =
+        fs::read_to_string(world.project.session(&SessionId::new("s_1")).unwrap().log()).unwrap();
+    let line: serde_json::Value = log
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|line| line["item"]["parts"][0]["kind"] == "reasoning")
+        .unwrap_or_else(|| panic!("no reasoning in the log: {log}"));
+    assert_eq!(line["v"], 1);
+    assert_eq!(line["item"]["parts"][0]["text"], text.as_str());
+    assert_eq!(line["item"]["parts"][0]["raw"], block.as_str());
+
+    let (session, _) = world.resume("s_1");
+    let items = session.log().items().unwrap();
+    let Some(cineris_protocol::Item::AssistantMessage(message)) = items.get(1) else {
+        panic!("{items:#?}");
+    };
+    let Part::Reasoning(read) = &message.parts[0] else {
+        panic!("{:#?}", message.parts);
+    };
+    assert_eq!(read.text(), text);
+    assert_eq!(read.raw().unwrap(), block, "the block, whole");
+    assert!(read.held_bytes() < text.len() + 128, "held twice after a resume");
+    assert_eq!(read, &part);
 }
 
 fn redacting_session(world: &World) -> cineris_session::Session {

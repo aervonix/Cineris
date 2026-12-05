@@ -22,31 +22,13 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 
 /// Appends `text` as a JSON string, with its quotes.
+///
+/// The escaping is [`cineris_protocol::message::write_json_string_contents`]'s,
+/// which a reasoning part also uses to find its text in its stored block.
 pub(crate) fn string(out: &mut String, text: &str) {
     out.reserve(text.len() + 2);
     out.push('"');
-    let mut plain_from = 0;
-    for (at, byte) in text.bytes().enumerate() {
-        let escape = match byte {
-            b'"' => "\\\"",
-            b'\\' => "\\\\",
-            b'\n' => "\\n",
-            b'\r' => "\\r",
-            b'\t' => "\\t",
-            0x00..=0x1f => "",
-            _ => continue,
-        };
-        // Every byte matched above is ASCII, so `at` is a character boundary.
-        out.push_str(&text[plain_from..at]);
-        if escape.is_empty() {
-            // Writing to a `String` cannot fail.
-            let _ = write!(out, "\\u{byte:04x}");
-        } else {
-            out.push_str(escape);
-        }
-        plain_from = at + 1;
-    }
-    out.push_str(&text[plain_from..]);
+    cineris_protocol::message::write_json_string_contents(out, text);
     out.push('"');
 }
 

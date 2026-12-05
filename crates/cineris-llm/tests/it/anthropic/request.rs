@@ -107,12 +107,12 @@ fn reasoned(protocol: &str, provider: &str, model: &str) -> Message {
     Message {
         role: Role::Assistant,
         parts: vec![
-            Part::Reasoning(ReasoningPart {
-                text: "The user wants Oslo.".to_owned(),
-                raw: raw(
+            Part::Reasoning(ReasoningPart::new(
+                "The user wants Oslo.".to_owned(),
+                raw(
                     r#"{"type":"thinking","thinking":"The user wants Oslo.","signature":"c2lnbmF0dXJl"}"#,
                 ),
-            }),
+            )),
             Part::Text(TextPart {
                 text: "Let me check.".to_owned(),
                 raw: raw(r#"{"type":"text","text":"Let me check.","citations":null}"#),
@@ -543,13 +543,13 @@ fn the_same_provider_gets_every_block_back_whatever_the_model() {
     let text = body_text(&request);
     for part in &request.messages[1].parts {
         let stored = match part {
-            Part::Reasoning(part) => part.raw.as_ref().unwrap().as_str(),
-            Part::Text(part) => part.raw.as_ref().unwrap().as_str(),
-            Part::ToolCall(part) => part.raw.as_ref().unwrap().as_str(),
-            Part::ProviderBlock(part) => part.raw.as_str(),
+            Part::Reasoning(part) => part.raw().unwrap().into_owned(),
+            Part::Text(part) => part.raw.as_ref().unwrap().as_str().to_owned(),
+            Part::ToolCall(part) => part.raw.as_ref().unwrap().as_str().to_owned(),
+            Part::ProviderBlock(part) => part.raw.as_str().to_owned(),
             other => panic!("{other:?}"),
         };
-        assert!(text.contains(stored), "{stored}");
+        assert!(text.contains(&stored), "{stored}");
     }
     assert!(text.contains(r#""input":{"city": "Oslo"}"#));
 }
@@ -990,7 +990,7 @@ fn a_stored_block_that_is_not_one_object_is_never_written_into_a_body() {
     let mut request = after_switch(SONNET, anthropic::NAME, anthropic::PROVIDER, SONNET);
     for part in &mut request.messages[1].parts {
         match part {
-            Part::Reasoning(part) => part.raw = raw(attack),
+            Part::Reasoning(part) => *part = ReasoningPart::new(part.text(), raw(attack)),
             Part::ToolCall(part) => part.raw = raw(attack),
             Part::ProviderBlock(part) => part.raw = RawJson::new(attack),
             _ => {}
@@ -1106,10 +1106,7 @@ fn messages_that_cannot_be_sent_are_refused_or_left_out() {
         Message {
             role: Role::Assistant,
             parts: vec![
-                Part::Reasoning(ReasoningPart {
-                    text: "Hm.".to_owned(),
-                    raw: None,
-                }),
+                Part::Reasoning(ReasoningPart::new("Hm.".to_owned(), None)),
                 Part::text(""),
             ],
             origin: None,
@@ -1128,10 +1125,7 @@ fn messages_that_cannot_be_sent_are_refused_or_left_out() {
     // message for, are mistakes of the harness and are said so.
     request.messages = vec![Message {
         role: Role::User,
-        parts: vec![Part::Reasoning(ReasoningPart {
-            text: String::new(),
-            raw: None,
-        })],
+        parts: vec![Part::Reasoning(ReasoningPart::new(String::new(), None))],
         origin: None,
     }];
     assert!(refused(&request).contains("cannot be in a user message"));
@@ -1159,4 +1153,96 @@ fn messages_that_cannot_be_sent_are_refused_or_left_out() {
     }));
     let request = ModelRequest::new(other, ModelRole::Main);
     assert!(refused(&request).contains("not `anthropic-messages`"));
+}
+
+/// Since the reasoning-once step: a thinking block is sent back as the
+/// decoder stored it, byte for byte (the provider checks its text against
+/// its signature), though the part holds the text once and the block
+/// without it; and so is the block of a part read back from the form the
+/// session log writes, as a session written before the step is resumed.
+#[test]
+fn a_replayed_thinking_block_is_the_block_the_provider_sent() {
+    let request = scenario::base(SONNET, "low");
+    // Reasoning with what JSON escapes, streamed in pieces of about 100
+    // bytes, as a long reasoning comes.
+    let text: String = (0..60)
+        .map(|n| format!("Step {n}: \"a\" \\ b\tc\u{1} é 数字.\n\n"))
+        .collect();
+    let mut pieces = Vec::new();
+    let mut rest = text.as_str();
+    while !rest.is_empty() {
+        let mut cut = rest.len().min(100);
+        while !rest.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        pieces.push(&rest[..cut]);
+        rest = &rest[cut..];
+    }
+    let mut events = vec![
+        json!({"type":"message_start","message":{"id":"m","model":SONNET,"usage":{"input_tokens":1}}}),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}),
+    ];
+    for piece in pieces {
+        events.push(json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":piece}}));
+    }
+    events.extend([
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"EqQBCgIYAhIM+/="}}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}),
+        json!({"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Done."}}),
+        json!({"type":"content_block_stop","index":1}),
+        json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":9}}),
+        json!({"type":"message_stop"}),
+    ]);
+    let stream: String = events
+        .iter()
+        .map(|data| {
+            format!(
+                "event: {}\ndata: {data}\n\n",
+                data["type"].as_str().unwrap()
+            )
+        })
+        .collect();
+    let decoded = decode_whole(&request, stream.as_bytes());
+    let sent = decoded
+        .iter()
+        .find_map(|event| match event {
+            cineris_llm::ModelEvent::BlockEnd { index: 0, raw } => Some(raw.as_str().to_owned()),
+            _ => None,
+        })
+        .expect("the thinking block ended");
+    assert!(
+        sent.contains("\\u0001") && sent.contains("EqQBCgIYAhIM+/="),
+        "{sent}"
+    );
+
+    let message = super::assistant(&decoded, &request);
+    let Part::Reasoning(part) = &message.parts[0] else {
+        panic!("{:?}", message.parts);
+    };
+    assert_eq!(part.text(), text);
+    assert!(
+        part.held_bytes() < text.len() + 128,
+        "the text is held twice: {} bytes for {} of text",
+        part.held_bytes(),
+        text.len()
+    );
+    // The log's form of the message, written and read back.
+    let logged: Message = serde_json::from_str(&serde_json::to_string(&message).unwrap()).unwrap();
+    assert_eq!(logged, message);
+    for (name, message) in [("in memory", message), ("from the log", logged)] {
+        let mut next = request.clone();
+        next.messages = vec![user("Think."), message, user("Again.")];
+        let body = body_text(&next);
+        assert_eq!(body.matches(sent.as_str()).count(), 1, "{name}: {body}");
+        assert_eq!(
+            body_of(&body)["messages"][1]["content"][0],
+            serde_json::from_str::<Value>(&sent).unwrap(),
+            "{name}"
+        );
+    }
+}
+
+fn body_of(text: &str) -> Value {
+    serde_json::from_str(text).expect("a body is JSON")
 }

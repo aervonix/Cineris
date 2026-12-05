@@ -1533,10 +1533,10 @@ fn resumed(world: &World, system: &str) -> (Rig, MemorySessionStore) {
             Item::AssistantMessage(cineris_protocol::item::AssistantMessageItem {
                 id: ItemId::new("i_2"),
                 parts: vec![
-                    Part::Reasoning(cineris_protocol::message::ReasoningPart {
-                        text: "Then.".to_owned(),
-                        raw: Some(cineris_protocol::RawJson::new(r#"{"signature":"s"}"#)),
-                    }),
+                    Part::Reasoning(cineris_protocol::message::ReasoningPart::new(
+                        "Then.".to_owned(),
+                        Some(cineris_protocol::RawJson::new(r#"{"signature":"s"}"#)),
+                    )),
                     Part::text("Earlier answer."),
                 ],
                 stop_reason: Some(StopReason::End),

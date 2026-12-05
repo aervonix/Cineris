@@ -27,7 +27,7 @@ use crate::event::{Delta, Event, Notice};
 use crate::item::{Item, StopReason};
 use crate::jsonrpc::{self, ErrorObject, Message, Notification, Request, RequestId, Response};
 use crate::lease::{Grant, Lease, Level, Rule, StopCondition};
-use crate::message::Part;
+use crate::message::{Part, ReasoningPart};
 use crate::methods::{
     ApprovalDetail, InitializeParams, MethodError, Op, OpResult, ServerNotification, ServerRequest,
     ServerResponse, TurnInterruptParams, negotiate_version,
@@ -36,7 +36,7 @@ use crate::model::ModelInfo;
 use crate::project::PlanEdit;
 use crate::speed::Speed;
 use crate::usage::RequestUsage;
-use crate::{PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS, SessionEvent};
+use crate::{PROTOCOL_VERSION, RawJson, SUPPORTED_PROTOCOL_VERSIONS, SessionEvent};
 
 const TRANSCRIPT: &str = include_str!("../tests/golden/v1-session.jsonl");
 
@@ -1249,12 +1249,155 @@ fn raw_provider_json_is_carried_as_text_and_never_reparsed() {
     let Part::Reasoning(reasoning) = &part else {
         panic!("expected reasoning");
     };
-    assert_eq!(reasoning.raw.as_ref().unwrap().as_str(), raw);
+    assert_eq!(reasoning.raw().unwrap(), raw);
     assert!(
         serde_json::to_string(&part)
             .unwrap()
             .contains("caf\\\\u00e9")
     );
+}
+
+/// Reasoning long enough to be taken out of its block, with what JSON
+/// escapes: quotes, a backslash, line breaks, a tab, a control character,
+/// and text that is not ASCII.
+fn long_reasoning() -> String {
+    let mut text = String::new();
+    for n in 0..40 {
+        text.push_str(&format!(
+            "Step {n}: \"quoted\", a \\ backslash,\ta tab, \u{1} a bell, café 数字.\n\n"
+        ));
+    }
+    text
+}
+
+/// The block as the Anthropic decoder stores it: the text, written by the
+/// shared escaper, between the type and the signature.
+fn thinking_block(text: &str) -> String {
+    let mut block = String::from("{\"type\":\"thinking\",\"thinking\":\"");
+    crate::message::write_json_string_contents(&mut block, text);
+    block.push_str("\",\"signature\":\"EqQBCgIYAhIM+/=\"}");
+    block
+}
+
+/// Since the reasoning-once step: a part whose block holds its text holds
+/// the text once, and gives back the block's own bytes, in memory, in its
+/// serialised form, and in its debug form, as a part held whole does.
+#[test]
+fn a_reasoning_part_holds_its_text_once_and_gives_its_block_back_whole() {
+    let text = long_reasoning();
+    let block = thinking_block(&text);
+    let part = ReasoningPart::new(text.clone(), Some(RawJson::new(block.clone())));
+    assert_eq!(part.text(), text);
+    assert_eq!(part.raw().unwrap(), block, "the block, rebuilt");
+    let mut written = String::from("[");
+    assert!(part.write_raw(&mut written));
+    assert_eq!(written, format!("[{block}"), "the block, written");
+    assert_eq!(part.raw_json().unwrap().as_str(), block);
+    // Held: the text, and the block less the text.
+    assert!(
+        part.held_bytes() < text.len() + 100,
+        "the text is held twice: {} bytes for {} of text",
+        part.held_bytes(),
+        text.len()
+    );
+    // The serialised form is the one a part held whole has: what `main`
+    // wrote before the step, field for field.
+    let serialised = serde_json::to_value(Part::Reasoning(part.clone())).unwrap();
+    assert_eq!(
+        serialised,
+        json!({"kind": "reasoning", "text": text, "raw": block})
+    );
+    let read: Part = serde_json::from_value(serialised).unwrap();
+    assert_eq!(read, Part::Reasoning(part.clone()));
+    assert_eq!(
+        format!("{part:?}"),
+        format!(
+            "ReasoningPart {{ text: {text:?}, raw: Some({:?}) }}",
+            RawJson::new(block)
+        )
+    );
+}
+
+/// A block that does not hold the text as the shared escaper writes it (a
+/// text masked after the block was stored, a block that escapes another
+/// way, a redacted block), or a text too short to take out, is held whole,
+/// and given back the same.
+#[test]
+fn a_reasoning_block_without_its_text_is_held_whole() {
+    let text = long_reasoning();
+    let mut other = text.clone();
+    other.push('!');
+    let shapes = [
+        (other.clone(), thinking_block(&text)),
+        // `\u0001` where the escaper writes it in lower case.
+        (
+            text.clone(),
+            thinking_block(&text).replace("\\u0001", "\\u0001".to_uppercase().as_str()),
+        ),
+        (
+            text.clone(),
+            "{\"type\":\"redacted_thinking\",\"data\":\"abc\"}".to_owned(),
+        ),
+        ("hm".to_owned(), thinking_block("hm")),
+        (String::new(), thinking_block("")),
+    ];
+    for (text, block) in shapes {
+        let part = ReasoningPart::new(text.clone(), Some(RawJson::new(block.clone())));
+        assert_eq!(part.raw().unwrap(), block);
+        assert!(
+            matches!(part.raw(), Some(std::borrow::Cow::Borrowed(_))),
+            "held whole: {block}"
+        );
+        assert!(part.held_bytes() >= block.len());
+        assert_eq!(
+            serde_json::to_value(&part).unwrap(),
+            json!({"text": text, "raw": block})
+        );
+    }
+    let bare = ReasoningPart::new("visible only", None);
+    assert!(!bare.has_raw());
+    assert_eq!(bare.raw(), None);
+    assert_eq!(
+        serde_json::to_value(&bare).unwrap(),
+        json!({"text": "visible only"})
+    );
+}
+
+/// A block that holds the text twice (`openai-chat` on OpenRouter: the
+/// reasoning member and a `reasoning_details` piece) has both places taken
+/// out, and both put back.
+#[test]
+fn a_reasoning_block_that_holds_its_text_twice_holds_it_once() {
+    let text = long_reasoning();
+    let mut block = String::from("{\"reasoning\":\"");
+    crate::message::write_json_string_contents(&mut block, &text);
+    block.push_str("\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"");
+    crate::message::write_json_string_contents(&mut block, &text);
+    block.push_str("\",\"format\":\"unknown\",\"index\":0}]}");
+    let part = ReasoningPart::new(text.clone(), Some(RawJson::new(block.clone())));
+    assert_eq!(part.raw().unwrap(), block);
+    assert!(
+        part.held_bytes() < text.len() + 200,
+        "{}",
+        part.held_bytes()
+    );
+    let read: ReasoningPart = serde_json::from_value(serde_json::to_value(&part).unwrap()).unwrap();
+    assert_eq!(read.raw().unwrap(), block);
+    assert_eq!(read, part);
+}
+
+/// The shared escaper writes what `serde_json` reads back as the text, for
+/// every byte below 0x80 and text that is not ASCII.
+#[test]
+fn the_shared_escaper_writes_json_that_reads_back_as_the_text() {
+    let text: String = (0u8..0x80)
+        .map(char::from)
+        .chain("café 数字 🦀".chars())
+        .collect();
+    let mut written = String::from("\"");
+    crate::message::write_json_string_contents(&mut written, &text);
+    written.push('"');
+    assert_eq!(serde_json::from_str::<String>(&written).unwrap(), text);
 }
 
 /// A line of an approval's `reasons` is one line, whatever a hook's name or

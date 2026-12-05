@@ -23,10 +23,10 @@ fn user(id: &str, text: &str) -> Item {
 
 fn thinking_answer(id: &str, call: Option<&str>) -> Item {
     let mut parts = vec![
-        Part::Reasoning(ReasoningPart {
-            text: "thinking".to_owned(),
-            raw: Some(RawJson::new(r#"{"type":"thinking","signature":"s"}"#)),
-        }),
+        Part::Reasoning(ReasoningPart::new(
+            "thinking".to_owned(),
+            Some(RawJson::new(r#"{"type":"thinking","signature":"s"}"#)),
+        )),
         Part::Text(cineris_protocol::message::TextPart {
             text: "Answer.".to_owned(),
             raw: Some(RawJson::new(r#"{"type":"text","text":"Answer."}"#)),

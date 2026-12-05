@@ -685,10 +685,19 @@ fn assistant_block(part: &Part, replay: Replay, blocks: &mut Vec<Block>) -> Resu
         },
         // Without its stored block a reasoning part has no payload the
         // provider would accept, and a provider block has nothing at all.
+        // Its stored block is rebuilt from the part's text, which the part
+        // holds once (since the reasoning-once step): the block's own bytes.
         Part::Reasoning(reasoning) => {
-            if let Some(raw) = stored_block(reasoning.raw.as_ref(), replay) {
+            if replay == Replay::Raw
+                && let Some(raw) = reasoning.raw()
+                && json::is_object(&raw)
+            {
+                let json = match raw {
+                    std::borrow::Cow::Owned(json) if json.trim().len() == json.len() => json,
+                    other => other.trim().to_owned(),
+                };
                 blocks.push(Block {
-                    json: raw.to_owned(),
+                    json,
                     kind: BlockKind::Other,
                     ours: false,
                 });

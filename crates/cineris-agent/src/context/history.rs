@@ -334,7 +334,7 @@ fn part_bytes(part: &Part) -> u64 {
         Part::Image(_) => IMAGE_BYTES,
         Part::ToolCall(call) => len(&call.name) + len(&call.arguments.to_string()),
         Part::ToolResult(result) => result.content.iter().map(part_bytes).sum(),
-        Part::Reasoning(reasoning) => len(&reasoning.text),
+        Part::Reasoning(reasoning) => len(reasoning.text()),
         Part::ProviderBlock(block) => len(block.raw.as_str()),
         _ => 0,
     }

@@ -49,13 +49,13 @@ fn long_history() -> Vec<Item> {
         items.push(Item::AssistantMessage(AssistantMessageItem {
             id: next(),
             parts: vec![
-                Part::Reasoning(ReasoningPart {
-                    text: "Thinking about it.".to_owned(),
-                    raw: Some(RawJson::new(format!(
+                Part::Reasoning(ReasoningPart::new(
+                    "Thinking about it.".to_owned(),
+                    Some(RawJson::new(format!(
                         r#"{{"type":"thinking","thinking":"","signature":"{}"}}"#,
                         "s".repeat(120)
                     ))),
-                }),
+                )),
                 Part::Text(TextPart {
                     text: text.clone(),
                     raw: Some(RawJson::new(format!(

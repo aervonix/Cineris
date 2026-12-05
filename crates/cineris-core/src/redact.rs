@@ -31,6 +31,7 @@ use cineris_base::SecretFilter;
 use cineris_protocol::Item;
 use cineris_protocol::Part;
 use cineris_protocol::item::AssistantMessageItem;
+use cineris_protocol::message::ReasoningPart;
 use cineris_session::{Body, Entry, Redactor};
 use serde_json::Value;
 
@@ -143,13 +144,17 @@ fn has_secret_in_raw(filter: &SecretFilter, message: &AssistantMessageItem) -> b
     in_usage
         || message.parts.iter().any(|part| {
             let raw = match part {
-                Part::Text(text) => text.raw.as_ref(),
-                Part::ToolCall(call) => call.raw.as_ref(),
-                Part::Reasoning(reasoning) => reasoning.raw.as_ref(),
-                Part::ProviderBlock(block) => Some(&block.raw),
+                Part::Text(text) => text.raw.as_ref().map(|raw| Cow::Borrowed(raw.as_str())),
+                Part::ToolCall(call) => call.raw.as_ref().map(|raw| Cow::Borrowed(raw.as_str())),
+                // The block as it is written to the log: with the text it
+                // holds put back, since the part holds that text once
+                // (since the reasoning-once step). A secret in the text is
+                // a secret in the block.
+                Part::Reasoning(reasoning) => reasoning.raw(),
+                Part::ProviderBlock(block) => Some(Cow::Borrowed(block.raw.as_str())),
                 _ => None,
             };
-            raw.is_some_and(|raw| raw_holds_secret(filter, raw.as_str()))
+            raw.is_some_and(|raw| raw_holds_secret(filter, &raw))
         })
 }
 
@@ -180,12 +185,9 @@ pub(crate) fn neutral_part(part: &Part) -> Option<Part> {
             call.raw = None;
             Some(Part::ToolCall(call))
         }
-        Part::Reasoning(reasoning) => {
-            let mut reasoning = reasoning.clone();
-            reasoning.raw = None;
-            // With no payload and nothing to show there is nothing.
-            (!reasoning.text.is_empty()).then_some(Part::Reasoning(reasoning))
-        }
+        // With no payload and nothing to show there is nothing.
+        Part::Reasoning(reasoning) => (!reasoning.text().is_empty())
+            .then(|| Part::Reasoning(ReasoningPart::new(reasoning.text(), None))),
         Part::ProviderBlock(_) => None,
         other => Some(other.clone()),
     }
@@ -197,7 +199,7 @@ fn is_replayable(message: &AssistantMessageItem) -> bool {
         && message.parts.iter().any(|part| match part {
             Part::Text(text) => text.raw.is_some(),
             Part::ToolCall(call) => call.raw.is_some(),
-            Part::Reasoning(reasoning) => reasoning.raw.is_some(),
+            Part::Reasoning(reasoning) => reasoning.has_raw(),
             Part::ProviderBlock(_) => true,
             _ => false,
         })
@@ -356,16 +358,16 @@ mod tests {
         AssistantMessageItem {
             id: ItemId::new("i_2"),
             parts: vec![
-                Part::Reasoning(ReasoningPart {
-                    text: "thinking it over".to_owned(),
-                    raw: Some(RawJson::new(reasoning_raw)),
-                }),
-                Part::Reasoning(ReasoningPart {
-                    text: String::new(),
-                    raw: Some(RawJson::new(
+                Part::Reasoning(ReasoningPart::new(
+                    "thinking it over".to_owned(),
+                    Some(RawJson::new(reasoning_raw)),
+                )),
+                Part::Reasoning(ReasoningPart::new(
+                    String::new(),
+                    Some(RawJson::new(
                         r#"{"type":"redacted_thinking","data":"AAAA"}"#,
                     )),
-                }),
+                )),
                 Part::Text(TextPart {
                     text: "Running it.".to_owned(),
                     raw: Some(RawJson::new(r#"{"type":"text","text":"Running it."}"#)),
@@ -468,6 +470,41 @@ mod tests {
         assert!(!is_replayable(&stored));
     }
 
+    /// Since the reasoning-once step a reasoning part holds its text once,
+    /// and its block without it. The block the log is written with has the
+    /// text back in it, and the store's hook does not look inside a block:
+    /// so a secret in the text alone is a secret in the block, and the
+    /// message is stored as its projection.
+    #[test]
+    fn a_secret_in_the_text_a_reasoning_block_holds_counts() {
+        let filter = filter();
+        let text = format!(
+            "{}The key is {KEY}, and I should not repeat it.",
+            "Long. ".repeat(20)
+        );
+        let mut block = String::from(r#"{"type":"thinking","thinking":""#);
+        cineris_protocol::message::write_json_string_contents(&mut block, &text);
+        block.push_str(r#"","signature":"sig"}"#);
+        let mut message = message(r#"{"type":"thinking"}"#);
+        message.parts[0] = Part::Reasoning(ReasoningPart::new(
+            text.as_str(),
+            Some(RawJson::new(block.as_str())),
+        ));
+        // Held once: the key is in the text, and not in what the part holds
+        // beside it.
+        let Part::Reasoning(part) = &message.parts[0] else {
+            unreachable!()
+        };
+        assert!(part.held_bytes() < text.len() + 128, "the text is held twice");
+        assert_eq!(part.raw().unwrap(), block);
+        let Some(Item::AssistantMessage(stored)) =
+            for_disk(&filter, &Item::AssistantMessage(message))
+        else {
+            panic!("a block with the key in it would be written to disk");
+        };
+        assert!(!serde_json::to_string(&stored).unwrap().contains("\"raw\""));
+    }
+
     #[test]
     fn a_secret_in_any_kind_of_raw_block_counts() {
         let filter = filter();
@@ -477,7 +514,9 @@ mod tests {
             match &mut message.parts[index] {
                 Part::Text(part) => part.raw = Some(leak.clone()),
                 Part::ToolCall(part) => part.raw = Some(leak.clone()),
-                Part::Reasoning(part) => part.raw = Some(leak.clone()),
+                Part::Reasoning(part) => {
+                    *part = ReasoningPart::new(part.text(), Some(leak.clone()))
+                }
                 Part::ProviderBlock(part) => part.raw = leak.clone(),
                 _ => unreachable!(),
             }

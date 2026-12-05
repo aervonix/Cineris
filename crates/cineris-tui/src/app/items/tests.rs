@@ -315,10 +315,10 @@ fn each_reasoning_knows_its_run_of_its_item_and_holds_its_words_once() {
     rig.call("i_1", "c_1", "read");
     rig.reasoning("i_1", "Last, the tests.");
     let words = |text: &str| {
-        Part::Reasoning(cineris_protocol::message::ReasoningPart {
-            text: text.to_owned(),
-            raw: None,
-        })
+        Part::Reasoning(cineris_protocol::message::ReasoningPart::new(
+            text.to_owned(),
+            None,
+        ))
     };
     let parts = vec![
         words("  First, the scanner"),
@@ -396,10 +396,10 @@ fn a_part_with_no_words_neither_begins_nor_ends_a_reasoning_run() {
     let mut rig = Rig::new();
     rig.transcript.keep_finished();
     let words = |text: &str| {
-        Part::Reasoning(cineris_protocol::message::ReasoningPart {
-            text: text.to_owned(),
-            raw: None,
-        })
+        Part::Reasoning(cineris_protocol::message::ReasoningPart::new(
+            text.to_owned(),
+            None,
+        ))
     };
     let call = |id: &str| {
         Part::ToolCall(ToolCallPart {
