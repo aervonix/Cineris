@@ -46,9 +46,10 @@ pub fn reference_page() -> String {
          and a restriction the file dropped stays in force until you approve its removal. \
          *pinned*: a change waits for your yes, and the approved value applies until then; with \
          no approval, the default. *pinned, the file's with no approval*: the same where you \
-         have approved the file, and the file's value as it is where you have not, so that a run \
-         with nobody to approve can reach its model. The profiles your file defines are judged \
-         by the same classes.\n\
+         have approved the file, or where your approvals are open; the file's value as it is \
+         where you have approved nothing and nobody can approve in the run (no approvals set \
+         up, or not open), so that such a run can reach its model. The profiles your file \
+         defines are judged by the same classes.\n\
          - **Takes effect.** When a change to the key reaches a running harness: *at once*, at \
          the *next epoch* (it shapes the prompt, the tool list or the model), or after a \
          *restart*.\n\

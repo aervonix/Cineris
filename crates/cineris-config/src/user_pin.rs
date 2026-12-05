@@ -179,7 +179,7 @@ pub fn user_class(key: &KeyPath) -> UserClass {
 }
 
 /// Whether a pinned key is the file's as it is when there is no verified
-/// pin: where a provider's key is read and sent (`providers.*` but its two
+/// pin and nobody to approve ([`UserPinState::NoPin`]): where a provider's key is read and sent (`providers.*` but its two
 /// waits, `credentials.store`, the reserved `[http]`), and the models'
 /// own entries (`models.*`).
 #[must_use]
@@ -204,12 +204,20 @@ fn setting_key(key: &KeyPath) -> KeyPath {
 /// loader judges its user's file by (`LoadOptions::user_pin`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum UserPinState {
-    /// No verified pin: none was signed, approvals are not set up, there is
-    /// no terminal to ask the password at, or the store does not check.
-    /// The pin counts as the defaults: the file's narrowings apply, every
-    /// widening waits, and every pinned key has its default, but for where
-    /// a provider's key is sent ([`kept_without_pin`]).
+    /// No verified pin, and nobody to approve in this run: approvals are not
+    /// set up, or not open (no terminal to ask the password at, Esc at it,
+    /// `serve --stdio`). The pin counts as the defaults: the file's
+    /// narrowings apply, every widening waits, and every pinned key has its
+    /// default, but for where a provider's key is sent
+    /// ([`kept_without_pin`]).
     NoPin,
+    /// No verified pin, and someone could approve in this run: the
+    /// person's approvals are open, and the store is missing, unsigned,
+    /// another key's or unreadable. The pin counts as the defaults for every
+    /// key, where a provider's key is sent included: those wait, are listed
+    /// in the question, and a yes applies them. [`kept_without_pin`] is for
+    /// [`NoPin`](Self::NoPin) alone, a run with nobody to approve.
+    AwaitingYes,
     /// The pin the store holds, its signature verified.
     Verified(UserPin),
     /// The file as it is, unjudged: as before the pin. Nothing of the
