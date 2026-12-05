@@ -1,5 +1,7 @@
 //! The Windows half of [`super`]: access lists, and (since the signed
-//! approvals step) Windows's own check of what the user may do to a file.
+//! approvals step) Windows's own check of what the user may do to a file,
+//! and (since its fourth pull request) what the process's token says of
+//! the account, for the administrator's anchor ([`token_facts`]).
 //!
 //! **This is the first of the three modules of `cineris-base` that may use
 //! `unsafe`** (`docs/decisions/0029-owner-only-files-on-windows.md`; the
@@ -40,7 +42,7 @@ use std::ptr;
 use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::{
-    ERROR_SUCCESS, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+    ERROR_SUCCESS, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LUID, LocalFree,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
@@ -48,12 +50,15 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, AccessCheck, AclSizeInformation,
-    CreateRestrictedToken, CreateWellKnownSid, DACL_SECURITY_INFORMATION, DuplicateToken,
+    CreateRestrictedToken, CreateWellKnownSid, DACL_SECURITY_INFORMATION, DuplicateToken, EqualSid,
     GENERIC_MAPPING, GROUP_SECURITY_INFORMATION, GetAce, GetAclInformation, GetLengthSid,
     GetSecurityDescriptorControl, GetTokenInformation, INHERITED_ACE, IsValidSid,
-    LUID_AND_ATTRIBUTES, OWNER_SECURITY_INFORMATION, PRIVILEGE_SET, PSECURITY_DESCRIPTOR, PSID,
-    SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES,
-    SecurityIdentification, TOKEN_DUPLICATE, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, OWNER_SECURITY_INFORMATION, PRIVILEGE_SET,
+    PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, SECURITY_ATTRIBUTES, SECURITY_MAX_SID_SIZE,
+    SID_AND_ATTRIBUTES, SecurityIdentification, TOKEN_DUPLICATE, TOKEN_ELEVATION,
+    TOKEN_ELEVATION_TYPE, TOKEN_GROUPS, TOKEN_INFORMATION_CLASS, TOKEN_PRIVILEGES, TOKEN_QUERY,
+    TOKEN_USER, TokenElevation, TokenElevationType, TokenElevationTypeDefault,
+    TokenElevationTypeFull, TokenElevationTypeLimited, TokenGroups, TokenPrivileges, TokenUser,
     WinBuiltinAdministratorsSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
@@ -66,6 +71,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     INVALID_FILE_ATTRIBUTES, READ_CONTROL,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+use crate::admin_file::{ElevationType, WRITE_PAST_A_LIST, WindowsToken};
 
 /// The rights of the one entry this module writes: everything that can be
 /// done to a file or a directory.
@@ -968,6 +975,230 @@ fn token_without_administrators() -> io::Result<OwnedHandle> {
     }
     // SAFETY: as for `process` above.
     Ok(unsafe { OwnedHandle::from_raw_handle(identification) })
+}
+
+/// The process's token as the administrator's anchor asks about it (since
+/// the signed approvals step's fourth pull request; `crate::admin_file`):
+/// its elevation type, whether it is elevated, whether it holds the
+/// Administrators group enabled or for deny only, and which of the
+/// privileges that write past an access list it holds, enabled or not.
+pub(crate) fn token_facts() -> io::Result<WindowsToken> {
+    /// A group's attributes: enabled, and for deny only
+    /// (`SE_GROUP_ENABLED`, `SE_GROUP_USE_FOR_DENY_ONLY`, the system's own
+    /// values, in a part of the API this crate does not otherwise use).
+    const GROUP_ENABLED: u32 = 0x0000_0004;
+    const GROUP_DENY_ONLY: u32 = 0x0000_0010;
+
+    let mut token: HANDLE = ptr::null_mut();
+    // SAFETY: `GetCurrentProcess` returns a pseudo-handle that is always
+    // valid and is never closed. `token` is a live, writable location for
+    // the one handle the call returns.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call succeeded, so `token` is an open handle that nothing
+    // else knows about. `OwnedHandle` takes sole ownership and closes it.
+    let token = unsafe { OwnedHandle::from_raw_handle(token) };
+
+    let mut kind: TOKEN_ELEVATION_TYPE = 0;
+    query_token(
+        &token,
+        TokenElevationType,
+        (&raw mut kind).cast(),
+        size_of::<TOKEN_ELEVATION_TYPE>(),
+    )?;
+    let elevation_type = match kind {
+        kind if kind == TokenElevationTypeDefault => ElevationType::Default,
+        kind if kind == TokenElevationTypeFull => ElevationType::Full,
+        kind if kind == TokenElevationTypeLimited => ElevationType::Limited,
+        other => ElevationType::Other(other),
+    };
+    let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    query_token(
+        &token,
+        TokenElevation,
+        (&raw mut elevation).cast(),
+        size_of::<TOKEN_ELEVATION>(),
+    )?;
+
+    let mut administrators = [0_u8; SECURITY_MAX_SID_SIZE as usize];
+    let mut size = SECURITY_MAX_SID_SIZE;
+    // SAFETY: `administrators` is writable for `size` bytes, its whole
+    // length, which is enough for any identifier. The domain is optional
+    // and null: the group is the machine's own.
+    if unsafe {
+        CreateWellKnownSid(
+            WinBuiltinAdministratorsSid,
+            ptr::null_mut(),
+            administrators.as_mut_ptr().cast(),
+            &raw mut size,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let (mut administrators_enabled, mut administrators_deny_only) = (false, false);
+    let groups = query_token_variable(&token, TokenGroups)?;
+    // SAFETY: the buffer holds what a successful `TokenGroups` query wrote:
+    // a `TOKEN_GROUPS` at its start, aligned (the buffer is of `u64`s),
+    // whose count and entries `token_entries` checks against the bytes written.
+    let entries = unsafe {
+        token_entries::<SID_AND_ATTRIBUTES>(
+            &groups,
+            offset_of!(TOKEN_GROUPS, GroupCount),
+            offset_of!(TOKEN_GROUPS, Groups),
+        )
+    }?;
+    for group in entries {
+        // SAFETY: each identifier a successful query wrote points into the
+        // same buffer, which is alive; `administrators` is a valid
+        // identifier made above.
+        if unsafe { EqualSid(group.Sid, administrators.as_mut_ptr().cast()) } != 0 {
+            administrators_enabled |= group.Attributes & GROUP_ENABLED != 0;
+            administrators_deny_only |= group.Attributes & GROUP_DENY_ONLY != 0;
+        }
+    }
+
+    let held = query_token_variable(&token, TokenPrivileges)?;
+    // SAFETY: as for the groups above, of a `TokenPrivileges` query.
+    let held = unsafe {
+        token_entries::<LUID_AND_ATTRIBUTES>(
+            &held,
+            offset_of!(TOKEN_PRIVILEGES, PrivilegeCount),
+            offset_of!(TOKEN_PRIVILEGES, Privileges),
+        )
+    }?;
+    let mut privileges = Vec::new();
+    for name in WRITE_PAST_A_LIST {
+        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        let mut luid = LUID {
+            LowPart: 0,
+            HighPart: 0,
+        };
+        // SAFETY: `wide` is a string ended with a zero, alive for the call;
+        // the system's name is null, for this machine; `luid` is a live,
+        // writable location.
+        if unsafe { LookupPrivilegeValueW(ptr::null(), wide.as_ptr(), &raw mut luid) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if held
+            .iter()
+            .any(|entry| entry.Luid.LowPart == luid.LowPart && entry.Luid.HighPart == luid.HighPart)
+        {
+            privileges.push(name);
+        }
+    }
+    Ok(WindowsToken {
+        elevation_type,
+        elevated: elevation.TokenIsElevated != 0,
+        administrators_enabled,
+        administrators_deny_only,
+        privileges,
+    })
+}
+
+/// One fixed-size answer about `token` into `out`, which is writable for
+/// `bytes` bytes and aligned for what `class` writes.
+fn query_token(
+    token: &OwnedHandle,
+    class: TOKEN_INFORMATION_CLASS,
+    out: *mut c_void,
+    bytes: usize,
+) -> io::Result<()> {
+    let bytes = u32::try_from(bytes).map_err(io::Error::other)?;
+    let mut written = 0_u32;
+    // SAFETY: `token` is open with `TOKEN_QUERY`, the right these queries
+    // need. The caller gives `out` writable for `bytes` bytes and aligned
+    // for the answer, which for the classes asked is that size. `written`
+    // is a live `u32`.
+    if unsafe { GetTokenInformation(token.as_raw_handle(), class, out, bytes, &raw mut written) }
+        == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// An answer of variable size about `token`, in a buffer of `u64`s, so
+/// that it is aligned for the pointers it holds, and its length in bytes.
+fn query_token_variable(
+    token: &OwnedHandle,
+    class: TOKEN_INFORMATION_CLASS,
+) -> io::Result<(Vec<u64>, usize)> {
+    let mut needed = 0_u32;
+    // SAFETY: a query with no buffer, which only writes the size it needs
+    // into `needed`, a live `u32`; it fails, as it must, for want of room.
+    unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            class,
+            ptr::null_mut(),
+            0,
+            &raw mut needed,
+        )
+    };
+    let bytes = usize::try_from(needed).map_err(io::Error::other)?;
+    if bytes == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut buffer = vec![0_u64; bytes.div_ceil(size_of::<u64>())];
+    let mut written = 0_u32;
+    // SAFETY: `buffer` is writable for at least `needed` bytes, and aligned
+    // for the structures the classes asked write. `written` is a live
+    // `u32`.
+    if unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            class,
+            buffer.as_mut_ptr().cast(),
+            needed,
+            &raw mut written,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let written = usize::try_from(written).map_err(io::Error::other)?;
+    Ok((buffer, written.min(bytes)))
+}
+
+/// The entries of a counted list a token query wrote: a `u32` count at
+/// `count_at` and the entries from `entries_at`, checked to lie within the
+/// bytes written.
+///
+/// # Safety
+///
+/// `answer` must be what a successful query of a class whose answer has
+/// that layout wrote, with entries of type `T`.
+unsafe fn token_entries<T>(
+    answer: &(Vec<u64>, usize),
+    count_at: usize,
+    entries_at: usize,
+) -> io::Result<&[T]> {
+    let (buffer, written) = answer;
+    let start = buffer.as_ptr().cast::<u8>();
+    if count_at + size_of::<u32>() > *written {
+        return Err(io::Error::other(
+            "a token's answer is shorter than its count",
+        ));
+    }
+    // SAFETY: the count lies within the bytes written, and the buffer of
+    // `u64`s is aligned for a `u32`.
+    let count = unsafe { start.add(count_at).cast::<u32>().read() };
+    let count = usize::try_from(count).map_err(io::Error::other)?;
+    let end = count
+        .checked_mul(size_of::<T>())
+        .and_then(|bytes| bytes.checked_add(entries_at));
+    if end.is_none_or(|end| end > *written) {
+        return Err(io::Error::other(
+            "a token's answer is shorter than its entries",
+        ));
+    }
+    // SAFETY: the `count` entries lie within the bytes the query wrote,
+    // checked above; the buffer is aligned for `T` (at most 8), and the
+    // caller guarantees they are entries of type `T`. The slice borrows
+    // `answer`, which outlives it.
+    Ok(unsafe { std::slice::from_raw_parts(start.add(entries_at).cast::<T>(), count) })
 }
 
 /// Reads one entry of an access list.

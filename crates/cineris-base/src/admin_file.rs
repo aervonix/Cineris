@@ -1,39 +1,42 @@
-//! Whether the managed configuration file is an administrator's
-//! (`docs/architecture/08-configuration.md`, "The managed file is an
-//! administrator's"; since the signed approvals step).
+//! Whether a file is an administrator's: one that no one but an
+//! administrator can change (`docs/architecture/08-configuration.md`, "The
+//! managed file is an administrator's"). The managed configuration file's
+//! check, since the signed approvals step; moved here from `cineris-config`
+//! in its fourth pull request, so that the administrator's anchor of the
+//! approvals (`cineris-policy`'s `signed::Anchor`) is read through the same
+//! check, and nothing in the managed file's behaviour changed.
 //!
-//! The managed file outranks the user's own: its rules cannot be weakened
-//! by the user's, and its locks hold against every layer above it. It is
-//! the one layer the model's code, which runs with the user's rights, is
-//! meant not to be able to write. A managed file the user could change is
-//! no administrator's file, so [`check`] looks at who could change it
-//! before it is read, and a load does not use one that the user could: it
-//! says so, with a warning, and goes on without it.
+//! A file the model's code could change is no administrator's file, since
+//! the model's code runs with the user's rights. [`check`] looks at who
+//! could change a file before it is read, and [`read`] gives its bytes only
+//! when no one but an administrator could.
 //!
 //! - **Linux:** the file, and every folder the system looks it up through
 //!   (`/`, `/etc`, `/etc/cineris`, and the folders of any link on the way,
 //!   whose targets are walked as the system walks them), must be owned by
-//!   root and not writable by its group or by others. A folder that others
-//!   may write and that has the sticky bit (`/tmp`'s `1777`, the Nix
-//!   store's `1775`) passes when the name looked up in it is root's: the
-//!   sticky bit keeps anyone but root and that name's owner from removing
-//!   or renaming it. A link's own mode means nothing and is not asked; the
-//!   folder it is in is.
+//!   root and not writable by its group or by others, **whatever the
+//!   group** (the item
+//!   `docs/outstanding/a-managed-file-writable-by-a-group-the-user-is-not-in-is-not-used.md`).
+//!   A folder that others may write and that has the sticky bit (`/tmp`'s
+//!   `1777`, the Nix store's `1775`) passes when the name looked up in it is
+//!   root's: the sticky bit keeps anyone but root and that name's owner
+//!   from removing or renaming it. A link's own mode means nothing and is
+//!   not asked; the folder it is in is.
 //! - **Windows:** the file and its folder must each be owned by SYSTEM, the
 //!   Administrators group or TrustedInstaller, be no link or junction, and
 //!   be out of the user's reach, asked of Windows's own access check with
 //!   the process's token and the Administrators group set aside
-//!   ([`cineris_base::private::standing_without_administrators`]): the
-//!   user may not write to the file, append to it, delete it, or change its
-//!   access list or its owner; nor delete the folder or a file in it, or
-//!   change its access list or owner. **Adding a file to the folder is not
-//!   refused:** a folder an administrator makes under `C:\ProgramData`
-//!   lets every user add files by default (the folder's inherited entry
-//!   for `Users`), and a file the user adds there is the user's, which the
-//!   file's own check refuses; the one file read cannot be replaced
-//!   without deleting it. The folders above it are the system's own.
-//! - **A file that is not there** is no managed layer, as before, whoever
-//!   could have put one there.
+//!   ([`crate::private::standing_without_administrators`]): the user may
+//!   not write to the file, append to it, delete it, or change its access
+//!   list or its owner; nor delete the folder or a file in it, or change
+//!   its access list or owner. **Adding a file to the folder is not
+//!   refused:** a folder an administrator makes under `C:\ProgramData` lets
+//!   every user add files by default (the folder's inherited entry for
+//!   `Users`), and a file the user adds there is the user's, which the
+//!   file's own check refuses; the one file read cannot be replaced without
+//!   deleting it. The folders above it are the system's own.
+//! - **A file that is not there** is [`Verdict::Missing`], whoever could
+//!   have put one there.
 //!
 //! **What this does not close.** An administrator can change the file, and
 //! the model's code becomes one where the person's account lets a program
@@ -46,17 +49,21 @@
 //! the container's root is the person's own account, mapped, and any
 //! program of theirs on the host becomes it with `podman exec -u 0`, as a
 //! program inside a toolbox does by reaching the host with
-//! `flatpak-spawn --host`, so a managed file that the container's root owns
-//! is the model's to write there; and a member of the `docker` group can
-//! start a container that mounts the host's `/` and write `/etc` with no
-//! password. On a Windows administrator's account with UAC at its default
-//! level, public ways to elevate without a prompt are known, and Microsoft
-//! does not treat UAC as a boundary. All are residuals of the design, not
-//! of this check.
+//! `flatpak-spawn --host`, so a file that the container's root owns is the
+//! model's to write there; and a member of the `docker` group can start a
+//! container that mounts the host's `/` and write `/etc` with no password.
+//! On a Windows administrator's account with UAC at its default level,
+//! public ways to elevate without a prompt are known, and Microsoft does
+//! not treat UAC as a boundary. For the managed file these are residuals of
+//! the design, not of this check; the administrator's anchor refuses each
+//! of them where it can tell (`cineris-policy`'s `signed::anchor`), from
+//! the facts [`WindowsToken`] gives on Windows.
 //!
 //! The facts are read here, and judged by [`unix_refusal`] and
 //! [`windows_refusal`], which take them as values, so that each system's
-//! rules are tested on every system.
+//! rules are tested on every system. Nothing here reads a file unchecked:
+//! a test's convenience of that kind is its caller's (`cineris-config`'s
+//! `Dirs::check_managed_config`).
 
 #![allow(
     clippy::disallowed_methods,
@@ -68,31 +75,27 @@ use std::path::{Path, PathBuf};
 
 /// What [`check`] found.
 #[derive(Debug)]
-pub(crate) enum Verdict {
-    /// There is no file: no managed layer, as before.
+pub enum Verdict {
+    /// There is no file.
     Missing,
-    /// Only an administrator can change it: it is read.
+    /// Only an administrator can change it.
     Administrators,
     /// The user could change it, or what it is in, or it could not be
-    /// looked at where that could be the user's doing. It is not used, and
-    /// the load says why, a sentence.
+    /// looked at where that could be the user's doing. It is not to be
+    /// used; the sentence says why.
     NotAdministrators(String),
     /// Every folder on the way is an administrator's, and the file could not
-    /// be looked at: reported as an error, as a managed file that cannot be
-    /// read is, since skipping it would drop an administrator's locks.
-    /// Linux only: on Windows a file the user made can deny the user the
+    /// be looked at: the managed file's load reports it as an error, as a
+    /// managed file that cannot be read is, since skipping it would drop an
+    /// administrator's locks. Linux only: on Windows a file the user made can deny the user the
     /// right to read it, so what cannot be looked at is not used.
-    #[cfg_attr(
-        windows,
-        allow(dead_code, reason = "on Windows what cannot be looked at is not used")
-    )]
     Unreadable(io::Error),
 }
 
-/// Whether the managed file at `file` is an administrator's. It looks at
+/// Whether the file at `file` is an administrator's. It looks at
 /// the file system and blocks: a few `lstat` calls on Linux, and on Windows
 /// a read of the file's and its folder's owners and access lists.
-pub(crate) fn check(file: &Path) -> Verdict {
+pub fn check(file: &Path) -> Verdict {
     #[cfg(unix)]
     {
         unix::check(file)
@@ -103,13 +106,154 @@ pub(crate) fn check(file: &Path) -> Verdict {
     }
 }
 
+/// The most bytes [`read`] gives: an administrator's file of this kind is
+/// a few lines, and a larger one is refused rather than read whole.
+pub const MAX_BYTES: u64 = 64 * 1024;
+
+/// Why [`read`] gave no bytes.
+#[derive(Debug, thiserror::Error)]
+pub enum AdminFileError {
+    /// There is no file.
+    #[error("`{path}` is not there")]
+    Missing {
+        /// The file.
+        path: String,
+    },
+    /// Someone other than an administrator could change it, or what it is
+    /// in; `why` is the sentence [`check`] gave.
+    #[error("`{path}` is not used: {why}")]
+    NotAdministrators {
+        /// The file.
+        path: String,
+        /// What the user could change.
+        why: String,
+    },
+    /// It passed the check, or every folder on the way did, and it could
+    /// not be read.
+    #[error("`{path}` could not be read: {source}")]
+    Unreadable {
+        /// The file.
+        path: String,
+        /// Why.
+        source: io::Error,
+    },
+    /// It is larger than [`MAX_BYTES`].
+    #[error("`{path}` is {bytes} bytes, more than {MAX_BYTES}")]
+    TooLarge {
+        /// The file.
+        path: String,
+        /// Its size.
+        bytes: u64,
+    },
+}
+
+/// The bytes of the file at `path`, only when no one but an administrator
+/// can change it ([`check`]), and at most [`MAX_BYTES`] of them. It blocks.
+///
+/// There is no other way to the bytes here: a caller that needs a file to
+/// be an administrator's reads it with this, and nothing reads one
+/// unchecked.
+///
+/// # Errors
+///
+/// [`AdminFileError::Missing`] when there is no file;
+/// [`AdminFileError::NotAdministrators`] when the user could change it, or
+/// what it is in; otherwise when it cannot be read or is too large.
+pub fn read(path: &Path) -> Result<Vec<u8>, AdminFileError> {
+    let shown = || path.display().to_string();
+    match check(path) {
+        Verdict::Missing => return Err(AdminFileError::Missing { path: shown() }),
+        Verdict::NotAdministrators(why) => {
+            return Err(AdminFileError::NotAdministrators { path: shown(), why });
+        }
+        Verdict::Unreadable(source) => {
+            return Err(AdminFileError::Unreadable {
+                path: shown(),
+                source,
+            });
+        }
+        Verdict::Administrators => {}
+    }
+    let unreadable = |source| AdminFileError::Unreadable {
+        path: shown(),
+        source,
+    };
+    #[expect(
+        clippy::disallowed_types,
+        reason = "one small file, read where its caller blocks already"
+    )]
+    let opened = std::fs::File::open(path).map_err(unreadable)?;
+    let mut bytes = Vec::new();
+    io::Read::read_to_end(&mut io::Read::take(opened, MAX_BYTES + 1), &mut bytes)
+        .map_err(unreadable)?;
+    let read = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    if read > MAX_BYTES {
+        return Err(AdminFileError::TooLarge {
+            path: shown(),
+            bytes: read,
+        });
+    }
+    Ok(bytes)
+}
+
+/// A Windows token's elevation type (`TOKEN_ELEVATION_TYPE`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ElevationType {
+    /// `TokenElevationTypeDefault`: no linked token. A standard user's, and
+    /// also an administrator's with UAC turned off, whose token is full.
+    Default,
+    /// `TokenElevationTypeFull`: the elevated half of a split token.
+    Full,
+    /// `TokenElevationTypeLimited`: the filtered half of a split token, an
+    /// administrator's unelevated programs.
+    Limited,
+    /// A value this build does not know.
+    Other(i32),
+}
+
+/// What the process's token says about the account on Windows: what the
+/// administrator's anchor asks before it is used (`cineris-policy`'s
+/// `signed::anchor`). Plain values, so that the rule is tested on every
+/// system; `windows_token` reads them on Windows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowsToken {
+    /// Its elevation type.
+    pub elevation_type: ElevationType,
+    /// `TokenIsElevated`.
+    pub elevated: bool,
+    /// Whether it holds the Administrators group enabled.
+    pub administrators_enabled: bool,
+    /// Whether it holds the Administrators group for deny only, as a
+    /// filtered administrator's token does.
+    pub administrators_deny_only: bool,
+    /// Which of [`WRITE_PAST_A_LIST`] it holds, enabled or not.
+    pub privileges: Vec<&'static str>,
+}
+
+/// The privileges that write past a folder's access list, each of which
+/// a token may hold disabled and enable at will: backing up, restoring,
+/// taking ownership, and debugging another's process.
+pub const WRITE_PAST_A_LIST: [&str; 4] = [
+    "SeBackupPrivilege",
+    "SeRestorePrivilege",
+    "SeTakeOwnershipPrivilege",
+    "SeDebugPrivilege",
+];
+
+/// The process's token, as [`WindowsToken`] gives it. It blocks for a few
+/// calls to the system.
+///
+/// # Errors
+///
+/// When Windows does not report the token.
+#[cfg(windows)]
+pub fn windows_token() -> io::Result<WindowsToken> {
+    crate::private::token_facts()
+}
+
 /// What a name on the way to the file is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    not(unix),
-    allow(dead_code, reason = "Linux's rule is tested on every OS")
-)]
-pub(crate) enum Kind {
+pub enum Kind {
     /// A folder the walk goes through.
     Folder,
     /// A link, whose target is walked next.
@@ -118,32 +262,24 @@ pub(crate) enum Kind {
     File,
 }
 
-/// One name the system looks up on the way to the managed file on Linux,
+/// One name the system looks up on the way to the file on Linux,
 /// as `lstat` found it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    not(unix),
-    allow(dead_code, reason = "Linux's rule is tested on every OS")
-)]
-pub(crate) struct UnixEntry {
+pub struct UnixEntry {
     /// Where it is.
-    pub(crate) path: PathBuf,
+    pub path: PathBuf,
     /// What it is.
-    pub(crate) kind: Kind,
+    pub kind: Kind,
     /// Its owner's user id.
-    pub(crate) owner: u32,
+    pub owner: u32,
     /// Its mode: the permission bits and the sticky bit.
-    pub(crate) mode: u32,
+    pub mode: u32,
 }
 
 /// The first name on the way that the user could change, and why; `None`
 /// when only root can change any. `entries` are in the order the system
 /// looks them up, the file last.
-#[cfg_attr(
-    not(unix),
-    allow(dead_code, reason = "Linux's rule is tested on every OS")
-)]
-pub(crate) fn unix_refusal(entries: &[UnixEntry]) -> Option<String> {
+pub fn unix_refusal(entries: &[UnixEntry]) -> Option<String> {
     /// Written by the group, by others.
     const GROUP_WRITES: u32 = 0o020;
     const OTHERS_WRITE: u32 = 0o002;
@@ -184,63 +320,51 @@ pub(crate) fn unix_refusal(entries: &[UnixEntry]) -> Option<String> {
     None
 }
 
-/// Whether a Windows entry is the managed file or its folder: they are
+/// Whether a Windows entry is the file or its folder: they are
 /// asked different rights.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    not(windows),
-    allow(dead_code, reason = "Windows's rule is tested on every OS")
-)]
-pub(crate) enum Role {
+pub enum Role {
     /// The folder the file is in.
     Folder,
     /// The file.
     File,
 }
 
-/// The managed file or its folder on Windows, as Windows reports it.
+/// The file or its folder on Windows, as Windows reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    not(windows),
-    allow(dead_code, reason = "Windows's rule is tested on every OS")
-)]
-pub(crate) struct WindowsEntry {
+pub struct WindowsEntry {
     /// Where it is.
-    pub(crate) path: PathBuf,
+    pub path: PathBuf,
     /// Whether it is a link or a junction.
-    pub(crate) link: bool,
+    pub link: bool,
     /// Its owner, a security identifier in text.
-    pub(crate) owner: String,
+    pub owner: String,
     /// What the user may do to it with the Administrators group set aside,
     /// an access mask.
-    pub(crate) granted: u32,
+    pub granted: u32,
 }
 
 /// The rights of Windows's access masks this check asks about. They are
 /// the system's own values, written out so that the rule is tested on
 /// every system.
-pub(crate) mod rights {
+pub mod rights {
     /// Write to a file; add a file to a folder.
-    pub(crate) const WRITE_DATA: u32 = 0x0002;
+    pub const WRITE_DATA: u32 = 0x0002;
     /// Append to a file; add a folder to a folder.
-    pub(crate) const APPEND_DATA: u32 = 0x0004;
+    pub const APPEND_DATA: u32 = 0x0004;
     /// Delete anything in a folder, whatever its own access list says.
-    pub(crate) const DELETE_CHILD: u32 = 0x0040;
+    pub const DELETE_CHILD: u32 = 0x0040;
     /// Delete the object, or rename it.
-    pub(crate) const DELETE: u32 = 0x0001_0000;
+    pub const DELETE: u32 = 0x0001_0000;
     /// Change the object's access list.
-    pub(crate) const WRITE_DAC: u32 = 0x0004_0000;
+    pub const WRITE_DAC: u32 = 0x0004_0000;
     /// Change the object's owner.
-    pub(crate) const WRITE_OWNER: u32 = 0x0008_0000;
+    pub const WRITE_OWNER: u32 = 0x0008_0000;
 }
 
-/// Why the user may not have the managed file or its folder on Windows;
+/// Why the user may not have the file or its folder on Windows;
 /// `None` when it is an administrator's.
-#[cfg_attr(
-    not(windows),
-    allow(dead_code, reason = "Windows's rule is tested on every OS")
-)]
-pub(crate) fn windows_refusal(entry: &WindowsEntry, role: Role) -> Option<String> {
+pub fn windows_refusal(entry: &WindowsEntry, role: Role) -> Option<String> {
     /// SYSTEM, the Administrators group, and TrustedInstaller, which owns
     /// the system's own files.
     const ADMINISTRATORS: [&str; 3] = [
@@ -328,7 +452,7 @@ mod unix {
                 entries,
                 Some(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "the managed file's path is not absolute",
+                    "the file's path is not absolute",
                 )),
             );
         }
@@ -462,7 +586,7 @@ mod windows {
         };
         let link = found.file_type().is_symlink();
         let standing =
-            cineris_base::private::standing_without_administrators(path).map_err(not_checked)?;
+            crate::private::standing_without_administrators(path).map_err(not_checked)?;
         Ok(Some(WindowsEntry {
             path: path.to_path_buf(),
             link,
@@ -738,8 +862,8 @@ mod tests {
             clippy::disallowed_methods,
             reason = "a test of the file system; a folder of its own"
         )]
-        let scratch = cineris_testkit::scratch::Scratch::outside("cineris-config-managed", "walk");
-        let base = scratch.path().to_path_buf();
+        let scratch = Scratch::new("walk");
+        let base = scratch.0.clone();
         std::fs::create_dir_all(base.join("real").join("inner")).unwrap();
         std::fs::write(base.join("real").join("inner").join("config.toml"), "").unwrap();
         // A relative link to a folder, and an absolute link to the file.
@@ -801,8 +925,10 @@ mod tests {
         assert_eq!(stopped.unwrap().kind(), io::ErrorKind::InvalidInput);
     }
 
-    /// The file the test made is the test user's, and is refused; a file of
-    /// root's that every Linux system has, in root's folders, passes.
+    /// The file the test made is the test user's, and is refused, by
+    /// [`check`] and by [`read`]; a file of root's that every Linux system
+    /// has, in root's folders, passes, and is read; a file that is not
+    /// there is said to be missing.
     #[cfg(target_os = "linux")]
     #[test]
     fn on_linux_a_file_of_the_users_is_refused_and_one_of_roots_passes() {
@@ -810,28 +936,68 @@ mod tests {
             clippy::disallowed_methods,
             reason = "a test of the file system; a folder of its own"
         )]
-        let scratch = cineris_testkit::scratch::Scratch::outside("cineris-config-managed", "users");
-        let file = scratch.join("config.toml");
-        std::fs::write(&file, "").unwrap();
-        if std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&file).unwrap()) == 0 {
-            // Run as root, every file the test makes is root's.
-            return cineris_testkit::skip("run as root, every file the test makes is root's");
-        }
-        match check(&file) {
-            // Named by the first name on the way the user could change: a
-            // folder of theirs, or a shared temporary folder whose sticky
-            // bit guards nothing of root's below it.
-            Verdict::NotAdministrators(why) => {
-                assert!(
-                    why.contains(", not by root") || why.contains("can be written by"),
-                    "{why}"
-                );
+        let scratch = Scratch::new("users");
+        let file = scratch.0.join("config.toml");
+        std::fs::write(&file, "mine").unwrap();
+        // Run as root, every file the test makes is root's, in a folder of
+        // root's under the sticky `/tmp`, and passes: only a user's file is
+        // asked to be refused.
+        if std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&file).unwrap()) != 0 {
+            match check(&file) {
+                // Named by the first name on the way the user could change:
+                // a folder of theirs, or a shared temporary folder whose
+                // sticky bit guards nothing of root's below it.
+                Verdict::NotAdministrators(why) => {
+                    assert!(
+                        why.contains(", not by root") || why.contains("can be written by"),
+                        "{why}"
+                    );
+                }
+                other => panic!("the user's file was not refused: {other:?}"),
             }
-            other => panic!("the user's file was not refused: {other:?}"),
+            match read(&file) {
+                Err(AdminFileError::NotAdministrators { path, why }) => {
+                    assert_eq!(path, file.display().to_string());
+                    assert!(!why.is_empty());
+                }
+                other => panic!("the user's file was read: {other:?}"),
+            }
         }
         assert!(matches!(
             check(Path::new("/etc/passwd")),
             Verdict::Administrators
         ));
+        let passwd = read(Path::new("/etc/passwd")).unwrap();
+        assert!(passwd.starts_with(b"root:"), "{passwd:?}");
+        assert!(matches!(
+            read(&scratch.0.join("missing")),
+            Err(AdminFileError::Missing { .. })
+        ));
+    }
+
+    /// A folder of the test's own under the system's temporary folder,
+    /// removed when dropped.
+    #[cfg(target_os = "linux")]
+    struct Scratch(PathBuf);
+
+    #[cfg(target_os = "linux")]
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            #![allow(clippy::disallowed_methods, reason = "a test's own folder")]
+            let folder = std::env::temp_dir().join(format!(
+                "cineris-base-admin-file-{name}-{:016x}",
+                crate::Rng::next_u64(&mut crate::SystemRng::new())
+            ));
+            std::fs::create_dir(&folder).unwrap();
+            Self(folder)
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            #![allow(clippy::disallowed_methods, reason = "a test's own folder")]
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 }

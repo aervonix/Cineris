@@ -3,8 +3,9 @@
 //! that is not there is no layer, as before; and on Windows its folder is
 //! the one the system records, whatever the variables say.
 //!
-//! The rules themselves are tested in `cineris-config`'s `managed` module,
-//! from the facts, on every system. Here the real file system gives them:
+//! The rules themselves are tested in `cineris-base`'s `admin_file` module
+//! (the managed file's own until the signed approvals step's fourth pull
+//! request), from the facts, on every system. Here the real file system gives them:
 //! a test can make a file the user owns, and on Windows, where the runner
 //! is an administrator, `icacls` can hand a file to the administrators.
 
