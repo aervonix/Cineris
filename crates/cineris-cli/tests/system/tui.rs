@@ -220,12 +220,14 @@ fn first_frame(session: &mut Session, phases: &Phases) {
     session.wait_for(LIMIT, "the session's header", |t| t.shows(HEADER));
 }
 
-/// As [`first_frame`], for a test whose subject is not the start: how long
-/// the first frame took is not judged. The bound is a measure of the start
-/// on a runner that is not loaded, which `first_frame`'s other callers keep
-/// (`attach`'s in `sys_attach_runs_a_turn_on_the_server_and_its_session_outlives_it`
-/// and `sys_attach_ends_when_the_server_goes`). A test of what an approval
-/// does with a key is not the place to measure it: squeezed onto two cores
+/// As [`first_frame`], without judging how long the first frame took: for
+/// the two attach tests of approvals that the approvals' runs under load
+/// take in (`stress … approv`). The bound is a measure of the start on a
+/// runner that is not loaded, which `first_frame`'s other callers keep,
+/// `attach`'s in `sys_attach_runs_a_turn_on_the_server_and_its_session_outlives_it`,
+/// `sys_attach_ends_when_the_server_goes` and
+/// `sys_attach_signs_a_trust_yes_a_held_tools_allow_and_an_always_allow_here`
+/// among them. Those two tests are not the place to measure it: squeezed onto two cores
 /// beside six busy loops (`stress --cores 2 --load 6`), `attach`'s first
 /// frame passed the bound by 4 to 58 ms on a Windows runner, which failed
 /// the approvals' tests for nothing they test (try runs 47521984528 and
