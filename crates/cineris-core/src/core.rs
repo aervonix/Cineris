@@ -104,7 +104,7 @@ const BASE_WAIT: Duration = Duration::from_secs(2);
 /// How many times a session's trust question is put when the project's entry
 /// moves under each signed yes: then the session opens with the trust as it
 /// stands (`assemble::moved_each_time`).
-const TRUST_ASKED_AT_MOST: usize = 3;
+pub(crate) const TRUST_ASKED_AT_MOST: usize = 3;
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // Each change behind these locks is whole before the lock is let go.
@@ -345,6 +345,27 @@ pub struct CoreOptions {
     /// servers. Empty by default.
     #[cfg(feature = "mcp")]
     pub mcp: crate::mcp::Given,
+    /// How the user's own configuration file is judged where there is no
+    /// verified pin of it: no approval signed, the approvals not set up or
+    /// not open, or a store that does not check
+    /// (`docs/architecture/06-permissions-and-sandbox.md`, "The user's own
+    /// grants"). [`UserFileWithoutPin::Defaults`] unless a front end
+    /// chooses otherwise; only a headless run with no terminal may.
+    pub user_file_without_pin: UserFileWithoutPin,
+}
+
+/// How a core judges the user's own configuration file where there is no
+/// verified pin of it ([`CoreOptions::user_file_without_pin`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UserFileWithoutPin {
+    /// Against the built-in defaults: the file's narrowings apply, every
+    /// widening waits for the person's yes, and every pinned key has its
+    /// default, but for where a provider's key is sent.
+    #[default]
+    Defaults,
+    /// As it is, unjudged, as before the pin: the owner's call for a
+    /// headless run with nobody to ask (B4 ii).
+    AsIs,
 }
 
 /// A test's look at a session's registry of dynamic tools
@@ -420,6 +441,7 @@ impl CoreOptions {
             on_registry: None,
             #[cfg(feature = "mcp")]
             mcp: crate::mcp::Given::default(),
+            user_file_without_pin: UserFileWithoutPin::Defaults,
         }
     }
 }
@@ -487,6 +509,11 @@ pub(crate) struct Live {
     /// (`crate::commands::interrupt_sent`; the review of step 28's
     /// commands, L2).
     pub(crate) interrupts_sent: Mutex<Vec<(ClientId, u64)>>,
+    /// The pinned content of the user's own file the session last put its
+    /// question about, or opened with (the signed approvals' third pull
+    /// request): a look asks again only when the file widens in another
+    /// way, so that a not now is not asked again at every key.
+    pub(crate) user_config_asked: Mutex<Option<String>>,
     /// The session's hook commands (step 28).
     pub(crate) command_hooks: Arc<crate::ext::SessionHooks>,
     /// The session's MCP servers (step 30): started once it is open, looked
@@ -670,10 +697,21 @@ impl Core {
     /// model catalog cannot be read: the error names the file, the entry
     /// and what is wrong with it, and nothing is started.
     pub fn start(mut options: CoreOptions) -> Result<Self, OpError> {
-        let mut load = LoadOptions::new(options.env.clone());
-        if let Some(dirs) = &options.dirs {
-            load.dirs = dirs.clone();
-        }
+        // Nobody has opened the approvals of a core that is starting: the
+        // user's own file is judged as there being no verified pin, and the
+        // core's own reload reads the pin again once they are open.
+        let dirs = options
+            .dirs
+            .clone()
+            .unwrap_or_else(|| cineris_config::Dirs::from_env(&options.env));
+        let pin = crate::user_config::pin_state_with(
+            StateDir::from_dirs(&dirs).as_ref(),
+            None,
+            &options.clock,
+            options.user_file_without_pin,
+        );
+        let mut load = LoadOptions::new(options.env.clone(), pin);
+        load.dirs = dirs;
         load.profile.clone_from(&options.profile);
         load.overrides.clone_from(&options.overrides);
         let user = match options.loaded.take() {
@@ -703,7 +741,7 @@ impl Core {
             None => Arc::new(cineris_llm::HttpTransport::default()),
         };
         let providers = Providers {
-            catalog,
+            catalog: std::sync::RwLock::new(Arc::new(catalog)),
             cooldowns: SpeedCooldowns::new(Arc::clone(&options.clock)),
             transport,
             clock: Arc::clone(&options.clock),
@@ -962,6 +1000,7 @@ impl Core {
         let Some(queue) = self.inner.clients.queue(client) else {
             return Err(Self::not_connected());
         };
+        self.user_config_for(client, &wanted).await?;
         let looked = self.trust_for(client, &wanted).await?;
         let inner = Arc::clone(&self.inner);
         let cancel = self.inner.options.cancel.child();
@@ -1062,6 +1101,7 @@ impl Core {
             running_commands: Mutex::new(Vec::new()),
             sent_commands: Mutex::new(Vec::new()),
             interrupts_sent: Mutex::new(Vec::new()),
+            user_config_asked: Mutex::new(Some(loaded.user_pin.canonical())),
         });
         lock(&self.inner.sessions).insert(live.handle.id().clone(), Arc::clone(&live));
         // Its MCP servers, in the background: nothing waits for them (step
@@ -1151,6 +1191,100 @@ impl Core {
         Self::blocking(move || assemble::moved_each_time(&inner, &look))
             .await
             .map(Some)
+    }
+
+    /// Asks the client that opens a session about the user's own
+    /// configuration file, when it widens what runs without asking past
+    /// what the person signed and their approvals are open to sign a yes
+    /// with (the signed approvals' third pull request): the trust question's
+    /// request, its proposal of the unit `user_config`. A signed yes is
+    /// committed, and the session is then put together with it, every load
+    /// reading the pin again; not now goes on as approved, what widens
+    /// waiting. A yes whose store moved meanwhile is asked again, three
+    /// rounds at most, as the trust question is. Nobody is asked by a
+    /// client that does not answer trust questions.
+    async fn user_config_for(&self, client: ClientId, wanted: &Wanted) -> Result<(), OpError> {
+        if self
+            .inner
+            .clients
+            .askable(&[client.0], crate::clients::Kind::Trust)
+            .is_empty()
+        {
+            return Ok(());
+        }
+        let session = match &wanted.which {
+            Which::New { id, .. } | Which::Resume { id } => id.clone(),
+        };
+        for _ in 0..TRUST_ASKED_AT_MOST {
+            let inner = Arc::clone(&self.inner);
+            let look = wanted.clone();
+            let question =
+                Self::blocking(move || assemble::user_config_question(&inner, &look)).await?;
+            let Some(question) = question else {
+                return Ok(());
+            };
+            let Some(signature) = self.ask_user_config(client, &session, &question).await? else {
+                return Ok(());
+            };
+            let inner = Arc::clone(&self.inner);
+            let look = wanted.clone();
+            let committed = Self::blocking(move || {
+                assemble::answer_user_config(&inner, &look, &question, Some(&signature))
+            })
+            .await?;
+            match committed {
+                crate::user_config::Committed::Applied => return Ok(()),
+                crate::user_config::Committed::Moved => {}
+                crate::user_config::Committed::Refused(why) => {
+                    tracing::warn!(error = %why, "the yes to the user's configuration was not kept");
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts the question about the user's own file to `client` and waits
+    /// for its answer ([`user_config_for`](Self::user_config_for)): the
+    /// signature of a yes, `None` for not now. A yes is checked where it is
+    /// given (`clients::trust_answer_problem`): one not signed by the open
+    /// key over exactly the proposal is refused there, and the question
+    /// stays open.
+    pub(crate) async fn ask_user_config(
+        &self,
+        client: ClientId,
+        session: &SessionId,
+        question: &crate::user_config::Question,
+    ) -> Result<Option<cineris_policy::signed::Signature>, OpError> {
+        let request = crate::user_config::request(session, question);
+        let (id, answer) = self
+            .inner
+            .clients
+            .ask_user_config(session, &[client.0], |_| {
+                ServerRequest::Trust(request.clone())
+            });
+        if self.inner.shutting_down.load(Ordering::SeqCst) {
+            self.inner.clients.close(&id);
+        }
+        let answered = self.inner.options.cancel.race(answer).await;
+        self.inner.clients.close(&id);
+        if self.inner.options.cancel.is_cancelled()
+            || self.inner.shutting_down.load(Ordering::SeqCst)
+        {
+            return Err(Self::shutting_down());
+        }
+        match answered.map(|got| got.map(|answer| answer.response)) {
+            Some(Ok(ServerResponse::Trust(TrustResponse {
+                trusted: true,
+                never: false,
+                keep: false,
+                signature,
+            }))) => Ok(signature
+                .as_deref()
+                .and_then(cineris_policy::signed::Signature::from_hex)),
+            Some(Ok(_)) => Ok(None),
+            Some(Err(_)) | None => Err(Self::not_connected()),
+        }
     }
 
     /// Puts `question` to the client, and keeps its answer: one round of
@@ -2207,7 +2341,7 @@ impl Core {
                 models: self
                     .inner
                     .providers
-                    .catalog
+                    .catalog_now()
                     .models()
                     .iter()
                     .map(|entry| entry.info.clone())

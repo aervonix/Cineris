@@ -404,6 +404,31 @@ impl UserConfigStore {
         })
     }
 
+    /// Takes the signature off, at a reset of the person's approvals, as
+    /// the other stores' are: the revision and the content stay, so that
+    /// the next question says what was approved, and nothing counts as a
+    /// pin until the person signs again. Gives whether a signature was
+    /// taken off. Deletes nothing.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be read, is not understood, or cannot be
+    /// written.
+    pub fn strip_signature(&self) -> Result<bool, UserConfigError> {
+        let _lock = store_lock::hold(&self.file).map_err(|source| AtomicWriteError::Io {
+            path: self.file.display().to_string(),
+            step: "lock",
+            source,
+        })?;
+        let (file, _) = self.read()?;
+        let Some(mut file) = file.filter(|file| file.signature.is_some()) else {
+            return Ok(false);
+        };
+        file.signature = None;
+        self.write(&file)?;
+        Ok(true)
+    }
+
     fn not_understood(&self, problem: String) -> UserConfigError {
         UserConfigError::NotUnderstood {
             path: self.file.display().to_string(),

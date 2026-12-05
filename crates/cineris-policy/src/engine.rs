@@ -410,6 +410,13 @@ pub struct Parts {
     /// that adds a rule that holds back keeps them, though its allow rules
     /// wait for the user.
     pub repository_trusted: bool,
+    /// The `allow` rules of the user's own configuration that the person
+    /// approved with their password (the signed approvals' third pull
+    /// request): a rule of the user's that allows and is not among them is
+    /// set aside, as a project's allow rules are when it is not trusted
+    /// ([`RuleContext::user_allows`]). The loader holds such a rule back
+    /// already; this checks it again. `None`: the user's file is not judged.
+    pub user_allows: Option<Vec<Rule>>,
     /// The harness's own files.
     pub protected: Protected,
     /// The language the shell tool's commands are written in.
@@ -479,6 +486,7 @@ pub struct Engine {
     home: Option<AbsPath>,
     trusted: bool,
     repository_trusted: bool,
+    user_allows: Option<Vec<Rule>>,
     protected: Protected,
     shell: ShellSyntax,
     sandbox: SandboxState,
@@ -965,6 +973,7 @@ impl Engine {
             &parts.workspace,
             parts.home.as_ref(),
             parts.trusted,
+            parts.user_allows.as_deref(),
             &parts.protected,
         )
         .map_err(StartError::Rules)?;
@@ -988,6 +997,7 @@ impl Engine {
             home: parts.home,
             trusted: parts.trusted,
             repository_trusted: parts.repository_trusted,
+            user_allows: parts.user_allows,
             protected: parts.protected,
             shell: parts.shell,
             sandbox: parts.sandbox,
@@ -1047,8 +1057,9 @@ impl Engine {
         level::sandbox_notice(self.level(), self.sandbox)
     }
 
-    /// The project's allow rules that are set aside because the project is
-    /// not trusted.
+    /// The allow rules that are set aside: the project's because the
+    /// project is not trusted, and the user's own that the person has not
+    /// approved.
     #[must_use]
     pub fn withheld(&self) -> Vec<SourcedRule> {
         self.read_rules().compiled.withheld().to_vec()
@@ -1232,6 +1243,7 @@ impl Engine {
                 &self.workspace,
                 self.home.as_ref(),
                 self.trusted,
+                self.user_allows.as_deref(),
                 &self.protected,
             )
         } else {
@@ -3073,6 +3085,7 @@ impl Engine {
             &self.workspace,
             self.home.as_ref(),
             self.trusted,
+            self.user_allows.as_deref(),
             &self.protected,
         ) {
             rules.compiled = compiled;
@@ -3080,6 +3093,10 @@ impl Engine {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is one of the rule set's own inputs, passed through as the engine holds them"
+)]
 fn compile(
     configured: &[SourcedRule],
     approved: &[StoredApproval],
@@ -3087,6 +3104,7 @@ fn compile(
     workspace: &AbsPath,
     home: Option<&AbsPath>,
     trusted: bool,
+    user_allows: Option<&[Rule]>,
     protected: &Protected,
 ) -> Result<RuleSet, Vec<RuleError>> {
     let mut all: Vec<SourcedRule> = configured.to_vec();
@@ -3112,6 +3130,7 @@ fn compile(
             workspace,
             home,
             trusted,
+            user_allows,
         },
         protected.clone(),
     )
