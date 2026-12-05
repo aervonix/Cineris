@@ -2967,11 +2967,14 @@ fn stored_approvals_put_back_are_not_signed_again_by_a_fold() {
     let core = world.core();
     world.run(async {
         let front = crate::Front::start(&world, &core).await;
-        for prompt in ["set up CI", "set up releases"] {
+        // `turns` counts every turn ended so far: each prompt waits for its
+        // own, so that the session does not close while the second yes is
+        // still being written.
+        for (ended, prompt) in (1..).zip(["set up CI", "set up releases"]) {
             front.prompt(prompt).await;
             let (call, request) = front.approval().await;
             front.always_allow_signed(&call, &request).unwrap();
-            front.turns(1).await;
+            front.turns(ended).await;
         }
         front.close().await;
     });
