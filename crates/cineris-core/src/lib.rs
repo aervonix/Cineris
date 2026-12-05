@@ -27,6 +27,7 @@
 //! protocol's own types: an [`Op`](cineris_protocol::methods::Op) in, an
 //! [`Outgoing`] out.
 
+pub mod anchor;
 mod assemble;
 mod checkpoints;
 mod clients;

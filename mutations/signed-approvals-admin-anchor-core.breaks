@@ -1,0 +1,42 @@
+# Signed approvals, fourth pull request, second part: the administrator's
+# anchor in the core and at the command line: its open, its fallback, the
+# yes's check, its set-up, status and reset, and its test hook
+# (docs/steps/signed-approvals/parts/admin-anchor-core.md). The session
+# merges this list into the step's.
+
+[break] set-up-offers-where-it-does-not-hold
+rule: Set-up offers the administrator's anchor only where it holds: a place that refuses it is said, and nothing is offered.
+file: crates/cineris-cli/src/approvals/anchor.rs
+in: offer
+find: if let Some(why) = &holding.refusal {
+replace: if let Some(why) = None::<&String> {
+caught-by:
+    cineris-cli::bin/cineris approvals::anchor::tests::set_up_offers_the_anchor_only_where_it_holds
+
+[break] sudo-k-dropped
+rule: The command that installs the anchor on Linux ends with `sudo -k`, so that the terminal it ran in keeps no credential for another program of the person's to use.
+file: crates/cineris-cli/src/approvals/anchor.rs
+in: install_command
+in-string: END\nsudo -k\n
+replace: END\n
+caught-by:
+    cineris-cli::bin/cineris approvals::anchor::tests::the_linux_commands_install_as_root_and_end_with_sudo_k
+
+[break] windows-command-leaves-out-cineris
+rule: The Windows command makes or takes both folders, `cineris` and `cineris\anchors`: a `cineris` the user made first, left theirs, would let them replace the anchors' folder.
+file: crates/cineris-cli/src/approvals/anchor.rs
+in: install_command
+in-string: @({cineris}, {anchors})
+replace: @({anchors})
+caught-by:
+    cineris-cli::bin/cineris approvals::anchor::tests::the_windows_command_takes_both_folders_by_well_known_sids
+
+[break] test-hooks-variable-without-the-feature
+rule: Only a build with the core's `test-hooks` feature moves the anchors' folder by a variable: the shipped build takes the managed folder's file whatever the environment says. Its test runs in the crate's own build, which has no `test-hooks`.
+file: crates/cineris-core/src/anchor.rs
+in: moved
+find: #[cfg(feature = "test-hooks")]
+replace: #[cfg(all())]
+packages: cineris-core
+caught-by:
+    cineris-core anchor::tests::the_anchors_folder_moves_only_in_a_build_for_tests

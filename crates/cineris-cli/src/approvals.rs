@@ -37,6 +37,8 @@ use cineris_tui::secret::{PasswordAsk, PasswordTerminal, Purpose};
 use crate::args::ApprovalsCommand;
 use crate::exit;
 
+mod anchor;
+
 /// A finished subcommand: its exit code.
 type Done = u8;
 
@@ -813,15 +815,35 @@ fn choose(name: &str, reset: bool) -> Result<Done, Done> {
         Err(NotSigned::Declined | NotSigned::Interrupted) => return Err(refused("you went back")),
         Err(NotSigned::Refused(why)) => return Err(refused(&why)),
     };
+    let anchor_file = cineris_core::anchor::anchor_file(&env).ok();
     if reset {
         // Neither the key nor the password is kept past the reset.
-        let (_, report) = core
+        let (verifier, report) = core
             .reset_approvals(password.expose_bytes())
+            .map(|(key, report)| (key.verifier(), report))
             .map_err(|why| refused(&why.to_string()))?;
         drop(password);
         crate::print_out(&reset_text(&key_said(&core), &report));
+        // Where an anchor is set, whether or not it holds here: it still
+        // names the old key.
+        if let Some(file) = anchor_file.filter(|file| std::fs::symlink_metadata(file).is_ok()) {
+            let install = made_at(&core).and_then(|made_at| {
+                anchor::install_command(
+                    &file,
+                    &cineris_core::signed::anchor::anchor_text(&verifier, &made_at),
+                    cfg!(windows),
+                )
+            });
+            crate::print_out(&anchor::after_reset(
+                &file,
+                install.as_deref(),
+                cfg!(windows),
+            ));
+        }
     } else {
-        core.set_up_approvals(password.expose_bytes())
+        let verifier = core
+            .set_up_approvals(password.expose_bytes())
+            .map(|key| key.verifier())
             .map_err(|why| refused(&why.to_string()))?;
         drop(password);
         crate::print_out(&format!(
@@ -829,8 +851,71 @@ fn choose(name: &str, reset: bool) -> Result<Done, Done> {
              it, and a session that has approvals to use asks for it when it opens.\n",
             key_said(&core)
         ));
+        if let (Some(file), Some(made_at)) = (anchor_file, made_at(&core)) {
+            offer_anchor(&file, &verifier, &made_at);
+        }
     }
     Ok(exit::COMPLETED)
+}
+
+/// When the key file says it was made: what the anchor of its key says.
+fn made_at(core: &Core) -> Option<cineris_protocol::ids::Timestamp> {
+    match core.approval_key() {
+        Ok(Some(file)) => Some(file.made_at().clone()),
+        _ => None,
+    }
+}
+
+/// `approvals setup`'s offer of the administrator's anchor at `file`, of
+/// the key just set up (`verifier`, its key file made at `made_at`): where
+/// it does not hold, why, and nothing offered; where it does, a yes or no
+/// whose no is the default, and on yes the command to run, a wait for
+/// `Enter`, and the anchor read back through the administrator's check.
+fn offer_anchor(
+    file: &std::path::Path,
+    verifier: &cineris_core::signed::Verifier,
+    made_at: &cineris_protocol::ids::Timestamp,
+) {
+    let holding = cineris_core::signed::anchor::holds_here();
+    if let Err(why) = anchor::offer(&holding, &anchor::id_groups()) {
+        crate::print_out(&format!(
+            "An administrator's anchor, which would let a session open your approvals without \
+             your password, is not offered: it would not hold here, since {why}.\n"
+        ));
+        return;
+    }
+    let Some(command) = anchor::install_command(
+        file,
+        &cineris_core::signed::anchor::anchor_text(verifier, made_at),
+        cfg!(windows),
+    ) else {
+        return;
+    };
+    crate::print_out(
+        "An administrator's anchor is your public key in a file only an administrator can \
+         change: with it a session opens your approvals without your password. Each approval you \
+         give still asks for your password.\n",
+    );
+    for warning in &holding.warnings {
+        crate::print_out(&format!("Warning: {warning}.\n"));
+    }
+    if let Some(warning) = cineris_core::signed::anchor::sudo_warning(anchor::nopasswd()) {
+        crate::print_out(&format!("Warning: {warning}.\n"));
+    }
+    crate::print_out("Install one now? [y/N] ");
+    if !read_yes() {
+        return;
+    }
+    crate::print_out(&format!(
+        "Run this {}:\n\n{command}\nPress Enter here once it has run. ",
+        anchor::where_to_run(cfg!(windows))
+    ));
+    let _ = read_yes();
+    crate::print_out(&anchor::installed(
+        cineris_core::signed::Anchor::read(file),
+        verifier,
+        made_at,
+    ));
 }
 
 /// Whether `approvals setup` or `reset` (`what`, run as `name`) may ask
@@ -936,7 +1021,13 @@ fn status(name: &str) -> Result<Done, Done> {
         say(name, &why.to_string());
         exit::INTERNAL
     })?;
-    crate::print_out(&crate::visible(&status_text(&held, name)));
+    let file = cineris_core::anchor::anchor_file(&Env::from_process()).ok();
+    let anchor = anchor::AnchorStatus::read(file.as_deref());
+    crate::print_out(&crate::visible(&format!(
+        "{}{}",
+        status_text(&held, name),
+        anchor::status_lines(&anchor)
+    )));
     Ok(exit::COMPLETED)
 }
 
