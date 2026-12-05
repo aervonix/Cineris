@@ -34,7 +34,9 @@ pub(crate) fn enforcing() -> Option<u8> {
                  ({:?})",
                 detect()
             );
-            println!("the sandbox does not enforce here ({other:?}): nothing to test");
+            cineris_testkit::skip(format_args!(
+                "the sandbox does not enforce here ({other:?}): nothing to test"
+            ));
             None
         }
     }
@@ -522,8 +524,9 @@ fn sys_the_owner_and_extended_attributes_cannot_be_changed() {
 fn sys_a_signal_to_a_process_outside_the_sandbox_is_refused() {
     let Some(landlock) = enforcing() else { return };
     if landlock < 6 {
-        println!("Landlock {landlock} does not scope signals: the gap the status names");
-        return;
+        return cineris_testkit::skip(format_args!(
+            "Landlock {landlock} does not scope signals: the gap the status names"
+        ));
     }
     let place = Place::new("signals");
     let mut outsider = Command::new("sleep")
@@ -550,7 +553,7 @@ fn sys_a_new_user_namespace_is_refused() {
     let Some(landlock) = enforcing() else { return };
     if Command::new("unshare").arg("--version").output().is_err() {
         assert!(std::env::var_os("CI").is_none(), "CI has util-linux");
-        return;
+        return cineris_testkit::skip("no `unshare` here: nothing to test");
     }
     // Outside the sandbox it works, or the refusal inside proves nothing.
     let outside = Command::new("unshare")
@@ -562,8 +565,9 @@ fn sys_a_new_user_namespace_is_refused() {
             std::env::var_os("CI").is_none(),
             "CI's runners allow user namespaces"
         );
-        println!("this machine refuses user namespaces itself: nothing to test");
-        return;
+        return cineris_testkit::skip(
+            "this machine refuses user namespaces itself: nothing to test",
+        );
     }
     let place = Place::new("user_namespace");
     let ran = sh(
@@ -1268,8 +1272,8 @@ fn sys_a_bind_of_dev_elsewhere_is_left_out() {
     let place = Place::new("bind_of_dev");
     let bind = place.outside().join("chroot-dev");
     std::fs::create_dir(&bind).expect("a folder to bind /dev on");
+    // `own_mount_namespace` says why it has none, as a skip.
     let Some(before) = own_mount_namespace(&bind) else {
-        println!("no mount namespace to be had here: nothing to bind /dev in");
         return;
     };
     let before: Vec<&str> = before.iter().map(String::as_str).collect();
@@ -1368,13 +1372,17 @@ fn own_mount_namespace(bind: &Path) -> Option<Vec<String>> {
         std::env::var(ROOT_NAMESPACE).ok().as_deref(),
     );
     if !root_may {
-        println!(
-            "root makes a mount namespace for this test only on a CI runner, or with \
-             {ROOT_NAMESPACE}=1"
-        );
+        cineris_testkit::skip(format_args!(
+            "no mount namespace to be had here: nothing to bind /dev in (root makes one \
+             for this test only on a CI runner, or with {ROOT_NAMESPACE}=1)"
+        ));
         return None;
     }
     if !works("sudo", &["-n", "true"]) || !works("setpriv", &["--version"]) {
+        cineris_testkit::skip(
+            "no mount namespace to be had here: nothing to bind /dev in (`sudo -n` or \
+             `setpriv` is refused)",
+        );
         return None;
     }
     // The folder is the test's, made by its user and group.

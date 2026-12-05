@@ -2440,8 +2440,7 @@ mod tests {
             Ok(((), true))
         });
         if let Some(why) = skipped {
-            println!("skipped: {why}");
-            return;
+            return cineris_testkit::skip(format_args!("skipped: {why}"));
         }
         assert!(
             matches!(

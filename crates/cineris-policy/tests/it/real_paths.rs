@@ -669,8 +669,7 @@ mod windows {
                 !in_ci(),
                 "the CI runner cannot make a case-sensitive directory, so this case did not run"
             );
-            println!("skipped: cannot make a case-sensitive directory here");
-            return;
+            return cineris_testkit::skip("skipped: cannot make a case-sensitive directory here");
         }
         std::fs::create_dir(parent.join("App")).unwrap();
         std::fs::create_dir(parent.join("app")).unwrap();

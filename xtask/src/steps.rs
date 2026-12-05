@@ -3,10 +3,11 @@
 //! trip is slow, so one run should report everything that is wrong.
 
 use std::env;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::process::Command;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::Result;
@@ -64,6 +65,32 @@ impl Step {
     }
 }
 
+/// The variables every cargo command of this process is given, on top of
+/// its own: set once, by the command that runs the tests
+/// ([`set_for_every_command`]).
+static EVERY_COMMAND: Mutex<Vec<(&'static str, OsString)>> = Mutex::new(Vec::new());
+
+/// Gives every cargo command this process runs from now on the variable
+/// `name` set to `value`: how `cargo xtask test` and `ci` hand the tests
+/// the folder their skips are recorded in (`crate::skips`), through every
+/// run, re-run and flake's run of the job, without changing this process's
+/// own environment.
+pub(crate) fn set_for_every_command(name: &'static str, value: OsString) {
+    let mut variables = EVERY_COMMAND
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    variables.retain(|(already, _)| *already != name);
+    variables.push((name, value));
+}
+
+/// The variables of [`set_for_every_command`].
+fn every_command() -> Vec<(&'static str, OsString)> {
+    EVERY_COMMAND
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
 /// Runs `cargo <arguments>` in the repository root, with its output going
 /// straight to the terminal.
 pub(crate) fn cargo<S: AsRef<OsStr>>(arguments: &[S]) -> Result<()> {
@@ -77,6 +104,7 @@ pub(crate) fn cargo_code(arguments: &[String]) -> (Result<()>, Option<i32>) {
     println!("$ cargo {shown}");
     let status = Command::new(workspace::cargo())
         .args(arguments)
+        .envs(every_command())
         .current_dir(workspace::root())
         .status();
     match status {
@@ -99,6 +127,7 @@ pub(crate) fn cargo_with<S: AsRef<OsStr>>(
     println!("$ cargo {shown}");
     let status = Command::new(workspace::cargo())
         .args(arguments)
+        .envs(every_command())
         .envs(variables.iter().copied())
         .current_dir(workspace::root())
         .status()

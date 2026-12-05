@@ -586,7 +586,7 @@ fn sys_undo_puts_back_what_a_command_changed_where_git_still_has_it() {
         && git(&world.workspace, &["add", "."])
         && git(&world.workspace, &["commit", "-q", "-m", "first"]))
     {
-        return;
+        return cineris_testkit::skip("no git here: nothing to test");
     }
     let committed = std::fs::read(world.workspace.join("tracked.txt")).unwrap();
     let core = world.core_with(|options| {

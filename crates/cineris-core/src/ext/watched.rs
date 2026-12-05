@@ -528,7 +528,7 @@ mod tests {
         // runner can.
         if made.is_err() && std::env::var_os("GITHUB_ACTIONS").is_none() {
             let _ = std::fs::remove_dir_all(&dir);
-            return;
+            return cineris_testkit::skip("cannot make a link here: nothing to check");
         }
         made.unwrap();
         let clock: SharedClock = Arc::new(FakeClock::starting_at("2001-01-01T00:00:00Z").unwrap());

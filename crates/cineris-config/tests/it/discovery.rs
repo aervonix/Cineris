@@ -220,8 +220,7 @@ fn nothing_that_is_found_is_opened() {
     }
     // Root can read anything, so the proof would prove nothing there.
     if fs::read(&files[0]).is_ok() {
-        println!("skipped: this user can read a file with no permissions");
-        return;
+        return cineris_testkit::skip("skipped: this user can read a file with no permissions");
     }
 
     let before: Vec<_> = files

@@ -290,7 +290,7 @@ fn skipped(reason: &str) {
         std::env::var_os("CI").is_none(),
         "a test was skipped in CI: {reason}"
     );
-    println!("skipped: {reason}");
+    cineris_testkit::skip(format_args!("skipped: {reason}"));
 }
 
 /// Removes a directory tree, read-only files included. Failure is ignored:

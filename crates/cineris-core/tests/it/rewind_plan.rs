@@ -633,7 +633,7 @@ fn sys_a_rewind_before_a_prompt_keeps_what_the_checks_of_the_turn_before_changed
         && git(&world.workspace, &["add", "."])
         && git(&world.workspace, &["commit", "-q", "-m", "first"]))
     {
-        return;
+        return cineris_testkit::skip("no git here: nothing to test");
     }
     // Changed before the session: what it held before the check is not
     // what git has.

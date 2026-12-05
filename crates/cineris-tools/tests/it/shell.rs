@@ -774,8 +774,7 @@ fn sys_git_bash_is_bash() {
         .iter()
         .find(|path| std::path::Path::new(path).is_file())
     else {
-        println!("skipped: Git Bash is not installed here");
-        return;
+        return cineris_testkit::skip("skipped: Git Bash is not installed here");
     };
     let shell = cineris_tools::ShellSearch::from_env()
         .find(Some(program), None)

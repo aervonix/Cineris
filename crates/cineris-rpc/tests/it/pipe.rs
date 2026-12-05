@@ -822,8 +822,9 @@ fn a_pipe_is_reached_only_when_the_user_owns_it() {
             if error.raw_os_error() == Some(ERROR_INVALID_OWNER.cast_signed())
                 && std::env::var_os("CI").is_none() =>
         {
-            eprintln!("not run: a pipe owned by another cannot be made unelevated ({error})");
-            return;
+            return cineris_testkit::skip(format_args!(
+                "not run: a pipe owned by another cannot be made unelevated ({error})"
+            ));
         }
         Err(error) => panic!("a pipe the administrators own was not made: {error}"),
     };
@@ -941,6 +942,7 @@ fn sys_one_of_the_servers_own_commands_is_refused() {
             Ok(count) => String::from_utf8_lossy(&buffer[..count]).into_owned(),
         };
         rerun::say("read", &read);
+        // not a skip: this process ran the child's role, and is done
         return;
     }
     let world = World::new("pipe-own-command");
@@ -1054,8 +1056,7 @@ fn sys_another_user_cannot_open_the_pipe() {
                 std::env::var_os("CI").is_none(),
                 "a second user is needed on a runner: {why}"
             );
-            eprintln!("not run: {why}");
-            return;
+            return cineris_testkit::skip(format_args!("not run: {why}"));
         }
     };
     let world = World::new("pipe-other-user");

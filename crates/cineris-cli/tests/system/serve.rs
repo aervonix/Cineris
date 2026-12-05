@@ -467,8 +467,9 @@ fn sys_another_user_is_refused_at_the_socket() {
             std::env::var_os("CI").is_none(),
             "this runner cannot run a command as `{OTHER}` with `sudo -n`"
         );
-        eprintln!("not run: no second user to run as here (`sudo -n -u {OTHER}` is refused)");
-        return;
+        return cineris_testkit::skip(format_args!(
+            "not run: no second user to run as here (`sudo -n -u {OTHER}` is refused)"
+        ));
     }
     let machine = Machine::new("serve-two-users");
     // A folder another user can reach: under `/tmp`, not the test's own,

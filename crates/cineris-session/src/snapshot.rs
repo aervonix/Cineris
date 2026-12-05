@@ -717,6 +717,7 @@ mod tests {
                         std::env::var_os("CI").is_none(),
                         "a link could not be made on CI: {error}"
                     );
+                    cineris_testkit::skip(format_args!("cannot make a link here ({error})"));
                     false
                 }
             }

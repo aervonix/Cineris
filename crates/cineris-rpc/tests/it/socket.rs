@@ -320,10 +320,11 @@ fn sys_one_of_the_servers_own_commands_is_refused() {
                 std::env::var_os("CI").is_none(),
                 "python3 is not on this runner: {error}"
             );
-            eprintln!("not run: python3 cannot be started here ({error})");
             stop.cancel();
             done.recv().unwrap();
-            return;
+            return cineris_testkit::skip(format_args!(
+                "not run: python3 cannot be started here ({error})"
+            ));
         }
     };
     let said = String::from_utf8_lossy(&output.stdout);
@@ -480,11 +481,12 @@ fn sys_a_peer_whose_process_is_gone_is_refused() {
                 std::env::var_os("CI").is_none(),
                 "python3 is not on this runner: {error}"
             );
-            eprintln!("not run: python3 cannot be started here ({error})");
             looking.release();
             stop.cancel();
             done.recv().unwrap();
-            return;
+            return cineris_testkit::skip(format_args!(
+                "not run: python3 cannot be started here ({error})"
+            ));
         }
     };
     looking.reach();

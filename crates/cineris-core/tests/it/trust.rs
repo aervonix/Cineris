@@ -74,6 +74,9 @@ fn project(test: &str) -> Option<World> {
     let repository = git(&world.workspace, &["init", "-q"])
         && git(&world.workspace, &["add", "."])
         && git(&world.workspace, &["commit", "-q", "-m", "first"]);
+    if !repository {
+        cineris_testkit::skip("no git here: nothing to test");
+    }
     repository.then_some(world)
 }
 

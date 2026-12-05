@@ -239,6 +239,7 @@ fn sys_a_harnesss_job_that_cannot_be_opened_is_not_known() {
         );
         assert!(matches!(under, Under::Unknown(_)), "{under:?}");
         println!("checked as Cineris's: {under:?}");
+        // not a skip: this process ran the test's own-binary role, and is done
         return;
     }
     let scratch = cineris_testkit::scratch::Scratch::outside(
@@ -385,6 +386,7 @@ fn sys_a_command_cannot_make_its_harnesss_job_unopenable() {
         );
         let held = format!("it is in the job of process {harness}'s sessions' commands");
         assert_eq!(under, Under::Session(held));
+        // not a skip: this process ran the command's role, and is done
         return;
     }
     mark().unwrap();
@@ -587,6 +589,7 @@ fn sys_a_listing_that_needs_more_than_one_call_takes_the_list_of_processes() {
         let under = under_a_session();
         assert!(matches!(under, Under::Session(_)), "{under:?}");
         println!("checked in parts: {under:?}");
+        // not a skip: this process ran the in-parts role, and is done
         return;
     }
     let (_, code, said) = again(IN_PARTS_TEST, &[], &[(LISTING, "in-parts")]);
@@ -619,6 +622,7 @@ fn sys_a_harness_on_the_line_of_parents_is_found_with_nothing_listed() {
     let has = |role: &str| arguments.iter().any(|argument| argument == role);
     if has(PROBE) {
         println!("probed: {:?}", under_a_session());
+        // not a skip: this process ran the probe's role, and is done
         return;
     }
     if has(HARNESS_OVER_PROBE) {
@@ -628,6 +632,7 @@ fn sys_a_harness_on_the_line_of_parents_is_found_with_nothing_listed() {
         let (_, code, said) = again(LINE_TEST, &[PROBE], &[(LISTING, "empty")]);
         print!("{said}");
         assert_eq!(code, Some(0), "{said}");
+        // not a skip: this process ran the harness's role, and is done
         return;
     }
     let (harness, code, said) = again(LINE_TEST, &[HARNESS_OVER_PROBE], &[]);
@@ -745,6 +750,7 @@ fn sys_a_command_outside_its_harnesss_job_is_refused_by_its_harnesss_program() {
             in_the_job_of(harness, made, &OnceCell::new(), this_process())
         );
         println!("probed: {:?}", under_a_session());
+        // not a skip: this process ran the probe's role, and is done
         return;
     }
     let exe = std::env::current_exe().unwrap();
@@ -774,6 +780,7 @@ fn sys_a_command_outside_its_harnesss_job_is_refused_by_its_harnesss_program() {
         );
         print!("{said}");
         assert_eq!(code, Some(0), "{said}");
+        // not a skip: this process ran the leaving harness's role, and is done
         return;
     }
     let scratch = cineris_testkit::scratch::Scratch::outside(

@@ -445,6 +445,9 @@ fn has_git() -> bool {
         .output()
         .is_ok_and(|output| output.status.success());
     assert!(found || !in_ci(), "git is needed in CI");
+    if !found {
+        cineris_testkit::skip("no git here: nothing to test");
+    }
     found
 }
 

@@ -155,7 +155,10 @@ fn link_folder(target: &Path, link: &Path) -> bool {
     let made = std::os::windows::fs::symlink_dir(target, link);
     match made {
         Ok(()) => true,
-        Err(_) if std::env::var_os("GITHUB_ACTIONS").is_none() => false,
+        Err(error) if std::env::var_os("GITHUB_ACTIONS").is_none() => {
+            cineris_testkit::skip(format_args!("skipped: cannot make a link here ({error})"));
+            false
+        }
         Err(error) => panic!("the CI runner cannot make a link: {error}"),
     }
 }

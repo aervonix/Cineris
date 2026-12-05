@@ -429,8 +429,9 @@ fn sys_a_process_with_a_tracer_is_told_it_is_traced() {
             sys::tracing_refused_here(),
             "it could not be traced: {asked}"
         );
-        println!("this system lets no process be traced by its parent: {asked}");
-        return;
+        return cineris_testkit::skip(format_args!(
+            "this system lets no process be traced by its parent: {asked}"
+        ));
     }
     assert_eq!(after, "true", "a traced process was not told: {line}");
     if cfg!(target_os = "linux") {

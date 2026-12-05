@@ -746,7 +746,9 @@ fn sys_a_confined_server_writes_only_its_own_folder_and_reaches_the_network_only
                 std::env::var_os("CI").is_none(),
                 "CI must run the sandbox's tests on a kernel where it enforces: {other:?}"
             );
-            return;
+            return cineris_testkit::skip(format_args!(
+                "the sandbox does not enforce here ({other:?}): nothing to test"
+            ));
         }
     };
     let place = Place::new("confined");

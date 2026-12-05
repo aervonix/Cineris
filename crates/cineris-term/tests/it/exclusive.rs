@@ -84,7 +84,9 @@ fn sys_the_exclusive_mode_holds_and_comes_back_after_a_stop() {
         .output()
         .expect("id");
     if String::from_utf8_lossy(&id.stdout).trim() == "0" {
-        return;
+        return cineris_testkit::skip(
+            "running as root, which opens the terminal all the same: nothing to see",
+        );
     }
     let mut session = cineris_testkit::pty::Session::start(
         &super::this_binary(),

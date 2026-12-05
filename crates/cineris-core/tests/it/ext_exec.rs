@@ -2304,11 +2304,10 @@ mod windows {
     #[test]
     fn sys_an_msys_program_reads_a_pattern_as_written() {
         let Some(echo) = msys_echo() else {
-            eprintln!(
+            return cineris_testkit::skip(
                 "skipped: no Git for Windows `usr\\bin\\echo.exe` here, the MSYS2 program this \
-                 test runs"
+                 test runs",
             );
-            return;
         };
         let world = World::new("exec_msys", []);
         world.put(".env", "SECRET=1\n");

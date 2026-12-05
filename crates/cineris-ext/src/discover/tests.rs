@@ -45,7 +45,7 @@ fn make_link(target: &Path, link: &Path, directory: bool) -> bool {
     match made {
         Ok(()) => true,
         Err(error) if std::env::var_os("GITHUB_ACTIONS").is_none() => {
-            println!("skipped: cannot make a link here ({error})");
+            cineris_testkit::skip(format_args!("skipped: cannot make a link here ({error})"));
             false
         }
         Err(error) => panic!("the CI runner cannot make a link: {error}"),
@@ -681,8 +681,9 @@ fn sys_on_windows_names_that_differ_only_in_case_in_a_case_sensitive_folder_are_
             std::env::var_os("GITHUB_ACTIONS").is_none(),
             "the CI runner cannot make a folder case-sensitive: {why}"
         );
-        println!("skipped: cannot make a folder case-sensitive here ({why})");
-        return;
+        return cineris_testkit::skip(format_args!(
+            "skipped: cannot make a folder case-sensitive here ({why})"
+        ));
     }
     extension(&scratch, "home/cfg/extensions/Tracker", "Tracker");
     extension(&scratch, "home/cfg/extensions/tracker", "tracker");

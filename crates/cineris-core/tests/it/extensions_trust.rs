@@ -551,8 +551,7 @@ fn a_users_folder_that_cannot_be_listed_takes_every_name() {
     // An account every folder is open to (root) lists it anyway.
     if std::fs::read_dir(&root).is_ok() {
         open().unwrap();
-        println!("skipped: this account can list a folder closed to it");
-        return;
+        return cineris_testkit::skip("skipped: this account can list a folder closed to it");
     }
     let core = world.core();
     world.run(async {

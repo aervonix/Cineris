@@ -27,6 +27,7 @@ const CLIENT: &str = "cin-socket-client";
 fn sys_socket_client_entry() {
     let arguments: Vec<String> = std::env::args().collect();
     let Some(at) = arguments.iter().position(|argument| argument == CLIENT) else {
+        // not a skip: run as a test, the client's entry passes at once
         return;
     };
     let [mode, place, workspace, log] = &arguments[at + 1..at + 5] else {
@@ -290,8 +291,7 @@ fn sys_a_harness_that_is_process_1_is_seen() {
             restricted || std::env::var_os("CI").is_none(),
             "this runner refuses user namespaces, and AppArmor's restriction is not why"
         );
-        eprintln!("not run: this machine refuses unprivileged user namespaces");
-        return;
+        return cineris_testkit::skip("not run: this machine refuses unprivileged user namespaces");
     }
     let machine = Machine::with_config(
         "sys_a_harness_that_is_process_1_is_seen",

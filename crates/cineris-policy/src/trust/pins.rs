@@ -914,8 +914,9 @@ mod tests {
                 panic!("the CI runner cannot make a link: {error}")
             }
             Err(error) => {
-                println!("skipped: cannot make a link here ({error})");
-                return;
+                return cineris_testkit::skip(format_args!(
+                    "skipped: cannot make a link here ({error})"
+                ));
             }
         }
         let written = store.commit(

@@ -103,7 +103,7 @@ fn node() -> Option<PathBuf> {
     match here(asked, std::env::var_os("CI").is_some(), usable_node) {
         Here::Run(node) => Some(node),
         Here::NotRun(why) => {
-            eprintln!("not run: {why}");
+            cineris_testkit::skip(format_args!("not run: {why}"));
             None
         }
         Here::Wanting(problem) => panic!("{ASKED} is set, and {problem}"),

@@ -1788,3 +1788,77 @@ caught-by:
     mutate::needs::skips::tests::a_test_that_returns_early_is_read_from_its_source_with_its_module
     mutate::needs::skips::tests::every_break_needs_exactly_what_the_tests_it_names_return_early_without
     mutate::needs::skips::tests::a_break_that_needs_more_or_less_than_its_tests_is_refused
+
+# Part G: counted skips.
+
+[break] skip-record-overwritten
+rule: A skip's record is appended to its process's file, never written over another.
+file: crates/cineris-testkit/src/skip.rs
+in: write
+find: .append(true)
+replace: .append(false)
+caught-by:
+    cineris-testkit skip::tests::records_are_appended_to_the_processs_own_file
+
+[break] skip-record-test-unnamed
+rule: A skip's record names the test that skipped.
+file: crates/cineris-testkit/src/skip.rs
+in: record
+find: field(test)
+replace: field(binary)
+caught-by:
+    cineris-testkit skip::tests::a_record_is_one_line_of_three_fields
+
+[break] skip-record-reason-lost
+rule: A skip's record keeps its reason.
+file: crates/cineris-testkit/src/skip.rs
+in: record
+find: field(reason)
+replace: String::new()
+caught-by:
+    cineris-testkit skip::tests::a_record_is_one_line_of_three_fields
+
+[break] skips-summary-reason-uncounted
+rule: The summary counts the tests that gave each reason.
+file: xtask/src/skips.rs
+in: summary
+find: text.push_str(&format!("\n  {} × {reason}", names.len()));
+replace: text.push_str(&format!("\n  {} × {reason}", 1));
+caught-by:
+    skips::tests::the_records_are_read_counted_and_printed_by_reason
+
+[break] skips-summary-every-name
+rule: The summary shows a reason's first three tests and counts the rest.
+file: xtask/src/skips.rs
+in: summary
+find: if names.len() > NAMES_SHOWN {
+replace: if names.len() > NAMES_SHOWN + 5 {
+caught-by:
+    skips::tests::the_records_are_read_counted_and_printed_by_reason
+
+[break] skips-step-fails-the-run
+rule: Saying which tests skipped never changes the run's exit status.
+file: xtask/src/checks.rs
+in: skips_step
+find: Ok(())
+replace: Err("tests skipped".to_owned())
+caught-by:
+    skips::tests::the_step_that_says_the_skips_never_fails_the_run
+
+[break] rule-skip-print-then-return-passes
+rule: A `sys_` test that prints a reason and returns is refused.
+file: xtask/src/rules/test_skips.rs
+in: check_function
+find: && text(end + 2) == "return"
+replace: && text(end + 2) == "no-such"
+caught-by:
+    rules::test_skips::tests::a_sys_test_that_prints_and_returns_is_refused
+
+[break] rule-skip-let-else-passes
+rule: A `sys_` test that returns from a `let … else` that records nothing is refused.
+file: xtask/src/rules/test_skips.rs
+in: check_function
+find: if !records {
+replace: if false {
+caught-by:
+    rules::test_skips::tests::a_sys_test_that_returns_from_a_let_else_that_records_nothing_is_refused
