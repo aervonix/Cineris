@@ -155,11 +155,14 @@ caught-by:
 
 [break] what-was-typed-reaches-the-input-box
 rule: What was typed before a first open that asks no password, while one is set up, is thrown away and never reaches the input box (the second review, finding 5).
+# Since the type-ahead fix (6f28b391) the application also throws away what
+# was typed before its first frame, so the pty test of the whole binary
+# keeps its input box empty with this break made: the unit test is the one
+# that sees this guard alone.
 file: crates/cineris-tui/src/app/state/approvals.rs
 in: App::approvals_look
 find: here.drop_typed = true;
 replace: here.drop_typed = false;
-packages: cineris-tui,cineris-cli
+packages: cineris-tui
 caught-by:
     cineris-tui app::state::approvals::tests::what_was_typed_before_an_open_that_asks_nothing_is_thrown_away
-    cineris-cli::system approvals::sys_a_password_typed_before_a_subcommand_or_a_run_asks_is_never_echoed
