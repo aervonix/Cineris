@@ -7,6 +7,7 @@
 //! encrypted reasoning valid. Anything else gets the neutral fields.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -92,8 +93,10 @@ pub struct ToolResultPart {
 /// memory the block is kept as a frame: the block with each place its text
 /// stood, as [`write_json_string_contents`] writes it, taken out, and where
 /// those places were. [`raw`](Self::raw) puts the text back and gives the
-/// block's own bytes. In the session log and over RPC the part is written
-/// and read as `text` and the whole `raw` block, as before.
+/// block's own bytes. The text itself is shared by the part's clones, so
+/// the copy of the conversation each request is built from does not copy
+/// it. In the session log and over RPC the part is written and read as
+/// `text` and the whole `raw` block, as before.
 #[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 // A client sees the part as it was before the step: its description is the
@@ -101,8 +104,8 @@ pub struct ToolResultPart {
 #[cfg_attr(feature = "schema", schemars(description = "Reasoning by the model."))]
 pub struct ReasoningPart {
     /// The visible reasoning or its summary. Often empty.
-    #[cfg_attr(feature = "schema", schemars(default))]
-    text: String,
+    #[cfg_attr(feature = "schema", schemars(with = "String", default = "String::new"))]
+    text: Arc<str>,
     /// The provider's own block, which holds the opaque payload (a
     /// signature, encrypted content). It is replayed unchanged to a model
     /// that can read it and dropped for any other.
@@ -124,6 +127,16 @@ struct Framed {
     /// Where the text stood, as offsets into `frame`, in order. Empty for a
     /// block held whole.
     holes: Box<[usize]>,
+    /// Whether the block is one JSON object, white space around it allowed:
+    /// what a request writer checks before it sends a stored block, asked
+    /// once here and not at every request.
+    object: bool,
+    /// The white space before the block's first character and after its
+    /// last, in bytes, which a request writer leaves out.
+    lead: usize,
+    tail: usize,
+    /// The block's length, rebuilt.
+    len: usize,
 }
 
 impl Framed {
@@ -131,16 +144,25 @@ impl Framed {
     /// text's written form is found in it, whole otherwise. Rebuilt with the
     /// same text, it is `raw`'s bytes exactly.
     fn new(text: &str, raw: RawJson) -> Self {
+        let block = raw.as_str();
+        let object = block.trim_start().starts_with('{')
+            && serde_json::from_str::<serde::de::IgnoredAny>(block).is_ok();
+        let lead = block.len() - block.trim_start().len();
+        let tail = block.len() - block.trim_end().len();
+        let len = block.len();
         let whole = |raw: RawJson| Self {
             frame: raw.into_string().into_boxed_str(),
             holes: Box::new([]),
+            object,
+            lead,
+            tail,
+            len,
         };
         if text.len() < FRAMED_FROM {
             return whole(raw);
         }
         let mut written = String::new();
         write_json_string_contents(&mut written, text);
-        let block = raw.as_str();
         let mut frame = String::new();
         let mut holes = Vec::new();
         let mut from = 0;
@@ -159,6 +181,10 @@ impl Framed {
         Self {
             frame: frame.into_boxed_str(),
             holes: holes.into_boxed_slice(),
+            object,
+            lead,
+            tail,
+            len,
         }
     }
 
@@ -179,41 +205,30 @@ impl Framed {
         if self.holes.is_empty() {
             return Cow::Borrowed(&self.frame);
         }
-        let mut out = String::with_capacity(self.len(text));
+        let mut out = String::with_capacity(self.len);
         self.write(text, &mut out);
         Cow::Owned(out)
     }
 
-    /// The length of the block, rebuilt.
-    fn len(&self, text: &str) -> usize {
-        if self.holes.is_empty() {
-            return self.frame.len();
-        }
-        self.frame.len() + self.holes.len() * json_string_contents_len(text)
-    }
 }
 
 impl ReasoningPart {
     /// A part with its text and the provider's block, if there is one.
     #[must_use]
     pub fn new(text: impl Into<String>, raw: Option<RawJson>) -> Self {
-        let mut text = text.into();
-        // A streamed text has grown by doubling: up to twice its length.
-        text.shrink_to_fit();
+        let text: String = text.into();
         let raw = raw.map(|raw| Framed::new(&text, raw));
-        Self { text, raw }
+        // Held at its length, whatever a streamed text had grown to.
+        Self {
+            text: Arc::from(text),
+            raw,
+        }
     }
 
     /// The visible reasoning or its summary. Often empty.
     #[must_use]
     pub fn text(&self) -> &str {
         &self.text
-    }
-
-    /// The text, moved out. The block, if any, goes with the rest.
-    #[must_use]
-    pub fn into_text(self) -> String {
-        self.text
     }
 
     /// Whether the part has the provider's block.
@@ -241,12 +256,41 @@ impl ReasoningPart {
     pub fn write_raw(&self, out: &mut String) -> bool {
         match &self.raw {
             Some(raw) => {
-                out.reserve(raw.len(&self.text));
+                out.reserve(raw.len);
                 raw.write(&self.text, out);
                 true
             }
             None => false,
         }
+    }
+
+    /// Appends the provider's block to `out` as a request sends a stored
+    /// block: without the white space around it, and only when it is one
+    /// JSON object (a block that is anything else, a damaged log's or text
+    /// made to close the request's array and open another message, is not
+    /// sent). Written straight from the frame and the text, with no copy of
+    /// the block on the way. Returns whether it was written.
+    pub fn write_raw_object(&self, out: &mut String) -> bool {
+        let Some(raw) = self.raw.as_ref().filter(|raw| raw.object) else {
+            return false;
+        };
+        let start = out.len();
+        out.reserve(raw.len - raw.lead - raw.tail);
+        raw.write(&self.text, out);
+        out.truncate(out.len() - raw.tail);
+        if raw.lead > 0 {
+            out.drain(start..start + raw.lead);
+        }
+        true
+    }
+
+    /// How long what [`write_raw_object`](Self::write_raw_object) writes
+    /// is, when it writes anything: for a writer that sizes its buffer
+    /// first.
+    #[must_use]
+    pub fn raw_object_len(&self) -> Option<usize> {
+        let raw = self.raw.as_ref().filter(|raw| raw.object)?;
+        Some(raw.len - raw.lead - raw.tail)
     }
 
     /// The part without the provider's block: what a protocol that did not
@@ -257,14 +301,22 @@ impl ReasoningPart {
         self
     }
 
-    /// The bytes the part holds on the heap: its text's and its block's.
-    /// For the tests that count what a session holds.
+    /// The bytes the part holds on the heap: its text's, which its clones
+    /// share, and its block's. For the tests that count what a session
+    /// holds.
     #[must_use]
     pub fn held_bytes(&self) -> usize {
-        self.text.capacity()
+        self.text.len()
             + self.raw.as_ref().map_or(0, |raw| {
                 raw.frame.len() + std::mem::size_of_val::<[usize]>(&raw.holes)
             })
+    }
+
+    /// Whether `self` and `other` share one copy of their text: a clone
+    /// does. For the tests that count what a session holds.
+    #[must_use]
+    pub fn shares_text_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.text, &other.text)
     }
 }
 
@@ -273,7 +325,7 @@ impl std::fmt::Debug for ReasoningPart {
     // block.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ReasoningPart")
-            .field("text", &self.text)
+            .field("text", &&*self.text)
             .field("raw", &self.raw_json())
             .finish()
     }
@@ -285,7 +337,7 @@ impl Serialize for ReasoningPart {
         let raw = self.raw();
         let mut state =
             serializer.serialize_struct("ReasoningPart", 1 + usize::from(raw.is_some()))?;
-        state.serialize_field("text", &self.text)?;
+        state.serialize_field("text", &*self.text)?;
         match &raw {
             Some(raw) => state.serialize_field("raw", raw.as_ref())?,
             None => state.skip_field("raw")?,
@@ -319,43 +371,64 @@ impl<'de> Deserialize<'de> for ReasoningPart {
 /// finds its text in its block.
 pub fn write_json_string_contents(out: &mut String, text: &str) {
     out.reserve(text.len());
+    let bytes = text.as_bytes();
     let mut plain_from = 0;
-    for (at, byte) in text.bytes().enumerate() {
-        let escape = match byte {
-            b'"' => "\\\"",
-            b'\\' => "\\\\",
-            b'\n' => "\\n",
-            b'\r' => "\\r",
-            b'\t' => "\\t",
-            0x00..=0x1f => "",
-            _ => continue,
-        };
-        // Every byte matched above is ASCII, so `at` is a character boundary.
-        out.push_str(&text[plain_from..at]);
-        if escape.is_empty() {
-            const HEX: &[u8; 16] = b"0123456789abcdef";
-            out.push_str("\\u00");
-            out.push(char::from(HEX[usize::from(byte >> 4)]));
-            out.push(char::from(HEX[usize::from(byte & 0xf)]));
-        } else {
-            out.push_str(escape);
+    let mut at = 0;
+    while let Some(found) = next_to_escape(bytes, at) {
+        let byte = bytes[found];
+        // Every byte that is escaped is ASCII, so `found` is a character
+        // boundary.
+        out.push_str(&text[plain_from..found]);
+        match byte {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            _ => {
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                out.push_str("\\u00");
+                out.push(char::from(HEX[usize::from(byte >> 4)]));
+                out.push(char::from(HEX[usize::from(byte & 0xf)]));
+            }
         }
-        plain_from = at + 1;
+        plain_from = found + 1;
+        at = found + 1;
     }
     out.push_str(&text[plain_from..]);
 }
 
-/// The length [`write_json_string_contents`] writes `text` in.
-fn json_string_contents_len(text: &str) -> usize {
-    text.len()
-        + text
-            .bytes()
-            .map(|byte| match byte {
-                b'"' | b'\\' | b'\n' | b'\r' | b'\t' => 1,
-                0x00..=0x1f => 5,
-                _ => 0,
-            })
-            .sum::<usize>()
+/// Where the next byte from `from` on is that a JSON string escapes: a
+/// quote, a backslash or a control character. Eight bytes are looked at
+/// together where none of them is one, which is most of any text: a
+/// request writes every replayed reasoning's text this way, each time.
+fn next_to_escape(bytes: &[u8], from: usize) -> Option<usize> {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGHS: u64 = 0x8080_8080_8080_8080;
+    // Whether a byte of `word` may be zero: never wrong when there is one.
+    let may_have_zero = |word: u64| word.wrapping_sub(ONES) & !word & HIGHS != 0;
+    let needs = |byte: u8| byte < 0x20 || byte == b'"' || byte == b'\\';
+    let mut at = from;
+    while let Some(chunk) = bytes.get(at..at + 8) {
+        let mut eight = [0; 8];
+        eight.copy_from_slice(chunk);
+        let word = u64::from_le_bytes(eight);
+        // A byte below 0x20 is one whose value less 0x20 borrows into its
+        // high bit while its own high bit is clear.
+        let control = word.wrapping_sub(ONES * 0x20) & !word & HIGHS != 0;
+        let quote = may_have_zero(word ^ (ONES * u64::from(b'"')));
+        let backslash = may_have_zero(word ^ (ONES * u64::from(b'\\')));
+        if (control || quote || backslash)
+            && let Some(i) = chunk.iter().position(|&byte| needs(byte))
+        {
+            return Some(at + i);
+        }
+        at += 8;
+    }
+    bytes[at.min(bytes.len())..]
+        .iter()
+        .position(|&byte| needs(byte))
+        .map(|i| at + i)
 }
 
 /// Something the provider produced that the neutral model does not name:

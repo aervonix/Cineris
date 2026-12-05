@@ -42,7 +42,7 @@
 //! model** is the provider's flag `replay_reasoning` (see the
 //! [module](super)).
 
-use cineris_protocol::message::ImagePart;
+use cineris_protocol::message::{ImagePart, ReasoningPart};
 use cineris_protocol::model::{Modality, ReasoningControlKind};
 use cineris_protocol::{Message, Part, RawJson, Role};
 
@@ -65,32 +65,67 @@ const IMAGE_PLACEHOLDER: &str = "[An image was here. This model does not take im
 /// documentation uses for input that could not be read.
 pub(crate) const INVALID_INPUT_KEY: &str = "INVALID_JSON";
 
-/// A request body, in the two parts described in the [module](self).
+/// A request body, in the two parts described in the [module](self). Its
+/// stored blocks are the request's own, borrowed, and written into the
+/// body's text only when it is written.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Body {
+pub(crate) struct Body<'a> {
     /// Everything up to and including the opening of the messages array.
     head: String,
     /// The messages, without any cache marker.
-    messages: Vec<WireMessage>,
+    messages: Vec<WireMessage<'a>>,
     /// The cache marker to put inside the messages after a long round, when
     /// the request asked for its history to be cached.
     marker: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct WireMessage {
+struct WireMessage<'a> {
     role: &'static str,
-    blocks: Vec<Block>,
+    blocks: Vec<Block<'a>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Block {
+struct Block<'a> {
     /// The block: one JSON object.
-    json: String,
+    json: Json<'a>,
     kind: BlockKind,
     /// Whether the block was written here, from neutral fields, and so can
     /// be given a cache marker by adding a member to it.
     ours: bool,
+}
+
+/// A block's JSON: one object, with no white space around it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Json<'a> {
+    /// Written here, from neutral fields.
+    Written(String),
+    /// A part's stored block, as it was stored.
+    Stored(&'a str),
+    /// A reasoning part's stored block, which the part holds without its
+    /// text: written into the body from the part, with no copy of it made
+    /// on the way ([`ReasoningPart::write_raw_object`]).
+    Reasoning(&'a ReasoningPart),
+}
+
+impl Json<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Written(json) => json.len(),
+            Self::Stored(json) => json.len(),
+            Self::Reasoning(part) => part.raw_object_len().unwrap_or(0),
+        }
+    }
+
+    fn write(&self, out: &mut String) {
+        match self {
+            Self::Written(json) => out.push_str(json),
+            Self::Stored(json) => out.push_str(json),
+            Self::Reasoning(part) => {
+                part.write_raw_object(out);
+            }
+        }
+    }
 }
 
 /// What the provider's lookback counts as one position: a run of tool calls
@@ -102,7 +137,7 @@ enum BlockKind {
     Other,
 }
 
-impl Body {
+impl Body<'_> {
     /// The part of the body that later requests of the same context epoch
     /// repeat byte for byte: everything up to the end of the last message,
     /// without the closing brackets and without any cache marker inside the
@@ -159,12 +194,13 @@ impl Body {
                     (Some(marker), Some(place)) if place == (at, block_at) => {
                         // The block ends with its closing brace: the marker
                         // becomes its last member.
-                        item.push_str(&block.json[..block.json.len() - 1]);
+                        block.json.write(item);
+                        item.pop();
                         item.push_str(",\"cache_control\":");
                         item.push_str(marker);
                         item.push('}');
                     }
-                    _ => item.push_str(&block.json),
+                    _ => block.json.write(item),
                 }
             }
             content.close();
@@ -213,7 +249,10 @@ impl Body {
 }
 
 /// Renders a request. See the [module](self) for the body's order.
-pub(crate) fn render(request: &ModelRequest, provider: &ProviderInfo) -> Result<Body, BuildError> {
+pub(crate) fn render<'a>(
+    request: &'a ModelRequest,
+    provider: &ProviderInfo,
+) -> Result<Body<'a>, BuildError> {
     let info = &request.model.info;
     if info.protocol != NAME {
         return Err(BuildError::new(format!(
@@ -484,11 +523,11 @@ fn replay(message: &Message, request: &ModelRequest, provider: &ProviderInfo) ->
     }
 }
 
-fn wire_message(
-    message: &Message,
+fn wire_message<'a>(
+    message: &'a Message,
     request: &ModelRequest,
     provider: &ProviderInfo,
-) -> Result<Option<WireMessage>, BuildError> {
+) -> Result<Option<WireMessage<'a>>, BuildError> {
     let mut blocks = Vec::with_capacity(message.parts.len());
     let role = match &message.role {
         Role::User | Role::Tool => {
@@ -512,7 +551,7 @@ fn wire_message(
                         if !content.is_empty() {
                             let mut list = Array::open(object.key("content"));
                             for block in &content {
-                                list.item().push_str(&block.json);
+                                block.json.write(list.item());
                             }
                             list.close();
                         }
@@ -521,7 +560,7 @@ fn wire_message(
                         }
                         object.close();
                         blocks.push(Block {
-                            json,
+                            json: Json::Written(json),
                             kind: BlockKind::ToolResult,
                             ours: true,
                         });
@@ -581,7 +620,7 @@ fn wire_id(id: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// A text block. The provider refuses empty text, so none is written for it.
-fn text_block(text: &str) -> Option<Block> {
+fn text_block(text: &str) -> Option<Block<'static>> {
     if text.is_empty() {
         return None;
     }
@@ -591,7 +630,7 @@ fn text_block(text: &str) -> Option<Block> {
     object.str("text", text);
     object.close();
     Some(Block {
-        json,
+        json: Json::Written(json),
         kind: BlockKind::Other,
         ours: true,
     })
@@ -600,7 +639,7 @@ fn text_block(text: &str) -> Option<Block> {
 /// An image, inline. One that is still a reference to a stored artifact
 /// cannot be sent: the client loads it before the request is built
 /// ([`ImageSource`](crate::ImageSource)).
-fn image_block(image: &ImagePart, request: &ModelRequest) -> Result<Block, BuildError> {
+fn image_block(image: &ImagePart, request: &ModelRequest) -> Result<Block<'static>, BuildError> {
     if !request.model.info.input.contains(&Modality::Image) {
         return text_block(IMAGE_PLACEHOLDER)
             .ok_or_else(|| BuildError::new("the image placeholder is empty"));
@@ -623,7 +662,7 @@ fn image_block(image: &ImagePart, request: &ModelRequest) -> Result<Block, Build
     source.close();
     object.close();
     Ok(Block {
-        json,
+        json: Json::Written(json),
         kind: BlockKind::Other,
         ours: true,
     })
@@ -640,11 +679,15 @@ fn stored_block(raw: Option<&RawJson>, replay: Replay) -> Option<&str> {
         .map(str::trim)
 }
 
-fn assistant_block(part: &Part, replay: Replay, blocks: &mut Vec<Block>) -> Result<(), BuildError> {
+fn assistant_block<'a>(
+    part: &'a Part,
+    replay: Replay,
+    blocks: &mut Vec<Block<'a>>,
+) -> Result<(), BuildError> {
     match part {
         Part::Text(text) => match stored_block(text.raw.as_ref(), replay) {
             Some(raw) => blocks.push(Block {
-                json: raw.to_owned(),
+                json: Json::Stored(raw),
                 kind: BlockKind::Other,
                 ours: false,
             }),
@@ -652,7 +695,7 @@ fn assistant_block(part: &Part, replay: Replay, blocks: &mut Vec<Block>) -> Resu
         },
         Part::ToolCall(call) => match stored_block(call.raw.as_ref(), replay) {
             Some(raw) => blocks.push(Block {
-                json: raw.to_owned(),
+                json: Json::Stored(raw),
                 kind: BlockKind::ToolCall,
                 ours: false,
             }),
@@ -677,7 +720,7 @@ fn assistant_block(part: &Part, replay: Replay, blocks: &mut Vec<Block>) -> Resu
                 }
                 object.close();
                 blocks.push(Block {
-                    json,
+                    json: Json::Written(json),
                     kind: BlockKind::ToolCall,
                     ours: true,
                 });
@@ -685,19 +728,14 @@ fn assistant_block(part: &Part, replay: Replay, blocks: &mut Vec<Block>) -> Resu
         },
         // Without its stored block a reasoning part has no payload the
         // provider would accept, and a provider block has nothing at all.
-        // Its stored block is rebuilt from the part's text, which the part
-        // holds once (since the reasoning-once step): the block's own bytes.
+        // Its stored block is written into the body from the part's frame
+        // and its text, which the part holds once (since the reasoning-once
+        // step): the block's own bytes, under the same check as any stored
+        // block's, which the part made once when it was made.
         Part::Reasoning(reasoning) => {
-            if replay == Replay::Raw
-                && let Some(raw) = reasoning.raw()
-                && json::is_object(&raw)
-            {
-                let json = match raw {
-                    std::borrow::Cow::Owned(json) if json.trim().len() == json.len() => json,
-                    other => other.trim().to_owned(),
-                };
+            if replay == Replay::Raw && reasoning.raw_object_len().is_some() {
                 blocks.push(Block {
-                    json,
+                    json: Json::Reasoning(reasoning),
                     kind: BlockKind::Other,
                     ours: false,
                 });
@@ -706,7 +744,7 @@ fn assistant_block(part: &Part, replay: Replay, blocks: &mut Vec<Block>) -> Resu
         Part::ProviderBlock(block) => {
             if let Some(raw) = stored_block(Some(&block.raw), replay) {
                 blocks.push(Block {
-                    json: raw.to_owned(),
+                    json: Json::Stored(raw),
                     kind: BlockKind::Other,
                     ours: false,
                 });

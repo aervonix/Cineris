@@ -16,7 +16,7 @@ use cineris_llm::anthropic::AnthropicMessages;
 use cineris_llm::{ModelRequest, Protocol};
 
 use super::scenario;
-use super::{HAIKU, decode_whole, load, provider, user};
+use super::{HAIKU, SONNET, assistant, decode_whole, load, provider, user};
 
 /// A conversation of `rounds` tool rounds: the recorded first round of the
 /// conversation, with its reasoning and its two calls, over and over.
@@ -86,6 +86,95 @@ fn decoding_a_recorded_response() {
             stream.len() as f64 / micros
         );
     }
+}
+
+/// One turn of a conversation that reasons at length: the prompt, and an
+/// answer of about `bytes` of reasoning, streamed in pieces of about 100
+/// bytes with what JSON escapes in it, its signature, and a line of text.
+fn reasoning_turn(
+    request: &cineris_llm::ModelRequest,
+    turn: usize,
+    bytes: usize,
+) -> Vec<cineris_protocol::Message> {
+    use serde_json::json;
+    let mut text = String::new();
+    while text.len() < bytes {
+        text.push_str(&format!(
+            "Turn {turn}, step {}: the \"plan\" holds, so the next file is a\\b.rs.\n",
+            text.len()
+        ));
+    }
+    let mut events = vec![
+        json!({"type":"message_start","message":{"id":"m","model":SONNET,"usage":{"input_tokens":1}}}),
+        json!({"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}),
+    ];
+    let mut rest = text.as_str();
+    while !rest.is_empty() {
+        let (piece, after) = rest.split_at(rest.len().min(100));
+        events.push(json!({"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":piece}}));
+        rest = after;
+    }
+    events.extend([
+        json!({"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"EqQBCgIYAhIM".repeat(40)}}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}),
+        json!({"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Done with this turn."}}),
+        json!({"type":"content_block_stop","index":1}),
+        json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":9}}),
+        json!({"type":"message_stop"}),
+    ]);
+    let stream: String = events
+        .iter()
+        .map(|data| format!("event: {}\ndata: {data}\n\n", data["type"].as_str().unwrap()))
+        .collect();
+    let decoded = decode_whole(request, stream.as_bytes());
+    vec![
+        user(&format!("Turn {turn}: go on.")),
+        assistant(&decoded, request),
+    ]
+}
+
+/// Building the request of a conversation's 200th turn, when each turn
+/// reasoned for 16 KiB: what the loop does at every request of a session
+/// that reasons at length, every reasoning block replayed. The median of
+/// 15 builds, and the slowest. Recorded in `docs/performance-budgets.md`.
+///
+/// ```text
+/// cargo test --release -p cineris-llm --test it perf_building_a_request_after -- --ignored --nocapture
+/// ```
+#[test]
+#[ignore = "a measurement; run it in a release build"]
+fn perf_building_a_request_after_two_hundred_turns_of_reasoning() {
+    let mut request = scenario::base(SONNET, "low");
+    let mut history = Vec::new();
+    for turn in 0..200 {
+        history.extend(reasoning_turn(&request, turn, 16 << 10));
+    }
+    history.push(user("And the last one."));
+    request.messages = history;
+    let size = AnthropicMessages
+        .build(&request, &provider())
+        .unwrap()
+        .body
+        .len();
+    let mut times: Vec<f64> = (0..15)
+        .map(|_| {
+            let started = Instant::now();
+            let http = AnthropicMessages.build(&request, &provider()).unwrap();
+            let took = started.elapsed().as_secs_f64() * 1e3;
+            assert_eq!(http.body.len(), size);
+            took
+        })
+        .collect();
+    times.sort_by(f64::total_cmp);
+    let slowest = times[times.len() - 1];
+    let millis = median(times);
+    println!(
+        "build: 200 turns of 16 KiB of reasoning, {} messages, a body of {size} bytes: \
+         {millis:.2} ms (median of 15), slowest {slowest:.2} ms",
+        request.messages.len(),
+    );
+    cineris_testkit::numbers::report("llm.build_after_200_turns_of_reasoning", millis, "ms");
 }
 
 /// A response stream made from the recorded `text` response: its start,
