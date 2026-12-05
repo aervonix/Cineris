@@ -161,7 +161,7 @@ caught-by:
 
 [break] another-verifier-constructor
 rule: Nothing makes a Verifier but a typed password's key and the administrator's anchor (the review's finding 10, and its one exception).
-file: crates/cineris-policy/src/signed.rs
+file: crates/cineris-policy/src/signed/verifier.rs
 in: Verifier::fingerprint
 find: to_hex(&self.0[..8])
 replace: to_hex(&Self(self.0).0[..8])
@@ -185,7 +185,7 @@ caught-by:
 rule: Only a key the password makes that is the anchor's is the anchor's: a yes with another key is refused.
 file: crates/cineris-policy/src/signed/anchor.rs
 in: Anchor::is_made_by
-find: key.verifier().0 == self.key
+find: key.verifier().as_bytes() == &made::anchor_key(self)
 replace: true
 caught-by:
     cineris-policy signed::anchor::tests::what_the_anchors_key_signed_verifies_with_the_anchor_alone

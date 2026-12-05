@@ -318,7 +318,7 @@ impl KeyFile {
         let file = Self {
             cost,
             salt,
-            public_key: key.verifier().0,
+            public_key: *key.verifier().as_bytes(),
             made_at,
         };
         Ok((file, key))
@@ -350,7 +350,7 @@ impl KeyFile {
     /// `key`'s own [`PersonKey::verifier`].
     #[must_use]
     pub fn opens(&self, key: &PersonKey) -> bool {
-        key.verifier().0 == self.public_key
+        key.verifier().as_bytes() == &self.public_key
     }
 
     /// Reads the key file at `path`. `None` when there is none: no key has
@@ -509,7 +509,7 @@ impl PersonKey {
     pub fn verifier(&self) -> Verifier {
         let mut bytes = [0; Verifier::LEN];
         bytes.copy_from_slice(self.pair.public_key().as_ref());
-        Verifier(bytes)
+        Verifier::from_key_bytes(bytes)
     }
 
     /// Signs `statement`.
