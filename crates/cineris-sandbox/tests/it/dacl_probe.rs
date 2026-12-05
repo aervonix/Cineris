@@ -1583,62 +1583,156 @@ fn workers(r: &mut Report, mode: &str) {
         r.say("thread_made_now.set_context", set_context_verdict(id));
     }
     drop(ask);
-    let mut loads = Vec::new();
-    for dll in [
-        "dbghelp.dll",
-        "winhttp.dll",
-        "wininet.dll",
-        "mshtml.dll",
-        "d3d11.dll",
-        "dxgi.dll",
-        "urlmon.dll",
-        "windowscodecs.dll",
-        "propsys.dll",
-        "shell32.dll",
-    ] {
-        let name = wide(dll);
-        let already = !unsafe { L::GetModuleHandleW(name.as_ptr()) }.is_null();
+    // The threads there before, by start: the loader's own pool among them.
+    let before_starts: Vec<String> = threads()
+        .into_iter()
+        .map(|id| format!("{id}:{}", start_of(id)))
+        .collect();
+    r.say("threads_before_starts", before_starts.join(" "));
+    // The process's thread pool made to grow: workers the system makes,
+    // as it makes the loader's, through a worker factory.
+    let pool: &'static (std::sync::Mutex<Vec<u32>>, std::sync::atomic::AtomicUsize) =
+        Box::leak(Box::new((
+            std::sync::Mutex::new(Vec::new()),
+            std::sync::atomic::AtomicUsize::new(0),
+        )));
+    unsafe extern "system" fn pooled(_instance: T::PTP_CALLBACK_INSTANCE, context: *mut c_void) {
+        let pool = unsafe {
+            &*context.cast::<(std::sync::Mutex<Vec<u32>>, std::sync::atomic::AtomicUsize)>()
+        };
+        pool.0
+            .lock()
+            .unwrap()
+            .push(unsafe { T::GetCurrentThreadId() });
         let started = Instant::now();
-        let loaded = unsafe { L::LoadLibraryW(name.as_ptr()) };
-        loads.push(format!(
-            "{dll}={}{}({}us)",
-            if loaded.is_null() {
-                error()
-            } else {
-                "ok".to_owned()
-            },
-            if already { ",already" } else { "" },
-            started.elapsed().as_micros()
+        while started.elapsed() < Duration::from_millis(150) {
+            std::hint::spin_loop();
+        }
+        pool.1.fetch_add(1, Ordering::SeqCst);
+    }
+    let mut submitted = 0;
+    for _ in 0..8 {
+        if unsafe {
+            T::TrySubmitThreadpoolCallback(
+                Some(pooled),
+                ptr::from_ref(pool).cast_mut().cast(),
+                ptr::null(),
+            )
+        } != 0
+        {
+            submitted += 1;
+        }
+    }
+    let waited = Instant::now();
+    while pool.1.load(Ordering::SeqCst) < submitted && waited.elapsed() < Duration::from_secs(5) {
+        std::thread::park_timeout(Duration::from_millis(10));
+    }
+    let mut pool_ids = pool.0.lock().unwrap().clone();
+    pool_ids.sort_unstable();
+    pool_ids.dedup();
+    let mut pool_open = 0;
+    let mut pool_said = Vec::new();
+    for id in &pool_ids {
+        let verdict = set_context_verdict(*id);
+        if verdict == "open" {
+            pool_open += 1;
+        }
+        let made_before = excluded.contains(id);
+        pool_said.push(format!(
+            "{id}:{verdict}{}:{}",
+            if made_before { ":existed" } else { "" },
+            start_of(*id)
         ));
     }
-    r.say("loads", loads.join(" "));
-    let loaded_at = Instant::now();
-    // Each new thread: when first seen, its verdicts, ever open, its start.
+    r.say(
+        "pool",
+        format!(
+            "submitted={submitted} done={} threads={} open={pool_open} [{}]",
+            pool.1.load(Ordering::SeqCst),
+            pool_ids.len(),
+            pool_said.join(" ")
+        ),
+    );
+    excluded.extend(threads());
     let mut seen: Vec<(u32, u128, String, bool, String)> = Vec::new();
-    for round in 0..=20 {
-        if round > 0 {
-            std::thread::sleep(Duration::from_millis(100));
+    for (round_name, dlls, rounds) in [
+        (
+            "loads",
+            &[
+                "dbghelp.dll",
+                "winhttp.dll",
+                "wininet.dll",
+                "mshtml.dll",
+                "d3d11.dll",
+                "dxgi.dll",
+                "urlmon.dll",
+                "windowscodecs.dll",
+                "propsys.dll",
+                "shell32.dll",
+            ][..],
+            20,
+        ),
+        (
+            "loads_later",
+            &[
+                "msi.dll",
+                "d2d1.dll",
+                "dwrite.dll",
+                "mf.dll",
+                "xmllite.dll",
+                "netapi32.dll",
+                "comdlg32.dll",
+                "wlanapi.dll",
+            ][..],
+            10,
+        ),
+    ] {
+        let mut loads = Vec::new();
+        for dll in dlls {
+            let name = wide(dll);
+            let already = !unsafe { L::GetModuleHandleW(name.as_ptr()) }.is_null();
+            let started = Instant::now();
+            let loaded = unsafe { L::LoadLibraryW(name.as_ptr()) };
+            loads.push(format!(
+                "{dll}={}{}({}us)",
+                if loaded.is_null() {
+                    error()
+                } else {
+                    "ok".to_owned()
+                },
+                if already { ",already" } else { "" },
+                started.elapsed().as_micros()
+            ));
         }
-        for id in threads() {
-            if excluded.contains(&id) {
-                continue;
+        r.say(round_name, loads.join(" "));
+        let loaded_at = Instant::now();
+        // Each new thread: when first seen, its verdicts, ever open, its
+        // start.
+        for round in 0..=rounds {
+            if round > 0 {
+                std::thread::sleep(Duration::from_millis(100));
             }
-            let verdict = set_context_verdict(id);
-            let open = verdict == "open";
-            match seen.iter_mut().find(|entry| entry.0 == id) {
-                Some(entry) => {
-                    if !entry.2.ends_with(&verdict) {
-                        let _ = write!(entry.2, ">{verdict}@{round}");
-                    }
-                    entry.3 |= open;
+            for id in threads() {
+                if excluded.contains(&id) {
+                    continue;
                 }
-                None => seen.push((
-                    id,
-                    loaded_at.elapsed().as_millis(),
-                    verdict,
-                    open,
-                    start_of(id),
-                )),
+                let verdict = set_context_verdict(id);
+                let open = verdict == "open";
+                match seen.iter_mut().find(|entry| entry.0 == id) {
+                    Some(entry) => {
+                        if !entry.2.ends_with(&verdict) {
+                            let _ = write!(entry.2, ">{verdict}@{round}");
+                        }
+                        entry.3 |= open;
+                    }
+                    None => seen.push((
+                        id,
+                        loaded_at.elapsed().as_millis(),
+                        format!("{round_name}:{verdict}"),
+                        open,
+                        start_of(id),
+                    )),
+                }
             }
         }
     }
