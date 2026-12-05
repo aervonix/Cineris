@@ -323,13 +323,36 @@ fn check_runner_ref(reference: &str) -> Result<()> {
     Err(format!(
         "`--changed {reference}`: a runner's checkout has no branch `{base}` of its own (it \
          checks out the branch it runs, and keeps the others as `origin/<branch>`): name \
-         `origin/{base}`, a tag as `refs/tags/{base}`, or a commit"
+         `origin/{base}`, a tag as `refs/tags/{base}`, or a commit. With `--dispatch`, \
+         `{reference}` is right as it is: a dispatch sends the commit GitHub resolves it to"
     ))
 }
 
 /// Whether `text` is a full commit hash: 40 hexadecimal digits, in lower
 /// case. A short one, or a name, is not: the workflow checks the commit out
 /// by what it says, and a name is the ref's.
+/// Refuses a ref for `mutate --changed` that GitHub would resolve to
+/// another commit than the one meant, at a dispatch on `branch`: GitHub
+/// has no `origin/`, and its `HEAD` is the default branch's, not the
+/// branch's.
+fn dispatch_changed_ref(reference: &str, branch: &str) -> Result<()> {
+    if let Some(name) = reference.strip_prefix("origin/") {
+        return Err(format!(
+            "`--changed {reference}`: a dispatch sends the commit GitHub resolves the ref to, and \
+             GitHub has no `origin/`: name `{name}`"
+        ));
+    }
+    if let Some(suffix) = reference.strip_prefix("HEAD")
+        && (suffix.is_empty() || suffix.starts_with(['~', '^']))
+    {
+        return Err(format!(
+            "`--changed {reference}`: a dispatch sends the commit GitHub resolves the ref to, and \
+             GitHub's `HEAD` is the default branch's, not `{branch}`'s: name `{branch}{suffix}`"
+        ));
+    }
+    Ok(())
+}
+
 fn commit_hash(text: &str) -> bool {
     text.len() == 40
         && text
@@ -1234,13 +1257,10 @@ impl Inputs {
                     if !plain(reference) || reference.starts_with('-') {
                         return Err(format!("`--changed {reference}` is not a ref"));
                     }
-                    if self.dispatch.is_none() {
+                    if let Some(dispatched) = &self.dispatch {
+                        dispatch_changed_ref(reference, dispatched)?;
+                    } else {
                         check_runner_ref(reference)?;
-                    } else if let Some(branch) = reference.strip_prefix("origin/") {
-                        return Err(format!(
-                            "`--changed {reference}`: a dispatch sends the commit GitHub \
-                             resolves the ref to, and GitHub has no `origin/`: name `{branch}`"
-                        ));
                     }
                     command.extend([word.clone(), reference.clone()]);
                     named = true;
@@ -1890,6 +1910,7 @@ fn check_with_tree(
         .take_while(|word| *word != "--")
         .cloned()
         .collect();
+    let after = rest.get(before.len() + 1..).unwrap_or_default();
     let (named, others) = packages_and_others(&before)?;
     let mut chosen = Vec::new();
     for name in &named {
@@ -1926,13 +1947,14 @@ fn check_with_tree(
     }) {
         return Ok(());
     }
+    // The words after `--` go to nextest as names as well; an option's
+    // value, written after it, is none.
     let mut names = Vec::new();
     let mut option_value = false;
-    for word in &others {
-        if word.starts_with('-') {
-            // An option's value may follow it: it is not taken as a name.
-            option_value = !word.contains('=');
-        } else if std::mem::take(&mut option_value) {
+    for word in others.iter().chain(after) {
+        if std::mem::take(&mut option_value) {
+        } else if word.starts_with('-') {
+            option_value = TAKES_A_VALUE.contains(&word.as_str());
         } else {
             names.push(word);
         }
@@ -1963,6 +1985,29 @@ fn check_with_tree(
     }
     Ok(())
 }
+
+/// The options of nextest (and of the test binaries, after `--`) that a
+/// `perf -p` run may be given whose value is the word after them. Any
+/// other option is a flag, and the word after it a name.
+const TAKES_A_VALUE: [&str; 17] = [
+    "--test-threads",
+    "-j",
+    "--partition",
+    "--retries",
+    "--run-ignored",
+    "--message-format",
+    "--message-format-version",
+    "--status-level",
+    "--final-status-level",
+    "--failure-output",
+    "--success-output",
+    "--max-fail",
+    "--features",
+    "-F",
+    "--target",
+    "--no-tests",
+    "--skip",
+];
 
 /// A `perf_` test as its source holds it: the words of its file's path
 /// under the crate (`tests`, `it`, `search`), the modules it is in within
@@ -1998,7 +2043,7 @@ fn perf_tests_of(root: &Path, package: &Package) -> Result<Vec<PerfTest>> {
     let folder = Path::new(&package.manifest)
         .parent()
         .map_or_else(|| root.to_path_buf(), |parent| root.join(parent));
-    let mut tests = Vec::new();
+    let mut sources = Vec::new();
     for file in crate::runs::files_under(&folder)? {
         if file.extension().is_none_or(|extension| extension != "rs")
             || file.components().any(|part| part.as_os_str() == "target")
@@ -2007,13 +2052,31 @@ fn perf_tests_of(root: &Path, package: &Package) -> Result<Vec<PerfTest>> {
         }
         let text = std::fs::read_to_string(&file)
             .map_err(|error| format!("reading {}: {error}", file.display()))?;
-        let found = perf_tests_in(&text);
+        let relative = file.strip_prefix(&folder).unwrap_or(&file).to_path_buf();
+        sources.push((relative, text));
+    }
+    // A file that a `#[path = "…"] mod NAME;` includes is the module NAME
+    // of the file that includes it, wherever it lies.
+    let mut included = std::collections::BTreeMap::new();
+    for (relative, text) in &sources {
+        for (target, name) in path_modules_in(text) {
+            let target = normal(&relative.parent().unwrap_or(Path::new("")).join(target));
+            let mut words = module_words(relative);
+            words.push(name);
+            included.insert(target, words);
+        }
+    }
+    let mut tests = Vec::new();
+    for (relative, text) in &sources {
+        let found = perf_tests_in(text);
         if found.is_empty() {
             continue;
         }
-        let relative = file.strip_prefix(&folder).unwrap_or(&file);
-        let mut path = module_words(relative);
-        path.extend(modules_in(&text));
+        let mut path = included
+            .get(relative)
+            .cloned()
+            .unwrap_or_else(|| module_words(relative));
+        path.extend(modules_in(text));
         for name in found {
             tests.push(PerfTest {
                 path: path.clone(),
@@ -2049,6 +2112,51 @@ fn module_words(relative: &Path) -> Vec<String> {
         words.pop();
     }
     words
+}
+
+/// The `#[path = "TARGET"] mod NAME;` of a file's text: each TARGET, as
+/// written, and NAME.
+fn path_modules_in(text: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    while let Some(line) = lines.next() {
+        let Some(target) = line
+            .strip_prefix("#[path")
+            .and_then(|rest| rest.split('"').nth(1))
+        else {
+            continue;
+        };
+        // Other attributes may come between, such as a `#[cfg(…)]`.
+        let Some(module) = lines.by_ref().find(|line| !line.starts_with("#[")) else {
+            break;
+        };
+        let name = module
+            .trim_start_matches("pub(crate) ")
+            .trim_start_matches("pub ")
+            .strip_prefix("mod ")
+            .map(|rest| rest.trim_end_matches(';').trim_end_matches('{').trim());
+        if let Some(name) = name.filter(|name| !name.is_empty()) {
+            found.push((target.to_owned(), name.to_owned()));
+        }
+    }
+    found
+}
+
+/// `path` with its `.` and `..` worked out, as far as it can be.
+fn normal(path: &Path) -> std::path::PathBuf {
+    let mut out = std::path::PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if !out.pop() {
+                    out.push("..");
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// The names of the `fn perf_…` in a file's text.
@@ -2561,8 +2669,8 @@ mod tests {
     use super::{
         FINAL_PARTS, Inputs, NIGHTLY_JOBS, PerfTest, check_checkout, check_runner,
         check_runner_ref, check_with_tree, dispatch_arguments, for_dispatch, job_words, label_of,
-        module_words, modules_in, new_runs, perf_tests_in, perf_tests_of, plan, resolve_against,
-        url_path, waiting_too_long,
+        module_words, modules_in, new_runs, path_modules_in, perf_tests_in, perf_tests_of, plan,
+        resolve_against, url_path, waiting_too_long,
     };
     use crate::workspace::{DepKind, Dependency, Package};
     use std::path::Path;
@@ -3519,7 +3627,7 @@ mod tests {
         assert!(command.ends_with("--changed origin/main"), "{command}");
         // A dispatch resolves the ref on GitHub, which knows `main` and not
         // `origin/main`.
-        for dispatched in ["main", "main~1", "refs/heads/main", "HEAD"] {
+        for dispatched in ["main", "main~1", "refs/heads/main", "HEADS"] {
             let words = format!("mutate tooling-13 --changed {dispatched}");
             assert!(
                 planned(&["--dispatch", "b", "--command", &words]).is_ok(),
@@ -3535,6 +3643,20 @@ mod tests {
         .unwrap_err();
         assert!(
             error.contains("GitHub has no `origin/`: name `main`"),
+            "{error}"
+        );
+        for (head, named) in [("HEAD", "`b`"), ("HEAD~3", "`b~3`")] {
+            let words = format!("mutate tooling-13 --changed {head}");
+            let error = planned(&["--dispatch", "b", "--command", &words]).unwrap_err();
+            assert!(
+                error.contains(&format!("not `b`'s: name {named}")),
+                "{head}: {error}"
+            );
+        }
+        // The dry run's refusal names the dispatch's form as well.
+        let error = planned(&["--command", "mutate tooling-13 --changed main"]).unwrap_err();
+        assert!(
+            error.contains("With `--dispatch`, `main` is right as it is"),
             "{error}"
         );
     }
@@ -3600,7 +3722,10 @@ mod tests {
             // A filter expression, and options' values.
             "perf -p base -E test(=perf_index_build)",
             "perf -p base -E test(=perf_index_build) perf_not_by_its_name",
-            "perf -p base --filter-expr=test(=x)",
+            "perf -p base --filter-expr=test(=x) perf_none",
+            "perf -p base -Etest(=x) perf_none",
+            "perf -p base --filterset test(=x) perf_none",
+            "perf -p base -- --exact search::perf_search_a_large_tree",
             "perf -p base --test-threads 1 perf_search",
             "perf -p base --partition count:1/2",
             "size --check",
@@ -3624,6 +3749,19 @@ mod tests {
             ("perf -p base other::perf_search", "`other::perf_search`"),
             // The target's folders are no part of a test's name.
             ("perf -p base it", "`it` names no perf test"),
+            // A flag takes no value, and the words after `--` are names too.
+            (
+                "perf -p base --no-capture perf_nope",
+                "`perf_nope` names no perf test",
+            ),
+            (
+                "perf -p base -- perf_nope",
+                "`perf_nope` names no perf test",
+            ),
+            (
+                "perf -p base -- --exact perf_nope",
+                "`perf_nope` names no perf test",
+            ),
             ("perf -p base tests::perf_search", "`tests::perf_search`"),
             (
                 "perf -p stats perf_x",
@@ -3662,6 +3800,15 @@ mod tests {
         ] {
             assert_eq!(module_words(Path::new(file)), words, "{file}");
         }
+        assert_eq!(
+            path_modules_in(
+                "#[path = \"../../examples/demo/app.rs\"]\n#[cfg(unix)]\nmod demo;\n#[path = \"x.rs\"]\npub(crate) mod other;\n"
+            ),
+            [
+                ("../../examples/demo/app.rs".to_owned(), "demo".to_owned()),
+                ("x.rs".to_owned(), "other".to_owned())
+            ]
+        );
 
         let text = "fn perf_one() {}\n#[test]\n#[ignore]\nfn perf_two_words() {}\nfn not_perf_three() {}\nfn helper_perf_() {}\n\
                     mod inner {\n    fn perf_four() {}\n}\npub(crate) mod shown;\n";
@@ -3684,12 +3831,31 @@ mod tests {
         .unwrap();
         std::fs::write(folder.join("src/lib.rs"), "fn plain() {}\n").unwrap();
         std::fs::write(folder.join("tests/it/notes.txt"), "fn perf_not_rust() {}\n").unwrap();
+        // A file of examples a test binary includes as a module of its own.
+        std::fs::create_dir_all(folder.join("examples/editor-demo")).unwrap();
+        std::fs::write(
+            folder.join("tests/it/main.rs"),
+            "mod search;\n#[path = \"../../examples/editor-demo/app.rs\"]\nmod demo;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("examples/editor-demo/app.rs"),
+            "#[test]\n#[ignore]\nfn perf_demo() {}\n",
+        )
+        .unwrap();
         let base = workspace()
             .into_iter()
             .find(|package| package.name == "base")
             .unwrap();
-        let tests = perf_tests_of(&root, &base).unwrap();
-        assert_eq!(tests, [perf_test(&["search"], "perf_search")]);
+        let mut tests = perf_tests_of(&root, &base).unwrap();
+        tests.sort_by(|a, b| a.name.cmp(&b.name));
+        assert_eq!(
+            tests,
+            [
+                perf_test(&["demo"], "perf_demo"),
+                perf_test(&["search"], "perf_search")
+            ]
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
