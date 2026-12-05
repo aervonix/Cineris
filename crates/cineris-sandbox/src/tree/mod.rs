@@ -386,7 +386,10 @@ impl OutputStop {
     /// Makes the read in progress, and every later one, end as
     /// [`ReadOutcome::Stopped`].
     ///
-    /// On Linux a blocked read returns at once. On Windows it is cancelled,
+    /// On Linux a blocked read returns at once, and a read first gives what
+    /// the pipe already holds, written before the stop (at most 64 KiB, so
+    /// that a process that goes on writing cannot keep the reader). On
+    /// Windows it is cancelled,
     /// and a read that was just about to start when this was called is not:
     /// it blocks until the pipe closes, or until this is called again. So
     /// a caller that must have the reader back calls it again after a

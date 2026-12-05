@@ -82,3 +82,27 @@ in-string: required": ["tool"]
 replace: required": []
 caught-by:
     cineris-tools registry::tests::the_call_schema_is_the_one_captured
+
+# Small fixes IV: a stopped reader of a command's output first reads what
+# its pipe already holds, written before the stop, up to a pipe's worth,
+# then ends (`crates/cineris-sandbox/src/tree/unix.rs`, `OutputPipe::read`).
+
+[break] a-stop-drops-what-the-pipe-held
+rule: When a read of a command's output is stopped, the bytes already in the pipe are read before the read says it was stopped.
+file: crates/cineris-sandbox/src/tree/unix.rs
+find:
+                self.draining = Some(DRAIN_LIMIT);
+                return self.drain(buffer, DRAIN_LIMIT);
+replace:
+                return Ok(ReadOutcome::Stopped);
+caught-by:
+    cineris-sandbox tree::unix::tests::a_stopped_read_gives_what_the_pipe_held_first
+    cineris-sandbox tree::unix::tests::a_stopped_read_takes_at_most_a_pipes_worth
+
+[break] a-writer-keeps-a-stopped-reader
+rule: A stopped reader reads at most a pipe's worth after the stop, so a process that goes on writing cannot keep it.
+file: crates/cineris-sandbox/src/tree/unix.rs
+find: self.draining = Some(left - bytes);
+replace: self.draining = Some(left);
+caught-by:
+    cineris-sandbox tree::unix::tests::a_stopped_read_takes_at_most_a_pipes_worth
