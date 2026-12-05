@@ -813,7 +813,8 @@ impl App {
         let unlock = self.approvals_look();
         self.frame_drawn(at);
         if unlock {
-            self.ask_unlock(None);
+            let why = self.why_asked();
+            self.ask_unlock(why);
         }
     }
 

@@ -158,6 +158,21 @@ pub trait Approvals: Send + Sync {
     /// the dialog was open. One cheap check.
     fn why_not_asked(&self) -> Option<String>;
 
+    /// Why the password is asked as the session opens, when there is a
+    /// reason to say above it: the administrator's anchor holds and a store
+    /// did not check with its key (the signed approvals' fourth pull
+    /// request). `None` by default.
+    fn why_asked(&self) -> Option<String> {
+        None
+    }
+
+    /// What the program says once, before anything is asked: an
+    /// administrator's anchor found and not used, and why. `None` by
+    /// default.
+    fn notice(&self) -> Option<String> {
+        None
+    }
+
     /// Opens the approvals with the key `password` makes, for every session
     /// opened from now on.
     ///

@@ -695,3 +695,120 @@ fn config_approve_says_an_approval_may_be_lost_only_where_a_key_is_set_up() {
         "{text}"
     );
 }
+
+/// A verifier of another password than the person's: an old anchor's.
+fn another_key() -> cineris_core::signed::Verifier {
+    cineris_core::signed::KeyFile::make(
+        b"the password before the reset",
+        cineris_core::signed::Salt::from_bytes([3; cineris_core::signed::Salt::LEN]),
+        cineris_core::signed::Cost::new(64, 1, 1).unwrap(),
+        cineris_protocol::ids::Timestamp::new("2026-11-25T10:00:00Z"),
+    )
+    .unwrap()
+    .1
+    .verifier()
+}
+
+/// The administrator's anchor at the open (the signed approvals' fourth
+/// pull request, C4 and C5). Where it holds and the stores check with its
+/// key, nothing is asked, by the application's rule, a headless run with a
+/// terminal or none, or a server with or without one, and a headless run
+/// with no terminal does not say it went without them. Where a store does
+/// not check with its key, the password is asked, the reason above it; the
+/// key it makes opens them, and a yes with it is refused, since it is not
+/// the anchor's; with no terminal it goes as when they are locked. The
+/// status says which.
+#[test]
+fn an_anchor_opens_without_asking_and_its_fallback_asks_saying_why() {
+    let home = Home::new("approvals_anchor_open");
+    let project = home.core.project(&home.workspace).unwrap();
+    let key = home.put_key();
+    home.core.open_approvals(&key).unwrap();
+    home.core.trust_project(&project, &key).unwrap();
+
+    let core = home.core_with_anchor(key.verifier());
+    assert!(core.approvals_open());
+    assert!(!asks_at_start(&core, Some(&project), &home.workspace));
+    assert_eq!(
+        open_at_start(
+            &core,
+            Some(&project),
+            &home.workspace,
+            None,
+            UserFileWithoutPin::Defaults
+        ),
+        AtStart::GoesOn(None),
+        "no terminal, and nothing to say: open"
+    );
+    assert_eq!(open_for_serve(&core, None, false), AtStart::GoesOn(None));
+    assert_eq!(open_for_serve(&core, None, true), AtStart::GoesOn(None));
+    let status = anchor::AnchorStatus {
+        file: None,
+        read: Ok(None),
+        holding: cineris_core::signed::anchor::Holding::default(),
+        nopasswd: false,
+        opens: None,
+    };
+    let opened = status.clone().of_core(&core);
+    assert!(
+        opened
+            .opens
+            .as_deref()
+            .is_some_and(|opens| opens.contains("opens your approvals with it")),
+        "{opened:?}"
+    );
+
+    // The project's trust was signed by another key than the anchor's.
+    let core = home.core_with_anchor(another_key());
+    assert!(!core.approvals_open());
+    assert_eq!(core.anchor_fallback(), Some(cineris_core::anchor::FALLBACK));
+    assert!(asks_at_start(&core, Some(&project), &home.workspace));
+    let fell_back = status.of_core(&core);
+    assert!(
+        fell_back
+            .opens
+            .as_deref()
+            .is_some_and(|opens| opens.contains(cineris_core::anchor::FALLBACK)),
+        "{fell_back:?}"
+    );
+    assert_eq!(
+        open_at_start(
+            &core,
+            Some(&project),
+            &home.workspace,
+            None,
+            UserFileWithoutPin::Defaults
+        ),
+        AtStart::GoesOn(Some(NO_TERMINAL.to_owned())),
+        "with no terminal, as when they are locked"
+    );
+    let mut script = Script::new(&[Typed::Password(PASSWORD)]);
+    assert_eq!(
+        unlock_at_start(&core, Some(&project), allowed, &mut script),
+        AtStart::GoesOn(None)
+    );
+    assert_eq!(
+        script.asked[0].warning.as_deref(),
+        Some(cineris_core::anchor::FALLBACK),
+        "the reason, above the password"
+    );
+    assert!(core.approvals_open(), "the typed key opened them");
+    let mut script = Script::new(&[Typed::Password(PASSWORD)]);
+    let Err(NotSigned::Refused(why)) = key_with(&core, allowed, Some(&mut script), &lines()) else {
+        panic!("a yes with another key than the anchor's was taken");
+    };
+    assert!(why.contains("administrator's anchor names"), "{why}");
+}
+
+/// A yes that sets the key up is held to the administrator's anchor as
+/// every yes is: a new key is not the anchor's, and is refused.
+#[test]
+fn a_yes_that_sets_a_key_up_is_held_to_the_anchor() {
+    let home = Home::new("approvals_anchor_set_up");
+    let core = home.core_with_anchor(another_key());
+    let mut script = Script::new(&[Typed::Password("a new password of twelve")]);
+    let Err(NotSigned::Refused(why)) = key_with(&core, allowed, Some(&mut script), &lines()) else {
+        panic!("a key set up at a yes signed under another anchor");
+    };
+    assert!(why.contains("administrator's anchor names"), "{why}");
+}

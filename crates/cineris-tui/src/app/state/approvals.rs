@@ -181,14 +181,33 @@ impl App {
         }
         here.looked = true;
         here.holding = here.approvals.to_use();
+        let notice = here.approvals.notice();
         // No password is asked, while one is set up: what was typed while
         // the program started (a password typed early) goes nowhere, as a
         // dialog's type-ahead goes nowhere, and never into the input box,
-        // where `Enter` would send it to the model.
-        if !here.holding && here.approvals.state() == ApprovalsState::Locked {
+        // where `Enter` would send it to the model. So too where the
+        // administrator's anchor opened the approvals as the program
+        // started: a password typed out of habit goes nowhere.
+        if !here.holding
+            && matches!(
+                here.approvals.state(),
+                ApprovalsState::Locked | ApprovalsState::Open
+            )
+        {
             here.drop_typed = true;
         }
-        here.holding
+        let holding = here.holding;
+        if let Some(notice) = notice {
+            self.say(&notice);
+        }
+        holding
+    }
+
+    /// Why the password is asked as the session opens, for the first ask.
+    pub(super) fn why_asked(&self) -> Option<String> {
+        self.approvals
+            .as_ref()
+            .and_then(|here| here.approvals.why_asked())
     }
 
     /// Whether the next frame's [`drawn`](Self::drawn) decides the first

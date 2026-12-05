@@ -167,8 +167,11 @@ fn key_with(
             let mut lines = lines.to_vec();
             lines.push(cineris_tui::app::approvals::SETS_UP.to_owned());
             let password = read(terminal, &PasswordAsk::new(Purpose::Choose, lines))?;
+            // A key set up at a yes is held to the administrator's anchor
+            // as every yes's is: a new key is not the anchor's.
             return core
                 .set_up_approvals(password.expose_bytes())
+                .and_then(|key| core.anchor_refuses(&key).map(|()| key))
                 .map_err(|why| NotSigned::Refused(why.to_string()));
         }
         let mut warning: Option<String> = None;
@@ -486,6 +489,15 @@ pub(crate) fn open_for_serve(
     terminal: Option<PasswordTerminal>,
     over_stdio: bool,
 ) -> AtStart {
+    // Open already, by the administrator's anchor: nothing is asked, with
+    // a terminal or without. Open is never that the person is here: each
+    // yes in an attached client still asks for the password.
+    if core.approvals_open() {
+        if let Some(terminal) = terminal {
+            let _ = terminal.put_back();
+        }
+        return AtStart::GoesOn(core.anchor_warning().map(str::to_owned));
+    }
     // A store that cannot be read is said, once: the server goes on
     // without the approvals, as with no terminal (the security review of
     // the part, L2: it said nothing).
@@ -512,7 +524,20 @@ pub(crate) fn open_for_serve(
     };
     let at_start = unlock_with(core, None, may_ask, &mut terminal, SERVER);
     let _ = terminal.put_back();
-    at_start
+    warned(core, at_start)
+}
+
+/// `at_start`, with the administrator's anchor's warning said first when
+/// one found is not used (`Core::anchor_warning`): said once, at the start.
+fn warned(core: &Core, at_start: AtStart) -> AtStart {
+    let Some(warning) = core.anchor_warning() else {
+        return at_start;
+    };
+    match at_start {
+        AtStart::GoesOn(None) => AtStart::GoesOn(Some(warning.to_owned())),
+        AtStart::GoesOn(Some(said)) => AtStart::GoesOn(Some(format!("{warning}\n{said}"))),
+        AtStart::Interrupted => AtStart::Interrupted,
+    }
 }
 
 /// Whether a front end at a terminal asks for the approvals' password as it
@@ -571,11 +596,12 @@ pub(crate) fn open_at_start(
     without: cineris_core::UserFileWithoutPin,
 ) -> AtStart {
     // With no terminal, said as before: only when a store carries a
-    // signature.
+    // signature and the approvals are not open (by the administrator's
+    // anchor, which needs no terminal).
     let to_use = if terminal.is_some() {
         asks_at_start(core, project, workspace)
     } else {
-        core.approvals_held(project).is_ok_and(|held| held.to_use())
+        !core.approvals_open() && core.approvals_held(project).is_ok_and(|held| held.to_use())
     };
     let mut terminal = match terminal {
         // Nothing to ask: what was typed while the terminal was taken is
@@ -583,17 +609,22 @@ pub(crate) fn open_at_start(
         // approvals, finding 5).
         Some(terminal) if !to_use => {
             let _ = terminal.put_back();
-            return AtStart::GoesOn(None);
+            return warned(core, AtStart::GoesOn(None));
         }
-        _ if !to_use => return AtStart::GoesOn(None),
-        None => return AtStart::GoesOn(Some(no_terminal_said(without).to_owned())),
+        _ if !to_use => return warned(core, AtStart::GoesOn(None)),
+        None => {
+            return warned(
+                core,
+                AtStart::GoesOn(Some(no_terminal_said(without).to_owned())),
+            );
+        }
         Some(terminal) => terminal,
     };
     let at_start = unlock_at_start(core, project, may_ask, &mut terminal);
     // Whether or not a password was asked (one refused by `may_ask` asked
     // nothing), nothing typed is left for the shell.
     let _ = terminal.put_back();
-    at_start
+    warned(core, at_start)
 }
 
 /// [`open_at_start`]'s asking, with approvals to use and `prompt` to ask
@@ -619,7 +650,9 @@ fn unlock_with(
     let mut interrupted = false;
     let said = (|| {
         may_ask().map_err(|why| format!("{why}: {not_used}"))?;
-        let mut warning: Option<String> = None;
+        // Asked at the open where the administrator's anchor holds only
+        // because a store does not check with its key: said first.
+        let mut warning: Option<String> = core.anchor_fallback().map(str::to_owned);
         for _ in 0..TRIES {
             let mut ask = PasswordAsk::new(
                 Purpose::Unlock,
@@ -637,7 +670,10 @@ fn unlock_with(
                 Err(NotSigned::Declined | NotSigned::Signal(_)) => return Err(without.to_owned()),
                 Err(NotSigned::Refused(why)) => return Err(format!("{why}; {without}")),
             };
-            match core.person_key(password.expose_bytes()) {
+            // To open, not to sign: after the fallback, the typed key alone
+            // checks every store, the anchor's or not; each yes is still
+            // held to the anchor (`Core::person_key`).
+            match core.key_to_open(password.expose_bytes()) {
                 Ok(key) => {
                     core.open_approvals(&key)
                         .map_err(|why| format!("{why}; {without}"))?;
@@ -1022,7 +1058,7 @@ fn status(name: &str) -> Result<Done, Done> {
         exit::INTERNAL
     })?;
     let file = cineris_core::anchor::anchor_file(&Env::from_process()).ok();
-    let anchor = anchor::AnchorStatus::read(file.as_deref());
+    let anchor = anchor::AnchorStatus::read(file.as_deref()).of_core(&core);
     crate::print_out(&crate::visible(&format!(
         "{}{}",
         status_text(&held, name),

@@ -74,7 +74,20 @@ pub(crate) struct Opened {
 }
 
 impl Opened {
-    /// The key, when the approvals are open.
+    /// Open with `verifier` from the core's start, or not open: the
+    /// administrator's anchor's key where it holds and every signed store
+    /// checks with it (`crate::anchor`), and nothing otherwise.
+    pub(crate) fn starting_with(verifier: Option<Verifier>) -> Self {
+        Self {
+            key: RwLock::new(verifier),
+            ..Self::default()
+        }
+    }
+
+    /// The key, when the approvals are open. **Never that the person is
+    /// here:** with the administrator's anchor they are open from the
+    /// core's start, a server's with no terminal included; whatever needs
+    /// the person asks for them (a client that answers, a password).
     pub(crate) fn verifier(&self) -> Option<Verifier> {
         *self.key.read().unwrap_or_else(PoisonError::into_inner)
     }
@@ -168,6 +181,15 @@ pub enum KeyRefusal {
     /// The password typed makes another key than the one this core's
     /// sessions already check with.
     NotTheOpenKey,
+    /// The password typed makes another key than the one the
+    /// administrator's anchor names (the signed approvals' fourth pull
+    /// request, C4): nothing it signed would check with the anchor, so the
+    /// yes is refused. The approvals were reset since the anchor was
+    /// installed, or their key file was changed.
+    NotTheAnchors {
+        /// The first bytes of the anchor's key.
+        fingerprint: String,
+    },
     /// A password chosen with too few characters.
     TooShort,
     /// The key file could not be read or written, or Argon2 refused: said
@@ -197,6 +219,14 @@ impl std::fmt::Display for KeyRefusal {
             Self::NotTheOpenKey => f.write_str(
                 "that password makes another key than the one your approvals were opened with in \
                  this session",
+            ),
+            Self::NotTheAnchors { fingerprint } => write!(
+                f,
+                "the key your password makes is not the one the administrator's anchor names (key \
+                 {fingerprint}): either your approvals were reset since the anchor was installed, \
+                 or their key file was changed. An administrator must replace the anchor: `cineris \
+                 approvals reset` makes a new key with a fresh salt and prints the commands that \
+                 remove the anchor and install the new key's"
             ),
             Self::TooShort => write!(
                 f,
@@ -360,7 +390,7 @@ pub struct ApprovalsHeld {
 /// how many approvals it holds, withdrawn ones left out, and whether it
 /// carries a signature. A file that cannot be read is left out: it counts
 /// for nothing.
-fn stored_files(
+pub(crate) fn stored_files(
     folder: &Path,
     clock: &cineris_base::SharedClock,
 ) -> Vec<(PathBuf, ProjectKey, usize, bool)> {
@@ -568,7 +598,71 @@ impl Core {
     /// # Errors
     ///
     /// A [`KeyRefusal`] that says which.
+    ///
+    /// **Where the administrator's anchor holds, the key must be the
+    /// anchor's** ([`KeyRefusal::NotTheAnchors`]; C4): every yes signs with
+    /// this key, and what it signed would not check with the anchor.
     pub fn person_key(&self, password: &[u8]) -> Result<PersonKey, KeyRefusal> {
+        let key = self.key_of_the_file(password)?;
+        self.anchor_refuses(&key)?;
+        self.not_open_with_another(&key)?;
+        Ok(key)
+    }
+
+    /// The person's key from the password they typed **to open their
+    /// approvals**, never to sign: as [`person_key`](Self::person_key), but
+    /// not held to the administrator's anchor. A session whose stores do not
+    /// check with the anchor's key asks for the password at its open (the
+    /// fallback, C5) and checks every store with the key it makes alone,
+    /// which after a reset is not the anchor's; each yes is still held to it.
+    ///
+    /// # Errors
+    ///
+    /// As [`person_key`](Self::person_key), but for the anchor.
+    pub fn key_to_open(&self, password: &[u8]) -> Result<PersonKey, KeyRefusal> {
+        let key = self.key_of_the_file(password)?;
+        self.not_open_with_another(&key)?;
+        Ok(key)
+    }
+
+    /// Whether a yes may sign with `key` where the administrator's anchor
+    /// holds: only the anchor's key may (C4). Every yes asks it, through
+    /// [`person_key`](Self::person_key), and so does a yes that set the key
+    /// up just now.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyRefusal::NotTheAnchors`].
+    pub fn anchor_refuses(&self, key: &PersonKey) -> Result<(), KeyRefusal> {
+        match self.inner.anchor.key {
+            Some(anchor) if anchor != key.verifier() => Err(KeyRefusal::NotTheAnchors {
+                fingerprint: anchor.fingerprint(),
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    /// Why the approvals did not open with the administrator's anchor at
+    /// the core's start, and their password is asked: a store that carries
+    /// a signature does not check with its key (the fallback, C5). What a
+    /// front end says above the password. `None` where no anchor holds, or
+    /// every store checked with it.
+    #[must_use]
+    pub fn anchor_fallback(&self) -> Option<&str> {
+        self.inner.anchor.fallback.as_deref()
+    }
+
+    /// Why an anchor found at its place is not used, for a front end to say
+    /// once: refused by the administrator's check, where it does not hold,
+    /// or unreadable. The password is asked as it was before the anchor.
+    #[must_use]
+    pub fn anchor_warning(&self) -> Option<&str> {
+        self.inner.anchor.warning.as_deref()
+    }
+
+    /// The key `password` makes with the key file's salt and cost, refused
+    /// unless the file is of it.
+    fn key_of_the_file(&self, password: &[u8]) -> Result<PersonKey, KeyRefusal> {
         let file = self.approval_key()?.ok_or(KeyRefusal::NoKey)?;
         let key = PersonKey::derive(password, &file)?;
         if !file.opens(&key) {
@@ -577,9 +671,14 @@ impl Core {
                 made_at: file.made_at().clone(),
             });
         }
+        Ok(key)
+    }
+
+    /// Refused when this core's approvals are open with another key.
+    fn not_open_with_another(&self, key: &PersonKey) -> Result<(), KeyRefusal> {
         match self.inner.person.verifier() {
             Some(open) if open != key.verifier() => Err(KeyRefusal::NotTheOpenKey),
-            _ => Ok(key),
+            _ => Ok(()),
         }
     }
 
@@ -715,7 +814,12 @@ impl Core {
         }
     }
 
-    /// Whether the person's approvals are open in this core.
+    /// Whether the person's approvals are open in this core: what the
+    /// stores are checked with. **Never that the person is here:** with the
+    /// administrator's anchor they are open from the core's start, with no
+    /// password and no person, a server's with no terminal included.
+    /// Whatever needs the person asks for them: a client that answers, and
+    /// the password at each yes.
     #[must_use]
     pub fn approvals_open(&self) -> bool {
         self.inner.person.verifier().is_some()

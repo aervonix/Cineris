@@ -1602,6 +1602,32 @@ fn stores_in(state: &Path) -> Vec<(ProjectKey, std::path::PathBuf)> {
 /// How many projects' stores of what was learned under `state` carry a
 /// signed ledger, whosever the signature, and whether `project`'s does:
 /// read with no key, checking nothing (`cineris approvals status`).
+/// Whether a project's ledger of what was learned under `state` carries a
+/// signature that `verifier` does not check, at the project's key its
+/// folder is named by: the administrator's anchor's fallback (C5). A store
+/// that cannot be read as it is counts for nothing, and is not one that
+/// does not check.
+pub(crate) fn a_ledger_does_not_check(state: &Path, verifier: &Verifier) -> bool {
+    stores_in(state).into_iter().any(|(key, file)| {
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "one read of each ledger, as the core starts, where an anchor holds"
+        )]
+        let Ok(text) = std::fs::read_to_string(&file) else {
+            return false;
+        };
+        let Ok(private) = cineris_knowledge::file::parse_private(&text, "knowledge.toml") else {
+            return false;
+        };
+        private.ledger.as_ref().is_some_and(|ledger| {
+            ledger
+                .signature
+                .as_deref()
+                .is_some_and(|signature| !signed_by(verifier, &ledger.view(&key), signature))
+        })
+    })
+}
+
 pub(crate) fn ledgers_held(
     state: &Path,
     project: Option<&ProjectKey>,

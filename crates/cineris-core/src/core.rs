@@ -394,6 +394,13 @@ pub struct CoreOptions {
     /// password has opened them; without it, the tool is refused at once
     /// while they are locked. Off by default.
     pub unlocks: bool,
+    /// Stands in for the administrator's anchor's key, as if an anchor
+    /// that holds were read at the start (`crate::anchor`): for the tests
+    /// of a core opened by an anchor, since no test can make a file of
+    /// root's. Only in a build for tests: no shipped build has the field.
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[doc(hidden)]
+    pub anchor_opening: Option<cineris_policy::signed::Verifier>,
 }
 
 /// How a core judges the user's own configuration file where there is no
@@ -487,6 +494,8 @@ impl CoreOptions {
             clients_in_process: true,
             reviews: false,
             unlocks: false,
+            #[cfg(any(test, feature = "test-hooks"))]
+            anchor_opening: None,
         }
     }
 }
@@ -722,6 +731,10 @@ pub(crate) struct Inner {
     /// session's own approval: a test's recorder (`Core::approve_with`).
     #[cfg(all(feature = "scripts", feature = "test-hooks"))]
     pub(crate) approve: Mutex<Option<Arc<dyn crate::ext::approving::Approve>>>,
+    /// The administrator's anchor as the core read it at its start: the
+    /// key a yes's must be where one holds, and what is said of it
+    /// (`crate::anchor`).
+    pub(crate) anchor: crate::anchor::Held,
 }
 
 /// What a shell was looked for with: `shell.program` and `shell.args`.
@@ -770,9 +783,14 @@ impl Core {
             .dirs
             .clone()
             .unwrap_or_else(|| cineris_config::Dirs::from_env(&options.env));
+        // The administrator's anchor, read once: where it holds and every
+        // signed store checks with its key, the approvals open with it now,
+        // and the user's own file is judged against the pin it checks.
+        let anchor = crate::anchor::at_start(&options, StateDir::from_dirs(&dirs).as_ref());
+        let opened_with = anchor.opens();
         let pin = crate::user_config::pin_state_with(
             StateDir::from_dirs(&dirs).as_ref(),
-            None,
+            opened_with.as_ref(),
             &options.clock,
             options.user_file_without_pin,
         );
@@ -780,6 +798,8 @@ impl Core {
         load.dirs = dirs;
         load.profile.clone_from(&options.profile);
         load.overrides.clone_from(&options.overrides);
+        // A load handed in was read with no pin: read again once open.
+        let read_again = opened_with.is_some() && options.loaded.is_some();
         let user = match options.loaded.take() {
             Some(loaded) => loaded,
             None => cineris_config::load(&load).map_err(|failure| {
@@ -828,7 +848,7 @@ impl Core {
             options.launcher.clone(),
         );
         let clock = Arc::clone(&options.clock);
-        Ok(Self {
+        let core = Self {
             inner: Arc::new(Inner {
                 options,
                 clients: Arc::new(Clients::default()),
@@ -847,11 +867,16 @@ impl Core {
                 stats,
                 day: Mutex::new(None),
                 not_now: Mutex::new(std::collections::HashSet::new()),
-                person: Arc::default(),
+                person: Arc::new(crate::person::Opened::starting_with(opened_with)),
+                anchor,
                 #[cfg(all(feature = "scripts", feature = "test-hooks"))]
                 approve: Mutex::new(None),
             }),
-        })
+        };
+        if read_again {
+            crate::user_config::approvals_opened(&core.inner);
+        }
+        Ok(core)
     }
 
     /// Hands every signed yes to a self-written extension in the sessions
