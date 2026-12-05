@@ -221,7 +221,11 @@ fn a_hand_edit_is_reviewed_approved_and_loaded_with_its_gates_never_absent() {
             result.said
         );
         assert!(result.said.contains("`probe/two`"), "{}", result.said);
-        assert!(!result.said.contains("next turn"), "{}", result.said);
+        assert!(
+            !result.said.contains("a turn next starts"),
+            "{}",
+            result.said
+        );
         assert_eq!(standing(&world, &second), Standing::Approved);
         assert_eq!(on_disk(&world).hash(), second.hash());
         assert!(
@@ -507,7 +511,11 @@ fn a_yes_while_a_turn_runs_loads_at_the_next_turns_start() {
         assert_eq!(request.hash, second.hash().to_hex());
         let result = result.expect("the review is put");
         assert!(result.approved, "{result:?}");
-        assert!(result.said.contains("next turn"), "{}", result.said);
+        assert!(
+            result.said.contains("a turn next starts with none running"),
+            "{}",
+            result.said
+        );
         assert!(!result.said.contains("`probe/two`"), "{}", result.said);
         // Committed at once.
         assert_eq!(standing(&world, &second), Standing::Approved);
@@ -587,5 +595,46 @@ fn a_review_ends_with_its_session() {
         assert!(!result.approved && !result.rejected, "{result:?}");
         assert!(result.said.contains("Nobody answered"), "{}", result.said);
         assert_ne!(standing(&world, &second), Standing::Approved);
+    });
+}
+
+/// A hand edit's yes with no turn running settles the session with turn
+/// starts held off: while it puts what it loads, the lock a turn's start
+/// takes is held, so a `turn/start` sent then waits for it; let go once the
+/// settle is done, and the next turn finds the new version loaded.
+#[test]
+fn a_hand_edits_settle_holds_turn_starts_off() {
+    let world = World::new(
+        "hand_edit_holds_starts",
+        [says("Done.")]
+            .into_iter()
+            .chain(crate::extensions_found::searches())
+            .collect::<Vec<_>>(),
+    );
+    let core = reviewing(&world);
+    let (first, second) = (version("one", true), version("two", true));
+    world.run(async {
+        let front = open(&world, &core).await;
+        held(&world, &core, &front, &first, &second).await;
+        assert_eq!(core.turn_start_free_for_tests(&front.session), Some(true));
+        let put = cineris_testkit::Hold::new(cineris_core::ext::BEFORE_THE_LOADED_ARE_PUT);
+        let mut reviewing = std::pin::pin!(reviewed(&front, NAME, |request| {
+            yes_by(crate::person(), &request.proposal)
+        }));
+        put.drive_until_reached(reviewing.as_mut()).await;
+        assert_eq!(
+            core.turn_start_free_for_tests(&front.session),
+            Some(false),
+            "a turn could start while the settle puts what it loads"
+        );
+        put.release();
+        let (result, _) = reviewing.await;
+        assert!(result.expect("put").approved);
+        assert_eq!(core.turn_start_free_for_tests(&front.session), Some(true));
+        front.turn("Look for the probe.").await;
+        let results = front.results();
+        let (_, _, found) = results.last().expect("a search");
+        assert!(found.contains("probe/two"), "{found}");
+        front.close().await;
     });
 }

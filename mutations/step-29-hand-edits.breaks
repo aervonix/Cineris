@@ -215,3 +215,12 @@ find: .is_ok_and(|there| there.hash() == hash)
 replace: .is_ok_and(|_| false)
 caught-by:
     cineris-core::it hand_edits::a_hand_edit_is_reviewed_approved_and_loaded_with_its_gates_never_absent
+
+[break] a-hand-edits-settle-lets-turns-start
+rule: A hand edit's yes settles the session at once only with turn starts held off: the lock a turn's start takes is held until the settle is done (the second round of the fourth pull request's review).
+file: crates/cineris-core/src/ext/found/pipeline.rs
+in: approve
+find: let (settle_now, _idle) = match &approval.settle {
+replace: let (settle_now, _) = match &approval.settle {
+caught-by:
+    cineris-core::it hand_edits::a_hand_edits_settle_holds_turn_starts_off

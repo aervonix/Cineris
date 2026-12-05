@@ -73,8 +73,8 @@ The independent review of the fourth pull request found two faults in the hand e
   - A proposal's call is exclusive, so no extension's tool runs while it reloads (section 6). A hand edit's review belongs to no turn.
   - So a person who edited `probe` while the model called `probe/x`, then approved the review, had its source replaced, and its old runtime stopped under the running call.
   - **Fixed:** a hand edit's yes commits at once: the copy, the cache's entry, the pin and the folder. It settles the session at once only when no turn runs (`Settle::WhenIdle`). It takes the lock a turn's start holds while it looks at the extensions, so that no turn starts meanwhile. That lock is taken before the extensions' lock, in a turn start's order.
-  - While a turn runs, the next turn's start settles the session, since it finds the pins file changed. Until then the extension stays held, its gates failing, with no gap.
-  - The result tells the person which: loaded now, or at the next turn's start.
+  - While a turn runs, the session is settled when a turn next starts with none running, since that start finds the pins file changed. Until then the session keeps what it had: the version loaded before, or the extension held, its gates failing, with no gap (worded so in the second round, below).
+  - The result tells the person which: loaded now, or when a turn next starts with none running.
   - `docs/steps/29/answered.md` section 5, `12-extensions.md` and `09-tui.md` say so.
   - **Tests:**
     - `hand_edits::a_yes_while_a_turn_runs_loads_at_the_next_turns_start`: a second call of the old version's tool, its runtime started by a first, waits for its approval while the person approves the hand edit. The call then runs in the old runtime and succeeds, the gate is held throughout, and the next turn's start loads the new version.
@@ -92,6 +92,29 @@ Six breaks were added for these, so the list now has 25. Two of `step-29-tool`'s
 A seventh break was tried and dropped: one that kept a session's end from withdrawing its open requests. A session ends only once every client has left it, or at a shutdown that withdraws every request first, so a review has always lost its reviewers before its session ends. That break is caught only by the undo's test of the same path, `asking::an_undos_question_put_as_its_session_ends_is_withdrawn_by_the_end`.
 
 All 25 breaks are caught, each by the tests the list names (`mutate step-29-hand-edits --jobs 2`).
+
+## Second review round
+
+The review of the fixes above found one wrong message and four smaller things.
+
+- **"Stays held, its gates failing" was not always true** (medium).
+  - A hand edit written while a turn runs is never looked at by the session: no turn has started since, so the old version is still loaded, not held.
+  - **Fixed:** the result and the page say, for both cases: "A turn was running, so this version is loaded when a turn next starts with none running. Until then the session keeps what it had: the version loaded before, or the extension held, its gates failing." The words are one constant, `AT_A_LATER_START`, shared by the approval's result and the review's.
+  - `answered.md` section 5, `12-extensions.md` and `09-tui.md` say the same.
+  - `a_yes_while_a_turn_runs_loads_at_the_next_turns_start` asserts the new words, and the first test asserts their absence.
+- **"At the next turn's start" can be one turn later** (low). A turn queued behind the running one starts from the loop and does not look at the extensions. The words "when a turn next starts with none running" cover it, and `answered.md` names the case. No code changed.
+- **`ext add`'s second "nothing to do" had no test that bites it** (low).
+  - The `Add` arm asks the password from a terminal, so the arm itself cannot run in a test.
+  - **Fixed:** what it does after the key, read again, evaluate where the folder changed, and judge "nothing to do" or show the change again, is now one function, `after_the_key`. The arm calls it, and so does `a_change_read_again_as_the_approved_version_is_nothing_to_do`, which asserts that nothing is asked again.
+  - The new break `ext-add-read-again-asks-what-is-approved-already` in `step-29-source` is caught by that test.
+- **"No turn runs" was not "idle"** (low).
+  - `verify/run` marked its turn running without the lock a turn's start takes, so a hand edit's yes could look between the look and the mark. **Fixed:** the run is marked under that lock, held only for the moment of the mark; the checks run after it is let go.
+  - **Left as it is: `turn.end` hooks are not waited for.** The agent's `turn_ended` spawns them on a task of their own, which closing the session stops. A hand edit's yes may then settle while such a hook of the edited extension still runs. When the settle replaces the extension's hooks, what of the old ones still runs is stopped, as a withdrawal stops it (step 28; `script_hooks::replace` cancels the old hook's runs). The old runtime is stopped with it. So the old `turn.end` hook ends without adding its notice, and a hook that fails says so as any failed hook does. Only a notice for the next turn is lost; no gate is involved, since `turn.end` only observes. The agent crate is not changed for it.
+- **Nothing showed that the settle holds turn starts off** (low).
+  - **Tested:** `hand_edits::a_hand_edits_settle_holds_turn_starts_off` holds a hand edit's yes at `BEFORE_THE_LOADED_ARE_PUT`, inside the settle. It shows that the lock a turn's start takes is held then (a `turn/start` would wait for it) and free once the yes is done, and that the next turn finds the new version.
+  - The new break `a-hand-edits-settle-lets-turns-start`, which lets the lock go at once, is caught by it.
+
+The hand edits' list now has 26 breaks, and `step-29-source`'s has one more.
 
 ## Stress
 

@@ -206,3 +206,12 @@ replace: if earlier.hash != self.hash && earlier.evaluated
 packages: cineris-core, cineris-cli
 caught-by:
     cineris-cli::bin/cineris ext::tests::a_locked_ext_add_of_a_change_is_read_again_against_the_approved_version
+
+[break] ext-add-read-again-asks-what-is-approved-already
+rule: Read again once the approvals are open, a change that is approved as it is already (its folder put back meanwhile to the version approved) is nothing to do: `ext add` says so and asks no password again (the second round of the fourth pull request's review).
+file: crates/cineris-cli/src/ext.rs
+in: after_the_key
+find: if let Some(said) = nothing_to_do(&to_add) {
+replace: if let Some(said) = nothing_to_do(&to_add).filter(|_| false) {
+caught-by:
+    cineris-cli::bin/cineris ext::tests::a_change_read_again_as_the_approved_version_is_nothing_to_do
