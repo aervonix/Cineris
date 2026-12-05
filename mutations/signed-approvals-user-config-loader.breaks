@@ -1,0 +1,296 @@
+# The signed approvals step, third pull request, part: the user's own
+# configuration file judged against the person's approval, in the loader
+# (docs/steps/signed-approvals/parts/user-config-loader.md). Each key has a
+# class for the user's own file; the file is judged against the verified
+# pin, or the defaults where there is none; what waits is listed.
+
+# ------------------------------------------------------------ the classes
+
+[break] a-user-only-key-is-free
+rule: A key that is the user's alone and not on the design's named list is pinned in the user's own file: any change to it waits for the person's yes.
+file: crates/cineris-config/src/user_pin.rs
+in: UserClass::derive
+find: Some(Trust::UserOnly | Trust::WidensAccess | Trust::RunsCode | Trust::StopsCommands) => Some(Self::Pinned)
+replace: Some(Trust::UserOnly | Trust::WidensAccess | Trust::RunsCode | Trust::StopsCommands) => Some(Self::Free)
+caught-by:
+    cineris-config::it user_pin::every_key_has_a_user_class
+    cineris-config::it user_pin::a_free_key_grants_nothing
+
+# --------------------------------------------- where the judgment happens
+
+[break] the-users-file-is-let-through-unjudged
+rule: The user's own file is judged against the pin before the rule that lets every layer that is not a project's through.
+file: crates/cineris-config/src/merge.rs
+in: Merger::admit
+find: source.authority == LayerKind::User && self.judging.is_some()
+replace: false
+caught-by:
+    cineris-config::it user_pin::*
+
+# ------------------------------------------- the narrower of file and pin
+
+[break] the-level-is-the-files
+rule: A permission level above the pinned one is the pinned one.
+file: crates/cineris-config/src/user_pin.rs
+in: narrower_or_same
+find: (Some(file), Some(approved)) if file <= approved
+replace: (Some(_), Some(_)) if true
+caught-by:
+    cineris-config::it user_pin::a_level_above_the_pinned_one_waits
+    cineris-config::it user_pin::a_profiles_widening_waits
+
+[break] the-checks-mode-is-the-files
+rule: A checks' mode above the pinned one (`ask` < `auto`) is the pinned one.
+file: crates/cineris-config/src/user_pin.rs
+in: narrower_or_same
+find: (Some(file), Some(approved)) => file <= approved
+replace: (Some(_), Some(_)) => true
+caught-by:
+    cineris-config::it user_pin::a_level_above_the_pinned_one_waits
+
+[break] the-sandbox-switch-is-the-files
+rule: The sandbox turned off where the pin has it on stays on.
+file: crates/cineris-config/src/user_pin.rs
+in: narrower_or_same
+find: ["sandbox", "enabled"] => file.as_bool() == Some(true)
+replace: ["sandbox", "enabled"] => true
+caught-by:
+    cineris-config::it user_pin::the_sandbox_takes_the_narrower_of_the_file_and_the_pin
+
+[break] the-sandbox-network-is-the-files
+rule: The sandbox opened to the network where the pin has it off stays off.
+file: crates/cineris-config/src/user_pin.rs
+in: narrower_or_same
+find: ["sandbox", "network"] => file.as_str() == Some("off")
+replace: ["sandbox", "network"] => true
+caught-by:
+    cineris-config::it user_pin::the_sandbox_takes_the_narrower_of_the_file_and_the_pin
+
+[break] system-v-ipc-is-the-files
+rule: System V IPC turned on where the pin has it off stays off.
+file: crates/cineris-config/src/user_pin.rs
+in: narrower_or_same
+find: ["sandbox", "sysv_ipc"] => file.as_bool() == Some(false)
+replace: ["sandbox", "sysv_ipc"] => true
+caught-by:
+    cineris-config::it user_pin::the_sandbox_takes_the_narrower_of_the_file_and_the_pin
+
+[break] an-extensions-switch-is-the-files
+rule: An extension turned off where the pin has it on stays on, and one turned on where the pin has it off stays off.
+file: crates/cineris-config/src/user_pin.rs
+in: narrower_or_same
+find: _ => false
+occurrence: 2
+replace: _ => true
+caught-by:
+    cineris-config::it user_pin::an_extension_stays_as_pinned
+
+[break] an-allow-rule-the-pin-lacks-applies
+rule: An `allow` rule of the user's file applies only when the pin has it, its effect, match and action together.
+file: crates/cineris-config/src/merge.rs
+in: Merger::admit_users
+find: (narrows || in_pin, None)
+replace: (true, None)
+caught-by:
+    cineris-config::it user_pin::rules_take_the_narrower_of_the_file_and_the_pin
+    cineris-config::it user_pin::with_no_pin_the_defaults_are_approved
+
+[break] a-rule-is-compared-without-its-effect
+rule: A rule is identified by its effect, match and action together: a pinned `allow read "*"` rewritten to `allow exec "*"` is a new rule, and waits.
+file: crates/cineris-config/src/merge.rs
+in: Merger::admit_users
+find: entries.contains(value)
+replace: entries.iter().any(|pinned| pinned.get("match") == value.get("match") && pinned.get("action") == value.get("action"))
+caught-by:
+    cineris-config::it user_pin::rules_take_the_narrower_of_the_file_and_the_pin
+
+[break] a-deny-rule-the-pin-lacks-waits
+rule: A `deny` or `ask` rule the pin lacks applies at once: a narrowing needs no yes.
+file: crates/cineris-config/src/merge.rs
+in: Merger::admit_users
+find: matches!(value.get("action").and_then(Value::as_str), Some("deny" | "ask"))
+replace: false
+caught-by:
+    cineris-config::it user_pin::rules_take_the_narrower_of_the_file_and_the_pin
+    cineris-config::it user_pin::with_no_pin_the_defaults_are_approved
+
+[break] a-dropped-restriction-is-not-restored
+rule: A pinned `deny` or `ask` rule, protected path or removed variable the file dropped stays in force, from the pin.
+file: crates/cineris-config/src/merge.rs
+in: Merger::restore
+find: push(&mut self.values, &key, entry.clone());
+replace: drop(entry.clone());
+caught-by:
+    cineris-config::it user_pin::rules_take_the_narrower_of_the_file_and_the_pin
+    cineris-config::it user_pin::the_sandbox_takes_the_narrower_of_the_file_and_the_pin
+    cineris-config::it user_pin::a_profiles_widening_waits
+    cineris-config::it user_pin::the_same_pin_judges_a_file_wherever_it_is
+
+[break] a-dropped-protective-value-is-not-restored
+rule: A protective value the file dropped, where what is in force without it is wider than the pinned one (a pinned `read-only` level, an extension pinned off), stays in force.
+file: crates/cineris-config/src/merge.rs
+in: Merger::restore
+find: (!narrower).then_some(user_pin::RESTORED)
+replace: None
+caught-by:
+    cineris-config::it user_pin::a_level_above_the_pinned_one_waits
+    cineris-config::it user_pin::an_extension_stays_as_pinned
+
+# ------------------------------------------------------------- the hooks
+
+[break] a-hook-is-compared-before-its-defaults
+rule: A hook is compared with the pin after its defaults: an omitted `enabled` is `true`.
+file: crates/cineris-config/src/merge.rs
+in: Merger::judging_for
+find: Some(&user_pin::normal(&key, hook))
+replace: Some(hook)
+caught-by:
+    cineris-config::it user_pin::hooks_run_as_pinned
+
+[break] a-hook-the-pin-lacks-runs
+rule: A hook the pin lacks, or has otherwise, does not run as the file has it.
+file: crates/cineris-config/src/merge.rs
+in: Merger::judging_for
+find: judging.held_hooks.push(name.clone());
+replace: let _ = name;
+caught-by:
+    cineris-config::it user_pin::hooks_run_as_pinned
+    cineris-config::it user_pin::with_no_pin_the_defaults_are_approved
+
+[break] a-dropped-hook-does-not-run
+rule: A hook the file dropped still runs, as pinned, since a hook can hold a gate.
+file: crates/cineris-config/src/merge.rs
+in: Merger::restore
+find: if let Value::Table(fields) = pinned {
+replace: if let (Value::Table(fields), Some(_)) = (pinned, file) {
+caught-by:
+    cineris-config::it user_pin::hooks_run_as_pinned
+
+[break] an-unpinned-gate-is-simply-not-run
+rule: A gate the pin lacks (a hook on `tool.before` or `prompt.submit` that is not `observe`) is listed as waiting, so that what it gates waits for the person, and is not simply left out.
+file: crates/cineris-config/src/merge.rs
+in: Merger::judging_for
+find: && pinned.as_ref().and_then(user_pin::gate_of).is_none()
+replace: && false
+caught-by:
+    cineris-config::it user_pin::hooks_run_as_pinned
+    cineris-config::it user_pin::with_no_pin_the_defaults_are_approved
+
+[break] an-observer-is-taken-for-a-gate
+rule: A hook that only observes is not a gate: its answer is not read.
+file: crates/cineris-config/src/user_pin.rs
+in: gate_of
+find: hook.enabled && !hook.observe && decides
+replace: hook.enabled && decides
+caught-by:
+    cineris-config::it user_pin::hooks_run_as_pinned
+
+# ------------------------------------------------------- the pinned keys
+
+[break] a-pinned-key-is-taken-from-the-file
+rule: A pinned key the file changed keeps the pinned value.
+file: crates/cineris-config/src/merge.rs
+in: Merger::admit_users
+find: (pinned == Some(value), pinned.cloned())
+replace: (true, pinned.cloned())
+caught-by:
+    cineris-config::it user_pin::a_pinned_key_changed_waits
+    cineris-config::it user_pin::a_profiles_widening_waits
+    cineris-config::it user_pin::the_same_pin_judges_a_file_wherever_it_is
+
+[break] a-held-value-is-not-replaced-by-the-pins
+rule: Where the file's value is held, the approved one is put in its place, not the layers' below.
+file: crates/cineris-config/src/merge.rs
+in: Merger::restore
+find: Some(_) => judging.held.contains(&key).then_some(user_pin::KEPT)
+replace: Some(_) => None
+caught-by:
+    cineris-config::it user_pin::a_level_above_the_pinned_one_waits
+    cineris-config::it user_pin::a_pinned_key_changed_waits
+
+[break] with-no-pin-a-pinned-key-is-the-files
+rule: With no verified pin, a pinned key has its default.
+file: crates/cineris-config/src/merge.rs
+in: Merger::admit_users
+find: (false, default_of(key))
+replace: (true, default_of(key))
+caught-by:
+    cineris-config::it user_pin::with_no_pin_the_defaults_are_approved
+
+[break] with-no-pin-a-providers-destination-is-the-default
+rule: With no verified pin, where a provider's key is read and sent (`providers.*` but its waits, `credentials.store`, `[http]`) is the file's.
+file: crates/cineris-config/src/merge.rs
+in: Merger::admit_users
+find: UserClass::Pinned if !verified && user_pin::kept_without_pin(key) => return true
+replace: UserClass::Pinned if false => return true
+caught-by:
+    cineris-config::it user_pin::with_no_pin_the_defaults_are_approved
+
+[break] a-lock-is-overwritten-by-the-pin
+rule: A key the managed file locks is not restored from the pin: the lock wins.
+file: crates/cineris-config/src/merge.rs
+in: Merger::restore
+find: self.is_locked(&key) || user_pin::user_class(&key) == UserClass::Free
+replace: user_pin::user_class(&key) == UserClass::Free
+caught-by:
+    cineris-config::it user_pin::a_lock_wins_over_the_pin
+
+# ------------------------------------------------------------ the profiles
+
+[break] a-profile-is-judged-against-the-files-pin
+rule: A profile is judged against the pin's profile of its name.
+file: crates/cineris-config/src/merge.rs
+in: Merger::judging_for
+find: Some(pin.profile(name).cloned().unwrap_or_default())
+replace: Some(pin.file().clone())
+caught-by:
+    cineris-config::it user_pin::a_profiles_widening_waits
+
+[break] a-profile-the-file-dropped-loses-its-pin
+rule: A profile the pin has and the user's file no longer defines keeps what the pin holds of it, when it is chosen.
+file: crates/cineris-config/src/load.rs
+in: apply_profile
+find: merger.pin_has_profile(&name) && !user_defines
+replace: false
+caught-by:
+    cineris-config::it user_pin::a_profiles_widening_waits
+
+[break] a-missing-users-file-loses-its-pin
+rule: With a verified pin and no user's file, what the pin holds stays in force.
+file: crates/cineris-config/src/load.rs
+in: merge_layers
+find: merger.pin_has_file() && !layers.iter().any(|layer| layer.kind == LayerKind::User)
+replace: false
+caught-by:
+    cineris-config::it user_pin::the_same_pin_judges_a_file_wherever_it_is
+
+# ---------------------------------------------------------- the statement
+
+[break] the-statement-leaves-the-profiles-out
+rule: The canonical text the store signs has each profile's pinned keys, by name.
+file: crates/cineris-config/src/user_pin.rs
+in: UserPin::canonical
+find: serde_json::Value::Object(profiles)
+replace: serde_json::Value::Object(serde_json::Map::new())
+caught-by:
+    cineris-config::it user_pin::the_canonical_form_is_fixed
+
+[break] the-statement-keeps-a-lists-order
+rule: A joined list is pinned as a set: sorted, each entry once, so that the order a file writes rules in does not change what is signed.
+file: crates/cineris-config/src/user_pin.rs
+in: normal
+find: Value::Array(as_set(entries))
+replace: Value::Array(entries.clone())
+caught-by:
+    cineris-config::it user_pin::the_canonical_form_is_fixed
+
+[break] the-pin-leaves-the-protective-keys-out
+rule: The pin holds every key that is not free: the protective ones (the rules, the hooks) as well as the pinned.
+file: crates/cineris-config/src/user_pin.rs
+in: pinned_part
+find: user_class(&key) != UserClass::Free
+replace: user_class(&key) == UserClass::Pinned
+caught-by:
+    cineris-config::it user_pin::the_canonical_form_is_fixed
+    cineris-config::it user_pin::rules_take_the_narrower_of_the_file_and_the_pin
+    cineris-config::it user_pin::hooks_run_as_pinned

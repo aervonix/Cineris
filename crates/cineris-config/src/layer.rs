@@ -190,19 +190,53 @@ impl Diagnostic {
     }
 }
 
-/// A setting from a project's file that is held back until the user trusts
-/// the project. What trust enables is exactly this list, so a front end can
-/// show it before asking.
+/// A setting held back: a project's, until the user trusts the project, or
+/// the user's own file's, until the person says yes with their approvals'
+/// password ([`Awaits`]). What trust or the yes enables is exactly this
+/// list, so a front end can show it before asking.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Withheld {
-    /// The key.
+    /// The key: the setting's, in a profile too.
     pub key: KeyPath,
-    /// Why it needs trust.
+    /// What a project's value of it could do. For the user's own file, the
+    /// class the value would have from a project.
     pub class: TrustClass,
-    /// The value the project gives it.
+    /// The value the file gives it. For a restriction or a pinned value the
+    /// user's file dropped, the approved one, still in force.
     pub value: toml::Value,
-    /// Where the project sets it.
+    /// Where the file sets it. For one the user's file dropped, the file,
+    /// with no line.
     pub origin: Origin,
+    /// What it waits for.
+    pub awaits: Awaits,
+}
+
+/// What a [`Withheld`] setting waits for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Awaits {
+    /// A project's setting: the person's trust in the project.
+    Trust,
+    /// The user's own file's: the person's yes, given with their approvals'
+    /// password (`crate::user_pin`). Until then what was approved stays in
+    /// force.
+    Yes {
+        /// What is in force meanwhile: the approved value, or, with no
+        /// verified pin, the default. `None` where that is nothing: an
+        /// `allow` rule, a hook, a key not set.
+        approved: Option<toml::Value>,
+        /// Whether the file no longer has it: a restriction or an approved
+        /// value the file dropped, which stays in force. `value` is then
+        /// the approved one.
+        removed: bool,
+    },
+}
+
+impl Withheld {
+    /// Whether it is the user's own file's, waiting for the person's yes.
+    #[must_use]
+    pub fn is_users(&self) -> bool {
+        matches!(self.awaits, Awaits::Yes { .. })
+    }
 }
 
 #[cfg(test)]
