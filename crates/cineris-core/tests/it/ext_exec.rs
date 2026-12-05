@@ -2223,6 +2223,75 @@ mod windows {
         });
     }
 
+    /// A shim found on `PATH` in a folder whose name holds parentheses
+    /// (`tools (x86)`, as `C:\Program Files (x86)\nodejs` is) runs, its
+    /// `%~dp0` and the program beside it included (the review of step 30,
+    /// finding 6). One in a folder whose name holds `&`, `%` or `!` is
+    /// refused before it is started, naming the script's path and the
+    /// character, and nothing of it runs.
+    #[test]
+    fn sys_a_shim_under_a_folder_with_parentheses_runs_and_one_with_an_operator_is_refused() {
+        let world = World::new("exec_shim_folders", []);
+        let x86 = bin(&world, "tools (x86)", &[("x86.cmd", SHIM)]);
+        let refused = [
+            ("tools & co", "amp", "an ampersand"),
+            ("tools 100%", "pct", "a percent sign"),
+            ("tools!", "bang", "an exclamation mark"),
+        ];
+        let mut folders = vec![x86];
+        for (folder, program, _) in refused {
+            let script = format!("{program}.cmd");
+            folders.push(bin(
+                &world,
+                folder,
+                &[(script.as_str(), "echo ran> ran.txt\n")],
+            ));
+        }
+        let probe = extension(
+            &world,
+            "probe",
+            "exec = [\"x86\", \"amp\", \"pct\", \"bang\"]",
+        );
+        for (index, (_, program, _)) in refused.iter().enumerate() {
+            world.provider.push(run_call(
+                &format!("c{index}"),
+                "probe",
+                &json!({"program": program}),
+            ));
+        }
+        world.provider.push(run_call(
+            "c3",
+            "probe",
+            &json!({"program": "x86", "args": ["from x86"]}),
+        ));
+        world.provider.push(says("Done."));
+        let on_path: Vec<&Path> = folders.iter().map(PathBuf::as_path).collect();
+        let env = path_with(&world, &on_path, &[]);
+        let core = world.core_with(|options| {
+            options.extensions = vec![probe];
+            options.shell_env = Some(env);
+        });
+        world.run(async {
+            let front = Front::start(&world, &core).await;
+            front.answering(Answering::allow_all());
+            front.turn("run each").await;
+            for (index, (folder, _, name)) in refused.iter().enumerate() {
+                let answer = answered(&front, index);
+                assert!(
+                    answer.starts_with("refused:")
+                        && answer.contains("the script's path")
+                        && answer.contains(name),
+                    "`{folder}`: {answer}"
+                );
+            }
+            assert!(world.read("ran.txt").is_none(), "a refused shim ran");
+            let ran = ran(&answered(&front, 3));
+            assert_eq!(ran["code"], 7, "{ran}");
+            assert_eq!(report(&ran)["args"], json!(["from x86"]), "{ran}");
+            front.close().await;
+        });
+    }
+
     /// A script that takes an argument's quotes off and reads it again
     /// (`set A=%~1`, then `echo %A%`) would run what follows an `&` in it:
     /// such an argument is refused, and nothing of it runs. The script
