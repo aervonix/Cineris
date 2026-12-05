@@ -794,7 +794,7 @@ mod tests {
         match made {
             Ok(()) => true,
             Err(error) if std::env::var_os("GITHUB_ACTIONS").is_none() => {
-                cineris_testkit::skip(format_args!("skipped: cannot make a link here ({error})"));
+                println!("skipped: cannot make a link here ({error})");
                 false
             }
             Err(error) => panic!("the CI runner cannot make a link: {error}"),
@@ -860,7 +860,7 @@ mod tests {
         let owner = Owner::new(Source::User, "probe");
         let (path, _) = state.project_file(&owner).unwrap();
         if !file_link(&named, &path) {
-            return;
+            return cineris_testkit::skip("skipped: cannot make a link here");
         }
         let read = state.project_get(&owner, "p");
         assert!(
@@ -887,7 +887,7 @@ mod tests {
         scratch.dir("extensions");
         let named = scratch.file("outside.txt", "the user's own file");
         if !file_link(&named, &scratch.join("probe-link")) {
-            return;
+            return cineris_testkit::skip("skipped: cannot make a link here");
         }
         let state = session_of_the_project(&scratch);
         let owner = Owner::new(Source::User, "probe");

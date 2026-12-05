@@ -84,7 +84,7 @@ fn make_link(target: &Path, link: &Path, directory: bool) -> bool {
     match made {
         Ok(()) => true,
         Err(error) if std::env::var_os("GITHUB_ACTIONS").is_none() => {
-            cineris_testkit::skip(format_args!("skipped: cannot make a link here ({error})"));
+            println!("skipped: cannot make a link here ({error})");
             false
         }
         Err(error) => panic!("the CI runner cannot make a link: {error}"),
@@ -422,7 +422,7 @@ fn a_link_in_a_root_that_leads_out_of_it_is_left_out() {
     ];
     for (target, link, directory) in &links {
         if !make_link(target, link, *directory) {
-            return;
+            return cineris_testkit::skip("skipped: cannot make a link here");
         }
     }
     let found = find(&scratch, &Root::standard(true));
@@ -493,7 +493,7 @@ fn a_root_that_is_a_link_is_followed_and_a_projects_only_inside_the_workspace() 
     ];
     for (target, link) in &links {
         if !make_link(target, link, true) {
-            return;
+            return cineris_testkit::skip("skipped: cannot make a link here");
         }
     }
     let found = find(&scratch, &Root::standard(true));
@@ -556,7 +556,7 @@ fn a_link_outside_that_leads_into_a_root_is_followed() {
     ];
     for (target, link) in &links {
         if !make_link(target, link, true) {
-            return;
+            return cineris_testkit::skip("skipped: cannot make a link here");
         }
     }
     let outside = scratch.join("outside");

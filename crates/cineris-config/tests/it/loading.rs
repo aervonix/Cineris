@@ -163,7 +163,7 @@ fn a_projects_files_are_found_through_the_path_resolver() {
     write(&elsewhere, "[model]\nreasoning = \"none\"\n");
     fs::create_dir_all(project.parent().unwrap()).unwrap();
     if !crate::make_link(&elsewhere, &project, false) {
-        return;
+        return cineris_testkit::skip("skipped: cannot make a link here");
     }
     let loaded = machine.load();
     assert_eq!(value(&loaded, "model.reasoning"), "\"none\"");
@@ -200,7 +200,7 @@ fn a_link_in_a_project_to_a_network_share_is_refused_unopened() {
         folder,
         true,
     ) {
-        return;
+        return cineris_testkit::skip("skipped: cannot make a link here");
     }
     let said = machine.failure();
     assert_eq!(said.len(), 2, "both project files are refused: {said:?}");

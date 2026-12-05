@@ -109,9 +109,7 @@ mod windows {
                 !in_ci(),
                 "the CI runner could not run icacls {args:?}: {said}"
             );
-            cineris_testkit::skip(format_args!(
-                "skipped: icacls {args:?} failed here ({said})"
-            ));
+            println!("skipped: icacls {args:?} failed here ({said})");
         }
         output.status.success()
     }
@@ -173,7 +171,7 @@ mod windows {
         };
 
         if !administrators_only(&folder, &file) {
-            return;
+            return cineris_testkit::skip("skipped: icacls failed here");
         }
         let (applied, said) = used(&machine);
         assert!(applied && said.is_empty(), "{said:?}");

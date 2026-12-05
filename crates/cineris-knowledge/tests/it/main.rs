@@ -342,9 +342,7 @@ pub(crate) fn link(target: &std::path::Path, link: &std::path::Path, directory: 
         match made {
             Ok(()) => true,
             Err(error) if std::env::var_os("GITHUB_ACTIONS").is_none() => {
-                cineris_testkit::skip(format_args!(
-                    "skipped: cannot make a symbolic link here ({error})"
-                ));
+                println!("skipped: cannot make a symbolic link here ({error})");
                 false
             }
             Err(error) => panic!("the CI runner cannot make a symbolic link: {error}"),

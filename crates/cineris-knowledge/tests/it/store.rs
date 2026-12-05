@@ -355,7 +355,7 @@ fn a_link_at_the_store_is_not_followed() {
     let elsewhere = world.scratch.file("elsewhere.toml", MIXED);
     std::fs::create_dir_all(world.store_file().parent().unwrap()).unwrap();
     if !crate::link(&elsewhere, &world.store_file(), false) {
-        return;
+        return cineris_testkit::skip("skipped: cannot make a link here");
     }
     let snapshot = world.load();
     assert!(

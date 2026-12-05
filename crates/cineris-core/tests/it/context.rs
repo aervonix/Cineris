@@ -34,9 +34,13 @@ fn link_file(target: &std::path::Path, link: &std::path::Path) -> bool {
     match made {
         Ok(()) => true,
         Err(error) if std::env::var_os("GITHUB_ACTIONS").is_none() => {
-            cineris_testkit::skip(format_args!(
-                "skipped: cannot make a link to a file here ({error})"
-            ));
+            #[expect(
+                clippy::print_stdout,
+                reason = "a test that cannot run on this machine says so, where the runner shows it"
+            )]
+            {
+                println!("skipped: cannot make a link to a file here ({error})");
+            }
             false
         }
         Err(error) => panic!("the CI runner cannot make a link to a file: {error}"),
@@ -61,7 +65,7 @@ fn the_users_own_instruction_file_is_read_when_it_is_a_link() {
     let config = world.dirs().config.unwrap();
     std::fs::create_dir_all(&config).unwrap();
     if !link_file(&dotfiles.join("AGENTS.md"), &config.join("AGENTS.md")) {
-        return;
+        return cineris_testkit::skip("skipped: cannot make a link here");
     }
     let core = world.core();
     world.run(async {
@@ -89,7 +93,7 @@ fn a_users_link_that_leads_nowhere_is_warned_of() {
         &world.home.join("gone/AGENTS.md"),
         &config.join("CLAUDE.md"),
     ) {
-        return;
+        return cineris_testkit::skip("skipped: cannot make a link here");
     }
     let core = world.core();
     world.run(async {
@@ -441,7 +445,7 @@ fn on_windows_a_link_out_of_the_workspace_is_refused_and_warned_of() {
         &outside.join("notes.md"),
         &world.workspace.join("AGENTS.md"),
     ) {
-        return;
+        return cineris_testkit::skip("skipped: cannot make a link here");
     }
     let core = world.core();
     let warned = world.run(async {

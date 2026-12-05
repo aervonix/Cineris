@@ -302,7 +302,7 @@ fn a_shared_file_behind_a_link_is_not_read() {
         &world.scratch.join("work/.cineris/profile.toml"),
         false,
     ) {
-        return;
+        return cineris_testkit::skip("skipped: cannot make a link here");
     }
     let snapshot = world.load();
     assert!(snapshot.entries().is_empty());
@@ -861,7 +861,7 @@ fn a_promote_does_not_write_through_a_planted_link() {
         &world.scratch.join("work/.cineris/profile.toml"),
         false,
     ) {
-        return;
+        return cineris_testkit::skip("skipped: cannot make a link here");
     }
     let error = world
         .grant(&[change("k_1", EntryAction::Promote)], &[], None)

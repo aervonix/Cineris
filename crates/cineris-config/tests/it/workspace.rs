@@ -101,7 +101,7 @@ mod windows {
         fs::create_dir_all(scratch.join("elsewhere")).unwrap();
         fs::create_dir_all(scratch.join("ws/sub")).unwrap();
         if !make_link(&scratch.join("elsewhere"), &scratch.join("ws/.git"), true) {
-            return;
+            return cineris_testkit::skip("skipped: cannot make a link here");
         }
         let found = find_workspace_root(&scratch.join("ws/sub"));
         assert_ne!(found.root, scratch.join("ws"));
@@ -120,7 +120,7 @@ mod windows {
         if !output.status.success() {
             let said = String::from_utf8_lossy(&output.stdout).into_owned();
             assert!(!in_ci(), "the CI runner could not set an owner: {said}");
-            cineris_testkit::skip(format_args!("skipped: cannot set an owner here ({said})"));
+            println!("skipped: cannot set an owner here ({said})");
         }
         output.status.success()
     }

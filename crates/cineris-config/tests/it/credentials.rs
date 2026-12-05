@@ -389,7 +389,7 @@ fn a_link_at_the_credentials_path_or_its_lock_is_refused() {
     let store = store(&scratch);
     fs::create_dir_all(store.path().parent().unwrap()).unwrap();
     if !make_link(&elsewhere, store.path(), false) {
-        return;
+        return cineris_testkit::skip("skipped: cannot make a link here");
     }
     let refused = |result: Result<(), cineris_config::CredentialError>, what: &str| {
         let error = result.expect_err(what);

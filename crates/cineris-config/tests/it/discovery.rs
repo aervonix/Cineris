@@ -258,7 +258,7 @@ fn in_the_workspace_a_link_is_looked_at_before_it_is_followed() {
         &workspace.join(".cursor"),
         true,
     ) {
-        return;
+        return cineris_testkit::skip("skipped: cannot make a link here");
     }
     // A real folder with a file in it, linked to by a target that names no
     // drive: the file system follows it on the current drive, and the

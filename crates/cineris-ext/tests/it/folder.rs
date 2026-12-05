@@ -50,7 +50,7 @@ fn a_link_anywhere_in_the_folder_refuses_it() {
         &scratch.join("ext/lib/x.js"),
         false,
     ) {
-        return;
+        return cineris_testkit::skip("skipped: cannot make a link here");
     }
     assert_eq!(
         Snapshot::read(&scratch.join("ext")),
@@ -73,7 +73,7 @@ fn the_folder_itself_may_be_reached_through_a_link() {
     scratch.file("real/extension.toml", crate::manifest(""));
     scratch.file("real/main.js", "1");
     if !make_link(&scratch.join("real"), &scratch.join("named"), true) {
-        return;
+        return cineris_testkit::skip("skipped: cannot make a link here");
     }
     let through = Snapshot::read(&scratch.join("named")).unwrap();
     assert_eq!(

@@ -929,7 +929,7 @@ fn a_read_whose_path_changed_while_it_was_asked_about_is_refused() {
         #[cfg(windows)]
         let made = std::os::windows::fs::symlink_dir(&outside, &conf);
         if made.is_err() {
-            cineris_testkit::skip("skipped: this machine cannot make a link");
+            println!("skipped: this machine cannot make a link");
             linked = false;
             std::fs::rename(world.workspace.join("conf-was"), &conf).unwrap();
         }

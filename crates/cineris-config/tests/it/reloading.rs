@@ -603,7 +603,7 @@ fn a_link_to_a_share_that_appears_after_the_load_is_never_followed() {
         &folder,
         true,
     ) {
-        return;
+        return cineris_testkit::skip("skipped: cannot make a link here");
     }
     let Some(Reload::Rejected(failure)) = live.check() else {
         panic!("expected the link to be found and refused");
