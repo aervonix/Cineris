@@ -84,14 +84,18 @@ fn approved_text() -> String {
     format!("description: '{SAID}'")
 }
 
-/// A read asked and allowed: the question is put on the call, offering
-/// only "allow once" and "deny", naming the extension, how many files and
-/// bytes go to the model's provider; once allowed, the model is given the
-/// approved files, from the approved copy, even when the folder changed
-/// while the question was open, and is told they are the approved files.
+/// A read is asked each time, in one session: denied, it gives the model
+/// nothing of the files, and the person's note; asked again and allowed,
+/// the question is put on the call, offering only "allow once" and "deny",
+/// naming the extension, how many files and bytes go to the model's
+/// provider; once allowed, the model is given the approved files, from the
+/// approved copy, even when the folder changed while the question was
+/// open, and is told they are the approved files.
 #[test]
-fn a_read_is_asked_and_once_allowed_gives_the_approved_files() {
-    let world = World::new("source_allowed", reading("probe"));
+fn a_read_denied_gives_nothing_and_once_allowed_gives_the_approved_files() {
+    let mut script: Vec<Response> = reading("probe").into();
+    script.extend(reading("probe"));
+    let world = World::new("source_allowed", script);
     let approved = approved_probe(&world);
     let bytes: usize = approved
         .paths()
@@ -100,6 +104,29 @@ fn a_read_is_asked_and_once_allowed_gives_the_approved_files() {
     let core = reviewing_core(&world);
     world.run(async {
         let front = open(&world, &core).await;
+
+        // Denied, with a note.
+        front.prompt("Show me my probe.").await;
+        let (id, _) = front.approval().await;
+        front
+            .core
+            .respond(
+                front.client.id,
+                &id,
+                ServerResponse::Approval(ApprovalResponse {
+                    choice: ApprovalChoice::Deny,
+                    note: Some("Not that one.".to_owned()),
+                    signature: None,
+                }),
+            )
+            .unwrap();
+        front.turns(1).await;
+        let (outcome, text) = last_result(&front);
+        assert_eq!(outcome, "denied", "denied: {text}");
+        assert!(text.contains("\"Not that one.\""), "denied: {text}");
+        assert!(!text.contains(&approved_text()), "denied: {text}");
+
+        // Asked again, and allowed.
         front.prompt("Show me my probe.").await;
         let (id, question) = front.approval().await;
         assert_eq!(question.tool, "propose_extension");
@@ -125,7 +152,7 @@ fn a_read_is_asked_and_once_allowed_gives_the_approved_files() {
         // The folder as it is now is never what is read.
         std::fs::write(users(&world).join("main.js"), "// changed by hand").unwrap();
         front.answer(&id, ApprovalChoice::AllowOnce).unwrap();
-        front.turns(1).await;
+        front.turns(2).await;
         let (outcome, text) = last_result(&front);
         assert_eq!(outcome, "success", "{text}");
         assert!(text.contains("as the person approved them"), "{text}");
@@ -134,37 +161,6 @@ fn a_read_is_asked_and_once_allowed_gives_the_approved_files() {
         assert!(text.contains("--- `main.js` ---"), "{text}");
         assert!(text.contains(&approved_text()), "{text}");
         assert!(!text.contains("changed by hand"), "{text}");
-    });
-}
-
-/// A read the person denies gives the model nothing of the files, and
-/// their note.
-#[test]
-fn a_read_denied_gives_nothing() {
-    let world = World::new("source_denied", reading("probe"));
-    approved_probe(&world);
-    let core = reviewing_core(&world);
-    world.run(async {
-        let front = open(&world, &core).await;
-        front.prompt("Show me my probe.").await;
-        let (id, _) = front.approval().await;
-        front
-            .core
-            .respond(
-                front.client.id,
-                &id,
-                ServerResponse::Approval(ApprovalResponse {
-                    choice: ApprovalChoice::Deny,
-                    note: Some("Not that one.".to_owned()),
-                    signature: None,
-                }),
-            )
-            .unwrap();
-        front.turns(1).await;
-        let (outcome, text) = last_result(&front);
-        assert_eq!(outcome, "denied", "{text}");
-        assert!(text.contains("\"Not that one.\""), "{text}");
-        assert!(!text.contains(&approved_text()), "{text}");
     });
 }
 
@@ -304,41 +300,96 @@ fn extend_marks_only_from_the_commands_field_and_a_name_it_holds() {
     });
 }
 
-/// Refused at once, with nothing asked and nothing read: an extension of
-/// that name that is not the person's own standing approved (none at all,
-/// or one held since its folder changed after the person approved it).
+/// What refuses a read of the person's own `probe`, each in a session of
+/// its own on one world and core, its approvals open, nothing read and
+/// nobody asked; the world is changed between two only as the next needs:
+/// - an extension of that name that is not the person's own standing
+///   approved: none of that name;
+/// - where no person can be asked: the session's one client can review (so
+///   the tool is declared and its approvals are open) but answers no
+///   approval question, and that is what decides;
+/// - a copy that does not hash to the version the pin approves is not read,
+///   and nothing is read from the folder in its place;
+/// - held: its folder changed since the person approved it (its copy kept
+///   again as it was).
 #[test]
-fn an_unknown_or_held_extension_is_refused_unasked() {
-    // None of that name.
-    let world = World::new("source_unknown", reading("nothing"));
-    approved_probe(&world);
+fn what_refuses_a_read_unasked_with_nothing_read() {
+    let mut script: Vec<Response> = reading("nothing").into();
+    for _ in 0..3 {
+        script.extend(reading("probe"));
+    }
+    let world = World::new("source_refused", script);
+    let approved = approved_probe(&world);
     let core = reviewing_core(&world);
     world.run(async {
+        // None of that name.
+        let case = "none of that name";
         let front = open(&world, &core).await;
         front.prompt("Show me my nothing.").await;
         front.turns(1).await;
         let (outcome, text) = last_result(&front);
-        assert_eq!(outcome, "denied", "{text}");
-        assert!(text.contains("stands approved in this session"), "{text}");
-        assert!(front.approvals().is_empty());
-    });
+        assert_eq!(outcome, "denied", "{case}: {text}");
+        assert!(
+            text.contains("stands approved in this session"),
+            "{case}: {text}"
+        );
+        assert!(front.approvals().is_empty(), "{case}: asked");
 
-    // Held: its folder changed since the person approved it.
-    let world = World::new("source_held", reading("probe"));
-    approved_probe(&world);
-    std::fs::write(users(&world).join("main.js"), "// changed by hand").unwrap();
-    let core = reviewing_core(&world);
-    world.run(async {
+        // Nobody to ask.
+        let case = "nobody to ask";
+        let mut info = ClientInfo::user();
+        info.capabilities.reviews = true;
+        info.capabilities.approvals = false;
+        let front = Front::start_as(&world, &core, info, SessionSettings::default())
+            .await
+            .expect("the session starts");
+        front.prompt("Show me my probe.").await;
+        front.turns(1).await;
+        let (outcome, text) = last_result(&front);
+        assert_eq!(outcome, "denied", "{case}: {text}");
+        assert!(text.contains("nobody here can be asked"), "{case}: {text}");
+        assert!(!text.contains(&approved_text()), "{case}: {text}");
+
+        // A copy that does not hash.
+        let case = "a copy that does not hash";
+        keep(&world, &approved.hash().to_hex(), b"not the approved files");
         let front = open(&world, &core).await;
         front.prompt("Show me my probe.").await;
         front.turns(1).await;
         let (outcome, text) = last_result(&front);
-        assert_eq!(outcome, "denied", "{text}");
-        assert!(text.contains("stands approved in this session"), "{text}");
-        assert!(text.contains("not loaded in this session"), "{text}");
-        assert!(!text.contains(&approved_text()), "{text}");
-        assert!(!text.contains("changed by hand"), "{text}");
-        assert!(front.approvals().is_empty());
+        assert_eq!(outcome, "error", "{case}: {text}");
+        assert!(text.contains("does not hash"), "{case}: {text}");
+        assert!(
+            text.contains("nothing is read from its folder in its place"),
+            "{case}: {text}"
+        );
+        assert!(!text.contains(&approved_text()), "{case}: {text}");
+        assert!(front.approvals().is_empty(), "{case}: asked");
+
+        // Held: its folder changed since the person approved it.
+        let case = "held";
+        keep(
+            &world,
+            &approved.hash().to_hex(),
+            &ApprovedCopy::encode(&approved),
+        );
+        std::fs::write(users(&world).join("main.js"), "// changed by hand").unwrap();
+        let front = open(&world, &core).await;
+        front.prompt("Show me my probe.").await;
+        front.turns(1).await;
+        let (outcome, text) = last_result(&front);
+        assert_eq!(outcome, "denied", "{case}: {text}");
+        assert!(
+            text.contains("stands approved in this session"),
+            "{case}: {text}"
+        );
+        assert!(
+            text.contains("not loaded in this session"),
+            "{case}: {text}"
+        );
+        assert!(!text.contains(&approved_text()), "{case}: {text}");
+        assert!(!text.contains("changed by hand"), "{case}: {text}");
+        assert!(front.approvals().is_empty(), "{case}: asked");
     });
 }
 
@@ -362,54 +413,6 @@ fn a_projects_extension_is_refused_unasked() {
         assert!(text.contains("this project's extension"), "{text}");
         assert!(text.contains("`read`"), "{text}");
         assert!(front.approvals().is_empty());
-    });
-}
-
-/// A copy that does not hash to the version the pin approves is not read,
-/// and nothing is read from the folder in its place; nobody is asked.
-#[test]
-fn a_copy_that_does_not_hash_is_refused() {
-    let world = World::new("source_bad_copy", reading("probe"));
-    let approved = approved_probe(&world);
-    keep(&world, &approved.hash().to_hex(), b"not the approved files");
-    let core = reviewing_core(&world);
-    world.run(async {
-        let front = open(&world, &core).await;
-        front.prompt("Show me my probe.").await;
-        front.turns(1).await;
-        let (outcome, text) = last_result(&front);
-        assert_eq!(outcome, "error", "{text}");
-        assert!(text.contains("does not hash"), "{text}");
-        assert!(
-            text.contains("nothing is read from its folder in its place"),
-            "{text}"
-        );
-        assert!(!text.contains(&approved_text()), "{text}");
-        assert!(front.approvals().is_empty());
-    });
-}
-
-/// Where no person can be asked, it is refused at once: the session's one
-/// client can review (so the tool is declared and its approvals are open)
-/// but answers no approval question, and that is what decides.
-#[test]
-fn with_no_person_to_ask_it_is_refused() {
-    let world = World::new("source_nobody", reading("probe"));
-    approved_probe(&world);
-    let core = reviewing_core(&world);
-    world.run(async {
-        let mut info = ClientInfo::user();
-        info.capabilities.reviews = true;
-        info.capabilities.approvals = false;
-        let front = Front::start_as(&world, &core, info, SessionSettings::default())
-            .await
-            .expect("the session starts");
-        front.prompt("Show me my probe.").await;
-        front.turns(1).await;
-        let (outcome, text) = last_result(&front);
-        assert_eq!(outcome, "denied", "{text}");
-        assert!(text.contains("nobody here can be asked"), "{text}");
-        assert!(!text.contains(&approved_text()), "{text}");
     });
 }
 

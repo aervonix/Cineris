@@ -431,12 +431,22 @@ fn a_change_carries_the_approved_version_from_its_copy() {
     );
 }
 
-/// A yes with no signature, one that is not one, one by another key, or
-/// one over another proposal than the one asked is refused, approves
-/// nothing, and the review stays open for the person's own.
+/// The answers to an open review that are refused, each checked in turn on
+/// the one review, which none of them settles:
+/// - only the session's `user` clients that declared `reviews` are put a
+///   review: a user's client that did not, an observer and a supervisor are
+///   put nothing, and an answer from any of them is refused;
+/// - a yes with no signature, one that is not one, one by another key, or
+///   one over another proposal than the one asked is refused.
+///
+/// None approves anything, and the review stays open for the person's own
+/// yes, which is taken.
 #[test]
-fn a_yes_not_signed_over_the_proposal_asked_leaves_the_review_open() {
-    let world = World::new("propose_unsigned", proposing("c1", proposal_of(ONE_TOOL)));
+fn the_answers_a_review_refuses_leave_it_open() {
+    let world = World::new(
+        "propose_refused_answers",
+        proposing("c1", proposal_of(ONE_TOOL)),
+    );
     let recorder = Recorder::answering([Then::Approved {
         destination: "there".to_owned(),
         tools: Vec::new(),
@@ -444,8 +454,38 @@ fn a_yes_not_signed_over_the_proposal_asked_leaves_the_review_open() {
     let core = reviewing_core(&world, &recorder);
     world.run(async {
         let front = open(&world, &core).await;
+        let plain = front.join(ClientInfo::user()).await;
+        let observer = front.join(ClientInfo::observer()).await;
+        let supervisor = front
+            .join(ClientInfo {
+                role: ClientRole::Supervisor,
+                ..reviewer()
+            })
+            .await;
         front.prompt("Write me a probe.").await;
         let (id, request) = review(&front, 0).await;
+
+        // Another client than one of the person's that can sign.
+        for (who, other) in [
+            ("user", &plain),
+            ("observer", &observer),
+            ("supervisor", &supervisor),
+        ] {
+            other.drain();
+            assert!(
+                reviews_in(&other.seen.borrow()).is_empty(),
+                "the {who} client was put the review"
+            );
+            let refused =
+                answer(other, &id, yes_by(crate::person(), &request.proposal)).unwrap_err();
+            assert_eq!(
+                refused.code, "role_not_allowed",
+                "the {who} client's answer: {}",
+                refused.message
+            );
+        }
+
+        // A yes not signed over the proposal asked.
         let unsigned = ExtensionReviewResponse {
             approved: true,
             ..ExtensionReviewResponse::default()
@@ -474,8 +514,10 @@ fn a_yes_not_signed_over_the_proposal_asked_leaves_the_review_open() {
             );
         }
         settle().await;
-        assert!(recorder.given().is_empty(), "an unsigned yes approved");
+        assert!(recorder.given().is_empty(), "a refused answer approved");
         assert!(front.ends().is_empty(), "the review was settled");
+
+        // The person's own yes is taken.
         answer(&front, &id, yes_by(crate::person(), &request.proposal))
             .expect("the person's yes is taken");
         front.turns(1).await;
@@ -556,76 +598,97 @@ fn pins_that_moved_under_a_yes_ask_again() {
     });
 }
 
-/// Only the session's `user` clients that declared `reviews` are put a
-/// review: a user's client that did not, an observer and a supervisor are
-/// put nothing, and an answer from any of them is refused.
+/// What refuses the tool at once, before any check, each in a session of
+/// its own on one core, its approvals open (the setup the three share):
+/// - where no client of the session can sign, a proposal whose script does
+///   not even parse is refused for that, not for its script;
+/// - at `read-only`, since an approval writes files;
+/// - a name that differs only in case from one of the user's own extensions
+///   names another extension: refused as `ext add` refuses it, and never put
+///   to the person (on Windows the two would be one folder, and a yes would
+///   replace the user's).
+///
+/// Each refusal is checked in its own session and changes nothing the next
+/// is checked in: none writes, none is put to anyone, and the folder in
+/// another case is there from the start, where the first two refuse before
+/// any name is looked at.
 #[test]
-fn only_a_user_client_that_declared_reviews_is_put_a_review() {
-    let world = World::new("propose_who", proposing("c1", proposal_of(ONE_TOOL)));
+fn what_refuses_it_before_any_check_with_the_approvals_open() {
+    let mut script: Vec<Response> = proposing("c1", unfit()).into();
+    script.extend(proposing("c2", unfit()));
+    script.extend(proposing("c3", proposal_of(ONE_TOOL)));
+    let world = World::new("propose_refused_at_once", script);
+    let theirs = crate::extensions_found::users(&world)
+        .parent()
+        .unwrap()
+        .join("PROBE");
+    std::fs::create_dir_all(&theirs).unwrap();
+    std::fs::write(
+        theirs.join("extension.toml"),
+        "api = 1\nname = \"PROBE\"\nversion = \"0.1.0\"\nmain = \"main.js\"\n",
+    )
+    .unwrap();
+    std::fs::write(theirs.join("main.js"), "").unwrap();
     let recorder = Recorder::answering([]);
     let core = reviewing_core(&world, &recorder);
     world.run(async {
-        let front = open(&world, &core).await;
-        let plain = front.join(ClientInfo::user()).await;
-        let observer = front.join(ClientInfo::observer()).await;
-        let supervisor = front
-            .join(ClientInfo {
-                role: ClientRole::Supervisor,
-                ..reviewer()
-            })
-            .await;
-        front.prompt("Write me a probe.").await;
-        let (id, _) = review(&front, 0).await;
-        for (who, other) in [
-            ("user", &plain),
-            ("observer", &observer),
-            ("supervisor", &supervisor),
-        ] {
-            other.drain();
-            assert!(
-                reviews_in(&other.seen.borrow()).is_empty(),
-                "the {who} client was put the review"
-            );
-            let refused = answer(
-                other,
-                &id,
-                yes_by(crate::person(), &review(&front, 0).await.1.proposal),
-            )
-            .unwrap_err();
-            assert_eq!(
-                refused.code, "role_not_allowed",
-                "{who}: {}",
-                refused.message
-            );
-        }
-        assert!(recorder.given().is_empty());
-        // The person's no settles it.
-        answer(&front, &id, ExtensionReviewResponse::default()).unwrap();
-        front.turns(1).await;
-    });
-}
-
-/// Where no client of the session can sign, the tool is refused at once,
-/// before any check: a proposal whose script does not even parse is
-/// refused for that, not for its script.
-#[test]
-fn with_no_client_that_can_sign_it_is_refused_before_any_check() {
-    let world = World::new("propose_no_reviewer", proposing("c1", unfit()));
-    let recorder = Recorder::answering([]);
-    let core = reviewing_core(&world, &recorder);
-    world.run(async {
+        // No client that can sign.
+        let case = "no client that can sign";
         let front = Front::start(&world, &core).await;
         front.prompt("Write me a probe.").await;
         front.turns(1).await;
         let (outcome, text) = last_result(&front);
-        assert_eq!(outcome, "denied", "{text}");
-        assert!(text.contains("can review and sign"), "{text}");
-        assert!(!text.contains("checks"), "a check ran first: {text}");
+        assert_eq!(outcome, "denied", "{case}: {text}");
+        assert!(text.contains("can review and sign"), "{case}: {text}");
+        assert!(
+            !text.contains("checks"),
+            "{case}: a check ran first: {text}"
+        );
         assert!(
             !text.contains("short~1.js"),
-            "the snapshot was made first: {text}"
+            "{case}: the snapshot was made first: {text}"
         );
+
+        // At `read-only`.
+        let case = "read-only";
+        let settings = SessionSettings {
+            level: Some(Level::ReadOnly),
+            ..SessionSettings::default()
+        };
+        let front = Front::start_as(&world, &core, reviewer(), settings)
+            .await
+            .expect("the session starts");
+        front.prompt("Write me a probe.").await;
+        front.turns(1).await;
+        let (outcome, text) = last_result(&front);
+        assert_eq!(outcome, "denied", "{case}: {text}");
+        assert!(text.contains("`read-only`"), "{case}: {text}");
+        assert!(
+            !text.contains("short~1.js"),
+            "{case}: the snapshot was made first: {text}"
+        );
+        assert!(
+            reviews_in(&front.seen.borrow()).is_empty(),
+            "{case}: a review was put"
+        );
+
+        // A name differing only in case from the user's `PROBE`.
+        let case = "a name differing only in case";
+        let front = open(&world, &core).await;
+        let before = on_disk(&world);
+        front.prompt("Write me a probe.").await;
+        front.turns(1).await;
+        assert!(
+            reviews_in(&front.seen.borrow()).is_empty(),
+            "{case}: a review was put"
+        );
+        let (outcome, text) = last_result(&front);
+        assert_ne!(outcome, "success", "{case}: {text}");
+        assert!(text.contains("`PROBE`"), "{case}: {text}");
+        assert!(text.contains("only in case"), "{case}: {text}");
+        assert_eq!(on_disk(&world), before, "{case}: something was written");
     });
+    assert!(recorder.given().is_empty());
 }
 
 /// While the person's approvals are locked in the core, the tool is refused
@@ -660,33 +723,6 @@ fn while_the_approvals_are_locked_it_is_refused_before_any_check() {
         assert_eq!(on_disk(&world), before);
     });
     assert!(recorder.given().is_empty());
-}
-
-/// At `read-only` the tool is refused at once: an approval writes files.
-#[test]
-fn at_read_only_it_is_refused_before_any_check() {
-    let world = World::new("propose_read_only", proposing("c1", unfit()));
-    let recorder = Recorder::answering([]);
-    let core = reviewing_core(&world, &recorder);
-    world.run(async {
-        let settings = SessionSettings {
-            level: Some(Level::ReadOnly),
-            ..SessionSettings::default()
-        };
-        let front = Front::start_as(&world, &core, reviewer(), settings)
-            .await
-            .expect("the session starts");
-        front.prompt("Write me a probe.").await;
-        front.turns(1).await;
-        let (outcome, text) = last_result(&front);
-        assert_eq!(outcome, "denied", "{text}");
-        assert!(text.contains("`read-only`"), "{text}");
-        assert!(
-            !text.contains("short~1.js"),
-            "the snapshot was made first: {text}"
-        );
-        assert!(reviews_in(&front.seen.borrow()).is_empty());
-    });
 }
 
 /// A `deny` rule on the tool's name refuses it, as any rule does.
@@ -1025,41 +1061,6 @@ fn a_proposal_that_fails_its_checks_comes_back_to_the_model_with_the_reason() {
     assert!(recorder.given().is_empty());
 }
 
-/// A name that differs only in case from one of the user's own extensions
-/// names another extension: refused before any check, as `ext add`
-/// refuses it, and never put to the person (on Windows the two would be one
-/// folder, and a yes would replace the user's).
-#[test]
-fn a_name_differing_only_in_case_from_a_users_extension_is_refused() {
-    let world = World::new("propose_case", proposing("c1", proposal_of(ONE_TOOL)));
-    let theirs = crate::extensions_found::users(&world)
-        .parent()
-        .unwrap()
-        .join("PROBE");
-    std::fs::create_dir_all(&theirs).unwrap();
-    std::fs::write(
-        theirs.join("extension.toml"),
-        "api = 1\nname = \"PROBE\"\nversion = \"0.1.0\"\nmain = \"main.js\"\n",
-    )
-    .unwrap();
-    std::fs::write(theirs.join("main.js"), "").unwrap();
-    let recorder = Recorder::answering([]);
-    let core = reviewing_core(&world, &recorder);
-    world.run(async {
-        let front = open(&world, &core).await;
-        let before = on_disk(&world);
-        front.prompt("Write me a probe.").await;
-        front.turns(1).await;
-        assert!(reviews_in(&front.seen.borrow()).is_empty());
-        let (outcome, text) = last_result(&front);
-        assert_ne!(outcome, "success", "{text}");
-        assert!(text.contains("`PROBE`"), "{text}");
-        assert!(text.contains("only in case"), "{text}");
-        assert_eq!(on_disk(&world), before);
-    });
-    assert!(recorder.given().is_empty());
-}
-
 /// The model is told each new command as it is typed, `/name:command`,
 /// once the session's own approval has loaded it.
 #[test]
@@ -1180,13 +1181,23 @@ fn while_locked_a_review_with_no_proposal_is_signed_once_the_core_proposes_it() 
     });
 }
 
-/// A yes to a review put with no proposal, before the core proposed one,
-/// is refused as an unsigned yes is, approves nothing, and the review
-/// stays open: whatever it is signed over.
+/// A review put while the approvals are locked, in a core whose front end
+/// can open them, refuses what comes before the core's own proposal for it,
+/// each checked in turn on its one session and core (none of them marks,
+/// proposes or settles anything the next is checked against):
+/// - `Core::propose_review` proposes only for the session's own pending
+///   review, with the approvals open: refused while they are locked, for a
+///   hash no review of the session has, and for another session's review;
+///   and the review is put again only for that hash in that session;
+/// - a yes before the core proposed is refused as an unsigned yes is,
+///   approves nothing, and the review stays open: whatever it is signed
+///   over.
+///
+/// The person's no then settles it, as theirs, and its review is gone.
 #[test]
-fn a_yes_before_the_core_proposes_is_refused() {
+fn before_the_core_proposes_a_locked_review_refuses_a_yes_and_others_proposals() {
     let world = World::new(
-        "propose_locked_early_yes",
+        "propose_locked_refusals",
         proposing("c1", proposal_of(ONE_TOOL)),
     );
     let recorder = Recorder::answering([]);
@@ -1194,10 +1205,45 @@ fn a_yes_before_the_core_proposes_is_refused() {
     core.approve_with(Arc::clone(&recorder));
     world.run(async {
         let front = open(&world, &core).await;
+        let other = open(&world, &core).await;
         front.prompt("Write me a probe.").await;
         let (id, request) = review(&front, 0).await;
         assert_eq!(request.proposal, None);
+
+        // `propose_review`, locked, then for another hash or session.
+        let locked = core
+            .propose_review(&front.session, &request.hash)
+            .unwrap_err();
+        assert!(
+            locked.contains("not open"),
+            "propose_review while locked: {locked}"
+        );
         core.open_approvals(crate::person().key()).unwrap();
+        let unknown = core
+            .propose_review(&front.session, &"0".repeat(64))
+            .unwrap_err();
+        assert!(
+            unknown.contains("no review"),
+            "propose_review for another hash: {unknown}"
+        );
+        let theirs = core
+            .propose_review(&other.session, &request.hash)
+            .unwrap_err();
+        assert!(
+            theirs.contains("no review"),
+            "propose_review for another session: {theirs}"
+        );
+        // Put again only for the review of that hash in that session.
+        assert!(
+            !core.review_again(&front.session, &"0".repeat(64)),
+            "review_again for another hash"
+        );
+        assert!(
+            !core.review_again(&other.session, &request.hash),
+            "review_again for another session"
+        );
+
+        // A yes before the core proposed.
         let elsewhere = ApprovalProposal::UserPins {
             revision: 1,
             pins: Vec::new(),
@@ -1209,10 +1255,10 @@ fn a_yes_before_the_core_proposes_is_refused() {
         };
         for (case, response) in [
             (
-                "signed over other pins",
+                "a yes before the proposal, signed over other pins",
                 signed_yes(crate::person(), &elsewhere),
             ),
-            ("unsigned", unsigned),
+            ("a yes before the proposal, unsigned", unsigned),
         ] {
             let refused = answer(&front, &id, response).unwrap_err();
             assert_eq!(
@@ -1226,47 +1272,14 @@ fn a_yes_before_the_core_proposes_is_refused() {
             recorder.given().is_empty(),
             "a yes before the proposal approved"
         );
-        assert!(front.ends().is_empty(), "the review was settled");
-        answer(&front, &id, ExtensionReviewResponse::default()).unwrap();
-        front.turns(1).await;
-        assert_eq!(last_result(&front).0, "denied");
-    });
-}
+        assert!(
+            front.ends().is_empty(),
+            "a yes before the proposal settled the review"
+        );
 
-/// `Core::propose_review` proposes only for the session's own pending
-/// review, with the approvals open: refused while they are locked, for a
-/// hash no review of the session has, and for another session's review.
-#[test]
-fn propose_review_is_refused_while_locked_for_another_hash_or_session() {
-    let world = World::new(
-        "propose_review_refusals",
-        proposing("c1", proposal_of(ONE_TOOL)),
-    );
-    let core = unlocking_core(&world);
-    world.run(async {
-        let front = open(&world, &core).await;
-        let other = open(&world, &core).await;
-        front.prompt("Write me a probe.").await;
-        let (id, request) = review(&front, 0).await;
-        let locked = core
-            .propose_review(&front.session, &request.hash)
-            .unwrap_err();
-        assert!(locked.contains("not open"), "{locked}");
-        core.open_approvals(crate::person().key()).unwrap();
-        let unknown = core
-            .propose_review(&front.session, &"0".repeat(64))
-            .unwrap_err();
-        assert!(unknown.contains("no review"), "{unknown}");
-        let theirs = core
-            .propose_review(&other.session, &request.hash)
-            .unwrap_err();
-        assert!(theirs.contains("no review"), "{theirs}");
-        // Put again only for the review of that hash in that session.
-        assert!(!core.review_again(&front.session, &"0".repeat(64)));
-        assert!(!core.review_again(&other.session, &request.hash));
+        // The person's no: neither refusal marked it, and it is theirs.
         answer(&front, &id, ExtensionReviewResponse::default()).unwrap();
         front.turns(1).await;
-        // Neither marked it: the no is the person's.
         let (outcome, text) = last_result(&front);
         assert_eq!(outcome, "denied", "{text}");
         assert_eq!(reviews_in(&front.seen.borrow()).len(), 1, "put again");
