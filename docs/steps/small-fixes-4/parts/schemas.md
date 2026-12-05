@@ -37,6 +37,14 @@ The constructors, from the symbols of the unstripped build:
 
 Windows was not measured here.
 
+## The review
+
+An independent review read the diff against the request before the first push. It ran the byte test at the commit that adds it (the captures are `main`'s bytes), the tools' tests at the head, and the ten breaks, and found no tool definition whose bytes changed and no tool whose behaviour changed. What it raised, and what was done:
+
+- **A text that does not read became no schema.** `schema_from_text` took the default, `null`, for a text that is not JSON, and the argument check reads a schema that is not an object as nothing to enforce: every limit of that tool would have gone with no word, caught only by the tool's capture test. It now panics where the tool is made, so every test that makes the tool fails.
+- **Its comment said "never the default"**, which only the tests held. The comment now says what the code does.
+- **The limits now written only in the text had no test of a call past them** except `list`'s. `edit`, `search` and `outline` each have a unit test that a call at each limit is valid and one past it is refused (`<module>::tests::a_call_past_the_schemas_limits_is_refused`).
+
 ## Left as it is
 
 - **`shell`'s schema** (in `shell::described`, 6,169 bytes with the description's `format!`) is not a constant: the working directory's default, the time limit's maximum and its description come from the configuration. It could be read from text with those three filled in afterwards; that is not done here.
