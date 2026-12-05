@@ -211,20 +211,23 @@ impl Entry {
         fn strings(items: &[String]) -> Value {
             Value::Array(items.iter().cloned().map(Value::String).collect())
         }
-        fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
-            Value::Object(
-                fields
-                    .into_iter()
-                    .map(|(key, value)| (key.to_owned(), value))
-                    .collect::<Map<String, Value>>(),
-            )
+        // One function for every object, its fields inserted one by one: a
+        // map collected from an array of each length put a sort of its own
+        // in the binary for each length, about 13 KiB in all. `write_sorted`
+        // sorts the keys either way.
+        fn object(fields: Vec<(&str, Value)>) -> Value {
+            let mut map = Map::new();
+            for (key, value) in fields {
+                map.insert(key.to_owned(), value);
+            }
+            Value::Object(map)
         }
         let registration = &self.registration;
         let tools = registration
             .tools
             .iter()
             .map(|tool| {
-                object([
+                object(vec![
                     ("name", Value::String(tool.name.clone())),
                     ("description", Value::String(tool.description.clone())),
                     ("input", tool.input.clone()),
@@ -236,7 +239,7 @@ impl Entry {
             .commands
             .iter()
             .map(|command| {
-                object([
+                object(vec![
                     ("name", Value::String(command.name.clone())),
                     ("description", Value::String(command.description.clone())),
                     ("arguments", strings(&command.arguments)),
@@ -247,7 +250,7 @@ impl Entry {
             .hooks
             .iter()
             .map(|hook| {
-                object([
+                object(vec![
                     ("event", Value::String(hook.event.clone())),
                     ("tools", strings(&hook.tools)),
                     ("observe", Value::Bool(hook.observe)),
@@ -258,7 +261,7 @@ impl Entry {
                 ])
             })
             .collect();
-        let mut value = object([
+        let mut value = object(vec![
             ("name", Value::String(self.name.clone())),
             ("api", Value::from(self.api)),
             ("tools", Value::Array(tools)),
