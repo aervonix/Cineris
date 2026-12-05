@@ -2485,6 +2485,7 @@ pub(crate) const PROMPT_TESTS_ON_WINDOWS: &[&str] = &[
     "approvals::sys_the_application_asks_for_the_password_when_a_session_has_approvals_to_use",
     "approvals::sys_no_password_is_asked_at_a_subcommand_or_a_run_while_a_debugger_is_attached",
     "approvals::sys_a_sessions_command_may_read_the_status_and_not_reset_the_password",
+    "approvals::sys_config_approve_signs_the_users_own_file_at_a_terminal",
 ];
 
 /// `cargo xtask prompt-tests-on-windows`: runs [`PROMPT_TESTS_ON_WINDOWS`],
