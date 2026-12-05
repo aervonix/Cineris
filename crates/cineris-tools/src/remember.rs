@@ -21,7 +21,7 @@ use serde_json::json;
 use crate::args;
 use crate::blocking::run_blocking;
 use crate::context::{PlanCx, RunCx};
-use crate::contract::{BoxFuture, Json, Plan, Tool, ToolOutput, ToolSpec};
+use crate::contract::{BoxFuture, Json, Plan, Tool, ToolOutput, ToolSpec, schema_from_text};
 use crate::result::{ToolError, ToolResult};
 
 /// The longest `text` of a proposal, in characters: one or two sentences.
@@ -127,6 +127,58 @@ impl Proposals for MemoryProposals {
     }
 }
 
+/// The tool's argument schema ([`schema_from_text`]).
+const SCHEMA: &str = r#"{
+    "type": "object",
+    "properties": {
+        "kind": {
+            "type": "string",
+            "enum": ["fact", "convention"],
+            "description": "A fact about the project, or a rule its code and its contributors follow."
+        },
+        "text": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The entry, in one or two sentences."
+        },
+        "evidence": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Where this was learned: a path and line, a command, or the user's words."
+        },
+        "check": {
+            "type": "object",
+            "description": "Optional: a read-only test that shows the entry still holds.",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "enum": ["exists", "contains", "command"],
+                    "description": "`exists`: `path` exists. `contains`: a search of `path` finds `pattern`. `command`: `command` exits with success."
+                },
+                "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "For `exists` and `contains`: a path inside the workspace."
+                },
+                "pattern": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "For `contains`: a regular expression."
+                },
+                "command": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "For `command`: a command that only reads."
+                }
+            },
+            "required": ["kind"],
+            "additionalProperties": false
+        }
+    },
+    "required": ["kind", "text", "evidence"],
+    "additionalProperties": false
+}"#;
+
 /// The `remember` tool.
 pub struct RememberTool {
     spec: ToolSpec,
@@ -147,56 +199,7 @@ impl RememberTool {
                  proposal: it is used only after the user accepts it, so do not rely on it in \
                  this session. Do not propose what the project's instruction files already \
                  say, or anything that is only true of the current task.",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "kind": {
-                            "type": "string",
-                            "enum": ["fact", "convention"],
-                            "description": "A fact about the project, or a rule its code and its contributors follow."
-                        },
-                        "text": {
-                            "type": "string",
-                            "minLength": 1,
-                            "description": "The entry, in one or two sentences."
-                        },
-                        "evidence": {
-                            "type": "string",
-                            "minLength": 1,
-                            "description": "Where this was learned: a path and line, a command, or the user's words."
-                        },
-                        "check": {
-                            "type": "object",
-                            "description": "Optional: a read-only test that shows the entry still holds.",
-                            "properties": {
-                                "kind": {
-                                    "type": "string",
-                                    "enum": ["exists", "contains", "command"],
-                                    "description": "`exists`: `path` exists. `contains`: a search of `path` finds `pattern`. `command`: `command` exits with success."
-                                },
-                                "path": {
-                                    "type": "string",
-                                    "minLength": 1,
-                                    "description": "For `exists` and `contains`: a path inside the workspace."
-                                },
-                                "pattern": {
-                                    "type": "string",
-                                    "minLength": 1,
-                                    "description": "For `contains`: a regular expression."
-                                },
-                                "command": {
-                                    "type": "string",
-                                    "minLength": 1,
-                                    "description": "For `command`: a command that only reads."
-                                }
-                            },
-                            "required": ["kind"],
-                            "additionalProperties": false
-                        }
-                    },
-                    "required": ["kind", "text", "evidence"],
-                    "additionalProperties": false
-                }),
+                schema_from_text(SCHEMA),
             ),
             proposals,
         }
@@ -380,5 +383,22 @@ impl Tool for RememberTool {
                 Err(error) => args::unfinished(error, "remember"),
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The schema read from its text is the one the model was sent when
+    /// `json!` built it, value and bytes (`fixtures/schemas/remember.json`,
+    /// captured from that code).
+    #[test]
+    fn the_schema_is_the_one_captured() {
+        let schema = crate::contract::schema_from_text(SCHEMA);
+        crate::contract::assert_schema_is_captured(
+            &schema,
+            include_str!("../fixtures/schemas/remember.json"),
+        );
     }
 }

@@ -20,13 +20,31 @@ use crate::checkpoint::Editing;
 use crate::context::{PlanCx, RunCx};
 use crate::contract::{
     BoxFuture, Concurrency, ConcurrencyClass, Effect, Json, Plan, Preview, Tool, ToolOutput,
-    ToolSpec,
+    ToolSpec, schema_from_text,
 };
 use crate::diff;
 use crate::matching;
 use crate::output::count;
 use crate::result::{ToolError, ToolResult};
 use crate::textfile::{BOM, Text};
+
+/// The tool's argument schema ([`schema_from_text`]).
+const SCHEMA: &str = r#"{
+    "type": "object",
+    "properties": {
+        "path": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The file: relative to the workspace, absolute, or starting with ~."
+        },
+        "content": {
+            "type": "string",
+            "description": "The full new content of the file."
+        }
+    },
+    "required": ["path", "content"],
+    "additionalProperties": false
+}"#;
 
 /// The `write` tool.
 #[derive(Debug)]
@@ -48,22 +66,7 @@ impl WriteTool {
                  this session and not have changed since, or the call fails and says to read \
                  it first. To change part of a file, use `edit`: it sends less. The result is \
                  a one-line confirmation with the number of lines written.",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "path": {
-                            "type": "string",
-                            "minLength": 1,
-                            "description": "The file: relative to the workspace, absolute, or starting with ~."
-                        },
-                        "content": {
-                            "type": "string",
-                            "description": "The full new content of the file."
-                        }
-                    },
-                    "required": ["path", "content"],
-                    "additionalProperties": false
-                }),
+                schema_from_text(SCHEMA),
             )
             .concurrency(ConcurrencyClass::Keyed),
             editing,
@@ -265,6 +268,18 @@ pub(crate) fn lines_word(lines: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The schema read from its text is the one the model was sent when
+    /// `json!` built it, value and bytes (`fixtures/schemas/write.json`,
+    /// captured from that code).
+    #[test]
+    fn the_schema_is_the_one_captured() {
+        let schema = crate::contract::schema_from_text(SCHEMA);
+        crate::contract::assert_schema_is_captured(
+            &schema,
+            include_str!("../fixtures/schemas/write.json"),
+        );
+    }
 
     #[test]
     fn a_change_that_did_not_report_back_does_not_claim_that_nothing_changed() {

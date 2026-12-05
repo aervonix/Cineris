@@ -52,6 +52,7 @@ use crate::args;
 use crate::context::{PlanCx, RunCx};
 use crate::contract::{
     BoxFuture, Concurrency, ConcurrencyClass, Effect, Json, Plan, Tool, ToolOutput, ToolSpec,
+    schema_from_text,
 };
 use crate::output::count;
 use crate::result::{ToolError, ToolResult};
@@ -72,8 +73,6 @@ pub const SOURCE_DESCRIPTION_BYTES: usize = 200;
 
 /// How many tools a search returns unless the call says otherwise.
 const DEFAULT_LIMIT: u64 = 8;
-/// The most tools one search returns.
-const MAX_LIMIT: u64 = 25;
 
 /// Why a source could not be registered.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -601,6 +600,27 @@ fn check_name(name: &str) -> Result<(), RegistryError> {
     }
 }
 
+/// `tool_search`'s argument schema ([`schema_from_text`]). The most tools
+/// one search returns (25) is its `maximum`, which the check of a call's
+/// arguments keeps to.
+const SEARCH_SCHEMA: &str = r#"{
+    "type": "object",
+    "properties": {
+        "query": {
+            "type": "string",
+            "description": "Words to look for, or `source/` for all of one source's tools."
+        },
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 25,
+            "description": "The most tools to return. 8 unless given."
+        }
+    },
+    "required": ["query"],
+    "additionalProperties": false
+}"#;
+
 /// The `tool_search` tool.
 pub struct ToolSearch {
     spec: ToolSpec,
@@ -619,23 +639,7 @@ impl ToolSearch {
                  followed by `/` to list everything that source offers. Each result is a tool's \
                  full name, its description and the schema of its arguments. Run one with \
                  `tool_call`.",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "query": {
-                            "type": "string",
-                            "description": "Words to look for, or `source/` for all of one source's tools."
-                        },
-                        "limit": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "maximum": MAX_LIMIT,
-                            "description": "The most tools to return. 8 unless given."
-                        }
-                    },
-                    "required": ["query"],
-                    "additionalProperties": false
-                }),
+                schema_from_text(SEARCH_SCHEMA),
             ),
             registry,
         }
@@ -768,6 +772,24 @@ impl ToolSearch {
     }
 }
 
+/// `tool_call`'s argument schema ([`schema_from_text`]).
+const CALL_SCHEMA: &str = r#"{
+    "type": "object",
+    "properties": {
+        "tool": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The tool's full name, as tool_search gave it."
+        },
+        "arguments": {
+            "type": "object",
+            "description": "The tool's arguments. An empty object for a tool that takes none."
+        }
+    },
+    "required": ["tool"],
+    "additionalProperties": false
+}"#;
+
 /// The `tool_call` tool.
 pub struct ToolCall {
     spec: ToolSpec,
@@ -784,22 +806,7 @@ impl ToolCall {
                 "Run a tool found with `tool_search`. `tool` is its full name, `source/tool`, \
                  and `arguments` an object that fits the schema the search showed. The \
                  arguments are checked against that schema before the tool runs.",
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "tool": {
-                            "type": "string",
-                            "minLength": 1,
-                            "description": "The tool's full name, as tool_search gave it."
-                        },
-                        "arguments": {
-                            "type": "object",
-                            "description": "The tool's arguments. An empty object for a tool that takes none."
-                        }
-                    },
-                    "required": ["tool"],
-                    "additionalProperties": false
-                }),
+                schema_from_text(CALL_SCHEMA),
             )
             // What the pair reaches is third-party code: it asks unless a
             // rule allows the tool by name. Each call is planned by the tool
@@ -932,5 +939,34 @@ impl Tool for ToolCall {
             // or not it fits.
             crate::execute_produced(dynamic.tool.as_ref(), dynamic.plan, cx, out).await
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The schema read from its text is the one the model was sent when
+    /// `json!` built it, value and bytes (`fixtures/schemas/tool_search.json`,
+    /// captured from that code).
+    #[test]
+    fn the_search_schema_is_the_one_captured() {
+        let schema = crate::contract::schema_from_text(SEARCH_SCHEMA);
+        crate::contract::assert_schema_is_captured(
+            &schema,
+            include_str!("../fixtures/schemas/tool_search.json"),
+        );
+    }
+
+    /// The schema read from its text is the one the model was sent when
+    /// `json!` built it, value and bytes (`fixtures/schemas/tool_call.json`,
+    /// captured from that code).
+    #[test]
+    fn the_call_schema_is_the_one_captured() {
+        let schema = crate::contract::schema_from_text(CALL_SCHEMA);
+        crate::contract::assert_schema_is_captured(
+            &schema,
+            include_str!("../fixtures/schemas/tool_call.json"),
+        );
     }
 }

@@ -1,0 +1,83 @@
+# Small fixes IV, the built-in tools' schemas as JSON text: each tool's
+# schema, read from its text, is the one the model was sent when `json!`
+# built it. One word of each text changed must fail its tool's test.
+
+[break] remember-schema-text-asks-less
+rule: The `remember` tool's schema, read from its text, is the one captured from the `json!` that built it: the definition the model is sent does not change.
+file: crates/cineris-tools/src/remember.rs
+in-string: required": ["kind", "text", "evidence"]
+replace: required": ["kind", "text"]
+caught-by:
+    cineris-tools remember::tests::the_schema_is_the_one_captured
+
+[break] search-schema-text-allows-more
+rule: The `search` tool's schema, read from its text, is the one captured from the `json!` that built it: the definition the model is sent does not change.
+file: crates/cineris-tools/src/search.rs
+in-string: maximum": 2000
+replace: maximum": 20000
+caught-by:
+    cineris-tools search::tests::the_schema_is_the_one_captured
+
+[break] edit-schema-text-allows-more
+rule: The `edit` tool's schema, read from its text, is the one captured from the `json!` that built it: the definition the model is sent does not change.
+file: crates/cineris-tools/src/edit.rs
+in-string: maxItems": 100,
+replace: maxItems": 1000,
+caught-by:
+    cineris-tools edit::tests::the_schema_is_the_one_captured
+
+[break] plan-schema-text-allows-more
+rule: The `plan` tool's schema, read from its text, is the one captured from the `json!` that built it: the definition the model is sent does not change.
+file: crates/cineris-tools/src/plan.rs
+in-string: maxLength": 40,
+replace: maxLength": 400,
+caught-by:
+    cineris-tools plan::tests::the_schema_is_the_one_captured
+
+[break] list-schema-text-allows-more
+rule: The `list` tool's schema, read from its text, is the one captured from the `json!` that built it: the definition the model is sent does not change.
+file: crates/cineris-tools/src/list.rs
+in-string: maximum": 5000
+replace: maximum": 50000
+caught-by:
+    cineris-tools list::tests::the_schema_is_the_one_captured
+
+[break] write-schema-text-says-less
+rule: The `write` tool's schema, read from its text, is the one captured from the `json!` that built it: the definition the model is sent does not change.
+file: crates/cineris-tools/src/write.rs
+in-string: The full new content of the file.
+replace: The content of the file.
+caught-by:
+    cineris-tools write::tests::the_schema_is_the_one_captured
+
+[break] read-schema-text-asks-from-zero
+rule: The `read` tool's schema, read from its text, is the one captured from the `json!` that built it: the definition the model is sent does not change.
+file: crates/cineris-tools/src/read.rs
+in-string: The first line to return, counted from 1.
+replace: The first line to return, counted from 0.
+caught-by:
+    cineris-tools read::tests::the_schema_is_the_one_captured
+
+[break] outline-schema-text-allows-more
+rule: The `outline` tool's schema, read from its text, is the one captured from the `json!` that built it: the definition the model is sent does not change.
+file: crates/cineris-tools/src/outline.rs
+in-string: maximum": 8,
+replace: maximum": 80,
+caught-by:
+    cineris-tools outline::tests::the_schema_is_the_one_captured
+
+[break] tool-search-schema-text-allows-more
+rule: The `tool_search` tool's schema, read from its text, is the one captured from the `json!` that built it: the definition the model is sent does not change.
+file: crates/cineris-tools/src/registry.rs
+in-string: maximum": 25,
+replace: maximum": 250,
+caught-by:
+    cineris-tools registry::tests::the_search_schema_is_the_one_captured
+
+[break] tool-call-schema-text-asks-less
+rule: The `tool_call` tool's schema, read from its text, is the one captured from the `json!` that built it: the definition the model is sent does not change.
+file: crates/cineris-tools/src/registry.rs
+in-string: required": ["tool"]
+replace: required": []
+caught-by:
+    cineris-tools registry::tests::the_call_schema_is_the_one_captured
