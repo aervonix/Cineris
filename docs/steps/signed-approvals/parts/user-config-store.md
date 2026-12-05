@@ -55,3 +55,11 @@ The protocol's values test reads the new unit, and refuses a `content` that is n
 - the same content asked again;
 - the revision restarted over a store that is not the person's, or not raised;
 - the store written open to others.
+
+Each was caught by `cargo xtask mutate signed-approvals-user-config-store` in one run of `--jobs 2`: 12 did what the list expects, none flagged.
+
+## What ran
+
+- `cargo xtask test --dependents -p cineris-policy`: 1,740 passed (`cineris-policy`, `cineris-cli`, `cineris-core`, `cineris-ext`, `cineris-rpc`);
+- `cargo xtask test -p cineris-protocol`: 28 passed;
+- `cargo xtask clippy -p cineris-policy` and `cargo xtask check`: clean.
