@@ -568,7 +568,7 @@ fn words(title: &str, lines: Vec<String>) -> ShownSection {
 }
 
 /// The request's files, the main module first, then by path.
-fn in_order<'a>(files: &'a [ReviewFile], main: &str) -> Vec<&'a ReviewFile> {
+pub(crate) fn in_order<'a>(files: &'a [ReviewFile], main: &str) -> Vec<&'a ReviewFile> {
     main_first(files.iter().map(|file| file.path.as_str()).collect(), main)
         .into_iter()
         .filter_map(|path| file_at(files, path))
@@ -812,7 +812,7 @@ fn lines_of(text: &str) -> Vec<&str> {
 
 /// For a change: each file's unified diff against the approved version, in
 /// the files' order, a file added or taken away diffed against nothing.
-fn diffs(before: &[ReviewFile], after: &[ReviewFile], main: &str) -> Vec<ShownSection> {
+pub(crate) fn diffs(before: &[ReviewFile], after: &[ReviewFile], main: &str) -> Vec<ShownSection> {
     let paths = main_first(
         before
             .iter()

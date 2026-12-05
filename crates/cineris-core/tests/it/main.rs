@@ -82,6 +82,8 @@ mod no_engine;
 mod plan;
 #[cfg(feature = "scripts")]
 mod proposing;
+#[cfg(feature = "scripts")]
+mod proposing_source;
 mod provider;
 mod put_back;
 mod redecide;

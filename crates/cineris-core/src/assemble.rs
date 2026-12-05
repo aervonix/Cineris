@@ -3771,6 +3771,7 @@ pub(crate) fn assemble(
                 home: env.home(),
                 unlocks: options.unlocks,
                 slot,
+                scripts: Arc::clone(&script_hooks),
             },
             to_approve,
         )));

@@ -1562,6 +1562,117 @@ impl EnginePolicy {
         }
     }
 
+    /// Puts a question about the running call `call` of the tool `tool`
+    /// that only a person answers (`approval/request`), offering only
+    /// "allow once" and "deny", whatever the rules or the level say:
+    /// `propose_extension`'s read of an approved extension's own files
+    /// (step 29's design, section 8), put as a held tool's definition is
+    /// (step 30). It goes to the session's `user` clients alone, through
+    /// [`Clients::ask_people`], so that no supervisor's grant answers it and
+    /// a user that opens the session while it is open is put it too, and
+    /// it waits within the approvals' time limit. No answer records a rule.
+    /// With no person to put it to, and a session that does not wait for
+    /// one, it is not put: [`PersonAnswer::Nobody`]. Dropped (an interrupt),
+    /// it withdraws the question.
+    #[cfg(feature = "scripts")]
+    pub(crate) async fn put_to_a_person(
+        &self,
+        call: &cineris_tools::CallRef,
+        tool: &str,
+        summary: String,
+        arguments: serde_json::Value,
+        reasons: Vec<String>,
+    ) -> PersonAnswer {
+        // The session's users alone: a supervisor is never put it.
+        let people = |clients: Vec<u64>| -> Vec<u64> {
+            clients
+                .into_iter()
+                .filter(|client| {
+                    self.clients
+                        .info(crate::clients::ClientId(*client))
+                        .is_some_and(|info| {
+                            info.role == cineris_protocol::methods::ClientRole::User
+                        })
+                })
+                .collect()
+        };
+        let subscribers = self.sink.subscribers();
+        let asked = people(self.clients.approvers(&subscribers));
+        let waits = self.waits_for_a_client && subscribers.is_empty();
+        if asked.is_empty() && !waits {
+            return PersonAnswer::Nobody;
+        }
+        let request = ApprovalRequest {
+            session_id: call.session.clone(),
+            turn_id: call.turn.clone(),
+            call_id: call.call_id.clone(),
+            tool: tool.to_owned(),
+            summary,
+            detail: ApprovalDetail::Tool(ToolDetail { arguments }),
+            choices: vec![ApprovalChoice::AllowOnce, ApprovalChoice::Deny],
+            reasons,
+            adds: Vec::new(),
+            hooks: Vec::new(),
+            replaced: None,
+            proposal: None,
+            signs: Vec::new(),
+        };
+        let (id, mut answer) = self.clients.ask_people(&call.session, &asked, |_| {
+            ServerRequest::Approval(request.clone())
+        });
+        // A user that opened the session between the look and the request
+        // being open is put it now, as a held tool's question does.
+        for client in people(self.clients.approvers(&self.sink.subscribers())) {
+            if !asked.contains(&client) {
+                self.clients
+                    .join(&call.session, crate::clients::ClientId(client));
+            }
+        }
+        let mut open = Asked {
+            policy: self,
+            id: id.clone(),
+            settled: false,
+        };
+        let mut limit = self.timeout.map(|limit| self.timer.sleep(limit));
+        let answered: Option<(ApprovalResponse, bool)> = poll_fn(|cx| {
+            if let Poll::Ready(response) = std::pin::Pin::new(&mut answer).poll(cx) {
+                return Poll::Ready(response.ok().and_then(approval_of));
+            }
+            if let Some(limit) = &mut limit
+                && limit.as_mut().poll(cx).is_ready()
+            {
+                return Poll::Ready(None);
+            }
+            Poll::Pending
+        })
+        .await;
+        open.settled = true;
+        let answered = match answered {
+            // The time is up, unless it was answered in this instant.
+            None if !self.clients.close(&id) => answer.try_recv().ok().and_then(approval_of),
+            other => other,
+        };
+        let Some((response, by_supervisor)) = answered else {
+            self.resolved(&id, Resolution::TimedOut);
+            return PersonAnswer::Unanswered;
+        };
+        self.resolved(&id, Resolution::Answered);
+        // A person's "allow once" alone allows it: a choice that was not on
+        // offer but allows is taken as it, this once, and keeps nothing.
+        let allowed = !by_supervisor
+            && matches!(
+                response.choice,
+                ApprovalChoice::AllowOnce
+                    | ApprovalChoice::AllowSession
+                    | ApprovalChoice::AllowProject
+            );
+        if allowed {
+            PersonAnswer::Allowed
+        } else {
+            PersonAnswer::Denied(response.note)
+        }
+    }
+
     /// Puts a planned call's question, as [`Policy::ask`] does. With
     /// `host`, the call is an extension's host call (step 28): only "allow
     /// once" and "deny" are offered, and what it shows and asks is as
@@ -1880,6 +1991,20 @@ impl EnginePolicy {
             }
         })
     }
+}
+
+/// What became of a question [`EnginePolicy::put_to_a_person`] put.
+#[cfg(feature = "scripts")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PersonAnswer {
+    /// A person allowed it, this once.
+    Allowed,
+    /// A person denied it, with their note if they wrote one.
+    Denied(Option<String>),
+    /// No person of the session could be asked, so it was not put.
+    Nobody,
+    /// Nobody answered within the approvals' time limit.
+    Unanswered,
 }
 
 /// The question a held tool's call is put as, for remembering that a
