@@ -1387,17 +1387,138 @@ fn a_reasoning_block_that_holds_its_text_twice_holds_it_once() {
 }
 
 /// The shared escaper writes what `serde_json` reads back as the text, for
-/// every byte below 0x80 and text that is not ASCII.
+/// every byte below 0x80 and text that is not ASCII, in exactly the bytes
+/// every request body has been written in: `serde_json`'s own, but for the
+/// backspace and the form feed, which it writes short and the escaper as
+/// `\u0008` and `\u000c`. Each byte is tried at every place in a word of
+/// eight, since the escaper looks at eight bytes together.
 #[test]
-fn the_shared_escaper_writes_json_that_reads_back_as_the_text() {
+fn the_shared_escaper_writes_the_bytes_every_body_has_been_written_in() {
+    let expected = |text: &str| {
+        let quoted = serde_json::to_string(text).unwrap();
+        quoted[1..quoted.len() - 1]
+            .replace("\\b", "\\u0008")
+            .replace("\\f", "\\u000c")
+    };
     let text: String = (0u8..0x80)
         .map(char::from)
         .chain("café 数字 🦀".chars())
         .collect();
-    let mut written = String::from("\"");
-    crate::message::write_json_string_contents(&mut written, &text);
-    written.push('"');
-    assert_eq!(serde_json::from_str::<String>(&written).unwrap(), text);
+    for start in 0..8 {
+        let text = format!("{}{text}", "x".repeat(start));
+        let mut written = String::new();
+        crate::message::write_json_string_contents(&mut written, &text);
+        assert_eq!(written, expected(&text));
+        assert_eq!(
+            serde_json::from_str::<String>(&format!("\"{written}\"")).unwrap(),
+            text
+        );
+    }
+    for byte in 0u8..0x80 {
+        for at in 0..17 {
+            let mut text = "y".repeat(17);
+            text.replace_range(at..=at, char::from(byte).encode_utf8(&mut [0; 4]));
+            let mut written = String::new();
+            crate::message::write_json_string_contents(&mut written, &text);
+            assert_eq!(written, expected(&text), "{byte:#x} at {at}");
+            let long = format!("{text}{}", "z".repeat(64));
+            let mut block = String::from("{\"t\":\"");
+            crate::message::write_json_string_contents(&mut block, &long);
+            block.push_str("\"}");
+            let part = ReasoningPart::new(long, Some(RawJson::new(block.as_str())));
+            assert_eq!(part.raw().unwrap(), block);
+            assert!(part.held_bytes() < 81 + 32, "{byte:#x} at {at}: not framed");
+        }
+    }
+}
+
+/// Since the reviewer's check of the reasoning-once step: a part's block is
+/// rebuilt exactly whatever its text and block are: text found at the ends,
+/// twice in a row, cut in two, unescaped, inside a signature, or nowhere.
+#[test]
+fn a_reasoning_block_is_rebuilt_exactly_whatever_it_holds() {
+    struct Rng(u64);
+    impl Rng {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            usize::try_from(self.0 % u64::try_from(n).unwrap()).unwrap()
+        }
+    }
+    const PIECES: &[&str] = &[
+        "a", "aa", "\"", "\\", "\n", "\r", "\t", "\u{1}", "\u{1f}", "\u{7f}", "é", "数", "🦀",
+        "\u{2028}", "\u{feff}", " ", "/", "u0001", "\\u", "x",
+    ];
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    let mut framed = 0;
+    for _ in 0..2000 {
+        let len = [0, 1, 63, 64, 65, 100, 300][rng.below(7)];
+        let mut text = String::new();
+        while text.len() < len {
+            text.push_str(PIECES[rng.below(PIECES.len())]);
+        }
+        let mut written = String::new();
+        crate::message::write_json_string_contents(&mut written, &text);
+        let cut = |rng: &mut Rng| {
+            let mut at = rng.below(written.len() + 1);
+            while !written.is_char_boundary(at) {
+                at -= 1;
+            }
+            at
+        };
+        let mut block = String::new();
+        for _ in 0..rng.below(8) {
+            match rng.below(7) {
+                0 => block.push_str(&written),
+                1 => block.push_str(&written[..cut(&mut rng)]),
+                2 => block.push_str(&written[cut(&mut rng)..]),
+                3 => block.push_str(&text),
+                4 => block.push_str(PIECES[rng.below(PIECES.len())]),
+                5 => block.push_str(&written.repeat(2)),
+                _ => block.push_str("{\"type\":\"thinking\",\"thinking\":\""),
+            }
+        }
+        let part = ReasoningPart::new(text.as_str(), Some(RawJson::new(block.as_str())));
+        framed += usize::from(matches!(part.raw(), Some(std::borrow::Cow::Owned(_))));
+        assert_eq!(part.raw().unwrap(), block, "{text:?}");
+        let mut out = String::from("<");
+        assert!(part.write_raw(&mut out));
+        assert_eq!(&out[1..], block);
+        let read: ReasoningPart =
+            serde_json::from_str(&serde_json::to_string(&part).unwrap()).unwrap();
+        assert_eq!(read, part);
+        assert_eq!(read.raw().unwrap(), block);
+    }
+    assert!(framed > 250, "too few framed: {framed}");
+}
+
+/// A stored block is sent as a request sends one: one JSON object, the
+/// white space around it left out, and nothing at all for anything else.
+/// And a part's clones share its text, which the copy of the conversation
+/// each request is built from is made of.
+#[test]
+fn a_reasoning_block_is_sent_trimmed_and_only_when_it_is_an_object() {
+    let text = long_reasoning();
+    let block = thinking_block(&text);
+    for (raw, sent) in [
+        (block.clone(), Some(block.clone())),
+        (format!(" \n{block}\t "), Some(block.clone())),
+        (format!("{block}]"), None),
+        (format!("[{block}]"), None),
+        (block[..block.len() - 1].to_owned(), None),
+    ] {
+        let part = ReasoningPart::new(text.clone(), Some(RawJson::new(raw.as_str())));
+        assert_eq!(part.raw().unwrap(), raw, "the block itself is kept as it is");
+        let mut out = String::from("[");
+        assert_eq!(part.write_raw_object(&mut out), sent.is_some(), "{raw}");
+        assert_eq!(out, format!("[{}", sent.unwrap_or_default()));
+    }
+    assert!(!ReasoningPart::new(text.clone(), None).write_raw_object(&mut String::new()));
+    let part = ReasoningPart::new(text.clone(), Some(RawJson::new(block)));
+    let clone = part.clone();
+    assert!(part.shares_text_with(&clone));
+    assert!(!part.shares_text_with(&ReasoningPart::new(text, None)));
 }
 
 /// A line of an approval's `reasons` is one line, whatever a hook's name or
