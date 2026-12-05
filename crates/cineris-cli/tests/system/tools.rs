@@ -219,6 +219,9 @@ fn sys_the_shells_version_is_kept_for_the_runs_after_the_first() {
     let machine = Machine::new("sys_shell_version");
     machine.user_config(&format!("shell.program = \"{shell}\"\n"));
     let kept = machine.dirs().state.unwrap().join("shells.json");
+    // The machine keeps a version of its own on Windows, which this test
+    // is not about: the first run here finds none.
+    let _ = std::fs::remove_file(&kept);
 
     machine.reply_text("Done.");
     machine.run(&["-p", "first"]).expect_code(0);
