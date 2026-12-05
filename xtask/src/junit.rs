@@ -199,6 +199,70 @@ pub(crate) struct Failure {
     pub(crate) seconds: f64,
 }
 
+/// What a test printed, as a report kept it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Output {
+    pub(crate) binary: String,
+    pub(crate) name: String,
+    pub(crate) repeat: Option<u32>,
+    /// The case has a `<failure>` or an `<error>`.
+    pub(crate) failed: bool,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
+}
+
+/// The cases of a report whose name contains `part`, in its order, each
+/// with what it printed: its `<system-out>` and `<system-err>`, empty when
+/// the report kept none (nextest keeps a passing test's only when the run
+/// was told to, as CI's profile is).
+pub(crate) fn outputs(xml: &str, part: &str) -> Vec<Output> {
+    let mut found = Vec::new();
+    for suite in xml.split("<testsuite ").skip(1) {
+        let suite_tag = suite.split('>').next().unwrap_or(suite);
+        let repeat = attribute(suite_tag, "name").and_then(|name| {
+            let (_, number) = name.rsplit_once("@stress-")?;
+            number.parse().ok()
+        });
+        for element in suite.split("<testcase ").skip(1) {
+            let tag = element.split('>').next().unwrap_or(element);
+            let (Some(name), Some(binary)) = (attribute(tag, "name"), attribute(tag, "classname"))
+            else {
+                continue;
+            };
+            let name = unescape(name);
+            if !name.contains(part) {
+                continue;
+            }
+            let children = if tag.ends_with('/') {
+                ""
+            } else {
+                let after_tag = &element[tag.len()..];
+                after_tag.split("</testcase>").next().unwrap_or(after_tag)
+            };
+            let text_of = |child: &str| {
+                children
+                    .find(&format!("<{child}>"))
+                    .map(|at| child_text(&children[at..], child).1)
+                    .unwrap_or_default()
+            };
+            let has = |child: &str| {
+                children.contains(&format!("<{child} "))
+                    || children.contains(&format!("<{child}>"))
+                    || children.contains(&format!("<{child}/"))
+            };
+            found.push(Output {
+                binary: unescape(binary),
+                name,
+                repeat,
+                failed: has("failure") || has("error"),
+                stdout: text_of("system-out"),
+                stderr: text_of("system-err"),
+            });
+        }
+    }
+    found
+}
+
 /// The failures of a report, in its order: every case with a `<failure>`,
 /// an `<error>` or, for a test that passed on its retry, a
 /// `<flakyFailure>` or `<flakyError>`, with the first of them.

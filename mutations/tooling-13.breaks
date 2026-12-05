@@ -387,3 +387,68 @@ find: let _ = TcpStream::connect(address);
 replace: let _ = address;
 caught-by:
     startup::tests::sys_a_run_that_ends_before_its_request_is_an_error_and_not_a_wait
+
+# Part C: reading runs without a local machine (ci-log and try-result).
+
+[break] ci-log-reads-nothing-when-none-failed
+rule: With no job named and none failed, ci-log reads every job that ran.
+file: xtask/src/ci_log.rs
+in: choose
+find: Choice::Failed if !jobs.iter().any(Job::failed) => {
+replace: Choice::Failed if false => {
+caught-by:
+    ci_log::tests::with_no_job_named_and_none_failed_every_job_that_ran_is_read_and_said_so
+
+[break] ci-log-reads-a-skipped-job
+rule: A job the run skipped has no log, and is not read.
+file: xtask/src/ci_log.rs
+in: Job::ran
+find: conclusion != "skipped"
+replace: conclusion != "never"
+caught-by:
+    ci_log::tests::with_no_job_named_and_none_failed_every_job_that_ran_is_read_and_said_so
+
+[break] ci-log-says-nothing-of-a-run-that-passed
+rule: A successful run's logs are read after a line that says no job failed, so that a log is never taken for a failure's.
+file: xtask/src/ci_log.rs
+in: none_failed_note
+find: (matches!(choice, Choice::Failed) && !jobs.iter().any(Job::failed))
+replace: (false)
+caught-by:
+    ci_log::tests::with_no_job_named_and_none_failed_every_job_that_ran_is_read_and_said_so
+
+[break] output-misses-a-test-with-no-output
+rule: --output names every test whose name matches, one with no output kept included, and says none was kept.
+file: xtask/src/junit.rs
+in: outputs
+find: if !name.contains(part)
+replace: if !name.contains(part) || tag.ends_with('/')
+caught-by:
+    try_result::tests::output_prints_what_each_test_named_printed_passed_or_failed_from_every_report
+
+[break] output-reads-no-kept-baseline
+rule: --output reads every report a job kept, a mutate run's kept reports of its baselines included.
+file: xtask/src/try_result.rs
+in: job_result
+find: for path in kept.ab.iter().chain(&kept.baselines)
+replace: for path in kept.ab.iter()
+caught-by:
+    try_result::tests::output_prints_what_each_test_named_printed_passed_or_failed_from_every_report
+
+[break] output-calls-a-failure-a-pass
+rule: --output says whether each test passed or failed.
+file: xtask/src/junit.rs
+in: outputs
+find: failed: has("failure") || has("error")
+replace: failed: has("error")
+caught-by:
+    try_result::tests::output_prints_what_each_test_named_printed_passed_or_failed_from_every_report
+
+[break] output-shows-every-match
+rule: --output shows at most ten tests a job, and says how many more match.
+file: xtask/src/try_result.rs
+in: outputs_text
+find: found.iter().take(OUTPUTS_SHOWN)
+replace: found.iter()
+caught-by:
+    try_result::tests::output_shows_at_most_ten_tests_and_says_how_many_more

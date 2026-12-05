@@ -37,7 +37,7 @@ use crate::tiers::{self, Os};
 
 const USAGE: &str =
     "usage: cargo xtask try-result RUN [--os linux|windows|linux-22.04] [--top N] [--tail N]
-                               [--queued-warn MIN]
+                               [--queued-warn MIN] [--output TEST]
 
 Prints what a `try` run found, from its artifacts: for each OS the run had, an
 A/B run's tables (tiers, each round, the crates and tests that moved, the rounds
@@ -47,7 +47,10 @@ stress run's summary; then each failed test with the first lines of its message,
 and for a job that failed with no failed test in a report, the last lines of its
 log. It exits with an error naming what failed when the run did.
 --top N is the tests a tier lists (8 when not given), --tail N the lines of a
-log (30).
+log (30). --output TEST prints, for each job, what each test whose name
+contains TEST printed, from every report the job kept (passed or failed; a
+passing test's output is kept when the run captured it, as `test` runs do),
+at most 10 tests a job.
 
 A run that has not finished is not read. When it has sat queued (or in
 progress with no job started) for longer than --queued-warn MIN minutes (10
@@ -70,6 +73,8 @@ pub(crate) struct Request {
     pub(crate) tail: usize,
     /// Minutes a run may sit with no job started before it is named.
     pub(crate) queued_warn: u64,
+    /// Print what the tests whose names contain this printed.
+    pub(crate) output: Option<String>,
 }
 
 impl Request {
@@ -81,6 +86,7 @@ impl Request {
             top: TOP,
             tail: TAIL,
             queued_warn: runs::QUEUED_WARN_MINUTES,
+            output: None,
         };
         let mut rest = arguments.iter();
         while let Some(argument) = rest.next() {
@@ -103,6 +109,13 @@ impl Request {
                     request.os = Some(name.clone());
                 }
                 "--top" => request.top = number(value("a number")?, "--top")?,
+                "--output" => {
+                    let test = value("a test's name, or a part of it")?;
+                    if test.trim().is_empty() {
+                        return Err(format!("`--output` needs a test's name\n{USAGE}"));
+                    }
+                    request.output = Some(test.clone());
+                }
                 "--tail" => request.tail = number(value("a number")?, "--tail")?,
                 "--queued-warn" | "--queued-limit" => {
                     request.queued_warn =
@@ -723,6 +736,32 @@ pub(crate) fn job_result(
         }
     }
 
+    if let Some(test) = &request.output {
+        let mut reports: Vec<(&Path, String)> = Vec::new();
+        for (path, place) in [
+            (&kept.ci, "the tests"),
+            (&kept.stress, "the stress run"),
+            (&kept.perf, "the performance tests"),
+        ] {
+            if let Some(path) = path {
+                reports.push((path, place.to_owned()));
+            }
+        }
+        for path in kept.ab.iter().chain(&kept.baselines) {
+            let file = path
+                .file_name()
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+            reports.push((path, file));
+        }
+        let mut found = Vec::new();
+        for (path, place) in &reports {
+            for output in junit::outputs(&read_text(path)?, test) {
+                found.push((place.clone(), output));
+            }
+        }
+        let _ = writeln!(result.text, "{}", outputs_text(test, &found));
+    }
+
     if !failed.is_empty() {
         let _ = writeln!(result.text, "{}", failed_text(&failed));
         let ids: Vec<&str> = failed.iter().take(3).map(|each| each.id.as_str()).collect();
@@ -752,6 +791,54 @@ pub(crate) fn job_result(
         );
     }
     Ok(result)
+}
+
+/// The most tests whose output `--output` prints for a job.
+const OUTPUTS_SHOWN: usize = 10;
+
+/// What `--output TEST` prints for a job: each test found, where, whether
+/// it passed, and what it printed.
+fn outputs_text(test: &str, found: &[(String, junit::Output)]) -> String {
+    if found.is_empty() {
+        return format!("No test whose name contains `{test}` is in this job's reports.\n");
+    }
+    let mut text = String::new();
+    for (place, output) in found.iter().take(OUTPUTS_SHOWN) {
+        let repeat = output
+            .repeat
+            .map_or_else(String::new, |repeat| format!(", repeat {repeat}"));
+        let _ = writeln!(
+            text,
+            "Output of {} {} ({}{repeat}), in {place}:",
+            output.binary,
+            output.name,
+            if output.failed { "failed" } else { "passed" }
+        );
+        if output.stdout.is_empty() && output.stderr.is_empty() {
+            text.push_str(
+                "  (none kept: the report keeps a passing test's output only when the run \
+                 captured it)\n",
+            );
+        }
+        for (stream, said) in [("stdout", &output.stdout), ("stderr", &output.stderr)] {
+            if said.is_empty() {
+                continue;
+            }
+            let _ = writeln!(text, "  --- {stream} ---");
+            for line in said.lines() {
+                let _ = writeln!(text, "  | {line}");
+            }
+        }
+        text.push('\n');
+    }
+    if found.len() > OUTPUTS_SHOWN {
+        let _ = writeln!(
+            text,
+            "{} more test(s) match `{test}`: name it more fully.",
+            found.len() - OUTPUTS_SHOWN
+        );
+    }
+    text
 }
 
 /// The table of each side's wall time by round, from the file `ab` kept; a
@@ -905,8 +992,9 @@ mod tests {
 
     use super::{
         Job, Request, Status, against_of, chosen_jobs, conclusion_read, every_job_ended,
-        first_seed_of, job_result, os_of, parse_status, skipped_block,
+        first_seed_of, job_result, os_of, outputs_text, parse_status, skipped_block,
     };
+    use crate::junit;
 
     #[test]
     fn one_os_is_judged_by_its_own_job_and_the_whole_run_by_its_conclusion() {
@@ -1150,7 +1238,15 @@ mod tests {
                 top: 3,
                 tail: 9,
                 queued_warn: 10,
+                output: None,
             }
+        );
+        assert_eq!(
+            Request::parse(&strings(&["77", "--output", "first_frame"]))
+                .unwrap()
+                .output
+                .as_deref(),
+            Some("first_frame")
         );
         assert_eq!(request().top, 8);
         assert_eq!(request().tail, 30);
@@ -1168,10 +1264,126 @@ mod tests {
             (&["1", "--top", "many"], "is not a number"),
             (&["1", "--fast"], "`--fast`?"),
             (&["1", "--queued-warn", "0"], "`--queued-warn 0`"),
+            (&["1", "--output"], "needs a test's name"),
+            (&["1", "--output", " "], "needs a test's name"),
         ] {
             let error = Request::parse(&strings(arguments)).unwrap_err();
             assert!(error.contains(expected), "{arguments:?}: {error}");
         }
+    }
+
+    #[test]
+    fn output_prints_what_each_test_named_printed_passed_or_failed_from_every_report() {
+        let dir = scratch("output");
+        // A passing test's output, as CI's profile keeps it, and a failing
+        // one's; a third test whose name does not match; a stress run's
+        // repeat; and a `mutate` run's kept report of a baseline.
+        keep(
+            &dir,
+            "work/repo/target/nextest/ci/junit.xml",
+            "<testsuites><testsuite name=\"cineris-cli::system\" tests=\"3\">\
+             <testcase name=\"tui::perf_first_frame\" classname=\"cineris-cli::system\" time=\"1.5\">\
+             <system-out>start to first frame 12.0 ms\nperf: first_frame.cineris 12 ms</system-out>\
+             </testcase>\
+             <testcase name=\"tui::first_frame_shows_the_prompt\" classname=\"cineris-cli::system\" time=\"0.5\">\
+             <failure message=\"no prompt\">panicked</failure>\
+             <system-err>the screen was empty &amp; stayed so</system-err>\
+             </testcase>\
+             <testcase name=\"tui::other\" classname=\"cineris-cli::system\" time=\"0.1\"/>\
+             </testsuite></testsuites>",
+        );
+        keep(
+            &dir,
+            "work/repo/target/mutate/logs/baseline-1-1-1.junit.xml",
+            "<testsuites><testsuite name=\"cineris-cli::system\" tests=\"1\">\
+             <testcase name=\"tui::first_frame_shows_the_prompt\" classname=\"cineris-cli::system\" time=\"0.4\"/>\
+             </testsuite></testsuites>",
+        );
+        let asked = Request {
+            output: Some("first_frame".to_owned()),
+            ..request()
+        };
+        let result = job_result(
+            5,
+            &job("try-linux", "failure"),
+            Os::Linux,
+            Some(&dir),
+            &|| Err("not asked".to_owned()),
+            &asked,
+        )
+        .unwrap();
+        let text = &result.text;
+        for expected in [
+            "Output of cineris-cli::system tui::perf_first_frame (passed), in the tests:",
+            "  | start to first frame 12.0 ms",
+            "  | perf: first_frame.cineris 12 ms",
+            "Output of cineris-cli::system tui::first_frame_shows_the_prompt (failed), in the tests:",
+            "  --- stderr ---\n  | the screen was empty & stayed so",
+            "Output of cineris-cli::system tui::first_frame_shows_the_prompt (passed), in baseline-1-1-1.junit.xml:",
+            "(none kept",
+        ] {
+            assert!(text.contains(expected), "`{expected}` is not in:\n{text}");
+        }
+        assert!(
+            !text.contains("Output of cineris-cli::system tui::other"),
+            "{text}"
+        );
+
+        // A name no report holds is said, and nothing else is printed of it.
+        let result = job_result(
+            5,
+            &job("try-linux", "success"),
+            Os::Linux,
+            Some(&dir),
+            &|| Err("not asked".to_owned()),
+            &Request {
+                output: Some("no_such_test".to_owned()),
+                ..request()
+            },
+        )
+        .unwrap();
+        assert!(
+            result
+                .text
+                .contains("No test whose name contains `no_such_test` is in this job's reports."),
+            "{}",
+            result.text
+        );
+        // Without --output, nothing of a passing test's output is printed.
+        let result = job_result(
+            5,
+            &job("try-linux", "success"),
+            Os::Linux,
+            Some(&dir),
+            &|| Err("not asked".to_owned()),
+            &request(),
+        )
+        .unwrap();
+        assert!(!result.text.contains("Output of"), "{}", result.text);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn output_shows_at_most_ten_tests_and_says_how_many_more() {
+        let found: Vec<(String, junit::Output)> = (0..12)
+            .map(|index| {
+                (
+                    "the tests".to_owned(),
+                    junit::Output {
+                        binary: "b".to_owned(),
+                        name: format!("t{index}"),
+                        repeat: (index == 0).then_some(3),
+                        failed: false,
+                        stdout: "x".to_owned(),
+                        stderr: String::new(),
+                    },
+                )
+            })
+            .collect();
+        let text = outputs_text("t", &found);
+        assert_eq!(text.matches("Output of").count(), 10, "{text}");
+        assert!(text.contains("Output of b t0 (passed, repeat 3)"), "{text}");
+        assert!(text.contains("2 more test(s) match `t`"), "{text}");
     }
 
     #[test]
