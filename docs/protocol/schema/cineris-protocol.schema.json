@@ -358,7 +358,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "The user's own configuration file, pinned whole (since the third\npull request of the signed approvals): what of it may widen what\nruns without asking, in the canonical text `cineris-config` makes of\nit (`user-config.toml` in the state directory). The bytes signed are\nthe revision, then that text, exactly as given: a front end shows\nwhat it reads in the content and signs nothing it has not read.",
+          "description": "The user's own configuration file, pinned whole (since the third\npull request of the signed approvals): what of it may widen what\nruns without asking, in the canonical text `cineris-config` makes of\nit (`user-config.toml` in the state directory). The bytes signed are\nthe revision, then that text, exactly as given. A front end does not\nshow the content: the core lists each change that waits as a\nresource of the request (kind `user_setting`), every pinned value\nnot at its approved one or its default among them, and the front\nend signs the content the core proposed.",
           "properties": {
             "content": {
               "description": "The pinned content, in its canonical text.",
