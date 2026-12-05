@@ -98,6 +98,7 @@ replace:
 caught-by:
     cineris-sandbox tree::unix::tests::a_stopped_read_gives_what_the_pipe_held_first
     cineris-sandbox tree::unix::tests::a_stopped_read_takes_at_most_a_pipes_worth
+    cineris-sandbox tree::unix::tests::a_stopped_read_with_nothing_to_give_ends_at_once
 
 [break] a-writer-keeps-a-stopped-reader
 rule: A stopped reader reads at most a pipe's worth after the stop, so a process that goes on writing cannot keep it.
@@ -106,3 +107,14 @@ find: self.draining = Some(left - bytes);
 replace: self.draining = Some(left);
 caught-by:
     cineris-sandbox tree::unix::tests::a_stopped_read_takes_at_most_a_pipes_worth
+
+[break] a-stopped-read-takes-what-came-after
+rule: Once a stopped reader has found its pipe empty it stays stopped: what is written after that is not read.
+file: crates/cineris-sandbox/src/tree/unix.rs
+find:
+                self.draining = Some(0);
+                return Ok(ReadOutcome::Stopped);
+replace:
+                return Ok(ReadOutcome::Stopped);
+caught-by:
+    cineris-sandbox tree::unix::tests::a_stopped_read_gives_what_the_pipe_held_first

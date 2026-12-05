@@ -889,6 +889,9 @@ impl OutputPipe {
                 return Err(error);
             }
             if wait[0].revents == 0 {
+                // Everything written before the stop has been read: what
+                // comes later is not, and the read stays stopped.
+                self.draining = Some(0);
                 return Ok(ReadOutcome::Stopped);
             }
             let room = buffer.len().min(left);
@@ -935,6 +938,9 @@ mod tests {
         assert_eq!(&buffer[..10], b"shell-err\n");
         // Nothing more is there, and the writer still holds the pipe.
         assert!(matches!(output.read(&mut buffer), Ok(ReadOutcome::Stopped)));
+        // What it writes after that is not read: the read stays stopped.
+        io::Write::write_all(&mut writer, b"later").expect("write");
+        assert!(matches!(output.read(&mut buffer), Ok(ReadOutcome::Stopped)));
         drop(writer);
     }
 
@@ -953,6 +959,10 @@ mod tests {
             match output.read(&mut buffer).expect("read") {
                 ReadOutcome::Bytes(bytes) => {
                     after_the_stop += bytes;
+                    assert!(
+                        after_the_stop <= DRAIN_LIMIT,
+                        "{after_the_stop} bytes read after the stop"
+                    );
                     // The writer keeps the pipe from ever running dry.
                     io::Write::write_all(&mut writer, &buffer[..bytes]).expect("write");
                 }
