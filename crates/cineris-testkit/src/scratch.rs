@@ -159,8 +159,22 @@ impl Scratch {
     /// [`Scratch::outside`], on a runner whose disk is thrown away or not.
     fn outside_on(group: &str, test: &str, thrown_away: bool) -> Self {
         let group = format!("{group}-{}", std::process::id());
-        let mut scratch = Self::under_on(&std::env::temp_dir(), &group, test, thrown_away);
-        scratch.own_parent = Some(std::env::temp_dir().join(group));
+        // Experiment: half the tests, by their name, in a folder two names
+        // below the drive on Windows.
+        let short = cfg!(windows)
+            && std::env::var("NEXTEST_TEST_NAME")
+                .map(|name| name.bytes().map(u32::from).sum::<u32>() % 2 == 0)
+                .unwrap_or(false);
+        let base = if short {
+            let temp = std::env::temp_dir();
+            let drive: PathBuf = temp.components().take(2).collect();
+            drive.join("t")
+        } else {
+            std::env::temp_dir()
+        };
+        cineris_base::lap::lap(if short { "scratch: short" } else { "scratch: long" });
+        let mut scratch = Self::under_on(&base, &group, test, thrown_away);
+        scratch.own_parent = Some(base.join(group));
         scratch
     }
 
