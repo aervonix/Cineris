@@ -1,6 +1,6 @@
 # The user's configuration pinned whole: design note
 
-Part of the signed approvals step's third pull request (answer 3: "pinned whole"). This note is written before anything is built. B1 to B3 and B4 (iii) were settled by the maintainers on 2026-12-05. **B4 (i) and (ii) wait for the owner;** they are built with the recommendation as the default, and (ii) is kept to one switch point, in a commit of its own.
+Part of the signed approvals step's third pull request (answer 3: "pinned whole"). This note is written before anything is built. B1 to B3 and B4 (iii) were settled by the maintainers on 2026-12-05. **B4 (i) and (ii) were the owner's,** answered yes on 2026-12-05 ([the calls' record](third-pr-calls.md)); (ii) is kept to one switch point, in a commit of its own.
 
 **Revised after an independent early read.** The first draft pinned a list of grants, and the list had holes: `shell.program` and `shell.args`, `verify.commands`, `permissions.read_skill_folders`, `shell.env_remove` and the `profile` key could each widen with no password. It also gave a rule's identity wrongly. The revision classes every key of the schema for the user's own file, so that a key added later cannot be left out. **Three points changed what the maintainers had settled, and they settled them again on 2026-12-05, as recommended:**
 - what is pinned (B1), which is now every key except a named list of free ones;
@@ -112,7 +112,7 @@ Pinning these the same way breaks every run with no pin: a user with no approval
 
 ## What a person reads
 
-These are proposed texts, for the owner to see. Each list gives `key = value` and `file:line` for each widening; a removed restriction gives the whole entry.
+These are proposed texts, for the owner to see. The owner answered yes to both calls on 2026-12-05, and asked that the first open say clearly what is held and how to approve it. The texts as built are in `cineris-tui`'s `view::dialog` (`USER_CONFIG_FIRST`, `USER_CONFIG_FIRST_AFTER`) and `cineris-core`'s `assemble` (`NOT_SET_UP`, `NOT_OPEN`). Each list gives `key = value` and `file:line` for each widening; a removed restriction gives the whole entry.
 
 **The question, at the open or at a look:**
 
