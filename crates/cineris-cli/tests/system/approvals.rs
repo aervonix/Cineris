@@ -963,11 +963,24 @@ fn sys_a_headless_run_with_no_terminal_asks_nothing_and_says_why() {
         ended.screen
     );
     assert!(!ended.screen.contains(said), "{}", ended.screen);
+}
 
-    // `Esc` at the password goes on without the approvals, and says so;
-    // `Ctrl+C` ends the run as interrupted, its session never opened, and
-    // nothing sent (the full review of the signed approvals: it went on
-    // without them, as `Esc` does).
+/// A headless run at a terminal, with approvals to use: `Esc` at the
+/// password goes on without the approvals, and says so; `Ctrl+C` ends the
+/// run as interrupted, its session never opened, and nothing sent (the full
+/// review of the signed approvals: it went on without them, as `Esc`
+/// does). These were the end of
+/// `sys_a_headless_run_with_no_terminal_asks_nothing_and_says_why` until
+/// small fixes IV: its three runs at a terminal took 40 to 60 s of its 60
+/// on a Windows runner squeezed onto two cores beside six busy loops, each
+/// through ConPTY 6 to 22 s.
+#[test]
+fn sys_a_headless_runs_approvals_password_answered_with_esc_or_ctrl_c() {
+    let mut machine = Machine::new("approvals_headless_without");
+    machine.quick_dialogs();
+    machine.person();
+    machine.project_config("[model]\nmain = \"claude-opus-5-5\"\n");
+    machine.trusted(false);
     let sent = machine.server.requests().len();
     machine.reply_text("Without.");
     let mut session = machine.tui(&["-p", "hi", "--output", "jsonl"]);

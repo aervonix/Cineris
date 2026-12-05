@@ -495,7 +495,9 @@ fn no_prompt_asks_while_a_debugger_is_attached() {
 /// is not asks again, saying so; `Esc` goes on without them, saying so;
 /// `Ctrl+C` ends the run. With no terminal it asks nothing and says why,
 /// and with nothing to use it asks nothing and says nothing. At a real
-/// terminal: `sys_a_headless_run_with_no_terminal_asks_nothing_and_says_why`.
+/// terminal: `sys_a_headless_run_with_no_terminal_asks_nothing_and_says_why`,
+/// and `sys_a_headless_runs_approvals_password_answered_with_esc_or_ctrl_c`
+/// for `Esc` and `Ctrl+C`.
 #[test]
 fn a_headless_runs_password_opens_the_approvals_or_goes_on_without_them() {
     let home = Home::new("approvals_headless_prompt");
