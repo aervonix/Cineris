@@ -92,6 +92,14 @@ impl StateDir {
         self.root.join("pins.toml")
     }
 
+    /// `user-config.toml`: what of the user's own configuration file the
+    /// person approved, pinned whole and signed (since the signed
+    /// approvals' third pull request; `cineris_policy::user_config`).
+    #[must_use]
+    pub fn user_config_file(&self) -> PathBuf {
+        self.root.join("user-config.toml")
+    }
+
     /// `extensions/registered.json`: what each approved extension
     /// registered, its tools, commands, hooks and prompt text, by the hash
     /// of its folder (since step 28): the registration cache, which a

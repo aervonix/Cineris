@@ -236,13 +236,30 @@ fn the_golden_values_round_trip_exactly() {
                         );
                         "accepted"
                     }
+                    // Since the third pull request: the user's own
+                    // configuration, pinned whole, as one canonical text.
+                    // It has no list; content that is not text refuses it.
+                    crate::methods::ApprovalProposal::UserConfig { revision, content } => {
+                        assert!(*revision > 0 && !content.is_empty());
+                        let mut later = entry["value"].clone();
+                        later["content"] = serde_json::json!({"permissions": {}});
+                        assert!(
+                            serde_json::from_value::<crate::methods::ApprovalProposal>(later)
+                                .is_err()
+                        );
+                        ""
+                    }
                 };
                 let mut later = entry["value"].clone();
                 later["signed_at"] = "2027-01-01T00:00:00Z".into();
                 assert!(serde_json::from_value::<crate::methods::ApprovalProposal>(later).is_err());
-                let mut later = entry["value"].clone();
-                later[list][0]["expires_at"] = "2027-01-01T00:00:00Z".into();
-                assert!(serde_json::from_value::<crate::methods::ApprovalProposal>(later).is_err());
+                if !list.is_empty() {
+                    let mut later = entry["value"].clone();
+                    later[list][0]["expires_at"] = "2027-01-01T00:00:00Z".into();
+                    assert!(
+                        serde_json::from_value::<crate::methods::ApprovalProposal>(later).is_err()
+                    );
+                }
                 if list == "approvals" {
                     // The rule is an enforced one: a field it does not know
                     // refuses the whole proposal, as an unknown effect does.
