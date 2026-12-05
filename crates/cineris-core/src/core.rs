@@ -1233,16 +1233,19 @@ impl Core {
         for _ in 0..TRUST_ASKED_AT_MOST {
             let inner = Arc::clone(&self.inner);
             let look = wanted.clone();
-            let question =
-                match Self::blocking(move || assemble::user_config_question(&inner, &look)).await {
-                    // A store that cannot be read is said as the session
-                    // opens, and nothing is asked: a yes could not be kept.
-                    Err(failure) if failure.code == assemble::APPROVAL_UNREADABLE => {
-                        tracing::warn!(error = %failure.message, "the user's file could not be asked about");
-                        return Ok(());
-                    }
-                    other => other?,
-                };
+            let question = match Self::blocking(move || {
+                assemble::user_config_question(&inner, &look)
+            })
+            .await
+            {
+                // A store that cannot be read is said as the session
+                // opens, and nothing is asked: a yes could not be kept.
+                Err(failure) if failure.code == assemble::APPROVAL_UNREADABLE => {
+                    tracing::warn!(error = %failure.message, "the user's file could not be asked about");
+                    return Ok(());
+                }
+                other => other?,
+            };
             let Some(question) = question else {
                 return Ok(());
             };

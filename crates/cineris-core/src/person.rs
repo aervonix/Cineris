@@ -964,7 +964,8 @@ impl Core {
         // the next yes writes a new one (the review of the third pull
         // request, finding 3).
         let user_config_file = state.user_config_file();
-        let user_store = cineris_policy::UserConfigStore::new(&user_config_file, Arc::clone(&clock));
+        let user_store =
+            cineris_policy::UserConfigStore::new(&user_config_file, Arc::clone(&clock));
         let user_config = free_within(&user_config_file, wait).and_then(|()| {
             if user_store.unchecked().is_err() {
                 return set_aside(&user_config_file).map(|aside| {
