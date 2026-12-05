@@ -180,11 +180,17 @@ fn a_hand_edit_is_reviewed_approved_and_loaded_with_its_gates_never_absent() {
         assert!(gated[0].contains("`/extensions`"), "{gated:?}");
         let gates = core.gates_for_tests(&front.session).unwrap();
         assert!(gates.wants(HookEvent::ToolBefore, "list"), "held, failing");
+        // A folder of the user's own, empty, which no snapshot holds: a
+        // folder that still holds what was shown is left as it is, never
+        // written again, so it stays.
+        let theirs = users(&world).join("left-here");
+        std::fs::create_dir_all(&theirs).unwrap();
 
         let (result, request) = reviewed(&front, NAME, |request| {
             yes_by(crate::person(), &request.proposal)
         })
         .await;
+        assert!(theirs.is_dir(), "the folder was written again");
         assert!(request.changed_outside);
         assert_eq!(request.turn_id, None);
         assert_eq!(request.hash, second.hash().to_hex());
@@ -215,6 +221,7 @@ fn a_hand_edit_is_reviewed_approved_and_loaded_with_its_gates_never_absent() {
             result.said
         );
         assert!(result.said.contains("`probe/two`"), "{}", result.said);
+        assert!(!result.said.contains("next turn"), "{}", result.said);
         assert_eq!(standing(&world, &second), Standing::Approved);
         assert_eq!(on_disk(&world).hash(), second.hash());
         assert!(
@@ -445,5 +452,140 @@ fn a_second_review_while_one_is_open_is_refused() {
             "{result:?}"
         );
         front.close().await;
+    });
+}
+
+/// Two turns whose model calls the old version's tool `probe/one`, then
+/// ends; then a turn that looks for the extension's tools.
+fn calls_the_old_tool_then_searches() -> Vec<cineris_testkit::Response> {
+    let call = |id: &str| {
+        crate::calls(&[(
+            id,
+            "tool_call",
+            serde_json::json!({"tool": "probe/one", "arguments": {"n": 1}}),
+        )])
+    };
+    let mut turns = vec![call("c1"), says("Done."), call("c2"), says("Done.")];
+    turns.extend(crate::extensions_found::searches());
+    turns
+}
+
+/// A hand edit approved while a turn runs a call of the old version's tool
+/// (here, waiting for its approval, its runtime started by an earlier
+/// call) is committed at once, and nothing is reloaded under the turn: the
+/// call runs in the old version's runtime and ends as it would have, the
+/// gate is held all through, and the new version is loaded at the next
+/// turn's start, which finds the pins changed.
+#[test]
+fn a_yes_while_a_turn_runs_loads_at_the_next_turns_start() {
+    let world = World::new("hand_edit_mid_turn", calls_the_old_tool_then_searches());
+    let core = reviewing(&world);
+    let (first, second) = (version("one", true), version("two", true));
+    world.run(async {
+        let front = open(&world, &core).await;
+        let outcome = core
+            .approve_for_tests(&front.session, proposed(&world, &first))
+            .await;
+        assert_eq!(tools_loaded(&outcome), ["probe/one"]);
+        let gates = core.gates_for_tests(&front.session).unwrap();
+        // A first call starts the old version's runtime.
+        front.prompt("Use the probe.").await;
+        let (asked, _) = front.approval().await;
+        front
+            .answer(&asked, cineris_protocol::methods::ApprovalChoice::AllowOnce)
+            .unwrap();
+        front.turns(1).await;
+        front.prompt("Use the probe again.").await;
+        // The turn runs a call of `probe/one`, waiting for its approval.
+        let (asked, question) = front.approval().await;
+        assert_eq!(question.tool, "tool_call");
+        write_by_hand(&world, &second);
+        let (result, request) = reviewed(&front, NAME, |request| {
+            yes_by(crate::person(), &request.proposal)
+        })
+        .await;
+        assert_eq!(request.hash, second.hash().to_hex());
+        let result = result.expect("the review is put");
+        assert!(result.approved, "{result:?}");
+        assert!(result.said.contains("next turn"), "{}", result.said);
+        assert!(!result.said.contains("`probe/two`"), "{}", result.said);
+        // Committed at once.
+        assert_eq!(standing(&world, &second), Standing::Approved);
+        assert!(gates.wants(HookEvent::ToolBefore, "list"));
+        // The call goes on, as the old version's.
+        front
+            .answer(&asked, cineris_protocol::methods::ApprovalChoice::AllowOnce)
+            .unwrap();
+        front.turns(2).await;
+        let results = front.results();
+        let (_, outcome, said) = results
+            .iter()
+            .rev()
+            .find(|(tool, _, _)| tool == "tool_call")
+            .expect("a result of tool_call");
+        assert_eq!(outcome.to_string(), "success", "{said}");
+        assert!(said.contains("got"), "{said}");
+        assert!(gates.wants(HookEvent::ToolBefore, "list"));
+        // The next turn's start loads the new version.
+        front.turn("Look for the probe.").await;
+        let results = front.results();
+        let (_, _, found) = results.last().expect("a search");
+        assert!(found.contains("probe/two"), "{found}");
+        assert!(!found.contains("probe/one"), "{found}");
+        assert!(gates.wants(HookEvent::ToolBefore, "list"));
+        front.close().await;
+    });
+}
+
+/// A review whose only reviewer leaves the session ends as no answer: no
+/// review is left open in the session, and the next is put.
+#[test]
+fn a_review_ends_when_no_reviewer_is_left() {
+    let world = World::new("hand_edit_reviewer_left", [says("Done.")]);
+    let core = reviewing(&world);
+    let (first, second) = (version("one", true), version("two", true));
+    world.run(async {
+        let reviewing = open(&world, &core).await;
+        held(&world, &core, &reviewing, &first, &second).await;
+        // A person's other front end, which cannot sign, asks.
+        let asking = reviewing.join(ClientInfo::user()).await;
+        let (result, ()) = both(asking.op(asked(&asking, NAME)), async {
+            let _ = review(&reviewing, 0).await;
+            core.disconnect(reviewing.client.id).await;
+        })
+        .await;
+        let Ok(OpResult::ExtensionsReview(result)) = result else {
+            panic!("{result:?}");
+        };
+        assert!(!result.approved && !result.rejected, "{result:?}");
+        assert!(result.said.contains("Nobody answered"), "{}", result.said);
+        // The review is over: another reviewer is put the next one.
+        let again = asking.join(crate::proposing::reviewer()).await;
+        let (result, _) = reviewed(&again, NAME, |_| ExtensionReviewResponse::default()).await;
+        assert!(result.expect("put").rejected);
+        asking.close().await;
+    });
+}
+
+/// A review open as its session ends ends with it, as no answer.
+#[test]
+fn a_review_ends_with_its_session() {
+    let world = World::new("hand_edit_session_ends", [says("Done.")]);
+    let core = reviewing(&world);
+    let (first, second) = (version("one", true), version("two", true));
+    world.run(async {
+        let front = open(&world, &core).await;
+        held(&world, &core, &front, &first, &second).await;
+        let (result, ()) = both(front.op(asked(&front, NAME)), async {
+            let _ = review(&front, 0).await;
+            front.close().await;
+        })
+        .await;
+        let Ok(OpResult::ExtensionsReview(result)) = result else {
+            panic!("{result:?}");
+        };
+        assert!(!result.approved && !result.rejected, "{result:?}");
+        assert!(result.said.contains("Nobody answered"), "{}", result.said);
+        assert_ne!(standing(&world, &second), Standing::Approved);
     });
 }

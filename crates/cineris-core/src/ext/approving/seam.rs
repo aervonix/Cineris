@@ -87,6 +87,7 @@ impl Core {
             Err(failure) => return Outcome::Failed(format!("{failure:?}")),
         };
         let approval = Approval {
+            settle: super::Settle::Now,
             name: proposed.name,
             snapshot: proposed.snapshot,
             entry: proposed.entry,
