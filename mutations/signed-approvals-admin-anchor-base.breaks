@@ -156,8 +156,9 @@ file: crates/cineris-policy/src/signed.rs
 in: Verifier::fingerprint
 find: to_hex(&self.0[..8])
 replace: to_hex(&Self(self.0).0[..8])
+packages: xtask
 caught-by:
-    cineris-policy signed::anchor::tests::nothing_else_makes_an_anchor_or_a_verifier
+    xtask::bin/xtask rules::tests::sys_the_repository_follows_its_own_rules
 
 # C4, the owner's call: built in a commit of its own.
 
