@@ -89,6 +89,8 @@ macro_rules! parts {
     };
 }
 
+#[cfg(target_os = "linux")]
+mod anchor;
 mod approvals;
 mod commands;
 mod examples;

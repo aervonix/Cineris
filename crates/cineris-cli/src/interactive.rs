@@ -335,11 +335,23 @@ impl app::Approvals for CoreApprovals {
         (self.may_ask)().err()
     }
 
+    // The administrator's anchor held, and a store did not check with its
+    // key: why the password is asked at the open.
+    fn why_asked(&self) -> Option<String> {
+        self.core.anchor_fallback().map(str::to_owned)
+    }
+
+    fn notice(&self) -> Option<String> {
+        self.core.anchor_warning().map(str::to_owned)
+    }
+
+    // To open, not to sign: after the anchor's fallback the typed key
+    // alone checks every store; each yes is held to the anchor.
     fn unlock(&self, password: &cineris_base::Password) -> Result<(), Refused> {
         (self.may_ask)().map_err(Refused::Failed)?;
         let key = self
             .core
-            .person_key(password.expose_bytes())
+            .key_to_open(password.expose_bytes())
             .map_err(refused)?;
         self.core.open_approvals(&key).map_err(refused)?;
         self.fold(&key, None);

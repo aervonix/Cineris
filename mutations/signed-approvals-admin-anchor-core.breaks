@@ -40,3 +40,102 @@ replace: #[cfg(all())]
 packages: cineris-core
 caught-by:
     cineris-core anchor::tests::the_anchors_folder_moves_only_in_a_build_for_tests
+
+# C4, the owner's call, and the fallback (C5) that exists only with it:
+# these breaks go with the commit "C4 is the owner's: ..." in the core.
+
+[break] key-file-compared-with-the-anchor
+rule: The anchor alone decides what a core opens with: the key file is the user's, which the model's code could rewrite to an old anchor's key, and is never compared with the anchor to choose between them.
+file: crates/cineris-core/src/anchor.rs
+in: at_start
+find: let (key, warning) = read(options);
+replace: let (key, warning) = read(options); let key = key.filter(|key| state.and_then(|state| cineris_policy::signed::KeyFile::read(&state.root().join(cineris_policy::signed::KEY_FILE)).ok().flatten()).is_none_or(|file| file.fingerprint() == key.fingerprint()));
+caught-by:
+    cineris-core anchor::tests::a_key_file_rewritten_to_an_old_anchors_key_changes_nothing
+
+[break] yes-with-another-key-taken
+rule: Where the administrator's anchor holds, a yes signs only with the anchor's key: one the password makes otherwise is refused, saying the anchor must be replaced.
+file: crates/cineris-core/src/person.rs
+in: anchor_refuses
+find: Some(anchor) if anchor != key.verifier() =>
+replace: Some(anchor) if false && anchor != key.verifier() =>
+packages: cineris-core,cineris-cli
+caught-by:
+    cineris-core anchor::tests::a_yes_with_another_key_than_the_anchors_is_refused
+    cineris-cli::bin/cineris approvals::tests::a_yes_that_sets_a_key_up_is_held_to_the_anchor
+
+[break] anchor-not-read-at-the-open
+rule: Where the administrator's anchor holds and every store checks with its key, the core's approvals open at its start, with no password.
+file: crates/cineris-core/src/core.rs
+in: start
+find: let opened_with = anchor.opens();
+replace: let opened_with = None::<cineris_policy::signed::Verifier>;
+packages: cineris-core,cineris-cli
+caught-by:
+    cineris-core anchor::tests::an_anchor_opens_the_approvals_without_a_password_and_checks_the_stores
+    cineris-cli::bin/cineris approvals::tests::an_anchor_opens_without_asking_and_its_fallback_asks_saying_why
+
+[break] fallback-not-taken
+rule: Where a store that carries a signature does not check with the anchor's key, the approvals do not open with it, and the password is asked.
+file: crates/cineris-core/src/anchor.rs
+in: at_start
+find: a_store_does_not_check(state, &options.clock, &key).then(|| FALLBACK.to_owned())
+replace: None
+packages: cineris-core,cineris-cli
+caught-by:
+    cineris-core anchor::tests::a_store_another_key_signed_falls_back_to_the_password_with_its_reason
+    cineris-cli::bin/cineris approvals::tests::an_anchor_opens_without_asking_and_its_fallback_asks_saying_why
+
+[break] fallback-reason-dropped
+rule: A password asked at the open where the anchor holds says why above it: a store does not check with the administrator's key.
+file: crates/cineris-cli/src/approvals.rs
+in: unlock_with
+find: let mut warning: Option<String> = core.anchor_fallback().map(str::to_owned);
+replace: let mut warning: Option<String> = None;
+caught-by:
+    cineris-cli::bin/cineris approvals::tests::an_anchor_opens_without_asking_and_its_fallback_asks_saying_why
+
+[break] fallback-reason-dropped-in-the-application
+rule: The application's password at the open says why it is asked where the anchor holds, as the command line's does.
+file: crates/cineris-tui/src/app/state.rs
+find: let why = self.why_asked();
+replace: let why: Option<String> = None;
+caught-by:
+    cineris-tui app::state::approvals::tests::an_anchors_open_asks_nothing_and_its_fallback_says_why
+
+[break] after-a-fallback-the-anchors-key-opens
+rule: After a fallback the typed key alone checks every store: the anchor's key does not open the approvals, and is not tried in turn.
+file: crates/cineris-core/src/anchor.rs
+in: opens
+find: if self.fallback.is_some() {
+replace: if false {
+packages: cineris-core,cineris-cli
+caught-by:
+    cineris-core anchor::tests::a_store_another_key_signed_falls_back_to_the_password_with_its_reason
+    cineris-cli::bin/cineris approvals::tests::an_anchor_opens_without_asking_and_its_fallback_asks_saying_why
+
+[break] open-read-as-the-person-typing
+rule: Approvals open from the program's start were opened by the anchor, not by a password the person just typed: what was typed before the first frame (a password, out of habit) is thrown away and never reaches the input box.
+file: crates/cineris-tui/src/app/state/approvals.rs
+find: ApprovalsState::Locked | ApprovalsState::Open
+replace: ApprovalsState::Locked
+caught-by:
+    cineris-tui app::state::approvals::tests::an_anchors_open_asks_nothing_and_its_fallback_says_why
+
+[break] headless-open-said-without-a-terminal
+rule: A headless run with no terminal whose approvals the anchor opened goes on with them, and does not say it went without them.
+file: crates/cineris-cli/src/approvals.rs
+in: open_at_start
+find: !core.approvals_open() &&
+replace: true &&
+caught-by:
+    cineris-cli::bin/cineris approvals::tests::an_anchor_opens_without_asking_and_its_fallback_asks_saying_why
+
+[break] server-asks-though-open
+rule: A server whose approvals the anchor opened asks for no password, with a terminal or none.
+file: crates/cineris-cli/src/approvals.rs
+in: open_for_serve
+find: if core.approvals_open() {
+replace: if false {
+caught-by:
+    cineris-cli::bin/cineris approvals::tests::an_anchor_opens_without_asking_and_its_fallback_asks_saying_why

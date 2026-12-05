@@ -34,6 +34,10 @@ pub(crate) struct AnchorStatus {
     pub(crate) holding: Holding,
     /// Whether `sudo -n true` succeeded.
     pub(crate) nopasswd: bool,
+    /// What the core this status started did with the anchor: opened the
+    /// approvals with it, or asked for the password and why; `None` where
+    /// it did neither (C4).
+    pub(crate) opens: Option<String>,
 }
 
 impl AnchorStatus {
@@ -52,7 +56,25 @@ impl AnchorStatus {
             read,
             holding: cineris_core::signed::anchor::holds_here(),
             nopasswd: nopasswd(),
+            opens: None,
         }
+    }
+
+    /// What `core`, started for the status, did with the anchor (C4): its
+    /// approvals open from its start can only be the anchor's, since a
+    /// status types no password.
+    pub(crate) fn of_core(mut self, core: &cineris_core::Core) -> Self {
+        self.opens = if core.approvals_open() {
+            Some(
+                "A session opens your approvals with it as it starts, without your password: it \
+                 checked every store that carries a signature just now."
+                    .to_owned(),
+            )
+        } else {
+            core.anchor_fallback()
+                .map(|why| format!("A session asks for your password as it opens, since {why}."))
+        };
+        self
     }
 }
 
@@ -72,6 +94,9 @@ pub(crate) fn status_lines(status: &AnchorStatus) -> String {
         ),
         Err(why) => format!("Administrator's anchor: not used{at}: {why}\n"),
     };
+    if let Some(opens) = &status.opens {
+        text.push_str(&format!("{opens}\n"));
+    }
     match &status.holding.refusal {
         None => text.push_str("An anchor holds here.\n"),
         Some(why) => text.push_str(&format!("An anchor does not hold here: {why}.\n")),
@@ -96,12 +121,17 @@ pub(crate) enum Groups {
     Unread,
 }
 
+/// `microk8s`, whose members run `kubectl` against the cluster and so a
+/// privileged pod, which is root: set-up asks for it beside the groups the
+/// anchor's holding refuses, which do not name it.
+pub(crate) const MICROK8S: &str = "microk8s";
+
 /// The groups of `id -Gn`'s `output` that give root with no password
-/// ([`ROOT_GROUPS`]), in its order.
+/// ([`ROOT_GROUPS`], and [`MICROK8S`]), in its order.
 pub(crate) fn root_groups_in(output: &str) -> Vec<&str> {
     output
         .split_whitespace()
-        .filter(|group| ROOT_GROUPS.contains(group))
+        .filter(|group| ROOT_GROUPS.contains(group) || *group == MICROK8S)
         .collect()
 }
 

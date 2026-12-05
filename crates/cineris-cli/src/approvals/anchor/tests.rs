@@ -28,6 +28,7 @@ fn the_status_says_whether_an_anchor_is_set_and_holds_and_warns_of_nopasswd() {
         read: Ok(None),
         holding: holds(),
         nopasswd: false,
+        opens: None,
     });
     assert_eq!(
         none,
@@ -46,6 +47,7 @@ fn the_status_says_whether_an_anchor_is_set_and_holds_and_warns_of_nopasswd() {
             warnings: vec!["something to know".to_owned()],
         },
         nopasswd: true,
+        opens: Some("A session opens your approvals with it as it starts.".to_owned()),
     });
     assert!(
         set.contains(
@@ -54,6 +56,10 @@ fn the_status_says_whether_an_anchor_is_set_and_holds_and_warns_of_nopasswd() {
         "{set}"
     );
     assert!(set.contains("checked at your next approval"), "{set}");
+    assert!(
+        set.contains("\nA session opens your approvals with it as it starts.\n"),
+        "{set}"
+    );
     assert!(set.contains("An anchor holds here."), "{set}");
     assert!(set.contains("Warning: something to know.\n"), "{set}");
     assert!(
@@ -66,6 +72,7 @@ fn the_status_says_whether_an_anchor_is_set_and_holds_and_warns_of_nopasswd() {
         read: Err("it is not an administrator's".to_owned()),
         holding: refused("you hold the `docker` group, which gives root with no password"),
         nopasswd: false,
+        opens: None,
     });
     assert!(not_used.contains("Administrator's anchor: not used (`/etc/cineris/anchors/1000.pub`): it is not an administrator's\n"), "{not_used}");
     assert!(
@@ -86,6 +93,7 @@ fn the_groups_that_give_root_are_read_from_id() {
         root_groups_in("disk incus-admin libvirt"),
         ["disk", "incus-admin", "libvirt"]
     );
+    assert_eq!(root_groups_in("wheel microk8s"), ["microk8s"]);
     assert!(root_groups_in("dockers my-docker wheel sudo").is_empty());
     assert!(root_groups_in("").is_empty());
 }

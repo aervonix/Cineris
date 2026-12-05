@@ -68,6 +68,13 @@ impl Home {
         start(&self.env, &self.dirs)
     }
 
+    /// Another core on the same home, started where an administrator's
+    /// anchor of `anchor`'s key holds (the core's test seam: no test can
+    /// make a file of root's).
+    pub(crate) fn core_with_anchor(&self, anchor: cineris_core::signed::Verifier) -> Core {
+        start_with(&self.env, &self.dirs, Some(anchor))
+    }
+
     /// The key file the person's set-up writes, put in place of whatever
     /// is there: the key [`PASSWORD`] makes, which this returns, opens it.
     /// The approvals are not opened.
@@ -88,10 +95,17 @@ impl Home {
 
 /// A core on `dirs`, with a fake clock and timer.
 fn start(env: &Env, dirs: &Dirs) -> Core {
+    start_with(env, dirs, None)
+}
+
+/// [`start`], with the administrator's anchor's key `anchor`, where one is
+/// given.
+fn start_with(env: &Env, dirs: &Dirs, anchor: Option<cineris_core::signed::Verifier>) -> Core {
     let clock = cineris_base::FakeClock::starting_at("2026-11-25T10:00:00Z").unwrap();
     let timer = Arc::new(cineris_testkit::timer::FakeTimer::manual(&clock));
     let mut options = CoreOptions::new(env.clone(), timer);
     options.dirs = Some(dirs.clone());
     options.clock = Arc::new(clock);
+    options.anchor_opening = anchor;
     Core::start(options).unwrap()
 }

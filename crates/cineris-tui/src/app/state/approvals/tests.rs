@@ -56,6 +56,10 @@ struct Fake {
     refused: Mutex<Option<String>>,
     /// The look and the key map read once the approvals open.
     look: Mutex<Option<crate::app::Restyled>>,
+    /// Why the password is asked at the open (the administrator's anchor's
+    /// fallback), and what is said once (an anchor not used).
+    why_asked: Mutex<Option<String>>,
+    notice: Mutex<Option<String>>,
 }
 
 impl Fake {
@@ -67,7 +71,15 @@ impl Fake {
             log: Mutex::new(Log::default()),
             refused: Mutex::new(None),
             look: Mutex::new(None),
+            why_asked: Mutex::new(None),
+            notice: Mutex::new(None),
         })
+    }
+
+    /// Open from the program's start, as the administrator's anchor opens
+    /// them: no password was typed.
+    fn opened_by_the_anchor(&self) {
+        *self.open.lock().unwrap() = true;
     }
 
     /// From now on, no password may be asked, for the reason a debugger
@@ -99,6 +111,14 @@ impl Approvals for Fake {
 
     fn why_not_asked(&self) -> Option<String> {
         self.refused.lock().unwrap().clone()
+    }
+
+    fn why_asked(&self) -> Option<String> {
+        self.why_asked.lock().unwrap().clone()
+    }
+
+    fn notice(&self) -> Option<String> {
+        self.notice.lock().unwrap().clone()
     }
 
     fn state(&self) -> ApprovalsState {
@@ -588,6 +608,42 @@ fn what_was_typed_before_an_open_that_asks_nothing_is_thrown_away() {
         );
         assert!(!app.take_typed_ahead(), "once");
     }
+}
+
+/// The administrator's anchor in the application (the signed approvals'
+/// fourth pull request): approvals it opened as the program started ask
+/// nothing, and a password typed early out of habit is thrown away, never
+/// reaching the input box; where a store did not check with its key, the
+/// password asked at the open says why above it; and an anchor found and
+/// not used is said once.
+#[test]
+fn an_anchors_open_asks_nothing_and_its_fallback_says_why() {
+    let now = Instant::now();
+    let fake = Fake::new(false, true);
+    fake.opened_by_the_anchor();
+    let (mut app, link) = app_with_approvals(now, fake);
+    let mut frames = Frames::default();
+    frames.draw(&mut app, now);
+    assert!(!app.asking_password());
+    assert!(
+        app.take_typed_ahead(),
+        "a password typed out of habit goes nowhere"
+    );
+    assert_eq!(opens(&link), 1, "the session opens unasked");
+
+    let fake = Fake::new(true, true);
+    *fake.why_asked.lock().unwrap() = Some("a store does not check with the key".to_owned());
+    *fake.notice.lock().unwrap() = Some("The anchor is not used: why".to_owned());
+    let (mut app, _link) = app_with_approvals(now, fake);
+    let mut frames = Frames::default();
+    frames.draw(&mut app, now);
+    assert!(app.asking_password());
+    let (_, shown) = frames.field(&mut app, ms(now, 1));
+    assert!(
+        shown.contains("a store does not check with the key"),
+        "{shown}"
+    );
+    assert!(frames.held("The anchor is not used: why"), "said once");
 }
 
 /// With a debugger attached before the trust question's yes, no password

@@ -151,7 +151,7 @@ caught-by:
 [break] person-key-takes-another-password
 rule: A password that does not make the key file's key is refused (NotThePassword).
 file: crates/cineris-core/src/person.rs
-in: Core::person_key
+in: Core::key_of_the_file
 find: if !file.opens(&key) {
 replace: if false && !file.opens(&key) {
 caught-by:
