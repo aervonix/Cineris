@@ -565,7 +565,10 @@ mod tests {
             value(&made, "GIT_CONFIG_KEY_0"),
             Some(OsStr::new("core.fsmonitor"))
         );
-        assert_eq!(value(&made, "GIT_CONFIG_VALUE_0"), Some(OsStr::new("false")));
+        assert_eq!(
+            value(&made, "GIT_CONFIG_VALUE_0"),
+            Some(OsStr::new("false"))
+        );
         // Nothing of the harness's own git settings comes from its
         // environment: the base takes no `GIT_` variable.
         let git_set = env(&[
@@ -577,7 +580,10 @@ mod tests {
         ]);
         let made = server_env(&[], &parts(&git_set, &[])).unwrap();
         assert_eq!(value(&made, "GIT_CONFIG_COUNT"), Some(OsStr::new("1")));
-        assert_eq!(value(&made, "GIT_CONFIG_VALUE_0"), Some(OsStr::new("false")));
+        assert_eq!(
+            value(&made, "GIT_CONFIG_VALUE_0"),
+            Some(OsStr::new("false"))
+        );
         assert_eq!(value(&made, "GIT_NO_LAZY_FETCH"), Some(OsStr::new("1")));
     }
 
@@ -624,14 +630,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(value(&made, "GIT_CONFIG_COUNT"), Some(OsStr::new("3")));
-        assert_eq!(value(&made, "GIT_CONFIG_KEY_0"), Some(OsStr::new("user.name")));
+        assert_eq!(
+            value(&made, "GIT_CONFIG_KEY_0"),
+            Some(OsStr::new("user.name"))
+        );
         assert_eq!(value(&made, "GIT_CONFIG_VALUE_0"), Some(OsStr::new("Dev")));
-        assert_eq!(value(&made, "GIT_CONFIG_VALUE_1"), Some(OsStr::new("/x/watch")));
+        assert_eq!(
+            value(&made, "GIT_CONFIG_VALUE_1"),
+            Some(OsStr::new("/x/watch"))
+        );
         assert_eq!(
             value(&made, "GIT_CONFIG_KEY_2"),
             Some(OsStr::new("core.fsmonitor"))
         );
-        assert_eq!(value(&made, "GIT_CONFIG_VALUE_2"), Some(OsStr::new("false")));
+        assert_eq!(
+            value(&made, "GIT_CONFIG_VALUE_2"),
+            Some(OsStr::new("false"))
+        );
         assert_eq!(
             made.vars
                 .iter()
@@ -646,7 +661,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(value(&made, "GIT_CONFIG_COUNT"), Some(OsStr::new("1")));
-        assert_eq!(value(&made, "GIT_CONFIG_VALUE_0"), Some(OsStr::new("false")));
+        assert_eq!(
+            value(&made, "GIT_CONFIG_VALUE_0"),
+            Some(OsStr::new("false"))
+        );
     }
 
     /// `PATH` keeps its absolute folders, and none inside the workspace or

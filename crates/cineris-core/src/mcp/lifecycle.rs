@@ -81,6 +81,20 @@ pub(crate) const LISTING_PACE: Duration = Duration::from_secs(1);
 pub const BEFORE_THE_SPAWN: &str =
     "mcp: a server's start has passed its checks, and its process is not started yet";
 
+/// A local server's start, on the blocking pool, counted among the starts
+/// in flight and not yet checked against its server's state
+/// ([`cineris_base::hook::point`]). Nothing without the `test-hooks`
+/// feature.
+pub const START_COUNTED: &str =
+    "mcp: a server's start is counted in flight, and has not yet checked that its server stands";
+
+/// A local server's start whose process has started and whose pipes have
+/// not reached it yet: the moment its server's leaving alone can end the
+/// process. An awaited point ([`cineris_base::hook::await_point!`]).
+/// Nothing without the `test-hooks` feature.
+pub const SPAWNED: &str =
+    "mcp: a server's process has started, and its start has not taken its pipes yet";
+
 /// The session's close has set every server gone, and has not yet waited
 /// for the starts in flight or ended any process. An awaited point
 /// ([`cineris_base::hook::await_point!`]). Nothing without the
@@ -375,7 +389,10 @@ impl Drop for Counted<'_> {
 fn retire(shared: &Shared, process: Arc<dyn ServerProcess>) {
     let grace = shared.parts.client.shutdown_grace;
     let ended = tokio::spawn(async move { process.shutdown(grace).await });
-    let mut closing = shared.closing.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut closing = shared
+        .closing
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     closing.retain(|closed| !closed.is_finished());
     closing.push(ended);
 }
@@ -392,8 +409,13 @@ fn has_ended(process: &dyn ServerProcess) -> bool {
 /// The longest a session's end waits for a process another task is ending:
 /// its grace, the staged kill's two stages and the kill's own wait.
 fn ending_bound(grace: Duration) -> Duration {
-    grace + 2 * super::process::STAGE_GRACE + Duration::from_secs(5)
+    grace + 2 * super::process::STAGE_GRACE + STARTS_WAIT
 }
+
+/// How long the session's close waits for the starts in flight, its first
+/// share of [`ending_bound`]: a start stuck in a slow spawn does not hold
+/// the close past it.
+const STARTS_WAIT: Duration = Duration::from_secs(5);
 
 /// A session's MCP servers.
 pub(crate) struct Servers {
@@ -746,12 +768,29 @@ impl Servers {
         cineris_base::hook::await_point!(SHUTDOWN_PHASE_SET);
         let shared = &self.shared;
         let grace = shared.parts.client.shutdown_grace;
+        let mut bound = std::pin::pin!(shared.parts.timer.sleep(ending_bound(grace)));
         crate::core::together(clients.iter().map(|client| client.shutdown())).await;
+        // Every start counted before every server was set gone has started
+        // its process, which is in the list then, or given up; one counted
+        // after sees its server gone and starts nothing. A start that
+        // outlasts its share of the bound ends its own process if it starts
+        // one, seeing its server gone.
+        let mut starting = shared.starting.subscribe();
+        if *starting.borrow_and_update() != 0
+            && let Either::Right(()) = either(
+                async {
+                    drop(starting.wait_for(|count| *count == 0).await);
+                },
+                shared.parts.timer.sleep(STARTS_WAIT),
+            )
+            .await
+        {
+            tracing::warn!(
+                "an MCP server's start was still under way when its session ended; the session \
+                 ends the processes it has, and the start ends any it starts"
+            );
+        }
         let ended = async {
-            // Every start counted before every server was set gone has
-            // started its process, which is in the list now, or given up.
-            let mut starting = shared.starting.subscribe();
-            drop(starting.wait_for(|count| *count == 0).await);
             let processes: Vec<Arc<dyn ServerProcess>> = std::mem::take(
                 &mut *shared
                     .processes
@@ -776,12 +815,7 @@ impl Servers {
             }))
             .await;
         };
-        let bound = self
-            .shared
-            .parts
-            .timer
-            .sleep(ending_bound(self.shared.parts.client.shutdown_grace));
-        if let Either::Right(()) = either(ended, bound).await {
+        if let Either::Right(()) = either(ended, bound.as_mut()).await {
             tracing::warn!("an MCP server's process had not ended when its session did");
         }
     }
@@ -1010,6 +1044,7 @@ impl Server {
             // server gone, then waits for the count to come down, so a start
             // either sees it gone or has its process ended and waited for.
             let _counted = Counted::new(&held.starting);
+            cineris_base::hook::point(START_COUNTED);
             let _registering = me
                 .registering
                 .lock()
@@ -1025,6 +1060,12 @@ impl Server {
             // its pipes reach it leaves a process its leaving or the
             // session's end still finds and ends.
             let process: Arc<dyn ServerProcess> = Arc::from(pipes.process);
+            if me.is_gone() {
+                // The session ended as it started, and its close waits for
+                // this start no longer: the start ends what it started.
+                retire(&held, process);
+                return Err(SpawnError::Refused("the session ended".to_owned()));
+            }
             {
                 let mut processes = held
                     .processes
@@ -1041,6 +1082,7 @@ impl Server {
             })
         })
         .await;
+        cineris_base::hook::await_point!(SPAWNED);
         match started {
             Ok(started) => started,
             Err(_) => Err(SpawnError::Failed("its start was abandoned".to_owned())),

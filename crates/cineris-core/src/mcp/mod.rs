@@ -46,7 +46,7 @@ pub use definitions::{Definitions, Refused, definitions};
 pub use env::{EnvParts, ServerEnv, server_env};
 pub use given::{Given, GivenTool};
 pub(crate) use given::{register_given, servers};
-pub use lifecycle::{BEFORE_THE_SPAWN, SHUTDOWN_PHASE_SET};
+pub use lifecycle::{BEFORE_THE_SPAWN, SHUTDOWN_PHASE_SET, SPAWNED, START_COUNTED};
 pub use manage::{
     McpEntry, McpImport, McpImportable, McpListed, McpProbed, McpRemoval, McpToolShown, McpWhose,
     NAMED_NOT_CHECKED, PROJECT_NOT_CHECKED,
