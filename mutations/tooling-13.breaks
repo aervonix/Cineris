@@ -737,3 +737,12 @@ find: if running == 0 {
 replace: if true {
 caught-by:
     ci_log::tests::with_no_job_named_and_none_failed_every_job_that_ran_is_read_and_said_so
+
+[break] output-drops-a-failed-tries-output
+rule: --output shows the output of each failed try of a retried test, named as that try's.
+file: xtask/src/junit.rs
+in: outputs
+find: tries: tries_of(children)
+replace: tries: Vec::new()
+caught-by:
+    junit::tests::a_tests_output_is_its_own_and_not_that_of_a_try_that_failed_before
