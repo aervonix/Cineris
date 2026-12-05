@@ -49,6 +49,7 @@ pub mod mcp_json;
 pub mod reload;
 pub mod schema;
 pub mod state;
+pub mod user_pin;
 pub mod write;
 
 mod document;
@@ -63,10 +64,11 @@ pub use credentials::{
 pub use dirs::{Dirs, ProjectFiles, WorkspaceRoot, find_workspace_root, workspace_root};
 pub use env::{Env, Platform};
 pub use key::KeyPath;
-pub use layer::{Diagnostic, LayerKind, Origin, Severity, Withheld};
+pub use layer::{Awaits, Diagnostic, LayerKind, Origin, Severity, Withheld};
 pub use load::{
     Change, LoadFailure, LoadOptions, Loaded, Override, PlacedRule, ProjectHook, ProjectTrust, load,
 };
 pub use reload::{LiveConfig, Reload};
 pub use schema::{Effect, Settings, Trust, TrustClass};
 pub use state::StateDir;
+pub use user_pin::{UserClass, UserGate, UserPin, UserPinState};
