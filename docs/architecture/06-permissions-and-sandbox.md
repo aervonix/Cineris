@@ -465,7 +465,7 @@ An approval never outlives its scope. Session approvals are not saved. Stored ap
 - **Asked of a person, at every level, whatever the rules.** A `deny` rule on `propose_extension` still refuses the call: its plan is an `ext` effect, as a proposal's is.
 - **Only "allow once" and "deny" are offered,** with the extension's name and its files' count and size. A "deny" carries the person's note to the model as their words.
 - **Only the session's `user` clients that answer approvals are asked.** Where there is none, the read is refused, whether or not the person's approvals are open.
-- **It is not asked** when the model proposed that extension and the person approved it in the same session, or when the person named it with `/extend <name>` in the same turn.
+- **It is not asked** while the version read is one the model proposed and the person approved in the same session, or when the person named it with `/extend <name>`, from a `user` client, in the same turn. A later version of the same name is asked, and a supervisor's `/extend` marks nothing.
 
 ## Project trust
 

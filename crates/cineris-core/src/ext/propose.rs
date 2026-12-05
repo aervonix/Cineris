@@ -459,10 +459,13 @@ pub(crate) struct ProposeTool {
     /// The hashes the person rejected in this session: asked again,
     /// they are refused without asking.
     rejected: Mutex<BTreeSet<ContentHash>>,
-    /// The names of the extensions the model proposed and the person
-    /// approved in this session: a `source` read of one is not asked
-    /// (section 8).
-    proposed: Mutex<BTreeSet<String>>,
+    /// The versions, by their hash, that the model proposed and the person
+    /// approved in this session: a `source` read of one is not asked while
+    /// the version read is one of them (section 8). By version, never by
+    /// name: a later version of the same name (the person's own edit, or
+    /// one another process approved) is not the model's, and is asked
+    /// (the independent review of the fourth pull request).
+    proposed: Mutex<BTreeSet<ContentHash>>,
     /// One review at a time in the session, a proposal's or a hand edit's
     /// (`extensions/review`, which runs beside the turn): the
     /// [`ReviewSlot`] holds one.
@@ -797,13 +800,10 @@ impl ProposeTool {
             .await;
         match asked {
             Asked::Approved(approved) => {
-                // The model wrote it, as the person approved it: a read of
-                // its files in this session is not asked. A hand edit's
+                // The model wrote this version, as the person approved it:
+                // a read of it in this session is not asked. A hand edit's
                 // approval is not marked: the model did not write it.
-                self.proposed
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(proposal.name.clone());
+                self.mark_proposed(hash);
                 approved_result(&proposal.name, &approved)
             }
             Asked::Rejected(note) => {
@@ -1189,16 +1189,26 @@ fn source_text(files: &[(String, Vec<u8>)]) -> String {
 }
 
 impl ProposeTool {
+    /// Remembers `hash`, a version the model proposed and the person
+    /// approved in this session, so that a `source` read of that version is
+    /// not asked.
+    fn mark_proposed(&self, hash: ContentHash) {
+        self.proposed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(hash);
+    }
+
     /// `source`: the files of the user's extension `name` that stands
     /// approved in this session, as the person approved them (section 8),
     /// read from its approved copy at the hash its pin approves now, checked
     /// by that hash; never from its folder. A project's, a held one, an
     /// unknown name, a copy that is not kept or does not hash, and the
     /// approvals locked are refused, with nothing read. It is asked of a
-    /// person each time ("allow once" or "deny"), unless the model proposed
-    /// it and the person approved it in this session, or the person named
-    /// it through `/extend` in this turn; with no person to ask, it is
-    /// refused.
+    /// person each time ("allow once" or "deny"), unless the version read
+    /// is one the model proposed and the person approved in this session,
+    /// or the person named it through `/extend` in this turn; with no
+    /// person to ask, it is refused.
     async fn source(&self, name: &str, cx: &RunCx) -> ToolResult {
         let shown = in_code(name);
         if cx.cancel.is_cancelled() {
@@ -1303,7 +1313,7 @@ impl ProposeTool {
             .proposed
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .contains(name)
+            .contains(&loaded_hash)
             || self.parts.slot.named_in(&call.turn, name);
         if !exempt {
             let asked = format!(
