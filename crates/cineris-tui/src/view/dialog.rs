@@ -1007,14 +1007,32 @@ pub fn review(rows: &ReviewRows, view: &ReviewView<'_>, width: usize, look: &Loo
     }
 }
 
-/// The head of [`review`] at `width`: its question, the flags and what a
-/// yes replaces; `cannot_sign` says why a yes cannot be signed here, and
-/// `signing` that it is being signed.
+/// What [`review_head`] says besides what the program worded.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ReviewHead<'a> {
+    /// The request marks a review of files changed outside a proposal (a
+    /// hand edit's, since step 29's fourth pull request): its line leads.
+    pub changed_outside: bool,
+    /// Why a yes cannot be signed here, when it cannot.
+    pub cannot_sign: Option<&'a str>,
+    /// The yes is being signed.
+    pub signing: bool,
+}
+
+/// The line at the head of a review of files changed outside a proposal
+/// (step 29's design, section 5): who may have changed them.
+pub const CHANGED_OUTSIDE: &str = "These files were changed outside a proposal: by you, or by a \
+                                   program, the model's commands included where nothing confines \
+                                   them.";
+
+/// The head of [`review`] at `width`: its question, the line of a review of
+/// files changed outside a proposal, the flags and what a yes replaces;
+/// `head.cannot_sign` says why a yes cannot be signed here, and
+/// `head.signing` that it is being signed.
 #[must_use]
 pub fn review_head(
     shown: &crate::app::reviews::ShownReview,
-    cannot_sign: Option<&str>,
-    signing: bool,
+    head: ReviewHead<'_>,
     width: usize,
     look: &Look,
 ) -> Vec<Line> {
@@ -1028,6 +1046,12 @@ pub fn review_head(
         format!("Approve the extension {}?", shown.name)
     };
     let mut lines = title(&question, width, look);
+    // Before anything the program worded: whoever wrote these files, it
+    // was not a proposal the person saw.
+    if head.changed_outside {
+        lines.extend(indented(&format!("! {CHANGED_OUTSIDE}"), warning, 2, prose));
+    }
+    let (cannot_sign, signing) = (head.cannot_sign, head.signing);
     // The flags first, as warnings: what reaches far beyond one tool.
     for flag in &shown.flags {
         lines.extend(indented(

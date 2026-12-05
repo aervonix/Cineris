@@ -138,6 +138,9 @@ enum Pending {
     Mcp,
     /// `/extensions`' list (step 29).
     Extensions,
+    /// A hand edit's review, opened from `/extensions` (step 29): its
+    /// answer is said once the person has answered the review it put.
+    ExtensionReview,
     /// `/status` or `/config` of this session.
     Config(Shown, SessionId),
     /// A change of this session's settings, from a picker.
@@ -2150,6 +2153,9 @@ impl App {
             (Pending::Extensions, Ok(OpResult::ExtensionsStatus(status))) => {
                 self.extensions_listed(&status);
             }
+            (Pending::ExtensionReview, Ok(OpResult::ExtensionsReview(result))) => {
+                self.say(&result.said);
+            }
             (Pending::Profiles(id), _) if !self.is_open(&id) => {}
             (Pending::Artifact { session, .. }, _) if !self.is_open(&session) => {}
             (Pending::Artifact { label, .. }, Ok(OpResult::SessionArtifact(artifact))) => {
@@ -2739,9 +2745,15 @@ impl App {
                 if let Some(turn) = cost(&completed.usage) {
                     self.last_cost = Some((turn, session.unwrap_or_default()));
                 }
-                let closed: Vec<Dialog> = self.dialogs.drain(..).collect();
+                // A review put outside any turn (a hand edit's, step 29)
+                // is not the turn's: it stays.
+                let (kept, closed): (Vec<Dialog>, Vec<Dialog>) = self
+                    .dialogs
+                    .drain(..)
+                    .partition(|dialog| dialog.outside_a_turn());
+                self.dialogs = kept.into();
                 self.closed_from_outside(closed, now);
-                self.review_withdrawn(None);
+                self.turn_reviews_withdrawn();
                 self.stop_running();
                 self.last_interrupt = None;
             }

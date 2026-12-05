@@ -164,6 +164,11 @@ pub mod code {
     /// `turn/start` named an extension's command whose script failed, or
     /// gave no text to send (since step 28).
     pub const COMMAND_FAILED: &str = "command_failed";
+    /// `extensions/review` could not put a review, and the message says
+    /// why: the extension is a project's, stands approved as it is, is not
+    /// one the session holds of the user's, could not be read or checked,
+    /// or no client of the session can sign a review (since step 29).
+    pub const REVIEW_REFUSED: &str = "review_refused";
 
     /// What a code that is not a plain one is kept as, where a provider's
     /// code would be kept: the statistics.

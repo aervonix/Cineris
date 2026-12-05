@@ -2046,16 +2046,13 @@ impl Core {
     }
 }
 
-/// What `extensions/status` says of each extension: of a session, as its
-/// finding loaded it and with the gates it holds; with none, of the user's
-/// own, as a session with no project would find them (since step 28's third
-/// pull request). Blocks.
-pub(crate) fn status(
+/// Each extension of a session (`view`), or with none the user's own, as
+/// [`status`] judges them now, from the same stores a session reads, with
+/// what could not be read. Blocks.
+pub(crate) fn listed_now(
     core: &Core,
     view: Option<&super::found::SessionView>,
-    gates: &[(String, String, String, String)],
-) -> cineris_protocol::methods::ExtensionsStatusResult {
-    use cineris_protocol::methods::{ComponentStatus, ExtensionsStatusResult, HeldGate};
+) -> (Vec<ExtensionListed>, Vec<String>) {
     let options = &core.inner.options;
     let home = options.env.home();
     let (resolver, config, state, project, for_the_run, disabled) = match view {
@@ -2070,13 +2067,10 @@ pub(crate) fn status(
         None => none_of(core),
     };
     let Some(resolver) = resolver else {
-        return ExtensionsStatusResult {
-            extensions: Vec::new(),
-            problems: Vec::new(),
-        };
+        return (Vec::new(), Vec::new());
     };
     let verifier = core.verifier();
-    let (listed, problems) = judge(
+    judge(
         &JudgedFrom {
             resolver: &resolver,
             config: config.as_deref(),
@@ -2089,7 +2083,20 @@ pub(crate) fn status(
             home: home.as_deref(),
         },
         judged,
-    );
+    )
+}
+
+/// What `extensions/status` says of each extension: of a session, as its
+/// finding loaded it and with the gates it holds; with none, of the user's
+/// own, as a session with no project would find them (since step 28's third
+/// pull request). Blocks.
+pub(crate) fn status(
+    core: &Core,
+    view: Option<&super::found::SessionView>,
+    gates: &[(String, String, String, String)],
+) -> cineris_protocol::methods::ExtensionsStatusResult {
+    use cineris_protocol::methods::{ComponentStatus, ExtensionsStatusResult, HeldGate};
+    let (listed, problems) = listed_now(core, view);
     let extensions = listed
         .into_iter()
         .map(|one| {

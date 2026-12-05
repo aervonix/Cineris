@@ -410,6 +410,7 @@ impl Dialog {
     /// made for the width, or a line that says they are being made.
     fn rows_at(&self, width: usize, look: &Look) -> dialog::ReviewRows {
         let Asks::Review {
+            request,
             shown,
             cannot_sign,
             signing,
@@ -426,7 +427,16 @@ impl Dialog {
             ),
         };
         dialog::ReviewRows {
-            head: dialog::review_head(shown, cannot_sign.as_deref(), *signing, width, look),
+            head: dialog::review_head(
+                shown,
+                dialog::ReviewHead {
+                    changed_outside: request.changed_outside,
+                    cannot_sign: cannot_sign.as_deref(),
+                    signing: *signing,
+                },
+                width,
+                look,
+            ),
             sections,
             made,
         }
@@ -452,6 +462,12 @@ impl Dialog {
             Asks::Review { opened, .. } => !std::mem::replace(opened, true),
             _ => false,
         }
+    }
+
+    /// Whether it is a review put outside any turn (a hand edit's, asked for
+    /// with `/extensions`): a turn's end does not withdraw it.
+    pub(crate) fn outside_a_turn(&self) -> bool {
+        matches!(&self.asks, Asks::Review { request, .. } if request.changed_outside)
     }
 
     /// Whether it answers the core's request `id`.
