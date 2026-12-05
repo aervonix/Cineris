@@ -58,3 +58,5 @@ On hosted Linux runners, `mutate step-12-fixes step-13a`: 187 breaks of `cineris
 ## Breaks
 
 `mutations/tooling-13.breaks`, run with `cargo xtask mutate tooling-13`.
+
+Run on Linux, 2026-12-05: 28 breaks, each caught by the tests its list names. A 29th, a held report the runner kept and did not let go of, survived and was deleted: the second keeping moves a file that is no longer there and fails without a word, and the next run with nothing broken lets go of it, so nothing a run says or keeps can change.
