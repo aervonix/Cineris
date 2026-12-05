@@ -117,8 +117,8 @@ rule: A store that is not the person's at the last revision a file may hold is o
 file: crates/cineris-policy/src/user_config.rs
 packages: cineris-policy
 in: propose
-find: .unwrap_or(1), Some(base)),
-replace: .ok_or_else(full)?, Some(base)),
+find: next(file.revision).unwrap_or(1)
+replace: next(file.revision).ok_or_else(full)?
 caught-by:
     cineris-policy user_config::tests::a_store_that_is_not_the_persons_is_overwritten_by_a_yes
 
