@@ -66,6 +66,7 @@ find: libc::SYS_close, libc::SYS_lseek
 replace: libc::SYS_close, libc::SYS_openat, libc::SYS_lseek
 os: linux
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it bare::sys_a_bare_child_that_sheds_can_neither_start_a_program_write_nor_reach_another_process
     cineris-sandbox::it bare::launched::sys_a_bare_child_through_its_launcher_reads_only_what_it_needs_to_start
@@ -164,6 +165,7 @@ find: read: Reach::Only(start_reads(&program))
 replace: read: Reach::All
 os: linux
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it bare::launched::sys_a_bare_child_through_its_launcher_reads_only_what_it_needs_to_start
 

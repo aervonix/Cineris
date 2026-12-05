@@ -30,6 +30,7 @@ find: crate::session::channel::inherit(*word);
 replace:
 os: linux
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_the_harnesss_word_passes_the_launcher
 

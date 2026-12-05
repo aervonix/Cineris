@@ -439,8 +439,8 @@ caught-by:
 rule: A budget's order counts only the breaks run on this system.
 file: xtask/src/mutate/mod.rs
 in: budget_order
-find: .filter(|(one, _)| one.runs_here())
-replace:
+find: one.runs_here() && probes
+replace: probes
 caught-by:
     mutate::tests::a_budget_orders_the_breaks_and_counts_only_those_run_here
 

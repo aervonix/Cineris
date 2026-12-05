@@ -44,6 +44,7 @@ file: crates/cineris-core/src/sandbox.rs
 in: SessionSandbox::start_git
 find: match &self.reader {
 replace: match &self.reader.clone().filter(|_| self.confines()) {
+needs: landlock>=3
 caught-by:
     cineris-core sandbox::tests::the_harness_git_runs_inside_the_sandbox_reading_only
     cineris-core::it harness_git::sys_at_unrestricted_the_harness_git_still_runs_inside_the_sandbox
@@ -66,6 +67,7 @@ file: crates/cineris-core/src/checkpoints.rs
 in: RecordingShell::run_by
 find: let launcher: Arc<dyn cineris_tools::process::Launcher> = Arc::new(decided);
 replace: let launcher: Arc<dyn cineris_tools::process::Launcher> = Arc::clone(&self.sandbox) as Arc<dyn cineris_tools::process::Launcher>;
+needs: landlock>=3
 caught-by:
     cineris-core::it sandbox::sys_a_command_decided_as_it_is_runs_as_it_is_when_the_level_is_lowered_then_raised
     cineris-core::it sandbox::sys_a_command_decided_confined_runs_confined_when_the_level_is_raised_then_lowered
@@ -77,6 +79,7 @@ in: ShellTool::run_through
 find: let launcher: Arc<dyn Launcher> = if call.confined { launcher } else {
 replace: let launcher: Arc<dyn Launcher> = if call.confined { Arc::clone(&self.launcher) } else {
 packages: cineris-tools,cineris-core
+needs: landlock>=3
 caught-by:
     cineris-core::it sandbox::sys_a_command_decided_as_it_is_runs_as_it_is_when_the_level_is_lowered_then_raised
     cineris-core::it sandbox::sys_a_command_decided_confined_runs_confined_when_the_level_is_raised_then_lowered
@@ -89,6 +92,7 @@ file: crates/cineris-core/src/sandbox.rs
 in: protected_changes
 find: let put = watch.put_back(before, &changed, &within, keep);
 replace: let put = cineris_sandbox::protect::PutBack { changed: changed.clone(), restored: Vec::new(), left: changed.clone(), kept: Vec::new(), unkept: Vec::new(), reopened: Vec::new(), after: after.clone() };
+needs: landlock>=3
 caught-by:
     cineris-core::it harness_git::sys_a_filter_a_confined_command_plants_never_runs_afterwards
     cineris-core::it ext_exec::confined::sys_a_filter_a_program_plants_never_runs_afterwards
@@ -101,6 +105,7 @@ file: crates/cineris-core/src/sandbox.rs
 in: protected_changes
 find: after: put.after
 replace: after: after
+needs: landlock>=3
 caught-by:
     cineris-core::it sandbox::sys_after_a_put_back_the_next_command_runs
 
@@ -163,6 +168,7 @@ file: crates/cineris-core/src/sandbox.rs
 in: protected_note
 in-string: (`sandbox: false`)
 replace: (it)
+needs: landlock>=3
 caught-by:
     cineris-core::it sandbox::sys_a_protected_path_a_command_changes_is_put_back_and_stops_the_turn
 
@@ -174,6 +180,7 @@ file: crates/cineris-core/src/assemble.rs
 in: sandbox_grant
 find: .filter(|entry| !left_out.contains(entry))
 replace: .filter(|_| true)
+needs: landlock>=3
 caught-by:
     cineris-core::it sandbox::a_write_entry_that_holds_the_harness_files_is_left_out_and_the_sandbox_stays_on
     cineris-core::it sandbox::sys_a_write_entry_left_out_grants_nothing_and_the_rest_is_granted
@@ -225,6 +232,7 @@ in: RecordingShell::run_by
 find: sandbox.follow_configured(&*git, &root); sandbox.protected().map(|watch| watch.take())
 replace: sandbox.protected().map(|watch| watch.take())
 occurrence: 2
+needs: landlock>=3
 caught-by:
     cineris-core::it harness_git::sys_what_the_configuration_names_that_a_confined_command_changes_is_put_back
 
@@ -234,6 +242,7 @@ file: crates/cineris-core/src/checkpoints.rs
 in: RecordingShell::run_by
 find: sandbox.follow_configured(&*git, &root); let keep = sandbox.kept_in().map(std::path::Path::to_path_buf);
 replace: let keep = sandbox.kept_in().map(std::path::Path::to_path_buf);
+needs: landlock>=3
 caught-by:
     cineris-core::it harness_git::sys_what_the_configuration_names_that_a_confined_command_changes_is_put_back
 
@@ -253,6 +262,7 @@ in: configured_from
 find: } else if names_a_program(&key, section, last) {
 replace: } else if false && names_a_program(&key, section, last) {
 packages: cineris-tools,cineris-core
+needs: landlock>=3
 caught-by:
     cineris-tools shell::changes::tests::what_a_configuration_names_is_found_by_place
     cineris-core::it harness_git::sys_what_the_configuration_names_that_a_confined_command_changes_is_put_back
@@ -264,6 +274,7 @@ in: configured_from
 find: let from = file.parent().unwrap_or(top);
 replace: let from = Path::new("/nowhere");
 packages: cineris-tools,cineris-core
+needs: landlock>=3
 caught-by:
     cineris-tools shell::changes::tests::what_a_configuration_names_is_found_by_place
     cineris-core::it harness_git::sys_what_the_configuration_names_that_a_confined_command_changes_is_put_back
@@ -274,6 +285,7 @@ file: crates/cineris-core/src/sandbox.rs
 in: SessionSandbox::protected
 find: .map(|watch| watch.clone().with_more(configured))
 replace: .map(|watch| { let _ = configured; watch.clone() })
+needs: landlock>=3
 caught-by:
     cineris-core::it harness_git::sys_what_the_configuration_names_that_a_confined_command_changes_is_put_back
 
@@ -283,6 +295,7 @@ file: crates/cineris-core/src/ext/exec.rs
 in: look_after
 find: sandbox.follow_configured(&*git, &root);
 replace: let _ = (&git, &root);
+needs: landlock>=3
 caught-by:
     cineris-core::it ext_exec::confined::sys_a_hook_a_program_plants_in_a_folder_it_names_is_told_and_the_naming_put_back
 
@@ -304,6 +317,7 @@ in: chmod_at
 find: let flags = libc::O_PATH
 replace: let flags = libc::O_RDONLY
 packages: cineris-sandbox,cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox protect::tests::putting_back::a_hook_hidden_in_a_folder_made_unreadable_is_found_and_put_back
     cineris-core::it sandbox::sys_a_hook_a_command_hides_in_a_folder_it_made_unreadable_is_put_back
@@ -314,6 +328,7 @@ file: crates/cineris-sandbox/src/protect.rs
 find: const ROUNDS: usize = 4;
 replace: const ROUNDS: usize = 1;
 packages: cineris-sandbox,cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox protect::tests::putting_back::a_hook_hidden_in_a_folder_made_unreadable_is_found_and_put_back
     cineris-core::it sandbox::sys_a_hook_a_command_hides_in_a_folder_it_made_unreadable_is_put_back
@@ -351,6 +366,7 @@ file: crates/cineris-core/src/sandbox.rs
 in: protected_changes
 find: let within = |path: &Path| { roots.iter().any(|root| cineris_base::location_within(path, root)) };
 replace: let within = |path: &Path| { let _ = (path, roots); true };
+needs: landlock>=3
 caught-by:
     cineris-core::it sandbox::sys_a_change_outside_the_commands_reach_is_not_put_back
 
@@ -360,6 +376,7 @@ file: crates/cineris-core/src/checkpoints.rs
 in: RecordingShell::run_by
 find: if !looks && self.sandbox.enforces() && self.sandbox.has_last_after() {
 replace: if false && !looks && self.sandbox.enforces() && self.sandbox.has_last_after() {
+needs: landlock>=3
 caught-by:
     cineris-core::it ext_exec::confined::sys_at_unrestricted_a_change_after_a_programs_look_is_found_before_the_next_command
 
@@ -372,6 +389,7 @@ in: Snapshot::compare
 find: if entry.followed || newly.iter().any(|root| path.starts_with(root)) || !self.covers(path) {
 replace: if entry.followed || !self.covers(path) {
 packages: cineris-sandbox,cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox protect::tests::putting_back::a_path_first_watched_after_the_command_is_never_taken_for_made
     cineris-core::it harness_git::sys_what_a_command_names_that_was_already_there_is_not_deleted
@@ -392,6 +410,7 @@ in: Snapshot::compare
 find: if self.changed_since_taken(entry) {
 replace: if false && self.changed_since_taken(entry) {
 packages: cineris-sandbox,cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox protect::tests::putting_back::a_path_first_watched_after_the_command_is_never_taken_for_made
     cineris-sandbox protect::tests::putting_back::a_folder_is_never_given_back_a_mode_no_look_can_list
@@ -412,6 +431,7 @@ in: configured_from
 find: for hook in GIT_HOOKS { add(folder.join(hook)); }
 replace: add(folder);
 packages: cineris-tools,cineris-core
+needs: landlock>=3
 caught-by:
     cineris-tools shell::changes::tests::what_a_configuration_names_is_found_by_place
     cineris-core::it ext_exec::confined::sys_a_hook_a_program_plants_in_a_folder_it_names_is_told_and_the_naming_put_back
@@ -471,6 +491,7 @@ in: clear
 find: if old.is_none() && now == Now::Directory {
 replace: if false && old.is_none() && now == Now::Directory {
 packages: cineris-sandbox,cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox protect::tests::putting_back::a_folder_no_look_can_list_hides_nothing_else
     cineris-core::it harness_git::sys_a_hook_planted_beside_a_folder_no_look_can_list_is_put_back
@@ -518,6 +539,7 @@ in: restore
 find: if kind_at(&dir, &name)? == Now::File && keep(keeper, &dir, &name, path).is_err() {
 replace: if kind_at(&dir, &name)? == Now::File && false {
 packages: cineris-sandbox,cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox protect::tests::putting_back::what_a_file_held_is_kept_and_one_too_large_is_left
     cineris-core::it sandbox::sys_what_the_put_back_writes_over_is_kept_in_the_sessions_folder
@@ -556,6 +578,7 @@ in: keep
 find: match cineris_base::private::create_new(&copy) {
 replace: match std::fs::File::create_new(&copy) {
 packages: cineris-sandbox,cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox protect::tests::putting_back::what_a_file_held_is_kept_and_one_too_large_is_left
     cineris-core::it sandbox::sys_what_the_put_back_writes_over_is_kept_in_the_sessions_folder
@@ -565,6 +588,7 @@ rule: A session with a directory keeps what the put-back writes over in it.
 file: crates/cineris-core/src/assemble.rs
 find: sandbox.keep_copies_in(dir);
 replace: let _ = dir;
+needs: landlock>=3
 caught-by:
     cineris-core::it sandbox::sys_what_the_put_back_writes_over_is_kept_in_the_sessions_folder
 
@@ -574,6 +598,7 @@ file: crates/cineris-core/src/sandbox.rs
 in: protected_note
 find: if back.len() == all.len() {
 replace: if true {
+needs: landlock>=3
 caught-by:
     cineris-core::it harness_git::sys_what_the_configuration_names_that_a_confined_command_changes_is_put_back
     cineris-core::it ext_exec::confined::sys_a_hook_a_program_plants_in_a_folder_it_names_is_told_and_the_naming_put_back
@@ -586,6 +611,7 @@ file: crates/cineris-core/src/sandbox.rs
 in: protected_note
 find: if !found.kept_nowhere.is_empty() {
 replace: if false && !found.kept_nowhere.is_empty() {
+needs: landlock>=3
 caught-by:
     cineris-core sandbox::tests::what_a_session_kept_in_memory_cannot_put_back_is_said_first
     cineris-core::it sandbox::sys_a_session_kept_in_memory_says_what_it_could_not_put_back_and_says_it_again
@@ -597,6 +623,7 @@ in: restore
 find: keeper.could_not_keep(path);
 replace: let _ = &keeper;
 packages: cineris-sandbox,cineris-core
+needs: landlock>=3
 caught-by:
     cineris-core::it sandbox::sys_a_session_kept_in_memory_says_what_it_could_not_put_back_and_says_it_again
 
@@ -606,6 +633,7 @@ file: crates/cineris-core/src/checkpoints.rs
 in: RecordingShell::run_by
 find: sandbox.remember_by_hand(&found);
 replace: let _ = &found;
+needs: landlock>=3
 caught-by:
     cineris-core::it sandbox::sys_a_session_kept_in_memory_says_what_it_could_not_put_back_and_says_it_again
 
@@ -614,6 +642,7 @@ rule: At a turn's start, what a session kept in memory could not put back, and t
 file: crates/cineris-core/src/core.rs
 find: crate::sandbox::tell_what_is_still_by_hand(&live).await;
 replace:
+needs: landlock>=3
 caught-by:
     cineris-core::it sandbox::sys_a_session_kept_in_memory_says_what_it_could_not_put_back_and_says_it_again
     cineris-core::it sandbox::sys_what_could_not_be_put_back_is_told_again_at_each_turns_start
@@ -624,6 +653,7 @@ file: crates/cineris-core/src/sandbox.rs
 in: SessionSandbox::still_by_hand
 find: left.paths.retain(|(path, _)| !since.iter().any(|one| one.path == *path));
 replace: left.paths.retain(|_| true);
+needs: landlock>=3
 caught-by:
     cineris-core::it sandbox::sys_a_session_kept_in_memory_says_what_it_could_not_put_back_and_says_it_again
     cineris-core::it sandbox::sys_what_could_not_be_put_back_is_told_again_at_each_turns_start
@@ -673,6 +703,7 @@ in: Watch::put_back
 find: if restore::reopen(&folder) {
 replace: if false {
 packages: cineris-sandbox,cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox protect::tests::putting_back::a_folder_the_look_before_listed_and_a_command_closed_is_opened_and_looked_in
     cineris-core::it harness_git::sys_a_filter_behind_a_folder_the_command_closed_is_put_back
@@ -684,6 +715,7 @@ in: Look::record_git
 find: self.through.insert(modules);
 replace: let _ = modules;
 packages: cineris-sandbox,cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox protect::tests::putting_back::a_folder_the_look_before_listed_and_a_command_closed_is_opened_and_looked_in
     cineris-core::it harness_git::sys_a_filter_behind_a_folder_the_command_closed_is_put_back
@@ -694,6 +726,7 @@ file: crates/cineris-core/src/sandbox.rs
 in: protected_changes
 find: if changed.is_empty() && !closed {
 replace: if changed.is_empty() {
+needs: landlock>=3
 caught-by:
     cineris-core::it harness_git::sys_a_filter_behind_a_folder_the_command_closed_is_put_back
 
@@ -704,6 +737,7 @@ in: Watch::take
 find: look.record(&link);
 replace: let _ = &link;
 packages: cineris-sandbox,cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox protect::tests::putting_back::a_link_made_on_the_way_to_a_watched_name_is_taken_away
     cineris-core::it harness_git::sys_a_hooks_folder_made_a_link_to_a_planted_hook_is_taken_away
@@ -714,6 +748,7 @@ file: crates/cineris-core/src/sandbox.rs
 in: SessionSandbox::follow_configured
 find: vec![path, real]
 replace: vec![path]
+needs: landlock>=3
 caught-by:
     cineris-core::it harness_git::sys_a_hook_in_a_hooks_folder_that_is_a_link_is_watched_where_it_is
 
@@ -723,6 +758,7 @@ file: crates/cineris-core/src/sandbox.rs
 in: SessionSandbox::remember_by_hand
 find: if found.left.is_empty() {
 replace: if found.left.is_empty() || found.kept_nowhere.is_empty() {
+needs: landlock>=3
 caught-by:
     cineris-core::it sandbox::sys_what_could_not_be_put_back_is_told_again_at_each_turns_start
 

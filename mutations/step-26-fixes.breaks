@@ -11,6 +11,7 @@ in: SessionSandbox::start_git
 find: match &self.reader {
 replace: match &Option::<SandboxLauncher>::None {
 packages: cineris-core
+needs: landlock>=3
 caught-by:
     cineris-core::it harness_git::sys_a_filter_a_confined_command_plants_runs_inside_the_sandbox
 
@@ -71,6 +72,7 @@ in: main
 find: libc::SYS_setxattr
 replace: libc::SYS_fsetxattr
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_the_owner_and_extended_attributes_cannot_be_changed
 
@@ -81,6 +83,7 @@ in: main
 find: libc::SYS_chown
 replace: libc::SYS_fchown
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_the_owner_and_extended_attributes_cannot_be_changed
 
@@ -91,6 +94,7 @@ in: open_no_symlinks
 find: libc::RESOLVE_NO_SYMLINKS
 replace: 0u64
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_a_write_root_swapped_for_a_link_refuses_the_next_command
 
@@ -161,6 +165,7 @@ in: RecordingShell::run_by
 find: self.sandbox.forget_after();
 replace: let _ = &self.sandbox;
 packages: cineris-core
+needs: landlock>=3
 caught-by:
     cineris-core::it sandbox::sys_an_unconfined_command_does_not_trip_the_next_command
 

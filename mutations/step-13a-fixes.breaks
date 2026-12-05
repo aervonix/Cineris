@@ -334,6 +334,7 @@ file: crates/cineris-base/src/git.rs
 find: let mut command = Command::new(&started.program);
 replace: let _ = &started.program; let mut command = Command::new("git");
 packages: cineris-base, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-core::it harness_git::sys_a_filter_a_confined_command_plants_runs_inside_the_sandbox
 

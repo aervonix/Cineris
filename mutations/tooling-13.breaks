@@ -1687,3 +1687,57 @@ find: (needs, 0) => Some(format!(
 replace: (needs, 0) if false => Some(format!(
 caught-by:
     mutate::drive::tests::a_break_whose_needs_are_not_met_is_not_judged_counted_apart_and_fails_nothing
+
+[break] needs-confined-test-list-unread
+rule: Every break a confined test catches is held to need Landlock 3 (review round 1, finding 1).
+file: xtask/src/mutate/needs.rs
+in: tests::SKIP_BELOW_LANDLOCK_3
+in-string: confined::sys_
+replace: confined::not_a_test_
+caught-by:
+    mutate::needs::tests::every_break_of_the_lists_that_a_confined_test_catches_needs_what_the_test_needs
+
+[break] needs-user-namespace-asks-for-a-mount
+rule: `user-namespaces` asks `unshare --user true`, as the test of a user namespace does, and no more (review round 1, finding 1).
+file: xtask/src/mutate/needs.rs
+in: user_namespaces
+find: run("unshare", &["--user", "true"])
+replace: run("unshare", &["-Urm", "true"])
+caught-by:
+    mutate::needs::tests::each_namespace_need_asks_what_its_test_asks
+
+[break] needs-ubuntu-24-has-no-user-namespace
+rule: `ubuntu-24.04` makes a user namespace: a break that needs one is sent there (review round 1, finding 1).
+file: xtask/src/mutate/needs.rs
+in: runner_has
+find: Need::UserNamespaces | Need::SudoOnRunner
+replace: Need::SudoOnRunner
+caught-by:
+    mutate::needs::tests::a_break_not_judged_here_is_sent_to_a_runner_that_has_its_needs
+
+[break] needs-sudo-without-setpriv
+rule: Root on a runner needs `setpriv` too, as the bind test asks before it takes root (review round 1, finding 3).
+file: xtask/src/mutate/needs.rs
+in: sudo_on_runner
+find: Ok((true, _, _)) => {}
+replace: Ok((true, _, _)) => return Answer::Met,
+caught-by:
+    mutate::needs::tests::root_on_a_runner_needs_the_variable_sudo_and_setpriv
+
+[break] needs-btrfs-ignores-the-tests-folder
+rule: `btrfs` is asked of the folder the tests write in, alone, when `CINERIS_TEST_TMPDIR` names it (review round 1, finding 4).
+file: xtask/src/mutate/needs.rs
+in: btrfs_places
+find: .filter(|base| !base.is_empty())
+replace: .filter(|base| base.is_empty())
+caught-by:
+    mutate::needs::tests::btrfs_is_asked_of_the_tests_folder_alone_when_it_is_given
+
+[break] needs-budget-counts-the-unjudged
+rule: `--budget`'s order line counts only the breaks judged on this machine (review round 1, finding 5).
+file: xtask/src/mutate/mod.rs
+in: budget_order
+find: one.runs_here() && probes.unmet(&one.needs).is_empty()
+replace: one.runs_here()
+caught-by:
+    mutate::tests::a_budget_orders_the_breaks_and_counts_only_those_run_here

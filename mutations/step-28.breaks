@@ -644,6 +644,7 @@ file: crates/cineris-core/src/programs.rs
 in: find
 find: if !roots.is_empty() && cineris_base::program::passes_through(named, &roots) {
 replace: if roots.is_empty() && cineris_base::program::passes_through(named, &roots) {
+needs: landlock>=3
 caught-by:
     cineris-core::it ext_exec::confined::a_program_named_by_a_path_inside_a_writable_root_is_refused_while_confined
 
@@ -704,6 +705,7 @@ file: crates/cineris-core/src/sandbox.rs
 in: SessionSandbox::extension_launcher
 find: let mut write: Vec<PathBuf> = write_roots.to_vec();
 replace: let mut write: Vec<PathBuf> = self.launcher.read().unwrap_or_else(PoisonError::into_inner).as_ref()?.policy().write.clone(); let _ = write_roots;
+needs: landlock>=3
 caught-by:
     cineris-core::it ext_exec::confined::sys_a_program_writes_only_its_write_roots_and_the_temporary_directory
 
@@ -713,6 +715,7 @@ file: crates/cineris-core/src/sandbox.rs
 in: SessionSandbox::extension_launcher
 find: write.extend(temp.clone());
 replace: let _ = &write;
+needs: landlock>=3
 caught-by:
     cineris-core::it ext_exec::confined::sys_a_program_writes_only_its_write_roots_and_the_temporary_directory
 
@@ -722,6 +725,7 @@ file: crates/cineris-core/src/sandbox.rs
 in: SessionSandbox::extension_launcher
 find: network: if network { Network::Full } else { Network::Off }
 replace: network: if network || true { Network::Full } else { Network::Off }
+needs: landlock>=3
 caught-by:
     cineris-core::it ext_exec::confined::sys_a_program_has_the_network_only_with_exec_network
 
@@ -731,6 +735,7 @@ file: crates/cineris-core/src/sandbox.rs
 in: SessionSandbox::extension_launcher
 find: network: if network { Network::Full } else { Network::Off }
 replace: network: if network && false { Network::Full } else { Network::Off }
+needs: landlock>=3
 caught-by:
     cineris-core::it ext_exec::confined::sys_a_program_has_the_network_only_with_exec_network
 
@@ -740,6 +745,7 @@ file: crates/cineris-core/src/sandbox.rs
 in: SessionSandbox::extension_launcher
 find: let (program, prefix, landlock) = self.made_with.as_ref()?;
 replace: let (program, prefix, landlock) = self.made_with.as_ref().filter(|_| self.confines())?;
+needs: landlock>=3
 caught-by:
     cineris-core::it ext_exec::confined::sys_a_program_writes_only_its_write_roots_and_the_temporary_directory
 
@@ -749,6 +755,7 @@ file: crates/cineris-core/src/ext/exec.rs
 in: run
 find: let wrapped = match &request.stdin {
 replace: let wrapped = match &None::<Vec<u8>> {
+needs: landlock>=3
 caught-by:
     cineris-core::it ext_exec::confined::sys_a_program_writes_only_its_write_roots_and_the_temporary_directory
 
@@ -769,6 +776,7 @@ file: crates/cineris-core/src/ext/exec.rs
 in: run
 find: look_after(parts, host, before, &roots, escaped).await
 replace: { let _ = (before, &roots, escaped); Ok::<(), HostError>(()) }
+needs: landlock>=3
 caught-by:
     cineris-core::it ext_exec::confined::sys_a_program_that_writes_a_protected_path_fails_and_stops_the_turn
 
@@ -779,6 +787,7 @@ file: crates/cineris-core/src/ext/exec.rs
 in: look_after
 find: if let Some(turn) = turn_to_stop(host, cx) { host.parts.policy.stop_turn(turn, note.clone()); } return Err(HostError::Stopped(note));
 replace: return Err(HostError::Stopped(note));
+needs: landlock>=3
 caught-by:
     cineris-core::it hook_commands::confined::sys_a_hooks_writes_are_confined_and_looked_at
 
@@ -788,6 +797,7 @@ file: crates/cineris-core/src/ext/exec.rs
 in: look_after
 find: if let Some(turn) = turn_to_stop(host, cx) { host.parts.policy.stop_turn(turn, note.clone()); } return Err(HostError::Stopped(note));
 replace: if let Some(turn) = turn_to_stop(host, cx) { host.parts.policy.stop_turn(turn, note.clone()); } return Ok(());
+needs: landlock>=3
 caught-by:
     cineris-core::it ext_exec::confined::sys_a_program_that_writes_a_protected_path_fails_and_stops_the_turn
 
@@ -797,6 +807,7 @@ file: crates/cineris-core/src/ext/exec.rs
 in: run
 find: if let Some(before) = &before && let Some(note) = changed_since_last_look(
 replace: if let Some(before) = &before && false && let Some(note) = changed_since_last_look(
+needs: landlock>=3
 caught-by:
     cineris-core::it ext_exec::confined::sys_a_protected_path_changed_since_the_last_program_refuses_the_next
 
@@ -943,6 +954,7 @@ replace: let seals = libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
 os: linux
 # The backends are built only with cineris-core beside it.
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_a_confined_command_reads_exactly_its_input_and_cannot_change_it
 
@@ -955,6 +967,7 @@ replace: let seals = libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL
 os: linux
 # The backends are built only with cineris-core beside it.
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_a_confined_command_reads_exactly_its_input_and_cannot_change_it
 
@@ -966,6 +979,7 @@ find: file.rewind()?;
 replace: let _ = &mut file;
 os: linux
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_a_confined_command_reads_exactly_its_input_and_cannot_change_it
 
@@ -977,6 +991,7 @@ find: Given::Sealed(input) => std::process::Stdio::from(input)
 replace: Given::Sealed(_) => std::process::Stdio::null()
 os: linux
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_a_confined_command_reads_exactly_its_input_and_cannot_change_it
 
@@ -988,6 +1003,7 @@ find: .take(u64::try_from(MAX_BYTES + MAX_INPUT).unwrap_or(u64::MAX) + 1)
 replace: .take(u64::try_from(MAX_BYTES + MAX_INPUT * 0).unwrap_or(u64::MAX) + 1)
 os: linux
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_a_confined_command_reads_exactly_its_input_and_cannot_change_it
 
@@ -998,6 +1014,7 @@ in: Policy::decode_with_input
 find: Some(length) if fields.rest.len() != length => {
 replace: Some(length) if fields.rest.len() < length => {
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox policy::tests::an_input_whose_length_does_not_match_or_is_given_twice_is_refused
     cineris-sandbox policy::tests::a_damaged_input_field_is_refused_never_misread
@@ -1149,6 +1166,7 @@ file: crates/cineris-core/src/sandbox.rs
 in: SessionSandbox::extension_launcher
 find: let mut write: Vec<PathBuf> = write_roots.to_vec();
 replace: let mut write: Vec<PathBuf> = write_roots.iter().map(|root| resolve_root(root)).collect();
+needs: landlock>=3
 caught-by:
     cineris-core::it ext_exec::confined::sys_a_write_root_that_is_a_link_grants_nothing_where_it_leads
 
@@ -1167,6 +1185,7 @@ file: crates/cineris-core/src/sandbox.rs
 in: SessionSandbox::avoiding_roots_now
 find: for root in now {
 replace: for root in now.into_iter().take(0) {
+needs: landlock>=3
 caught-by:
     cineris-core::it ext_exec::confined::sys_a_folder_a_reload_makes_writable_is_passed_over_by_the_search
     cineris-core::it harness_git::sys_a_folder_a_reload_makes_writable_is_kept_out_of_the_harness_gits_path
@@ -1177,6 +1196,7 @@ file: crates/cineris-core/src/sandbox.rs
 in: SessionGit::avoid
 find: Some(sandbox) => sandbox.avoiding_roots_now(&self.avoid),
 replace: Some(_) => self.avoid.clone(),
+needs: landlock>=3
 caught-by:
     cineris-core::it harness_git::sys_a_folder_a_reload_makes_writable_is_kept_out_of_the_harness_gits_path
 
@@ -1222,6 +1242,7 @@ file: crates/cineris-core/src/policy.rs
 in: EnginePolicy::ask_with
 find: host.as_ref().and_then(|host| host.confined).unwrap_or_else(|| {
 replace: host.as_ref().and_then(|host| host.confined.filter(|_| false)).unwrap_or_else(|| {
+needs: landlock>=3
 caught-by:
     cineris-core::it ext_exec::confined::sys_a_question_about_a_program_at_unrestricted_says_it_is_confined
 
@@ -1231,6 +1252,7 @@ file: crates/cineris-core/src/ext/exec.rs
 in: run
 find: confined: Some(launcher.is_some())
 replace: confined: None
+needs: landlock>=3
 caught-by:
     cineris-core::it ext_exec::confined::sys_a_question_about_a_program_at_unrestricted_says_it_is_confined
 
@@ -1600,6 +1622,7 @@ in: ScriptRuntime::call_to_its_end
 find: Some(Err(HostError::Stopped(reason))) => CallError::Stopped(reason),
 replace: Some(Err(HostError::Stopped(_))) => error,
 packages: cineris-ext,cineris-core
+needs: landlock>=3
 caught-by:
     cineris-core::it ext_exec::confined::sys_a_program_the_call_cancels_is_still_looked_at
 
@@ -1652,6 +1675,7 @@ file: crates/cineris-core/src/ext/exec.rs
 in: run
 find: Some(before) => look_after(parts, host, before, &roots, escaped).await,
 replace: Some(before) if ran.as_ref().is_ok_and(|finished| finished.ending == Ending::Exited) => look_after(parts, host, before, &roots, escaped).await, Some(_) => Ok(()),
+needs: landlock>=3
 caught-by:
     cineris-core::it ext_exec::confined::sys_a_program_stopped_at_its_time_is_still_looked_at
 
@@ -1663,6 +1687,7 @@ file: crates/cineris-core/src/ext/exec.rs
 in: look_after
 find: if let Some(turn) = turn_to_stop(host, cx) { host.parts.policy.stop_turn(turn, note.clone()); } return Err(HostError::Stopped(note));
 replace: if let Some(turn) = turn_to_stop(host, cx) { host.parts.policy.stop_turn(turn, note.clone()); } return Err(HostError::Failed(note));
+needs: landlock>=3
 caught-by:
     cineris-core::it ext_exec::confined::sys_a_script_that_catches_a_protected_change_does_not_go_on
     cineris-core::it ext_exec::confined::sys_a_program_that_writes_a_protected_path_fails_and_stops_the_turn
@@ -1673,6 +1698,7 @@ file: crates/cineris-core/src/ext/exec.rs
 in: run
 find: return Err(HostError::Stopped(format!(
 replace: return Err(HostError::Denied(format!(
+needs: landlock>=3
 caught-by:
     cineris-core::it ext_exec::confined::sys_a_protected_path_changed_since_the_last_program_refuses_the_next
 
@@ -1743,6 +1769,7 @@ file: crates/cineris-core/src/ext/exec.rs
 in: run
 find: .and_then(|_| parts.sandbox.protected())
 replace: .and_then(|_| parts.sandbox.protected().filter(|_| parts.sandbox.confines()))
+needs: landlock>=3
 caught-by:
     cineris-core::it ext_exec::confined::sys_a_program_that_writes_a_protected_path_fails_and_stops_the_turn
 
@@ -6451,6 +6478,7 @@ file: crates/cineris-core/src/ext/hook_command.rs
 in: HookCommands::run
 find: write_roots: if hook.write &&
 replace: write_roots: if true &&
+needs: landlock>=3
 caught-by:
     cineris-core::it hook_commands::confined::sys_a_hooks_writes_are_confined_and_looked_at
 
@@ -6537,6 +6565,7 @@ file: crates/cineris-core/src/checkpoints.rs
 in: changed_since_last_look
 find: .is_none_or(|path| !touched.contains(path.key()))
 replace: .is_none_or(|_| false)
+needs: landlock>=3
 caught-by:
     cineris-core::it hook_commands::confined::sys_a_protected_path_changed_again_after_a_hook_is_found_by_the_next_start_and_the_close
 
@@ -6545,6 +6574,7 @@ rule: A protected path a hook's start changed, then changed again from outside, 
 file: crates/cineris-core/src/core.rs
 find: .is_none_or(|path| !touched.contains(path.key()))
 replace: .is_none_or(|_| false)
+needs: landlock>=3
 caught-by:
     cineris-core::it hook_commands::confined::sys_a_protected_path_changed_again_after_a_hook_is_found_by_the_next_start_and_the_close
 
@@ -6627,6 +6657,7 @@ file: crates/cineris-core/src/ext/hook_command.rs
 in: HookCommands::run
 find: self.stopped(&hook.name, &cx.turn, &note);
 replace:
+needs: landlock>=3
 caught-by:
     cineris-core::it hook_wiring::confined::sys_a_hooks_stop_outside_a_turn_is_told_and_refuses_the_next_prompt
 
@@ -6636,6 +6667,7 @@ file: crates/cineris-core/src/ext/hook_command.rs
 in: HookCommands::stopped
 find: (self.parts.tell)(format!(
 replace: drop(format!(
+needs: landlock>=3
 caught-by:
     cineris-core::it hook_wiring::confined::sys_a_hooks_stop_outside_a_turn_is_told_and_refuses_the_next_prompt
 
@@ -6645,6 +6677,7 @@ file: crates/cineris-core/src/ext/hook_points.rs
 in: PointHooks::wants
 find: (event == LoopEvent::PromptSubmit && self.commands.stop_pending())
 replace: (false && self.commands.stop_pending())
+needs: landlock>=3
 caught-by:
     cineris-core::it hook_wiring::confined::sys_a_hooks_stop_outside_a_turn_is_told_and_refuses_the_next_prompt
 
@@ -6856,6 +6889,7 @@ file: crates/cineris-core/src/ext/hook_command.rs
 in: HookCommands::run
 find: network: hook.network
 replace: network: true
+needs: landlock>=3
 caught-by:
     cineris-core::it hook_wiring::confined::sys_a_hook_reaches_the_network_only_with_network
 
@@ -6915,6 +6949,7 @@ file: crates/cineris-core/src/ext/hook_command.rs
 in: decide
 find: NotRun::Stopped(_) => { HostError::Failed("it was not started: its turn was stopped".to_owned()) }
 replace: NotRun::Stopped(reason) => HostError::Stopped(reason),
+needs: landlock>=3
 caught-by:
     cineris-core::it hook_commands::confined::sys_a_hooks_writes_are_confined_and_looked_at
 
@@ -6925,6 +6960,7 @@ file: crates/cineris-core/src/ext/hook_command.rs
 in: decide
 find: match policy.stopped_for_hooks(turn_number(&cx.turn)) {
 replace: match None::<String> {
+needs: landlock>=3
 caught-by:
     cineris-core::it hook_commands::confined::sys_a_hooks_writes_are_confined_and_looked_at
 
@@ -6935,6 +6971,7 @@ file: crates/cineris-core/src/ext/hook_command.rs
 in: HookCommands::stopped
 find: if turn_number(turn) == 0
 replace: if false
+needs: landlock>=3
 caught-by:
     cineris-core::it hook_commands::confined::sys_a_hooks_writes_are_confined_and_looked_at
 
@@ -7033,6 +7070,7 @@ os: linux
 file: crates/cineris-core/src/core.rs
 find: .prompt_from(input, params.delivery, Some(ticket), command);
 replace: .prompt_from(input, params.delivery, Some(ticket).filter(|_| live.command_hooks.commands.stop_pending()), command);
+needs: landlock>=3
 caught-by:
     cineris-core::it hook_commands::confined::sys_a_hooks_writes_are_confined_and_looked_at
 
@@ -7097,6 +7135,7 @@ file: crates/cineris-core/src/ext/hook_command.rs
 in: HookCommands::run
 find: Err(HostError::Denied(why) | HostError::Failed(why) | HostError::NotHere(why)) => {
 replace: Err(HostError::Denied(why) | HostError::Failed(why) | HostError::NotHere(why)) => { self.stopped(&hook.name, &cx.turn, &why);
+needs: landlock>=3
 caught-by:
     cineris-core::it hook_commands::confined::sys_a_hooks_writes_are_confined_and_looked_at
 
@@ -8558,6 +8597,7 @@ os: linux
 file: crates/cineris-core/src/ext/hook_command.rs
 find: TurnId::new(if event == Event::SessionEnd {
 replace: TurnId::new(if false {
+needs: landlock>=3
 caught-by:
     cineris-core::it hook_wiring::confined::sys_a_hooks_stop_outside_a_turn_is_told_and_refuses_the_next_prompt
 
@@ -8568,6 +8608,7 @@ file: crates/cineris-core/src/ext/script_hooks.rs
 in: ScriptHooks::session_ending
 find: let turn = TurnId::new(super::hook_command::NO_TURN);
 replace: let turn = TurnId::new("t_0");
+needs: landlock>=3
 caught-by:
     cineris-core::it hook_wiring::confined::sys_a_hooks_stop_outside_a_turn_is_told_and_refuses_the_next_prompt
 
