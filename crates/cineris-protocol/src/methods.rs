@@ -1787,8 +1787,11 @@ pub enum ApprovalProposal {
     /// pull request of the signed approvals): what of it may widen what
     /// runs without asking, in the canonical text `cineris-config` makes of
     /// it (`user-config.toml` in the state directory). The bytes signed are
-    /// the revision, then that text, exactly as given: a front end shows
-    /// what it reads in the content and signs nothing it has not read.
+    /// the revision, then that text, exactly as given. A front end does not
+    /// show the content: the core lists each change that waits as a
+    /// resource of the request (kind `user_setting`), every pinned value
+    /// not at its approved one or its default among them, and the front
+    /// end signs the content the core proposed.
     UserConfig {
         /// The revision after the change.
         revision: u64,
