@@ -622,13 +622,19 @@ mod tests {
         options.dirs = Some(dirs.clone());
         let core = Core::start(options).expect("the core starts");
         let user = dirs.user_config.clone().unwrap();
-        let setup = ProgramSetup::new(core, env, scratch.dir("work"), user);
+        let setup = ProgramSetup::new(core, env, scratch.dir("work"), user.clone());
         let chosen = Chosen::default();
         assert!(!chosen.read_skill_folders, "no is the default");
         setup.write_config(&chosen).expect("written");
-        // What the first run wrote waits for an approval that is not set up
-        // (the signed approvals' third pull request), and says so; nothing
-        // keeps the reads on.
+        // The first run's defaults wait for nothing: a key at the value in
+        // force applies with no approvals set up.
+        assert_eq!(setup.in_force_otherwise(&chosen), Vec::<String>::new());
+        // A widening the file holds waits for an approval that is not set
+        // up (the signed approvals' third pull request), and says so;
+        // nothing keeps the reads on.
+        let mut text = std::fs::read_to_string(&user).unwrap();
+        text.push_str("\n[verify]\ncommands = [\"./check\"]\n");
+        std::fs::write(&user, text).unwrap();
         let said = setup.in_force_otherwise(&chosen);
         let [waits] = said.as_slice() else {
             panic!("one sentence: {said:?}");
