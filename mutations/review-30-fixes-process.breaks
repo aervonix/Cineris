@@ -72,7 +72,7 @@ in: Servers::shutdown
 find: if !has_ended(process.as_ref()) {
 replace: if false {
 caught-by:
-    cineris-core::it mcp_lifecycle::a_start_in_flight_as_the_session_closes_is_ended_before_the_close_returns
+    cineris-core::it mcp_lifecycle::a_process_its_start_had_not_taken_yet_is_ended_by_the_close
 
 # ------------------------------------------------------ a project's start limit
 
