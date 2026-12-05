@@ -288,8 +288,7 @@ fn in_file(
                 ));
             }
             let renamed = (named && next == Some("as"))
-                || (word == "type"
-                    && alias_names(source, &all, index, kept.name, place.self_type));
+                || (word == "type" && alias_names(source, &all, index, kept.name, place.self_type));
             if renamed {
                 violations.push(Violation::new(
                     file,
@@ -424,7 +423,11 @@ fn in_its_own_module(
         }
         "mut" if place.in_code && !in_maker => return Some("is `mut`".to_owned()),
         "#" => {
-            let open = if text(index + 1) == Some("!") { index + 2 } else { index + 1 };
+            let open = if text(index + 1) == Some("!") {
+                index + 2
+            } else {
+                index + 1
+            };
             if text(open) == Some("[")
                 && let Some(name) = text(open + 1)
                 && !LEAF_ATTRIBUTES.contains(&name)
@@ -499,7 +502,9 @@ fn changes(source: &str, all: &[Token], mut at: usize) -> Option<&'static str> {
         (Some("."), Some(method), Some("(" | ":"))
             if is_word(method)
                 && (method.contains("mut")
-                    || CHANGING_METHODS.iter().any(|start| method.starts_with(start))) =>
+                    || CHANGING_METHODS
+                        .iter()
+                        .any(|start| method.starts_with(start))) =>
         {
             Some("changes, by a method,")
         }
@@ -916,7 +921,10 @@ fn impl_names(source: &str, all: &[Token], start: usize, open: usize) -> (String
         .rev()
         .find(|&at| text(at) == "for" && (at + 1 >= open || text(at + 1) != "<"))
     {
-        Some(after_for) => (last_word(after_for + 1..open), Some(last_word(from..after_for))),
+        Some(after_for) => (
+            last_word(after_for + 1..open),
+            Some(last_word(from..after_for)),
+        ),
         None => (last_word(from..open), None),
     }
 }
@@ -1169,7 +1177,10 @@ pub(super) fn anchor_from_text(bytes: &[u8]) -> Result<Anchor, String> {
             VERIFIER,
             "pub fn planted(bytes: [u8; 32]) -> Verifier {\n    Some(bytes).map(Verifier).unwrap()\n}\n",
         );
-        one_saying(&found, "names `Verifier` in code, not in a path, in `planted`");
+        one_saying(
+            &found,
+            "names `Verifier` in code, not in a path, in `planted`",
+        );
     }
 
     #[test]
@@ -1178,7 +1189,10 @@ pub(super) fn anchor_from_text(bytes: &[u8]) -> Result<Anchor, String> {
             VERIFIER,
             "impl Verifier {\n    pub fn of(bytes: [u8; 32]) -> Self {\n        Some(bytes).map(Self).unwrap()\n    }\n}\n",
         );
-        one_saying(&found, "names `Verifier` in code, not in a path, in `Verifier::of`");
+        one_saying(
+            &found,
+            "names `Verifier` in code, not in a path, in `Verifier::of`",
+        );
     }
 
     #[test]
@@ -1228,9 +1242,15 @@ pub(super) fn anchor_from_text(bytes: &[u8]) -> Result<Anchor, String> {
         for (code, says) in [
             ("v.0 = b;", "writes the field `0`"),
             ("v.0[3] ^= 1;", "writes the field `0`"),
-            ("v.0[..4].copy_from_slice(&b[..4]);", "changes, by a method, the field `0`"),
+            (
+                "v.0[..4].copy_from_slice(&b[..4]);",
+                "changes, by a method, the field `0`",
+            ),
             ("v.0.fill(7);", "changes, by a method, the field `0`"),
-            ("for byte in v.0.iter_mut() { *byte = 0; }", "changes, by a method, the field `0`"),
+            (
+                "for byte in v.0.iter_mut() { *byte = 0; }",
+                "changes, by a method, the field `0`",
+            ),
         ] {
             let found = with(
                 VERIFIER,
@@ -1238,7 +1258,10 @@ pub(super) fn anchor_from_text(bytes: &[u8]) -> Result<Anchor, String> {
             );
             one_saying(&found, says);
         }
-        let found = with(MADE, "fn rekey(anchor: &Anchor, k: [u8; 32]) {\n    anchor.key = k;\n}\n");
+        let found = with(
+            MADE,
+            "fn rekey(anchor: &Anchor, k: [u8; 32]) {\n    anchor.key = k;\n}\n",
+        );
         one_saying(&found, "writes the field `key`");
         // Reading one is not changing it.
         let found = with(
@@ -1259,7 +1282,10 @@ pub(super) fn anchor_from_text(bytes: &[u8]) -> Result<Anchor, String> {
             MADE,
             "impl Anchor {\n    fn rekey(&mut self, k: [u8; 32]) {\n        let Self { ref mut key, .. } = self;\n        *key = k;\n    }\n}\n",
         );
-        some_saying(&found, "names `Anchor` in code, not in a path, in `Anchor::rekey`");
+        some_saying(
+            &found,
+            "names `Anchor` in code, not in a path, in `Anchor::rekey`",
+        );
         some_saying(&found, "is `mut` in `Anchor::rekey`");
     }
 
@@ -1291,12 +1317,18 @@ pub(super) fn anchor_from_text(bytes: &[u8]) -> Result<Anchor, String> {
             VERIFIER,
             "pub(crate) const MAKE: fn([u8; 32]) -> Verifier = Verifier;\n",
         );
-        one_saying(&found, "names `Verifier` in code, not in a path, outside any function");
+        one_saying(
+            &found,
+            "names `Verifier` in code, not in a path, outside any function",
+        );
         let found = with(
             VERIFIER,
             "pub(crate) static HELD: Holder = Holder { make: Verifier };\n",
         );
-        one_saying(&found, "names `Verifier` in code, not in a path, outside any function");
+        one_saying(
+            &found,
+            "names `Verifier` in code, not in a path, outside any function",
+        );
     }
 
     #[test]
@@ -1388,7 +1420,8 @@ pub(super) fn anchor_from_text(bytes: &[u8]) -> Result<Anchor, String> {
     #[test]
     fn a_public_maker_is_refused() {
         let mut sources = tree();
-        let verifier = sources[VERIFIER].replace("pub(super) fn from_key_bytes", "pub fn from_key_bytes");
+        let verifier =
+            sources[VERIFIER].replace("pub(super) fn from_key_bytes", "pub fn from_key_bytes");
         sources.insert(VERIFIER.to_owned(), verifier);
         let found: Vec<String> = check(&sources).iter().map(ToString::to_string).collect();
         one_saying(&found, "`from_key_bytes` is public");
