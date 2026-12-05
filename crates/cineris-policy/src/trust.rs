@@ -256,9 +256,16 @@ const LAST_REVISION: &str = "its revision is the last a store may hold, which no
                              Cineris's makes, so nothing more can be signed over it";
 
 /// The revision a signed change over one at `revision` takes: one more,
-/// while that is a revision a store holds.
-fn next_revision(revision: u64) -> Option<u64> {
-    revision.checked_add(1).filter(|next| *next <= MAX_REVISION)
+/// while that is a revision a store holds. Past it, a set or an entry that
+/// does not count (`counts` false: unsigned, another key's) is no one's
+/// word, and the person's yes is written over it at a fresh revision, 1, as
+/// the user's configuration's store does; one signed by the person's key
+/// cannot reach the limit, and is refused (`None`).
+fn next_revision(revision: u64, counts: bool) -> Option<u64> {
+    match revision.checked_add(1).filter(|next| *next <= MAX_REVISION) {
+        None if !counts => Some(1),
+        next => next,
+    }
 }
 
 /// One thing in a project that can run code or grant permissions, or one of
@@ -1110,12 +1117,15 @@ impl TrustStore {
         let signed = base
             .as_ref()
             .filter(|project| project.checked(verifier) == Checked::Signed);
-        // An entry another program wrote at the last revision a store holds
-        // takes no change on top of it: refused, and the file left as it is,
-        // never a revision that wraps (the sweep of the signed stores: one
-        // at `u64::MAX` overflowed here).
-        let revision = next_revision(base.as_ref().map_or(0, |project| project.revision))
-            .ok_or_else(|| self.not_understood(LAST_REVISION.to_owned()))?;
+        // Never a revision that wraps (the sweep of the signed stores: one at
+        // `u64::MAX` overflowed here). An entry another program wrote at the
+        // last revision is written over at revision 1; a signed one there is
+        // refused, and the file left as it is.
+        let revision = next_revision(
+            base.as_ref().map_or(0, |project| project.revision),
+            signed.is_some(),
+        )
+        .ok_or_else(|| self.not_understood(LAST_REVISION.to_owned()))?;
         let mut summary = Vec::new();
         let dropped;
         let (next, lift_refusal, approves_rules) = match change {
@@ -1742,46 +1752,80 @@ mod tests {
         TrustStore::new(scratch.0.join("trust.toml"), clock)
     }
 
+    /// The trust question's change, approving nothing.
+    fn trust_again() -> TrustChange {
+        TrustChange::Trust {
+            root: "~/app".to_owned(),
+            approved: Vec::new(),
+            git_shown: false,
+            lift_refusal: true,
+            dropping: Vec::new(),
+        }
+    }
+
     /// The sweep of the signed stores: an entry another program wrote at
-    /// the last revision takes no change on top of it, the trust question's
-    /// yes included, and the file is left as it is. One at `u64::MAX`
-    /// overflowed the next revision, a panic where overflow is checked.
+    /// the last revision (unsigned, or another key's) is no one's word, and
+    /// the person's yes is written over it at revision 1, and counts. Before,
+    /// one at `u64::MAX` overflowed the next revision, a panic where
+    /// overflow is checked.
     #[test]
-    fn a_change_over_an_entry_at_the_last_revision_is_refused_and_writes_nothing() {
+    fn a_yes_over_an_entry_not_theirs_at_the_last_revision_writes_at_revision_one() {
+        let scratch = crate::store_lock::tests::Scratch::new();
+        let store = store_in(&scratch);
+        let key = ProjectKey::new("k");
+        let person = Person::new();
+        let model = Person::with_password("the model's own password");
+        for theirs in [false, true] {
+            for last in [u64::MAX, i64::MAX.unsigned_abs()] {
+                let _ = std::fs::remove_file(store.path());
+                let writer = if theirs { &model } else { &person };
+                writer.trust(&store, &key, "~/app", &[hook("fmt", &["cargo fmt"])], false);
+                let mut file = store.read().unwrap();
+                let project = &mut file.projects[0];
+                project.revision = last;
+                project.signature = theirs.then(|| model.sign(&project.statement()));
+                store.write(&file).unwrap();
+                // Worked out with no key too, as a first question is.
+                assert!(store.propose(&key, trust_again(), None).is_ok());
+                let trust = person.change_trust(&store, &key, trust_again()).unwrap();
+                assert!(
+                    trust.is_trusted() && trust.revision() == 1,
+                    "{theirs} {last}"
+                );
+                let read = store.project(&key, Some(&person.verifier())).unwrap();
+                assert!(read.is_trusted() && read.revision() == 1, "{theirs} {last}");
+            }
+        }
+    }
+
+    /// An entry the person's key signed cannot reach the last revision; one
+    /// that is there takes no change on top of it, and is left as it is.
+    #[test]
+    fn a_change_over_a_signed_entry_at_the_last_revision_is_refused_and_writes_nothing() {
         let scratch = crate::store_lock::tests::Scratch::new();
         let store = store_in(&scratch);
         let key = ProjectKey::new("k");
         let person = Person::new();
         person.trust(&store, &key, "~/app", &[hook("fmt", &["cargo fmt"])], false);
-        let signed = std::fs::read_to_string(store.path()).unwrap();
-        let unsigned: String = signed
-            .lines()
-            .filter(|line| !line.starts_with("signature"))
-            .map(|line| format!("{line}\n"))
-            .collect();
-        for last in [u64::MAX, i64::MAX.unsigned_abs()] {
-            let planted = unsigned.replacen("revision = 1", &format!("revision = {last}"), 1);
-            std::fs::write(store.path(), &planted).unwrap();
-            for verifier in [Some(person.verifier()), None] {
-                let changed = store.propose(
-                    &key,
-                    TrustChange::Trust {
-                        root: "~/app".to_owned(),
-                        approved: Vec::new(),
-                        git_shown: false,
-                        lift_refusal: true,
-                        dropping: Vec::new(),
-                    },
-                    verifier.as_ref(),
-                );
-                assert!(
-                    matches!(&changed, Err(TrustError::NotUnderstood { problem, .. })
-                        if problem.contains("last a store may hold")),
-                    "{last}: {changed:?}"
-                );
-            }
-            assert_eq!(std::fs::read_to_string(store.path()).unwrap(), planted);
-        }
+        let mut file = store.read().unwrap();
+        let project = &mut file.projects[0];
+        project.revision = i64::MAX.unsigned_abs();
+        project.signature = Some(person.sign(&project.statement()));
+        store.write(&file).unwrap();
+        let planted = std::fs::read_to_string(store.path()).unwrap();
+        assert!(
+            store
+                .project(&key, Some(&person.verifier()))
+                .unwrap()
+                .is_trusted()
+        );
+        let changed = store.propose(&key, trust_again(), Some(&person.verifier()));
+        assert!(
+            matches!(&changed, Err(TrustError::NotUnderstood { problem, .. })
+                if problem.contains("last a store may hold")),
+            "{changed:?}"
+        );
+        assert_eq!(std::fs::read_to_string(store.path()).unwrap(), planted);
     }
 
     #[test]

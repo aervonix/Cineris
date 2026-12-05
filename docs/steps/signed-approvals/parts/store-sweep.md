@@ -39,10 +39,16 @@ The sweep's tests (a scratch test, kept in the session's report) read each store
 
 - `trust.toml`: `TrustStore::propose` added one to the entry's revision unchecked. An entry planted at `u64::MAX` overflowed there: a panic where overflow is checked (every test build), a revision that wraps to 0 where it is not. A denial, not a widening, and only by a file nothing of Cineris writes.
 - `pins.toml`: `PinStore::propose` took `saturating_add(1)`, so a set at `u64::MAX` was signed again at the same revision, and one at `i64::MAX` was written past the largest integer TOML holds.
-- **Fix:** both go through `trust::next_revision`, which refuses past `i64::MAX` as the stored approvals' `MAX_NUMBER` does; the change is refused as not understood ("its revision is the last a store may hold…"), and the file is left as it is.
-- **Tests:** `trust::tests::a_change_over_an_entry_at_the_last_revision_is_refused_and_writes_nothing` (with and without a key, at `u64::MAX` and `i64::MAX`; it panicked on the code as it was) and `trust::pins::tests::a_change_over_a_set_at_the_last_revision_is_refused_and_writes_nothing`.
-- **Breaks:** `mutations/signed-approvals-store-sweep.breaks`, `a-projects-next-revision-is-not-bounded` and `the-pins-next-revision-stays-where-it-was`.
+- **Fix:** both go through `trust::next_revision`, which never passes `i64::MAX`, the largest integer TOML holds (as the stored approvals' `MAX_NUMBER`):
+  - **over a set or an entry that does not count** (unsigned, another key's; for the pins, an unsigned file with no pins too), the person's yes is written at a fresh revision, 1, as the user's configuration's store does (the maintainers' follow-up): what another program wrote there is no one's word, and cannot keep the person from signing;
+  - **over one the person's key signed**, which cannot reach the limit without that key, the change is refused as not understood ("its revision is the last a store may hold…"), and the file is left as it is;
+  - a store that cannot be read is as before: refused, and as the reset treats it.
+- **Tests:**
+  - `trust::tests::a_yes_over_an_entry_not_theirs_at_the_last_revision_writes_at_revision_one` (unsigned and another key's, at `u64::MAX` and `i64::MAX`, worked out with no key too; the result is trusted at revision 1 and verifies; on the code before this part it panicked);
+  - `trust::tests::a_change_over_a_signed_entry_at_the_last_revision_is_refused_and_writes_nothing`;
+  - `trust::pins::tests::a_yes_over_a_set_not_theirs_at_the_last_revision_writes_at_revision_one` and `a_change_over_a_signed_set_at_the_last_revision_is_refused_and_writes_nothing`.
+- **Breaks:** `mutations/signed-approvals-store-sweep.breaks`: `a-projects-next-revision-is-not-bounded`, `the-pins-next-revision-stays-where-it-was` and `a-store-not-theirs-at-the-limit-is-refused`.
 
 ## Left open
 
-- A person whose store holds such a revision can sign nothing over it until the file, or the project's entry, is taken out by hand; a reset keeps the revision. Since only another program can write one, the refusal says so and goes no further.
+- A set or an entry signed by the person's key at the limit takes no change; it cannot be made without that key. A revision written at 1 over a store that did not count is below what earlier signed sets had: putting one of those back is the rollback `docs/security.md` already states, since neither store keeps a floor.

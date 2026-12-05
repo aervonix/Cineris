@@ -618,10 +618,11 @@ impl PinStore {
             return Ok(None);
         }
         summary.extend(held.iter().map(|pin| held_line(&pin.kind, &pin.name)));
-        // A set another program wrote at the last revision takes no change
-        // on top of it, as a project's entry takes none: a revision that
-        // stayed where it was would sign a second set at it.
-        let revision = super::next_revision(file.revision)
+        // A set another program wrote at the last revision (unsigned, or
+        // another key's) is written over at revision 1, as a project's entry
+        // is; one signed by the person's key there is refused: a revision
+        // that stayed where it was would sign a second set at it.
+        let revision = super::next_revision(file.revision, checked == Checked::Signed)
             .ok_or_else(|| self.not_understood(super::LAST_REVISION.to_owned()))?;
         let next = File {
             version: VERSION,
@@ -967,36 +968,72 @@ mod tests {
     }
 
     /// The sweep of the signed stores: a set another program wrote at the
-    /// last revision takes no signed change on top of it, and is left as it
-    /// is; one at `u64::MAX` signed a second set at the same revision.
+    /// last revision (unsigned, or another key's) is no one's word, and the
+    /// person's yes is written over it at revision 1, and counts. Before,
+    /// one at `u64::MAX` signed a second set at the same revision.
     #[test]
-    fn a_change_over_a_set_at_the_last_revision_is_refused_and_writes_nothing() {
+    fn a_yes_over_a_set_not_theirs_at_the_last_revision_writes_at_revision_one() {
+        let scratch = Scratch::new();
+        let store = store(&scratch);
+        let person = Person::new();
+        let model = Person::with_password("the model's own password");
+        for theirs in [false, true] {
+            for last in [u64::MAX, i64::MAX.unsigned_abs()] {
+                let _ = std::fs::remove_file(store.path());
+                if theirs {
+                    model.pin(&store, &tracker("v1"));
+                } else {
+                    person.pin(&store, &tracker("v1"));
+                }
+                let (mut file, _) = store.read().unwrap();
+                file.revision = last;
+                if theirs {
+                    file.signature = Some(model.sign(&file.statement()));
+                } else {
+                    file.signature = None;
+                }
+                store.write(&file).unwrap();
+                let pins = person
+                    .change_pins(
+                        &store,
+                        &[PinChange::Pin(
+                            Definition::of(TrustResourceKind::Extension, "a", ["x"]).into(),
+                        )],
+                    )
+                    .unwrap();
+                assert_eq!(pins.revision(), 1, "{theirs} {last}");
+                let read = store.pins(Some(&person.verifier())).unwrap();
+                assert!(read.counts() && read.revision() == 1, "{theirs} {last}");
+            }
+        }
+    }
+
+    /// A set the person's key signed cannot reach the last revision; one
+    /// that is there takes no change on top of it, and is left as it is.
+    #[test]
+    fn a_change_over_a_signed_set_at_the_last_revision_is_refused_and_writes_nothing() {
         let scratch = Scratch::new();
         let store = store(&scratch);
         let person = Person::new();
         person.pin(&store, &tracker("v1"));
-        let signed = std::fs::read_to_string(store.path()).unwrap();
-        let unsigned: String = signed
-            .lines()
-            .filter(|line| !line.starts_with("signature"))
-            .map(|line| format!("{line}\n"))
-            .collect();
-        for last in [u64::MAX, i64::MAX.unsigned_abs()] {
-            let planted = unsigned.replacen("revision = 1", &format!("revision = {last}"), 1);
-            std::fs::write(store.path(), &planted).unwrap();
-            let changed = store.propose(
-                &[PinChange::Pin(
-                    Definition::of(TrustResourceKind::Extension, "a", ["x"]).into(),
-                )],
-                &person.verifier(),
-            );
-            assert!(
-                matches!(&changed, Err(PinError::NotUnderstood { problem, .. })
-                    if problem.contains("last a store may hold")),
-                "{last}: {changed:?}"
-            );
-            assert_eq!(std::fs::read_to_string(store.path()).unwrap(), planted);
-        }
+        let (mut file, _) = store.read().unwrap();
+        file.revision = i64::MAX.unsigned_abs();
+        file.signature = Some(person.sign(&file.statement()));
+        store.write(&file).unwrap();
+        let planted = std::fs::read_to_string(store.path()).unwrap();
+        assert!(store.pins(Some(&person.verifier())).unwrap().counts());
+        let changed = store.propose(
+            &[PinChange::Pin(
+                Definition::of(TrustResourceKind::Extension, "a", ["x"]).into(),
+            )],
+            &person.verifier(),
+        );
+        assert!(
+            matches!(&changed, Err(PinError::NotUnderstood { problem, .. })
+                if problem.contains("last a store may hold")),
+            "{changed:?}"
+        );
+        assert_eq!(std::fs::read_to_string(store.path()).unwrap(), planted);
     }
 
     /// The permission path's review, finding 3a: a pin the person's key did
