@@ -23,6 +23,7 @@ const REPORT_PERMISSION: &str = "issues";
 pub(crate) fn check(file: &str, text: &str) -> Vec<Violation> {
     let mut violations = Vec::new();
     let on_pull_requests = runs_on_pull_requests(text);
+    let reads_scratch_input = reads_scratch(text);
     let mut states_permissions = false;
     let mut in_jobs = false;
     // The indent of the jobs' names, and of the current job's keys.
@@ -164,6 +165,13 @@ pub(crate) fn check(file: &str, text: &str) -> Vec<Violation> {
             violations.push(secret_on_pull_requests(file, line_number));
         }
 
+        if written.is_some() && reads_scratch_input {
+            violations.push(scratch_refusal(
+                file,
+                line_number,
+                "gives no permission that writes, in any job: its token is read-only",
+            ));
+        }
         if let Some(permission) = written {
             let in_report_job = job == Some(REPORT_JOB);
             if on_pull_requests {
@@ -582,98 +590,177 @@ fn plain_value_that_is_not_one(line: &str) -> Option<&str> {
     (!quoted_or_block && (value.contains(": ") || value.ends_with(':'))).then_some(value)
 }
 
-/// The text a workflow reads its `scratch` input by: the text of a test file,
-/// which the workflow's job builds and runs (`try`'s scratch tests).
-const SCRATCH_INPUT: [&str; 3] = ["inputs.scratch", "inputs['scratch']", "inputs[\"scratch\"]"];
+/// The one expression that may give the token in a workflow that reads the
+/// `scratch` input, lowercased and without spaces: `try.yml`'s, which gives
+/// it to a `size` command, or a final run's size job, and to no other.
+const SCRATCH_TOKEN: &str = "(startswith(inputs.command,'size')||inputs.command=='final'&&matrix.runner.part=='size')&&github.token||''";
 
-/// What a workflow that gives the token to a job must say of it, in the same
-/// expression, where it reads a scratch test: that only a `size` command has
-/// it.
-const SIZE_ONLY: &str = "startsWith(inputs.command,'size')";
+/// Each `${{ … }}` of a line, lowercased and without spaces (expressions are
+/// read without regard to case), and whether one is left open at the line's
+/// end.
+fn expressions(line: &str) -> (Vec<String>, bool) {
+    let mut found = Vec::new();
+    let mut rest = line;
+    while let Some(start) = rest.find("${{") {
+        let after = &rest[start + 3..];
+        let Some(end) = after.find("}}") else {
+            return (found, true);
+        };
+        found.push(
+            after[..end]
+                .chars()
+                .filter(|character| !character.is_whitespace())
+                .collect::<String>()
+                .to_ascii_lowercase(),
+        );
+        rest = &after[end + 2..];
+    }
+    (found, false)
+}
+
+/// Whether a workflow reads, or may read, the `scratch` input: it declares an
+/// input of that name, or an expression names it in any case or form
+/// (`inputs.scratch`, `inputs[ 'SCRATCH' ]`, `github.event.inputs.scratch`),
+/// indexes `inputs`, or hands over the inputs whole (`toJSON(inputs)`,
+/// `toJSON(github)`).
+pub(crate) fn reads_scratch(text: &str) -> bool {
+    text.lines().any(|line| {
+        let compact: String = line
+            .chars()
+            .filter(|character| !character.is_whitespace())
+            .collect::<String>()
+            .to_ascii_lowercase();
+        compact == "scratch:"
+            || expressions(line).0.iter().any(|expression| {
+                expression.contains("scratch")
+                    || expression.contains("inputs[")
+                    || expression.contains("tojson(inputs")
+                    || expression.contains("tojson(github")
+            })
+    })
+}
+
+/// Whether the workflow is started by `workflow_dispatch` alone: its `on:`
+/// names that event and no other, on its line or as the only key below it.
+fn dispatched_alone(text: &str) -> bool {
+    let lines: Vec<&str> = text.lines().collect();
+    let Some(at) = lines.iter().position(|line| {
+        let key = line.split(':').next().unwrap_or_default();
+        !line.starts_with([' ', '\t', '#']) && key.trim_matches(['"', '\'']) == "on"
+    }) else {
+        return false;
+    };
+    let value = lines[at].split_once(':').map_or("", |(_, value)| value);
+    let value = value.split(" #").next().unwrap_or_default().trim();
+    if !value.is_empty() {
+        return ["workflow_dispatch", "[workflow_dispatch]"]
+            .contains(&value.replace(' ', "").as_str());
+    }
+    let mut events = Vec::new();
+    let mut indent = None;
+    for line in &lines[at + 1..] {
+        let text = line.split(" #").next().unwrap_or_default();
+        if text.trim().is_empty() || text.trim_start().starts_with('#') {
+            continue;
+        }
+        let this = text.len() - text.trim_start().len();
+        if this == 0 {
+            break;
+        }
+        if this <= *indent.get_or_insert(this) {
+            events.push(
+                text.trim()
+                    .trim_end_matches(':')
+                    .trim_matches(['"', '\''])
+                    .to_owned(),
+            );
+        }
+    }
+    events == ["workflow_dispatch"]
+}
 
 /// A workflow that reads the `scratch` input runs code typed into a dispatch:
 /// whoever can dispatch it can run that code already, from a branch, so it
-/// must give the code nothing more than a branch's code has. No pull-request
-/// trigger (a pull request's author is not one who can dispatch), no secret,
-/// the token (`github.token`) only in an expression that gives it to a `size`
-/// command alone, and no permission that writes, in any job.
+/// must give the code nothing more than a branch's code has. It is started by
+/// `workflow_dispatch` alone (no pull request, no other workflow's call); no
+/// expression reads a secret, the token or the `github` context whole, except
+/// [`SCRATCH_TOKEN`], which gives the token to a `size` command alone; and no
+/// permission in it writes (which `check` reads, with the permissions'
+/// blocks). Each check is of what it may be, not of what it must not: a form
+/// the rule cannot read is refused.
 fn scratch_input(file: &str, text: &str) -> Vec<Violation> {
-    let lines: Vec<(usize, &str)> = text
-        .lines()
-        .enumerate()
-        .map(|(index, line)| (index + 1, line.split(" #").next().unwrap_or(line)))
-        .filter(|(_, line)| !line.trim_start().starts_with('#'))
-        .collect();
-    if !lines
-        .iter()
-        .any(|(_, line)| SCRATCH_INPUT.iter().any(|input| line.contains(input)))
-    {
+    if !reads_scratch(text) {
         return Vec::new();
     }
     let mut violations = Vec::new();
-    let refuse = |line: Option<usize>, what: &str| {
-        Violation::new(
+    if !dispatched_alone(text) {
+        violations.push(scratch_refusal(
             file,
-            line,
-            format!(
-                "this workflow reads the `scratch` input, the text of a test file it builds and \
-                 runs, so it {what}"
-            ),
-        )
-    };
-    if runs_on_pull_requests(text) {
-        violations.push(refuse(
             None,
-            "has no `pull_request` or `pull_request_target` trigger: `workflow_dispatch` only",
+            "is started by `workflow_dispatch` alone: no `pull_request`, `pull_request_target`, \
+             `workflow_call` or other trigger",
         ));
     }
-    for (number, line) in &lines {
-        if line.contains("secrets.") {
-            violations.push(refuse(Some(*number), "reads no secret"));
-        }
-        // Any `name: write`, or `permissions: write-all`, wherever it is:
-        // `check` reads where each is, and refuses the forms it cannot read.
-        if permission_entry(line).is_some_and(|(_, level)| level == "write")
-            || permissions_value(line) == Some("write-all")
-        {
-            violations.push(refuse(
-                Some(*number),
-                "gives no permission that writes, in any job: its token is read-only",
+    for (index, line) in text.lines().enumerate() {
+        let number = Some(index + 1);
+        let (found, open) = expressions(line);
+        if open {
+            violations.push(scratch_refusal(
+                file,
+                number,
+                "writes each expression (`${{ … }}`) on one line, so that this rule reads it",
             ));
         }
-        if !tokens_go_to_size_alone(line) {
-            violations.push(refuse(
-                Some(*number),
-                &format!(
-                    "gives `github.token` only in an expression that holds it to a `size` \
-                     command, `{SIZE_ONLY}` among its conditions"
-                ),
+        for expression in &found {
+            if expression.contains("secrets") {
+                violations.push(scratch_refusal(file, number, "reads no secret"));
+            }
+            let token = expression.contains("token")
+                || expression.contains("github[")
+                || expression.contains("tojson(github")
+                || expression.contains("tojson(steps")
+                || expression.contains("tojson(env");
+            if token && expression != SCRATCH_TOKEN {
+                violations.push(scratch_refusal(
+                    file,
+                    number,
+                    &format!(
+                        "gives the token (`github.token`, the `github` context whole) only as \
+                         `${{{{ {SCRATCH_TOKEN} }}}}`, to a `size` command alone"
+                    ),
+                ));
+            }
+        }
+        // The token named outside an expression (a script's `github.token`
+        // is no expression, but says what someone meant).
+        let mut outside = line.to_ascii_lowercase();
+        while let (Some(start), Some(end)) = (outside.find("${{"), outside.find("}}")) {
+            if end < start {
+                break;
+            }
+            outside.replace_range(start..end + 2, "");
+        }
+        if outside.contains("github.token") || outside.contains("secrets.") {
+            violations.push(scratch_refusal(
+                file,
+                number,
+                "names no secret and no token outside its one expression for a `size` command",
             ));
         }
     }
     violations
 }
 
-/// Whether every `github.token` on `line` sits in an expression (`${{ … }}`)
-/// that also says [`SIZE_ONLY`], spaces aside.
-fn tokens_go_to_size_alone(line: &str) -> bool {
-    let mut rest = line;
-    let mut outside = String::new();
-    while let Some(start) = rest.find("${{") {
-        outside.push_str(&rest[..start]);
-        let after = &rest[start + 3..];
-        let end = after.find("}}").unwrap_or(after.len());
-        let expression: String = after[..end]
-            .chars()
-            .filter(|character| !character.is_whitespace())
-            .collect();
-        if expression.contains("github.token") && !expression.contains(SIZE_ONLY) {
-            return false;
-        }
-        rest = after.get(end + 2..).unwrap_or("");
-    }
-    outside.push_str(rest);
-    !outside.contains("github.token")
+/// A refusal of the `scratch` rule.
+fn scratch_refusal(file: &str, line: Option<usize>, what: &str) -> Violation {
+    Violation::new(
+        file,
+        line,
+        format!(
+            "this workflow reads the `scratch` input, the text of a test file it builds and \
+             runs, so it {what}"
+        ),
+    )
 }
 
 /// Whether a line reads a secret, other than in [`OWNER_TERMS_LINE`].
@@ -1421,7 +1508,7 @@ mod tests {
     /// `extra` added to its one job's run step, and `on` as its trigger.
     fn scratch_workflow(on: &str, extra: &str) -> String {
         format!(
-            "name: try\non:\n{on}permissions:\n  contents: read\njobs:\n  test:\n    permissions:\n      contents: read\n      actions: read\n    steps:\n      - name: Run\n        env:\n          TRY_SCRATCH: ${{{{ inputs.scratch }}}}\n          GH_TOKEN: ${{{{ startsWith(inputs.command, 'size') && github.token || '' }}}}\n{extra}        run: cargo xtask try\n"
+            "name: try\non:\n{on}permissions:\n  contents: read\njobs:\n  test:\n    permissions:\n      contents: read\n      actions: read\n    steps:\n      - name: Run\n        env:\n          TRY_SCRATCH: ${{{{ inputs.scratch }}}}\n          GH_TOKEN: ${{{{ (startsWith(inputs.command, 'size') || inputs.command == 'final' && matrix.runner.part == 'size') && github.token || '' }}}}\n{extra}        run: cargo xtask try\n"
         )
     }
 
@@ -1446,31 +1533,82 @@ mod tests {
             scratch_refusals(include_str!("../../../.github/workflows/try.yml")),
             Vec::<String>::new()
         );
-        // A pull request's trigger, either kind.
-        for trigger in ["  pull_request:\n", "  pull_request_target:\n"] {
+        // Any trigger but a dispatch, a call from another workflow included.
+        for trigger in [
+            "  pull_request:\n",
+            "  pull_request_target:\n",
+            "  workflow_call:\n",
+        ] {
             let found = scratch_refusals(&scratch_workflow(&format!("{DISPATCH}{trigger}"), ""));
             assert_eq!(found.len(), 1, "{trigger}: {found:?}");
-            assert!(found[0].contains("no `pull_request`"), "{found:?}");
+            assert!(found[0].contains("`workflow_dispatch` alone"), "{found:?}");
         }
-        // A secret, anywhere.
-        let found = scratch_refusals(&scratch_workflow(
-            DISPATCH,
+        // A secret, in any form, and in a quoted value whose `#` is no
+        // comment.
+        for line in [
             "          KEY: ${{ secrets.PROVIDER_KEY }}\n",
-        ));
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert!(found[0].contains("reads no secret"), "{found:?}");
-        // The token given to more than a `size` command, or bare.
+            "          KEY: ${{ toJSON(secrets) }}\n",
+            "          KEY: ${{ secrets['K'] }}\n",
+            "          KEY: ${{ SECRETS.K }}\n",
+            "          KEY: \"x #${{ secrets.K }}\"\n",
+        ] {
+            let found = scratch_refusals(&scratch_workflow(DISPATCH, line));
+            assert!(
+                found.iter().any(|each| each.contains("reads no secret")),
+                "{line}: {found:?}"
+            );
+        }
+        // The token given in any other expression, or the context whole.
         for line in [
             "          OTHER: github.token\n",
             "          OTHER: ${{ github.token }}\n",
             "          OTHER: ${{ startsWith(inputs.command, 'perf') && github.token || '' }}\n",
             "          OTHER: ${{ startsWith(inputs.command, 'size') && '' }}${{ github.token }}\n",
+            "          OTHER: ${{ !startsWith(inputs.command, 'size') && github.token || '' }}\n",
+            "          OTHER: ${{ startsWith(inputs.command, 'size') || github.token }}\n",
+            "          OTHER: ${{ github['token'] }}\n",
+            "          OTHER: ${{ GITHUB.TOKEN }}\n",
+            "          OTHER: ${{ toJSON(github) }}\n",
+            "          OTHER: ${{ github[format('{0}ken', 'to')] }}\n",
+            "          OTHER: ${{ toJSON(env) }}\n",
+            "          OTHER: ${{ toJSON(steps) }}\n",
+            "          OTHER: ${{ github\n",
         ] {
             let found = scratch_refusals(&scratch_workflow(DISPATCH, line));
-            assert_eq!(found.len(), 1, "{line}: {found:?}");
-            assert!(found[0].contains("`github.token` only"), "{found:?}");
+            assert!(!found.is_empty(), "{line}: {found:?}");
         }
-        // A permission that writes, even the report job's.
+        // The input read in another form still holds the workflow to this.
+        for reading in [
+            "${{ inputs.SCRATCH }}",
+            "${{ inputs[ 'scratch' ] }}",
+            "${{ toJSON(inputs) }}",
+            "${{ github.event.inputs.scratch }}",
+            "${{ inputs[format('scr{0}', 'atch')] }}",
+            "${{ toJSON(github.event) }}",
+        ] {
+            let text =
+                scratch_workflow("  pull_request:\n", "").replace("${{ inputs.scratch }}", reading);
+            let found = scratch_refusals(&text);
+            assert!(
+                found
+                    .iter()
+                    .any(|each| each.contains("`workflow_dispatch` alone")),
+                "{reading}: {found:?}"
+            );
+        }
+        // A declared input is held to this though nothing reads it in a form
+        // the rule knows.
+        let declared = scratch_workflow(&format!("{DISPATCH}  pull_request:\n"), "")
+            .replace("${{ inputs.scratch }}", "\"\"");
+        assert_eq!(scratch_refusals(&declared).len(), 1, "{declared}");
+        // `on:` on one line: a dispatch alone, or with another trigger.
+        let alone = scratch_workflow("", "").replace("on:\n", "on: workflow_dispatch\n");
+        assert_eq!(scratch_refusals(&alone), Vec::<String>::new());
+        let both =
+            scratch_workflow("", "").replace("on:\n", "on: [workflow_dispatch, pull_request]\n");
+        assert_eq!(scratch_refusals(&both).len(), 1, "{both}");
+        // A permission that writes, even the report job's; a value `write`
+        // that is no permission is not one.
         let found = scratch_refusals(
             &scratch_workflow(DISPATCH, "")
                 .replace("      actions: read\n", "      actions: write\n"),
@@ -1483,6 +1621,8 @@ mod tests {
         );
         let found = scratch_refusals(&report);
         assert_eq!(found.len(), 1, "{found:?}");
+        let described = scratch_workflow(DISPATCH, "          MODE: write\n");
+        assert_eq!(scratch_refusals(&described), Vec::<String>::new());
         // A workflow that does not read the input is not held to this, and
         // a comment that names it is no reading.
         let other = scratch_workflow("  pull_request:\n", "")

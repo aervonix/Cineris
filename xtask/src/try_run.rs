@@ -2378,9 +2378,11 @@ const SCRATCH_FOLDER: &str = "$RUNNER_TEMP/scratch";
 /// other inputs room under both.
 const SCRATCH_MOST: usize = 32_000;
 
-/// The characters of `text`, as the limit counts them.
+/// The characters of `text`, as the limit counts them: in UTF-16 units, as
+/// Windows counts a variable's length, so that a character outside the
+/// Basic Multilingual Plane (an emoji in a string) counts twice.
 fn characters(text: &str) -> usize {
-    text.chars().count()
+    text.encode_utf16().count()
 }
 
 /// What the workflow's job is told when the `scratch` input is empty.
@@ -2466,14 +2468,29 @@ fn check_scratch_name(name: &str) -> Result<()> {
         && characters.all(|character| {
             character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_'
         });
-    if sound {
-        Ok(())
-    } else {
-        Err(format!(
+    if !sound {
+        return Err(format!(
             "`{name}` is not a scratch file's name: a-z, 0-9 and _ only, starting with a letter. \
              Nothing was built"
-        ))
+        ));
     }
+    if windows_device(name) {
+        return Err(format!(
+            "`{name}` is not a scratch file's name: Windows reads `{name}.rs` as a device, not \
+             a file. Rename the file. Nothing was built"
+        ));
+    }
+    Ok(())
+}
+
+/// Whether Windows takes `NAME.rs` for a device (`nul.rs` is the device
+/// `NUL`): `con`, `prn`, `aux`, `nul`, and `com` or `lpt` with a digit.
+fn windows_device(name: &str) -> bool {
+    ["con", "prn", "aux", "nul"].contains(&name)
+        || ["com", "lpt"].iter().any(|stem| {
+            name.strip_prefix(stem)
+                .is_some_and(|digit| digit.len() == 1 && digit.chars().all(|c| c.is_ascii_digit()))
+        })
 }
 
 /// Locally: the NAME a scratch file is sent as, made of its file's name
@@ -3079,7 +3096,9 @@ fn run_as_child(command: &[String], variables: &[(&str, &str)]) -> Result<ExitCo
 /// code.
 fn reads_the_corpus(command: &[String]) -> bool {
     command.first().is_some_and(|verb| verb == "scratch-test")
-        && command.iter().any(|word| word == "--ignored")
+        && command
+            .iter()
+            .any(|word| word == "--ignored" || word == "--include-ignored")
         || command.first().is_some_and(|verb| verb == "perf-ab")
         || command.first().is_some_and(|verb| verb == "test")
             && command
@@ -5720,8 +5739,11 @@ mod tests {
             outcome
         };
         assert!(planned(&"x".repeat(32_000)).is_ok());
-        // Characters, not bytes: GitHub and Windows count characters.
+        // Characters, not bytes: GitHub and Windows count characters; and
+        // Windows counts one outside the Basic Multilingual Plane twice.
         assert!(planned(&"é".repeat(32_000)).is_ok());
+        let error = planned(&"\u{1F600}".repeat(16_001)).unwrap_err();
+        assert!(error.contains("has 32002 characters"), "{error}");
         let error = planned(&"x".repeat(32_001)).unwrap_err();
         assert!(
             error.contains("has 32001 characters") && error.contains("of 32000 at most"),
@@ -5746,7 +5768,8 @@ mod tests {
     #[test]
     fn a_scratch_files_name_is_sanitised_locally_and_checked_again_in_the_job() {
         let refused = [
-            "../x", "a/b", "C:\\x", "", "X", "Finding", "1x", "_x", "x.y", "x-y",
+            "../x", "a/b", "C:\\x", "", "X", "Finding", "1x", "_x", "x.y", "x-y", "nul", "con",
+            "aux", "prn", "com1", "lpt9",
         ];
         for name in refused {
             // The rule both sides hold a name to.
@@ -5757,7 +5780,16 @@ mod tests {
             let error = try_command(&["--command", &format!("scratch-test base {word}")]);
             assert!(error.is_err(), "{word:?}: {error:?}");
         }
-        for name in ["x", "finding", "review_r4_check", "a1_"] {
+        for name in [
+            "x",
+            "finding",
+            "review_r4_check",
+            "a1_",
+            "com",
+            "com10",
+            "console",
+            "null",
+        ] {
             check_scratch_name(name).unwrap();
             assert_eq!(sent_scratch_name(&format!("{name}.rs")), Ok(name));
         }
@@ -5936,6 +5968,11 @@ mod tests {
             "scratch-test c f.rs --ignored",
             "--against",
             "main",
+        ])));
+        // The ignored tests run beside the others read it too.
+        assert!(super::reads_the_corpus(&command(&[
+            "--command",
+            "scratch-test c f.rs --include-ignored",
         ])));
         for plain in ["scratch-test c f.rs", "scratch-test c f.rs --no-capture"] {
             assert!(

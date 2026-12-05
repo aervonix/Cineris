@@ -1008,11 +1008,20 @@ caught-by:
     try_run::tests::a_scratch_file_over_the_limit_or_empty_is_refused_locally_and_in_the_job
 
 [break] try-scratch-size-in-bytes
-rule: The limit counts characters, as GitHub and Windows count them, not bytes.
+rule: The limit counts UTF-16 units, as Windows counts a variable, not bytes.
 file: xtask/src/try_run.rs
 in: characters
-find: text.chars().count()
+find: text.encode_utf16().count()
 replace: text.len()
+caught-by:
+    try_run::tests::a_scratch_file_over_the_limit_or_empty_is_refused_locally_and_in_the_job
+
+[break] try-scratch-size-in-scalar-values
+rule: A character outside the Basic Multilingual Plane counts twice, as Windows counts it.
+file: xtask/src/try_run.rs
+in: characters
+find: text.encode_utf16().count()
+replace: text.chars().count()
 caught-by:
     try_run::tests::a_scratch_file_over_the_limit_or_empty_is_refused_locally_and_in_the_job
 
@@ -1180,21 +1189,111 @@ replace: if request.packages.is_empty() {
 caught-by:
     perf_ab::tests::a_scratch_file_is_compared_for_one_crate_and_no_name_narrows_it
 
+[break] try-scratch-device-name-taken
+rule: A scratch file is not named for a Windows device.
+file: xtask/src/try_run.rs
+in: check_scratch_name
+find: if windows_device(name) {
+replace: if false {
+caught-by:
+    try_run::tests::a_scratch_files_name_is_sanitised_locally_and_checked_again_in_the_job
+
+[break] try-scratch-device-name-any-com
+rule: Only com or lpt with one digit is a device.
+file: xtask/src/try_run.rs
+in: windows_device
+find: digit.len() == 1 && digit.chars().all(|c| c.is_ascii_digit())
+replace: digit.chars().all(|c| c.is_ascii_digit())
+caught-by:
+    try_run::tests::a_scratch_files_name_is_sanitised_locally_and_checked_again_in_the_job
+
+[break] try-scratch-include-ignored-without-corpus
+rule: A run with --include-ignored fetches the corpus too.
+file: xtask/src/try_run.rs
+in: reads_the_corpus
+find: word == "--ignored" || word == "--include-ignored"
+replace: word == "--ignored"
+caught-by:
+    try_run::tests::a_scratch_tests_measurement_fetches_the_corpus_and_a_plain_one_does_not
+
 [break] rules-scratch-input-not-seen
 rule: A workflow that reads the `scratch` input is held to the scratch rule.
 file: xtask/src/rules/workflows.rs
-in: scratch_input
-find: .any(|(_, line)| SCRATCH_INPUT.iter().any(|input| line.contains(input)))
-replace: .any(|(_, line)| line.contains("no-such-input"))
+in: reads_scratch
+find: expression.contains("scratch")
+replace: expression.contains("no-such-input")
 caught-by:
     rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
 
-[break] rules-scratch-on-pull-requests
-rule: A workflow that reads the `scratch` input has no pull-request trigger.
+[break] rules-scratch-declared-input-not-seen
+rule: A workflow that declares a `scratch` input is held to the rule.
+file: xtask/src/rules/workflows.rs
+in: reads_scratch
+find: compact == "scratch:"
+replace: compact == "no-such-input:"
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-indexed-input-not-seen
+rule: A workflow that indexes `inputs` is held to the rule.
+file: xtask/src/rules/workflows.rs
+in: reads_scratch
+find: expression.contains("inputs[")
+replace: expression.contains("no-such[")
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-inputs-whole-not-seen
+rule: A workflow that hands over the inputs whole is held to the rule.
+file: xtask/src/rules/workflows.rs
+in: reads_scratch
+find: expression.contains("tojson(inputs")
+replace: expression.contains("no-such(inputs")
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-event-whole-not-seen
+rule: A workflow that hands over the event whole is held to the rule.
+file: xtask/src/rules/workflows.rs
+in: reads_scratch
+find: expression.contains("tojson(github")
+replace: expression.contains("no-such(github")
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-expression-case-kept
+rule: Expressions are read without regard to case.
+file: xtask/src/rules/workflows.rs
+in: expressions
+find: .to_ascii_lowercase()
+replace: .to_owned()
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-other-trigger
+rule: A workflow that reads the `scratch` input is started by a dispatch alone.
 file: xtask/src/rules/workflows.rs
 in: scratch_input
-find: if runs_on_pull_requests(text) {
+find: if !dispatched_alone(text) {
 replace: if false {
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-dispatch-among-others
+rule: A dispatch among other triggers is not a dispatch alone.
+file: xtask/src/rules/workflows.rs
+in: dispatched_alone
+find: events == ["workflow_dispatch"]
+replace: events.iter().any(|event| event == "workflow_dispatch")
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-one-line-on-unread
+rule: An `on:` on one line is read too.
+file: xtask/src/rules/workflows.rs
+in: dispatched_alone
+find: return ["workflow_dispatch", "[workflow_dispatch]"].contains(&value.replace(' ', "").as_str());
+replace: return true;
 caught-by:
     rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
 
@@ -1202,7 +1301,7 @@ caught-by:
 rule: A workflow that reads the `scratch` input reads no secret.
 file: xtask/src/rules/workflows.rs
 in: scratch_input
-find: if line.contains("secrets.") {
+find: if expression.contains("secrets") {
 replace: if false {
 caught-by:
     rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
@@ -1210,35 +1309,71 @@ caught-by:
 [break] rules-scratch-writes
 rule: A workflow that reads the `scratch` input gives no permission that writes, in any job.
 file: xtask/src/rules/workflows.rs
-in: scratch_input
-find: if permission_entry(line).is_some_and(|(_, level)| level == "write")
-replace: if permission_entry(line).is_some_and(|(_, level)| level == "never")
+in: check
+find: if written.is_some() && reads_scratch_input {
+replace: if written.is_some() && !reads_scratch_input {
 caught-by:
     rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
 
 [break] rules-scratch-token-unchecked
-rule: A workflow that reads the `scratch` input gives its token only to a `size` command.
+rule: The token goes only in the one expression for a `size` command.
 file: xtask/src/rules/workflows.rs
 in: scratch_input
-find: if !tokens_go_to_size_alone(line) {
-replace: if false {
+find: if token && expression != SCRATCH_TOKEN {
+replace: if token && expression == "never" {
 caught-by:
     rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
 
-[break] rules-scratch-token-in-any-expression
-rule: The token's expression must hold it to a `size` command.
+[break] rules-scratch-token-unseen
+rule: An expression that names the token is checked.
 file: xtask/src/rules/workflows.rs
-in: tokens_go_to_size_alone
-find: if expression.contains("github.token") && !expression.contains(SIZE_ONLY) {
-replace: if expression.contains("github.token") && expression.is_empty() {
+in: scratch_input
+find: let token = expression.contains("token")
+replace: let token = expression.contains("no-such-token")
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-github-indexed
+rule: Indexing the `github` context is checked as the token.
+file: xtask/src/rules/workflows.rs
+in: scratch_input
+find: || expression.contains("github[")
+replace: || expression.contains("no-such[")
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-github-whole
+rule: The `github` context handed over whole is checked as the token.
+file: xtask/src/rules/workflows.rs
+in: scratch_input
+find: || expression.contains("tojson(github")
+replace: || expression.contains("no-such(github")
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-env-whole
+rule: The `env` context handed over whole is checked as the token.
+file: xtask/src/rules/workflows.rs
+in: scratch_input
+find: || expression.contains("tojson(env");
+replace: || expression.contains("no-such(env");
 caught-by:
     rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
 
 [break] rules-scratch-bare-token
-rule: The token outside an expression is refused too.
+rule: The token or a secret outside an expression is refused too.
 file: xtask/src/rules/workflows.rs
-in: tokens_go_to_size_alone
-find: !outside.contains("github.token")
-replace: !outside.is_empty() || true
+in: scratch_input
+find: if outside.contains("github.token") || outside.contains("secrets.") {
+replace: if false {
+caught-by:
+    rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+[break] rules-scratch-open-expression
+rule: An expression not closed on its line is refused.
+file: xtask/src/rules/workflows.rs
+in: scratch_input
+find: if open {
+replace: if false {
 caught-by:
     rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more

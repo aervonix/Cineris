@@ -14,7 +14,7 @@ Item 5 of the step. One sentence a line.
 - `perf-ab --scratch FILE -p CRATE` (one crate, no names) syncs a copy of each tree under that tree's `target/perf-ab-scratch/tree`, with its build beside it, puts the file in each with `scratch-test`'s own code, builds both and runs the file's ignored tests in turn, and makes each copy like its tree again afterwards, pass or fail.
 - A run of a scratch file's ignored tests fetches the corpus of real code first, and the workflow's corpus step runs for `scratch-test` as it does for `perf`.
 - A dry run and a dispatch refuse a scratch test's crate that is not the workspace's.
-- `cargo xtask rules` holds any workflow that reads `inputs.scratch` to no `pull_request` or `pull_request_target` trigger, no `secrets.`, every `github.token` in an expression that says `startsWith(inputs.command, 'size')`, and no `: write` in any job.
+- `cargo xtask rules` holds any workflow that declares a `scratch` input, or reads it in any form, to an allow-list: `workflow_dispatch` its only trigger; no expression naming a secret; the token only in `try.yml`'s one expression for a `size` command, word for word; each expression on one line; and no permission that writes, in any job.
 
 ## Measured
 
@@ -24,4 +24,15 @@ Item 5 of the step. One sentence a line.
 
 ## The review
 
-To be filled by the session.
+An independent reviewer read the whole diff, in two rounds. Every finding is fixed with a test and a break under `# Part E` in `mutations/tooling-13.breaks`, and every break is caught.
+
+**Round 1:**
+1. The rule read the token's expression by a substring: `!startsWith(inputs.command, 'size') && github.token`, `startsWith(…, 'size') || github.token`, `github['token']`, `GITHUB.TOKEN` and `toJSON(github)` all passed it. Now the token's one expression is fixed word for word, and indexing `github`, or handing over `github`, `env` or `steps` whole, is held to it.
+2. A secret in another form passed: `toJSON(secrets)`, `secrets['K']`, upper case, and one in a quoted value after a ` #`, which the rule took for a comment. Now any expression naming `secrets`, in any case, is refused, and nothing is cut as a comment.
+3. A workflow that read the input in another form (`inputs.SCRATCH`, `inputs[ 'scratch' ]`, `toJSON(inputs)`) was not held to the rule at all. Now one that declares the input, names it in an expression in any case, indexes `inputs` or hands over the inputs or the event whole is held to it.
+4. The rule refused pull-request triggers, but not `workflow_call`, through which a pull request's workflow could pass a scratch text. Now `workflow_dispatch` must be the only trigger.
+5. The limit counted Unicode scalar values; Windows counts a variable in UTF-16 units. It counts those now.
+6. `--include-ignored` runs the file's ignored tests but didn't fetch the corpus. It does now.
+7. A name Windows keeps for a device (`nul`, `con`, `com1`) was taken. It is refused now.
+8. Any `name: write` line, an input's description included, was read as a permission. Writes are now read with the permissions' own block rule.
+
