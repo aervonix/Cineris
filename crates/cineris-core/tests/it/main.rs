@@ -379,6 +379,7 @@ pub struct World {
 
 impl World {
     pub fn new(test: &str, responses: impl IntoIterator<Item = Response>) -> Self {
+        cineris_base::lap::lap("world: new");
         let _set_up = cineris_testkit::profile::phase("set-up");
         // In the system's temporary directory, so that no repository is
         // above the workspace.
@@ -573,12 +574,16 @@ impl World {
     /// [`core`](Self::core), with its options changed first.
     pub fn core_with(&self, change: impl FnOnce(&mut CoreOptions)) -> Core {
         let core = self.closed_core_with(change);
+        cineris_base::lap::lap("rig: core started");
         // One person, made once: its key opens the approvals, and its key
         // file is put where the core reads it.
         let person = person();
+        cineris_base::lap::lap("rig: person made");
         Self::put_key(&core, person);
+        cineris_base::lap::lap("rig: key put");
         core.open_approvals(person.key())
             .expect("the approvals open");
+        cineris_base::lap::lap("rig: approvals opened");
         core
     }
 
@@ -609,8 +614,10 @@ impl World {
     /// [`closed_core`](Self::closed_core), with its options changed first.
     pub fn closed_core_with(&self, change: impl FnOnce(&mut CoreOptions)) -> Core {
         let _starting = cineris_testkit::profile::phase("start a core");
+        cineris_base::lap::lap("rig: core options");
         let mut options = self.options();
         change(&mut options);
+        cineris_base::lap::lap("rig: Core::start");
         Core::start(options).expect("the core starts")
     }
 
@@ -670,6 +677,36 @@ impl World {
 
 impl Drop for World {
     fn drop(&mut self) {
+        cineris_base::lap::lap("world: drop");
+        if let Some(dir) = std::env::var_os("CINERIS_TESTKIT_PROFILE_DIR") {
+            use std::fmt::Write as _;
+            let laps = cineris_base::lap::take();
+            let mut text = String::new();
+            let first = laps.first().map(|lap| lap.1);
+            let mut last: std::collections::HashMap<String, std::time::Instant> =
+                std::collections::HashMap::new();
+            let mut previous = first;
+            for (what, at, thread) in &laps {
+                let since_any = previous.map_or(0.0, |p| at.duration_since(p).as_secs_f64() * 1000.0);
+                let since_thread = last
+                    .get(thread)
+                    .map_or(0.0, |p| at.duration_since(*p).as_secs_f64() * 1000.0);
+                let _ = writeln!(
+                    text,
+                    "{:9.3} {:8.3} {:8.3} {thread} {what}",
+                    first.map_or(0.0, |f| at.duration_since(f).as_secs_f64() * 1000.0),
+                    since_any,
+                    since_thread
+                );
+                last.insert(thread.clone(), *at);
+                previous = Some(*at);
+            }
+            let name = std::env::var("NEXTEST_TEST_NAME").unwrap_or_default().replace("::", "__");
+            let _ = std::fs::write(
+                std::path::Path::new(&dir).join(format!("laps-{name}-{}.txt", std::process::id())),
+                text,
+            );
+        }
         cineris_testkit::profile::tear_down();
         // Not in the test job's own runs on a hosted runner, whose disk
         // goes with the job, where removing the world's directories took

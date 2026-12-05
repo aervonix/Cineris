@@ -55,6 +55,7 @@
 //! the system records it. Everywhere else in the crate the workspace's
 //! `unsafe_code = "deny"` holds.
 
+pub mod lap;
 pub mod address;
 pub mod atomic;
 pub mod cancel;

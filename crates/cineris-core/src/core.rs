@@ -962,7 +962,9 @@ impl Core {
         let Some(queue) = self.inner.clients.queue(client) else {
             return Err(Self::not_connected());
         };
+        cineris_base::lap::lap("open: start");
         let looked = self.trust_for(client, &wanted).await?;
+        cineris_base::lap::lap("open: trust_for");
         let inner = Arc::clone(&self.inner);
         let cancel = self.inner.options.cancel.child();
         let assembled =
@@ -995,10 +997,12 @@ impl Core {
             mcp,
         } = assembled;
         // The client is listening before the session can say anything.
+        cineris_base::lap::lap("open: assembled (back on the core)");
         sink.subscribe(client.0, queue);
         let (session, handle) = Session::open(parts)
             .await
             .map_err(|failure| Box::new(cineris_base::Classified::to_error_data(&failure)))?;
+        cineris_base::lap::lap("open: Session::open");
         hooks.bind(handle.clone());
         for notice in notices {
             handle.emit(notice);
@@ -1024,7 +1028,9 @@ impl Core {
             });
             finding
         });
+        cineris_base::lap::lap("open: spawned");
         let extensions = crate::ext::found::start(extensions);
+        cineris_base::lap::lap("open: extensions started");
         // The repository index's first pass, now that the loop runs: never
         // on the path that puts the session together. With no map there is
         // nothing to make ahead: the `outline` tool reads what it needs.
@@ -1086,8 +1092,10 @@ impl Core {
         }
         // The client may have left, or a shutdown begun, while the session
         // was put together off this thread.
+        cineris_base::lap::lap("open: live made, hooks started");
         self.still_wanted(client, &live, true).await?;
         self.tell_grant_limits(client, &live);
+        cineris_base::lap::lap("open: end");
         Ok(live)
     }
 
@@ -1981,6 +1989,7 @@ impl Core {
                 // in never runs beside a turn (the full review of step 28).
                 // A prompt queued behind a running turn is not looked at
                 // again: its turn starts from the loop.
+                cineris_base::lap::lap("core turn: prompt taken");
                 let _starting = live.turn_start.lock().await;
                 // No turn starts before the session's extensions are found
                 // and registered, an approved one the registration cache
@@ -1994,6 +2003,7 @@ impl Core {
                 // Nor before its `session.start` hooks that are waited for
                 // have answered, up to their time.
                 live.command_hooks.started().await;
+                cineris_base::lap::lap("core turn: extensions and hooks waited");
                 // The start of a turn is one of the moments the files are
                 // looked at (08-configuration, "How changes are noticed"):
                 // a prompt that steers a running turn starts none.
@@ -2007,7 +2017,9 @@ impl Core {
                         .recheck()
                         .await
                         .map_err(|why| not_settled(&why))?;
+                    cineris_base::lap::lap("core turn: recheck");
                     crate::reload::at_turn_start(self, &live).await;
+                    cineris_base::lap::lap("core turn: at_turn_start");
                     // What a confined start changed that could not be put
                     // back, told again while it is still as the start left
                     // it (the third security fix).
@@ -2060,6 +2072,7 @@ impl Core {
                 if let Some((run, name)) = &run {
                     run.go_on(name)?;
                 }
+                cineris_base::lap::lap("core turn: before prompt_from");
                 let ticket = live.sink.sent_by(client.0);
                 let result = live
                     .handle

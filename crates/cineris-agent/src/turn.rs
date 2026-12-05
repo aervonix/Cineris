@@ -705,6 +705,7 @@ impl Session {
             .unwrap_or(0);
         // One reading for the clock of its parts and the turn's start, so
         // that they agree to the nanosecond (found by the review of step 16).
+        cineris_base::lap::lap("turn: begin");
         let started = self.clock.monotonic();
         self.times = TurnClock::new(started);
         self.last_turn = Some(running.id.clone());
@@ -747,6 +748,7 @@ impl Session {
         // none: a pass in the background that gave way now would only run
         // again for that request (the review of step 18).
         self.map_turn_started();
+        cineris_base::lap::lap("turn: begun (reload, hooks, prompt recorded)");
         let mut phase = match begun {
             // The prompt's hooks refused it, or the turn was interrupted
             // while they were asked.
@@ -766,9 +768,10 @@ impl Session {
         };
         loop {
             phase = match phase {
-                Phase::Preparing(prep) => self.prepare(&mut turn, prep).await,
+                Phase::Preparing(prep) => { cineris_base::lap::lap("turn: phase preparing"); self.prepare(&mut turn, prep).await }
                 Phase::Compacting(prep) => self.compacting(&mut turn, prep).await,
                 Phase::Requesting(request, prep) => {
+                    cineris_base::lap::lap("turn: phase requesting");
                     let span = tracing::info_span!(
                         "request",
                         role = "main",
@@ -781,11 +784,13 @@ impl Session {
                         .instrument(span)
                         .await
                 }
-                Phase::Deciding(response) => self.decide(&mut turn, *response).await,
-                Phase::ToolRound(round) => self.tool_round(&mut turn, *round).await,
+                Phase::Deciding(response) => { cineris_base::lap::lap("turn: phase deciding"); self.decide(&mut turn, *response).await }
+                Phase::ToolRound(round) => { cineris_base::lap::lap("turn: phase tool round"); self.tool_round(&mut turn, *round).await }
                 Phase::Verifying => self.verify(&mut turn).await,
                 Phase::Finishing(end) => {
+                    cineris_base::lap::lap("turn: phase finishing");
                     let next = self.finish(&turn, end).await;
+                    cineris_base::lap::lap("turn: finished");
                     self.map_turn_ended();
                     return next;
                 }

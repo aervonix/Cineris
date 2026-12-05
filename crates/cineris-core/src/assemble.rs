@@ -2846,6 +2846,7 @@ pub(crate) fn assemble(
     cancel: CancelToken,
     looked: Option<Trust>,
 ) -> Result<Assembled, Box<ErrorData>> {
+    cineris_base::lap::lap("asm: start");
     let options = &inner.options;
     let env = &options.env;
     let clock = Arc::clone(&options.clock);
@@ -2948,6 +2949,7 @@ pub(crate) fn assemble(
                 .join(", ")
         ));
     }
+    cineris_base::lap::lap("asm: place, trust and load");
     let loaded = Arc::new(loaded);
     let settings = &loaded.settings;
 
@@ -2956,6 +2958,7 @@ pub(crate) fn assemble(
     let images: Arc<dyn ImageSource> = Arc::clone(&late) as Arc<dyn ImageSource>;
     let models = models(inner, settings, &images)?;
 
+    cineris_base::lap::lap("asm: models");
     // -------------------------------------------- the store and the plan
     // Every key the core has found, and every one it finds from now on,
     // is masked by value in this session's log and artifacts: the filter
@@ -3157,6 +3160,7 @@ pub(crate) fn assemble(
             Some(rounds),
         )
     };
+    cineris_base::lap::lap("asm: the store kept");
     let _ = late.0.set(StoredImages(Arc::clone(&content)));
 
     let board = Arc::new(match restored_plan {
@@ -3166,6 +3170,7 @@ pub(crate) fn assemble(
     let hooks = Arc::new(Hooks::new(Arc::clone(&board)));
     let sink = Arc::new(SessionSink::new(id.clone()));
 
+    cineris_base::lap::lap("asm: board, hooks, sink");
     // ------------------------------------------------- the shell, if any
     // The shell tool's removal list: the keys the session starts with,
     // and what the configuration lists. The probe of the shell's version
@@ -3204,6 +3209,7 @@ pub(crate) fn assemble(
         ShellSyntax::of_program(&shell.program().to_string_lossy())
     });
 
+    cineris_base::lap::lap("asm: the shell found");
     // -------------------------------------------- the permission engine
     let lease_id = LeaseId::new(format!("l_{}", lease_count + 1));
     let mut parts = engine_parts(
@@ -3218,6 +3224,7 @@ pub(crate) fn assemble(
         syntax,
         &mut told,
     );
+    cineris_base::lap::lap("asm: engine_parts");
     // A write root that holds the harness's own files would let a confined
     // command change what it is allowed: the sandbox does not enforce there
     // (found by the review of step 26). Since the third security fix only
@@ -3237,12 +3244,14 @@ pub(crate) fn assemble(
         enforcing_with = None;
     }
     parts.sandbox = sandbox_state;
+    cineris_base::lap::lap("asm: sandbox state");
     let engine = start_engine(parts.clone())?;
     let template = Arc::new(std::sync::Mutex::new(EngineTemplate { parts }));
     let lease = engine.lease().clone();
     let sandbox_notice = engine.sandbox_notice();
     let level = engine.level().clone();
 
+    cineris_base::lap::lap("asm: engine started");
     // ------------------------------------------------------- the sandbox
     let state = sandbox_state;
     let temp_path = resolve_dir(&sandbox::temp_path(&id))
@@ -3278,6 +3287,7 @@ pub(crate) fn assemble(
     if let Some(dir) = put_back_into {
         sandbox.keep_copies_in(dir);
     }
+    cineris_base::lap::lap("asm: temp and sandbox");
     // The registry of dynamic tools: the held table reads its holds.
     let registry = Arc::new(ToolRegistry::new());
     // The key the stores' signatures are checked with, for the session's
@@ -3321,6 +3331,7 @@ pub(crate) fn assemble(
         held: Arc::clone(&held_tools),
     }));
 
+    cineris_base::lap::lap("asm: held tools and policy");
     // ------------------------------------------ the project's knowledge
     // Made here and read nowhere yet: the first read of its files is at
     // the start of the session's first turn, or a client's `project/list`
@@ -3364,6 +3375,7 @@ pub(crate) fn assemble(
         }
     }
 
+    cineris_base::lap::lap("asm: knowledge");
     // ------------------------------------------------------------ the tools
     let files = Arc::new(FileTable::new());
     if let Some(probe) = &options.on_registry {
@@ -3432,6 +3444,7 @@ pub(crate) fn assemble(
         repository_trusted,
         Arc::clone(&withheld),
     ));
+    cineris_base::lap::lap("asm: files, mcp tools, editing, shell_live");
     // What the session's extensions keep (`cineris.state`): their `session`
     // values in the log, given to it once the log is made below, and their
     // `project` values in the state directory. Nothing is read until an
@@ -3504,6 +3517,7 @@ pub(crate) fn assemble(
             trust_project: options.trust_project,
         })
     };
+    cineris_base::lap::lap("asm: ext state and parts");
     // What runs the session's hooks: its hook commands, and the hooks of the
     // extensions it loads, which are put on their events as each is.
     let hook_commands = Arc::new(crate::ext::HookCommands::new(
@@ -3529,6 +3543,7 @@ pub(crate) fn assemble(
     ) {
         told.push(left_out);
     }
+    cineris_base::lap::lap("asm: hook commands and script hooks");
     // A project's folder of extensions is looked in only while the project
     // is trusted.
     let projects_looked_in = matches!(
@@ -3700,6 +3715,7 @@ pub(crate) fn assemble(
     drop(project_found);
     #[cfg(not(feature = "scripts"))]
     let extensions = Some(without_engine);
+    cineris_base::lap::lap("asm: command hooks, mcp, extensions");
     let mut toolbox = Toolbox::read_only(Arc::clone(&registry))
         .with(WriteTool::new(editing.clone()))
         .with(EditTool::new(editing))
@@ -3756,6 +3772,7 @@ pub(crate) fn assemble(
         checks_shell = Some(recording);
     }
 
+    cineris_base::lap::lap("asm: toolbox");
     // ------------------------------------------- what the log starts with
     let mut kept = kept;
     if let Some(disk) = kept.disk() {
@@ -3803,6 +3820,7 @@ pub(crate) fn assemble(
     let log: SharedLog = Arc::new(std::sync::Mutex::new(kept));
     ext_state.attach(Arc::clone(&log));
 
+    cineris_base::lap::lap("asm: what the log starts with");
     // ------------------------------------------------ the repository index
     // Made here, touching no file: its first pass starts once the loop runs
     // (`Core::open`). What it indexes is held to what the agent could read
@@ -3842,6 +3860,7 @@ pub(crate) fn assemble(
         _ => None,
     };
 
+    cineris_base::lap::lap("asm: repository index");
     // ------------------------------------------------------------ the loop
     let main = models.main().clone();
     let workspace = Workspace {
@@ -3893,6 +3912,7 @@ pub(crate) fn assemble(
         ledger = ledger.with_account(day);
     }
     // Every tool is held to a stop a confined command made.
+    cineris_base::lap::lap("asm: workspace, info, ledger");
     let names: Vec<String> = toolbox.names().map(str::to_owned).collect();
     for name in names {
         if let Some(tool) = toolbox.get(&name).cloned() {
@@ -3937,6 +3957,7 @@ pub(crate) fn assemble(
         // MCP servers' sources alone, and section 7 is empty.
         extensions: Some(prompt_parts as Arc<dyn cineris_agent::ExtensionsSource>),
     };
+    cineris_base::lap::lap("asm: names, instructions, context");
     let verifier = Arc::new(crate::verify::CoreVerifier::new(crate::verify::Parts {
         settings: crate::verify::Settings::of(&settings.verify, shell_limits(settings).1),
         shell: checks_shell,
@@ -4008,6 +4029,7 @@ pub(crate) fn assemble(
         )),
     };
 
+    cineris_base::lap::lap("asm: verifier and parts");
     let mut notices: Vec<Event> = Vec::new();
     if let Some(message) = sandbox_notice {
         notices.push(Event::Notice(Notice::Sandbox(SandboxNotice {
@@ -4021,6 +4043,7 @@ pub(crate) fn assemble(
         }))
     }));
 
+    cineris_base::lap::lap("asm: notices");
     Ok(Assembled {
         parts,
         sink,
