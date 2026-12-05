@@ -43,6 +43,12 @@
 //!   `crate::store_lock`), and never through a link at its name.
 //! - **It is read strictly.** A key this build does not know, a value of
 //!   the wrong type, or a `version` other than 1 refuses the whole file.
+//! - **A file that is not the person's never stops a yes.** One that does
+//!   not verify, or is not understood, is overwritten by the person's next
+//!   yes, at a fresh revision where its own is the last a file may hold or
+//!   it does not read ([`UserConfigStore::propose`]). Only a file that
+//!   cannot be opened (its permissions, a link or a device at its name)
+//!   refuses, and the error names it.
 //!
 //! **What this leaves open:** an older signed file put back verifies, and
 //! with a configuration file that matches it brings back what was approved
@@ -325,31 +331,45 @@ impl UserConfigStore {
     /// Works out pinning `content` against the pin as it stands with
     /// `verifier`, the key the person's password just made: the next
     /// revision, and the statement the person signs. `None` when the
-    /// verified pin is `content` already, so that nobody is asked. Over a
-    /// file that is not the person's pin, the revision is the file's plus
-    /// one, so that a yes is never the bytes of an earlier one.
+    /// verified pin is `content` already, so that nobody is asked.
+    ///
+    /// **A file that is not the person's pin is overwritten by the yes:**
+    /// one that does not verify (unsigned, another key's, changed since) or
+    /// is not understood (a version this build does not read, cut short,
+    /// not TOML, too large). Over one that reads, the revision is the file's
+    /// plus one, so that a yes is never the bytes of an earlier one; where
+    /// that is past the last a file may hold, or the file does not read, it
+    /// is a fresh one, 1. Such a file is not the person's, so a forged one
+    /// never stops every approval.
     ///
     /// # Errors
     ///
-    /// When the file cannot be read, is not understood, or its revision is
-    /// the last a file may hold.
+    /// When the file cannot be opened or read (its permissions, a link or
+    /// a device at its name), or the person's own pin is at the last
+    /// revision a file may hold.
     pub fn propose(
         &self,
         content: &str,
         verifier: &Verifier,
     ) -> Result<Option<UserConfigProposal>, UserConfigError> {
-        let (file, base) = self.read()?;
-        let revision = match Self::check(file.clone(), Some(verifier)) {
-            Ok(approved) if approved.content == content => return Ok(None),
-            Ok(approved) => approved.revision,
-            Err(_) => file.map_or(0, |file| file.revision),
+        let full = || UserConfigError::Full {
+            path: self.file.display().to_string(),
         };
-        let revision = revision
-            .checked_add(1)
-            .filter(|revision| *revision <= MAX_REVISION)
-            .ok_or_else(|| UserConfigError::Full {
-                path: self.file.display().to_string(),
-            })?;
+        let next = |revision: u64| {
+            revision
+                .checked_add(1)
+                .filter(|revision| *revision <= MAX_REVISION)
+        };
+        let (revision, base) = match self.read_raw()? {
+            None => (1, None),
+            // Not understood: not the person's, so a fresh revision.
+            Some((Err(_), base)) => (1, Some(base)),
+            Some((Ok(file), base)) => match Self::check(Some(file.clone()), Some(verifier)) {
+                Ok(approved) if approved.content == content => return Ok(None),
+                Ok(approved) => (next(approved.revision).ok_or_else(full)?, Some(base)),
+                Err(_) => (next(file.revision).unwrap_or(1), Some(base)),
+            },
+        };
         Ok(Some(UserConfigProposal {
             base,
             revision,
@@ -367,8 +387,9 @@ impl UserConfigStore {
     /// [`UserConfigError::NotSigned`] when the signature is not
     /// `verifier`'s over the proposal; [`UserConfigError::Moved`] when the
     /// file changed since (ask again); otherwise when the file cannot be
-    /// read, is not understood, or cannot be written. Nothing is written in
-    /// any of these.
+    /// opened or read, or cannot be written. Nothing is written in any of
+    /// these. A file not understood that is still what it was is
+    /// overwritten ([`propose`](Self::propose)).
     pub fn commit(
         &self,
         proposal: &UserConfigProposal,
@@ -385,7 +406,7 @@ impl UserConfigStore {
             step: "lock",
             source,
         })?;
-        let (_, base) = self.read()?;
+        let base = self.read_raw()?.map(|(_, base)| base);
         if base != proposal.base {
             return Err(UserConfigError::Moved {
                 path: self.file.display().to_string(),
@@ -439,6 +460,24 @@ impl UserConfigStore {
     /// The file, `None` for none, and the hash of its bytes: what a
     /// proposal is committed against.
     fn read(&self) -> Result<(Option<File>, Option<ContentHash>), UserConfigError> {
+        match self.read_raw()? {
+            None => Ok((None, None)),
+            Some((file, base)) => Ok((Some(file?), Some(base))),
+        }
+    }
+
+    /// What is at the file's name: `None` for nothing; otherwise the file
+    /// as read, or why it is not understood, and the hash of its bytes (of
+    /// no more than the cap and one byte), so that a file not understood can
+    /// still be committed over while it stays what it was. The error is one
+    /// that read nothing: the file could not be opened or read.
+    #[expect(
+        clippy::type_complexity,
+        reason = "one private reader's result, named where it is matched"
+    )]
+    fn read_raw(
+        &self,
+    ) -> Result<Option<(Result<File, UserConfigError>, ContentHash)>, UserConfigError> {
         let read_error = |source| UserConfigError::Read {
             path: self.file.display().to_string(),
             source,
@@ -448,26 +487,29 @@ impl UserConfigStore {
         // more than the cap is read whatever its size is said to be.
         let (opened, found) = match cineris_base::open_regular(&self.file) {
             Ok(opened) => opened,
-            Err(OpenError::NotFound) => return Ok((None, None)),
+            Err(OpenError::NotFound) => return Ok(None),
             Err(OpenError::Io(error)) => return Err(read_error(error)),
             Err(other) => return Err(read_error(io::Error::other(other.to_string()))),
         };
         let size = found.len();
-        if size > MAX_BYTES {
+        let mut bytes = Vec::new();
+        io::Read::read_to_end(&mut io::Read::take(opened, MAX_BYTES + 1), &mut bytes)
+            .map_err(read_error)?;
+        let base = ContentHash::of(&bytes);
+        Ok(Some((self.parse(size, &bytes), base)))
+    }
+
+    /// The file from its bytes, `size` the length it was said to have.
+    fn parse(&self, size: u64, bytes: &[u8]) -> Result<File, UserConfigError> {
+        if size > MAX_BYTES || bytes.len() as u64 > MAX_BYTES {
             return Err(self.not_understood(format!(
-                "it is {size} bytes, more than an approval of a configuration could be"
+                "it is {} bytes, more than an approval of a configuration could be",
+                size.max(bytes.len() as u64)
             )));
         }
-        let mut text = String::new();
-        io::Read::read_to_string(&mut io::Read::take(opened, MAX_BYTES + 1), &mut text)
-            .map_err(read_error)?;
-        if text.len() as u64 > MAX_BYTES {
-            return Err(self.not_understood(
-                "it is more than an approval of a configuration could be".to_owned(),
-            ));
-        }
-        let base = ContentHash::of(text.as_bytes());
-        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        let text = std::str::from_utf8(bytes)
+            .map_err(|_| self.not_understood("it is not UTF-8 text".to_owned()))?;
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let file: File = toml::from_str(text)
             .map_err(|error| self.not_understood(error.message().to_owned()))?;
         if file.version != VERSION {
@@ -476,7 +518,7 @@ impl UserConfigStore {
                 file.version
             )));
         }
-        Ok((Some(file), Some(base)))
+        Ok(file)
     }
 
     fn write(&self, file: &File) -> Result<(), UserConfigError> {

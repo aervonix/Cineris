@@ -151,6 +151,26 @@ replace: let none = if !set_up {
 caught-by:
     cineris-core::it user_config::the_listing_before_the_password_is_the_one_after_it
 
+[break] a-store-that-cannot-be-read-says-nothing-waits
+rule: A store of the user's file's approval that cannot be opened is an error that names it and says what to do, never "nothing waits".
+file: crates/cineris-core/src/user_config.rs
+packages: cineris-core
+in: look
+find: let Some(proposal) = store.propose(&loaded.user_pin.canonical(), &verifier)? else {
+replace: let Some(proposal) = store.propose(&loaded.user_pin.canonical(), &verifier).ok().flatten() else {
+caught-by:
+    cineris-core::it user_config::config_approve_over_a_store_it_cannot_read_signs_a_new_one_or_says_why
+
+[break] a-reset-leaves-an-unreadable-user-config-store
+rule: A reset moves an approval of the user's own file it cannot read aside.
+file: crates/cineris-core/src/person.rs
+packages: cineris-core
+in: reset_approvals_within
+find: if user_store.unchecked().is_err() {
+replace: if false {
+caught-by:
+    cineris-core::it user_config::a_reset_sets_aside_a_store_it_cannot_read
+
 [break] the-tui-is-pinned
 rule: The interface's own settings are free in the user's file; its key bindings stay pinned.
 file: crates/cineris-config/src/user_pin.rs

@@ -702,6 +702,12 @@ pub(crate) fn listed(
 /// past the pin the person signed, with what a yes signs
 /// ([`crate::user_config::look`]). `None` when nothing waits, or nothing
 /// could be signed now. Blocks.
+///
+/// # Errors
+///
+/// When the configuration does not load; and, of the code
+/// [`APPROVAL_UNREADABLE`], when the store cannot be opened or read, said
+/// with the file and what to do.
 pub(crate) fn user_config_question(
     inner: &Inner,
     wanted: &Wanted,
@@ -714,13 +720,20 @@ pub(crate) fn user_config_question(
             failure.render(&inner.options.env),
         ))
     })?;
-    Ok(crate::user_config::look(
-        inner,
-        &place.load,
-        place.state.as_ref(),
-        &loaded,
-    ))
+    crate::user_config::look(inner, &place.load, place.state.as_ref(), &loaded).map_err(
+        |failure| {
+            Box::new(ErrorData::new(
+                ErrorKind::Config,
+                APPROVAL_UNREADABLE,
+                crate::user_config::said(&failure),
+            ))
+        },
+    )
 }
+
+/// The code of the error of [`user_config_question`] whose store of the
+/// user's file's approval cannot be opened or read.
+pub(crate) const APPROVAL_UNREADABLE: &str = "approval_unreadable";
 
 /// The options and the load a session opening as `wanted` would be put
 /// together with, for listing what of the user's own file waits; with
@@ -3062,6 +3075,9 @@ pub(crate) fn assemble(
         } else {
             format!("{NOT_SET_UP} Waiting now: {}.", named(&users))
         });
+        if let Some(said) = crate::user_config::store_unreadable(inner, state.as_ref()) {
+            told.push(said);
+        }
     }
     let loaded = Arc::new(loaded);
     let settings = &loaded.settings;

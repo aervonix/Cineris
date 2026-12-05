@@ -65,7 +65,7 @@ caught-by:
 rule: A store of a version this build does not write is not read, so that it pins nothing and says why.
 file: crates/cineris-policy/src/user_config.rs
 packages: cineris-policy
-in: read
+in: parse
 find: if file.version != VERSION {
 replace: if false {
 caught-by:
@@ -106,11 +106,42 @@ rule: A yes over a file that is not the person's pin is past that file's revisio
 file: crates/cineris-policy/src/user_config.rs
 packages: cineris-policy
 in: propose
-find: file.map_or(0, |file| file.revision)
-replace: 0
+find: Err(_) => (next(file.revision)
+replace: Err(_) => (next(0)
 caught-by:
     cineris-policy user_config::tests::an_unsigned_store_is_no_pin
     cineris-policy user_config::tests::another_keys_store_is_no_pin
+
+[break] a-forged-store-at-the-last-revision-stops-every-yes
+rule: A store that is not the person's at the last revision a file may hold is overwritten by a yes at a fresh revision, not refused as full.
+file: crates/cineris-policy/src/user_config.rs
+packages: cineris-policy
+in: propose
+find: .unwrap_or(1), Some(base)),
+replace: .ok_or_else(full)?, Some(base)),
+caught-by:
+    cineris-policy user_config::tests::a_store_that_is_not_the_persons_is_overwritten_by_a_yes
+
+[break] a-store-not-understood-stops-every-yes
+rule: A store this build does not understand is not the person's: a yes is worked out over it at a fresh revision.
+file: crates/cineris-policy/src/user_config.rs
+packages: cineris-policy
+in: propose
+find: Some((Err(_), base)) => (1, Some(base)),
+replace: Some((Err(error), _)) => return Err(error),
+caught-by:
+    cineris-policy user_config::tests::a_store_that_is_not_the_persons_is_overwritten_by_a_yes
+    cineris-policy user_config::tests::an_unreadable_or_truncated_store_is_no_pin_and_says_why
+
+[break] a-commit-refuses-a-store-not-understood
+rule: A yes worked out over a store not understood is committed over it while it is still what it was.
+file: crates/cineris-policy/src/user_config.rs
+packages: cineris-policy
+in: commit
+find: let base = self.read_raw()?.map(|(_, base)| base);
+replace: let base = self.read()?.1;
+caught-by:
+    cineris-policy user_config::tests::a_store_that_is_not_the_persons_is_overwritten_by_a_yes
 
 [break] a-yes-keeps-the-revision
 rule: Each yes is at the next revision, the first at 1.
