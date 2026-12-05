@@ -170,8 +170,8 @@ caught-by:
 rule: A gate the pin lacks (a hook on `tool.before` or `prompt.submit` that is not `observe`) is listed as waiting, so that what it gates waits for the person, and is not simply left out.
 file: crates/cineris-config/src/merge.rs
 in: Merger::judging_for
-find: && pinned.as_ref().and_then(user_pin::gate_of).is_none()
-replace: && false
+find: user_pin::gated_beyond(&gate, pinned.as_ref().and_then(user_pin::gate_of))
+replace: None::<Vec<String>>
 caught-by:
     cineris-config::it user_pin::hooks_run_as_pinned
     cineris-config::it user_pin::with_no_pin_the_defaults_are_approved

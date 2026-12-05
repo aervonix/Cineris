@@ -26,8 +26,14 @@ protocol = \"anthropic-messages\"
 base_url = \"http://127.0.0.1:9\"
 ";
 
+/// The error a core's start gives. Nobody has opened the approvals of a
+/// core that is starting, so the user's own catalog, which is pinned, is
+/// read only from the file as it is (`UserFileWithoutPin::AsIs`); with the
+/// defaults it would wait for the approvals to open.
 fn start_error(world: &World) -> Box<cineris_protocol::ErrorData> {
-    match Core::start(world.options()) {
+    let mut options = world.options();
+    options.user_file_without_pin = cineris_core::UserFileWithoutPin::AsIs;
+    match Core::start(options) {
         Ok(_) => panic!("the core started"),
         Err(error) => error,
     }

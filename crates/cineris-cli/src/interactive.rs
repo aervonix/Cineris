@@ -122,8 +122,11 @@ pub(crate) fn run(run: Run, name: &'static str, _started: Instant) -> u8 {
     let workspace = here.root.clone();
 
     // The user's configuration: the interface's own settings come from it,
-    // and the core is given it rather than reading it again.
-    let mut load = LoadOptions::new(env.clone());
+    // and the core is given it rather than reading it again. Read before
+    // the approvals are open, so with no pin of the user's own file: the
+    // interface's settings (`tui`, `terminal`) are free; its key bindings
+    // wait for a yes. The core reads the pin again once they are open.
+    let mut load = LoadOptions::new(env.clone(), cineris_config::UserPinState::NoPin);
     load.profile.clone_from(&run.common.profile);
     load.overrides = crate::headless::overrides(&run);
     let loaded = match cineris_config::load(&load) {

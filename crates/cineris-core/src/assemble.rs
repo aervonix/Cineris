@@ -518,10 +518,12 @@ pub(crate) fn held_back_settings(
         withheld.origin.layer == LayerKind::Profile
             && withheld.origin.defined_in.is_some_and(project)
     };
+    // The user's own file's entries wait for the person's yes, not for the
+    // project's trust: never listed, nor turned on, by it.
     let mut settings: Vec<_> = loaded
         .withheld
         .iter()
-        .filter(|withheld| withheld.origin.layer != LayerKind::Profile)
+        .filter(|withheld| !withheld.is_users() && withheld.origin.layer != LayerKind::Profile)
         .map(|withheld| (None, withheld.clone()))
         .collect();
     for name in &loaded.project_profiles {
@@ -540,7 +542,7 @@ pub(crate) fn held_back_settings(
         settings.extend(
             of.withheld
                 .iter()
-                .filter(|withheld| in_profile(withheld))
+                .filter(|withheld| !withheld.is_users() && in_profile(withheld))
                 .map(|withheld| (Some(name.clone()), withheld.clone())),
         );
     }
@@ -614,7 +616,12 @@ pub(crate) enum TrustAnswer {
 }
 
 /// What one setting held back for trust can do, said to the person asked.
+/// One of the user's own file waits for the person's yes, never for trust,
+/// and is said so ([`crate::user_config::waits`]).
 fn held_back(withheld: &cineris_config::Withheld) -> String {
+    if withheld.is_users() {
+        return crate::user_config::waits(withheld, &withheld.key.to_string(), true, None);
+    }
     let does = match withheld.class {
         TrustClass::FirstLimit => "a first limit, where you have none: it could stop every turn",
         TrustClass::RunsCode => "it can run code",
@@ -664,10 +671,7 @@ fn place(inner: &Inner, wanted: &Wanted) -> Result<Place, Box<ErrorData>> {
         })?;
     let resolver = Arc::new(resolver);
     let root = resolver.root().clone();
-    let mut load = LoadOptions::new(env.clone());
-    if let Some(dirs) = &options.dirs {
-        load.dirs = dirs.clone();
-    }
+    let mut load = crate::user_config::options(inner, env);
     load.workspace = Some(root.to_fs_path());
     load.profile.clone_from(&options.profile);
     load.overrides.clone_from(&options.overrides);
@@ -691,6 +695,48 @@ pub(crate) fn listed(
     wanted: &Wanted,
 ) -> Result<Option<TrustQuestion>, Box<ErrorData>> {
     look(inner, wanted, true).map(|(_, question)| question)
+}
+
+/// The question about the user's own configuration file a session's open
+/// asks, before the project's trust is looked at: what of the file widens
+/// past the pin the person signed, with what a yes signs
+/// ([`crate::user_config::look`]). `None` when nothing waits, or nothing
+/// could be signed now. Blocks.
+pub(crate) fn user_config_question(
+    inner: &Inner,
+    wanted: &Wanted,
+) -> Result<Option<crate::user_config::Question>, Box<ErrorData>> {
+    let place = place(inner, wanted)?;
+    let loaded = cineris_config::load(&place.load).map_err(|failure| {
+        Box::new(ErrorData::new(
+            ErrorKind::Config,
+            "invalid_configuration",
+            failure.render(&inner.options.env),
+        ))
+    })?;
+    Ok(crate::user_config::look(
+        inner,
+        &place.load,
+        place.state.as_ref(),
+        &loaded,
+    ))
+}
+
+/// Commits the person's signed yes to `question` ([`user_config_question`]),
+/// with the key their approvals are open with. Blocks.
+pub(crate) fn answer_user_config(
+    inner: &Inner,
+    wanted: &Wanted,
+    question: &crate::user_config::Question,
+    signature: Option<&cineris_policy::signed::Signature>,
+) -> Result<crate::user_config::Committed, Box<ErrorData>> {
+    let place = place(inner, wanted)?;
+    Ok(crate::user_config::commit(
+        inner,
+        place.state.as_ref(),
+        question,
+        signature,
+    ))
 }
 
 /// The project's trust as a session would be put together with it, and
@@ -1859,6 +1905,9 @@ fn engine_parts(
         trusted,
         repository_trusted,
         protected,
+        // The user's own allow rules checked again against the pin, read
+        // now (the signed approvals' third pull request).
+        user_allows: crate::user_config::allows(&crate::user_config::pin_state(inner, state)),
         shell,
         locate: Arc::clone(resolver) as Arc<dyn cineris_policy::Locate>,
         store,
@@ -2022,6 +2071,7 @@ pub(crate) fn reloaded_parts(
     parts.budget = budget(&loaded.settings.limits.session);
     parts.trusted = trusted;
     parts.repository_trusted = repository_trusted;
+    parts.user_allows = crate::user_config::allows(&crate::user_config::pin_state(inner, state));
     parts
 }
 
@@ -2534,7 +2584,7 @@ pub(crate) fn models_lenient(
     };
     let mut models = Models::new(
         role(&ModelRole::Main, main)?,
-        providers.catalog.version().to_owned(),
+        providers.catalog_now().version().to_owned(),
     );
     for utility in [ModelRole::Fast, ModelRole::Judge] {
         if let Some(name) = settings.model.model_for(&utility) {
@@ -3602,9 +3652,19 @@ pub(crate) fn assemble(
         // (`ScriptHooks`), as it is loaded or cannot be.
         #[cfg(feature = "scripts")]
         let held = Vec::new();
+        // The user's own gates that the pin lacks (the signed approvals'
+        // third pull request): their code does not run, and what each gates
+        // waits for the person instead, said once.
+        told.extend(
+            loaded
+                .user_gates_waiting
+                .iter()
+                .map(crate::ext::hook_points::waiting_told),
+        );
         Arc::new(crate::ext::SessionHooks {
             hooks: in_session.hooks,
             refused: in_session.refused,
+            waiting: loaded.user_gates_waiting.clone(),
             commands: Arc::clone(&hook_commands),
             paths: Arc::clone(&resolver),
             starting: tokio::sync::Mutex::new(None),
@@ -4590,7 +4650,10 @@ mod harness_files_tests {
     fn a_root_that_cannot_be_read_counts_as_holding_the_harness_files() {
         // No home and no managed file: the harness's own folders are none
         // of the machine's.
-        let mut options = LoadOptions::new(Env::empty(Platform::CURRENT));
+        let mut options = LoadOptions::new(
+            Env::empty(Platform::CURRENT),
+            cineris_config::UserPinState::FileAsIs,
+        );
         options.dirs.managed_config = None;
         let loaded = cineris_config::load(&options).unwrap();
         let writing = |root: &str| SandboxPolicy {

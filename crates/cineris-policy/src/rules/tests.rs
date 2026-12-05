@@ -32,6 +32,7 @@ fn set_with(rules: Vec<SourcedRule>, trusted: bool, protected: Protected) -> Rul
             workspace: &workspace,
             home: Some(&home),
             trusted,
+            user_allows: None,
         },
         protected,
     )
@@ -171,6 +172,7 @@ fn a_rule_that_cannot_be_read_refuses_the_whole_set() {
         workspace: &workspace,
         home: None,
         trusted: true,
+        user_allows: None,
     };
     let errors = RuleSet::compile(
         vec![
@@ -416,6 +418,7 @@ fn hosts_and_tools_are_matched_by_name() {
             workspace: &posix("/work/app"),
             home: None,
             trusted: true,
+            user_allows: None,
         },
         Protected::none(),
     )
@@ -488,6 +491,7 @@ fn windows_set(rules: Vec<SourcedRule>, protected: Protected) -> RuleSet {
             workspace: &workspace,
             home: Some(&home),
             trusted: true,
+            user_allows: None,
         },
         protected,
     )
@@ -739,4 +743,55 @@ fn a_projects_rules_never_loosen_before_trust() {
             Ok(())
         },
     );
+}
+
+/// The engine checks the loader's judgment of the user's own file again
+/// (the signed approvals' third pull request): with the pin's `allow` rules
+/// given, a user's `allow` rule not among them, by effect, match and action
+/// together, is set aside, as if the loader had been bypassed; a pinned one,
+/// a deny or ask, and a rule of another source, stand. Given none, every
+/// rule stands, as before.
+#[test]
+fn a_users_allow_rule_the_pin_lacks_is_set_aside() {
+    let workspace = posix("/work/app");
+    let pinned = [rule(Effect::Exec, "git push *", Allow)];
+    let compiled = |user_allows: Option<&[Rule]>| {
+        RuleSet::compile(
+            vec![
+                user(Effect::Exec, "git push *", Allow),
+                user(Effect::Exec, "curl *", Allow),
+                user(Effect::Read, "git push *", Allow),
+                user(Effect::Exec, "rm *", Deny),
+                user(Effect::Write, "/etc/**", Ask),
+                SourcedRule::new(rule(Effect::Exec, "make *", Allow), RuleSource::CommandLine),
+            ],
+            RuleContext {
+                workspace: &workspace,
+                home: None,
+                trusted: true,
+                user_allows,
+            },
+            Protected::none(),
+        )
+        .unwrap()
+    };
+    let set = compiled(Some(&pinned));
+    let aside: Vec<String> = set.withheld().iter().map(SourcedRule::show).collect();
+    assert_eq!(aside.len(), 2, "{aside:?}");
+    assert!(
+        aside.iter().any(|shown| shown.contains("curl *")),
+        "{aside:?}"
+    );
+    assert!(
+        aside
+            .iter()
+            .any(|shown| shown.contains("read") && shown.contains("git push *")),
+        "{aside:?}"
+    );
+    assert_eq!(set.rules().count(), 4);
+
+    // No pin: every user's allow set aside.
+    assert_eq!(compiled(Some(&[])).withheld().len(), 3);
+    // The file as it is: nothing set aside.
+    assert!(compiled(None).withheld().is_empty());
 }
