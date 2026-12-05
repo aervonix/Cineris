@@ -1894,17 +1894,17 @@ caught-by:
 rule: A check in a closure the test called before its skip counts as a check.
 file: xtask/src/rules/test_skips.rs
 in: checked_before
-find: "|" => called_before(body, open, at),
+find: "|" => called_before(body, open, closing(open), at),
 replace: "|" => false,
 caught-by:
     rules::test_skips::tests::a_skip_after_a_check_is_refused
 
 [break] rule-skip-condition-check-counted
-rule: A check inside a block that returns (an earlier skip's own condition) is not a check before the skip.
+rule: A check inside an `if` or `else` block that returns (an earlier skip's own condition) is not a check before the skip.
 file: xtask/src/rules/test_skips.rs
 in: checked_before
-find: _ => !returns(open)
-replace: _ => true
+find: && returns(open))
+replace: && false)
 caught-by:
     rules::test_skips::tests::a_skip_after_a_check_is_refused
 
@@ -2007,3 +2007,39 @@ find: .envs(every_command())
 replace: .envs(std::iter::empty::<(&str, OsString)>())
 caught-by:
     steps::tests::every_cargo_command_is_given_the_variables_set_for_every_command
+
+[break] rule-skip-check-in-the-calls-block-unread
+rule: A check before the call in the block the call is in (a loop's, a `#[cfg]` block's) counts.
+file: xtask/src/rules/test_skips.rs
+in: checked_before
+find: let mut until = at;
+replace: let mut until = if opening(at) == 0 { at } else { opening(at) };
+caught-by:
+    rules::test_skips::tests::a_skip_after_a_check_is_refused
+
+[break] rule-skip-loop-check-after-uncounted
+rule: In a loop's body, a check after the call counts: the next round records after it.
+file: xtask/src/rules/test_skips.rs
+in: checked_before
+find: until = closing(block);
+replace: until = until.max(at);
+caught-by:
+    rules::test_skips::tests::a_skip_after_a_check_is_refused
+
+[break] rule-skip-attributed-check-uncounted
+rule: A check with an attribute before it (`#[cfg(unix)] assert!(…);`) is a statement and counts.
+file: xtask/src/rules/test_skips.rs
+in: statement_starts
+find: => at = open - 1,
+replace: => return false,
+caught-by:
+    rules::test_skips::tests::a_skip_after_a_check_is_refused
+
+[break] rule-skip-argument-closure-uncounted
+rule: A check in a closure handed to a call that ends before the skip counts.
+file: xtask/src/rules/test_skips.rs
+in: called_before
+find: ")" if depth == 0 => return true,
+replace: ")" if depth == 0 => return false,
+caught-by:
+    rules::test_skips::tests::a_skip_after_a_check_is_refused
