@@ -264,7 +264,8 @@ impl Leaving {
             Self::Removed => "its entry was removed",
             Self::TurnedOff => "its entry was turned off",
             Self::Changed => {
-                "its entry changed, and is not started again until the change is approved"
+                "its entry changed, and it is started again only in the next session after the \
+                 change is approved"
             }
             Self::Unapproved => "it is no longer approved",
             Self::LeavesTheWorkspace => {
@@ -637,6 +638,13 @@ pub(crate) mod tests {
         let told = Leaving::TrustLowered.told("theirs");
         assert!(
             told.contains("`theirs`") && told.contains("no longer trusted"),
+            "{told}"
+        );
+        // A server that left a session is not started again in it, approved
+        // or not: a changed one is told so (the review of step 30).
+        let told = Leaving::Changed.told("mine");
+        assert!(
+            told.contains("only in the next session after the change is approved"),
             "{told}"
         );
     }

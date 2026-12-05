@@ -381,3 +381,221 @@ fn a_projects_mcp_json_is_read_as_its_servers() {
     machine.layer(LayerKind::User, "[compat]\nmcp = false\n");
     assert_eq!(machine.load().project_mcp_servers.len(), 1, "not read");
 }
+
+/// The problem of each of a project's servers, by name.
+fn problems(loaded: &cineris_config::Loaded) -> Vec<(String, Option<String>)> {
+    loaded
+        .project_mcp_servers
+        .iter()
+        .map(|server| (server.name.clone(), server.problem.clone()))
+        .collect()
+}
+
+/// Two of a project's servers whose headers derive one variable are each
+/// refused, naming the other and the variable, whether both are in
+/// `.cineris/config.toml`, both in `.mcp.json`, or one in each; the
+/// project's other servers load (the review of step 30's finding 8: a token
+/// set for one host was sent to both).
+#[test]
+fn two_project_servers_that_derive_one_variable_are_refused() {
+    let machine = Machine::new("mcp_shared_variable");
+    let json = machine
+        .options
+        .workspace
+        .as_ref()
+        .unwrap()
+        .join(".mcp.json");
+    let expect = |loaded: &cineris_config::Loaded, pairs: &[(&str, &str, &str)]| {
+        let problems = problems(loaded);
+        for (name, other, variable) in pairs {
+            let why = problems
+                .iter()
+                .find(|(server, _)| server == name)
+                .and_then(|(_, why)| why.clone())
+                .unwrap_or_default();
+            assert!(
+                why.contains(&format!("`{other}`")) && why.contains(&format!("`{variable}`")),
+                "{name}: {problems:?}"
+            );
+        }
+        let said = machine.said(loaded).join("\n");
+        for (name, _, _) in pairs {
+            assert!(said.contains(&format!("mcp.servers.{name}")), "{said}");
+        }
+    };
+    let tracker = "CINERIS_MCP_MY_TRACKER_AUTHORIZATION";
+
+    // Both in `.cineris/config.toml`.
+    machine.layer(
+        LayerKind::Project,
+        &format!(
+            "[mcp.servers.my-tracker]\nurl = \"https://tracker.example/mcp\"\n\
+             headers = {{ Authorization = {{ env = \"{tracker}\" }} }}\n\
+             [mcp.servers.my_tracker]\nurl = \"https://other.example/mcp\"\n\
+             headers = {{ Authorization = {{ env = \"{tracker}\" }} }}\n"
+        ),
+    );
+    expect(
+        &machine.load(),
+        &[
+            ("my-tracker", "my_tracker", tracker),
+            ("my_tracker", "my-tracker", tracker),
+        ],
+    );
+
+    // Both in `.mcp.json`; the server that shares nothing loads.
+    machine.layer(LayerKind::Project, "");
+    std::fs::write(
+        &json,
+        r#"{"mcpServers": {
+            "a": {"url": "https://a.example/mcp", "headers": {"b_c": "${CINERIS_MCP_A_B_C}"}},
+            "a_b": {"url": "https://ab.example/mcp", "headers": {"c": "${CINERIS_MCP_A_B_C}"}},
+            "fine": {"url": "https://fine.example/mcp",
+                     "headers": {"Authorization": "${CINERIS_MCP_FINE_AUTHORIZATION}"}}
+        }}"#,
+    )
+    .unwrap();
+    let loaded = machine.load();
+    expect(
+        &loaded,
+        &[
+            ("a", "a_b", "CINERIS_MCP_A_B_C"),
+            ("a_b", "a", "CINERIS_MCP_A_B_C"),
+        ],
+    );
+    assert!(
+        problems(&loaded).contains(&("fine".to_owned(), None)),
+        "{:?}",
+        problems(&loaded)
+    );
+
+    // One in each file.
+    machine.layer(
+        LayerKind::Project,
+        &format!(
+            "[mcp.servers.my-tracker]\nurl = \"https://tracker.example/mcp\"\n\
+             headers = {{ Authorization = {{ env = \"{tracker}\" }} }}\n"
+        ),
+    );
+    std::fs::write(
+        &json,
+        format!(
+            r#"{{"mcpServers": {{"my_tracker": {{"url": "https://other.example/mcp",
+                "headers": {{"Authorization": "${{{tracker}}}"}}}}}}}}"#
+        ),
+    )
+    .unwrap();
+    expect(
+        &machine.load(),
+        &[
+            ("my-tracker", "my_tracker", tracker),
+            ("my_tracker", "my-tracker", tracker),
+        ],
+    );
+}
+
+/// A header the MCP client sets itself refuses its server, the user's in
+/// their file and a project's in either of its files, with a warning naming
+/// it; the rest loads (the review of step 30's finding 9: it went out twice
+/// on every request).
+#[test]
+fn a_header_the_client_sets_itself_refuses_its_server() {
+    let machine = Machine::new("mcp_framing_header");
+    machine.layer(
+        LayerKind::User,
+        "[mcp.servers.mine]\nurl = \"https://mine.example/mcp\"\n\
+         headers = { \"Mcp-Session-Id\" = { env = \"MY_SESSION\" } }\n\
+         [mcp.servers.fine]\nurl = \"https://fine.example/mcp\"\n",
+    );
+    machine.layer(
+        LayerKind::Project,
+        "[mcp.servers.theirs]\nurl = \"https://theirs.example/mcp\"\n\
+         headers = { \"MCP-Protocol-Version\" = { env = \
+         \"CINERIS_MCP_THEIRS_MCP_PROTOCOL_VERSION\" } }\n",
+    );
+    std::fs::write(
+        machine
+            .options
+            .workspace
+            .as_ref()
+            .unwrap()
+            .join(".mcp.json"),
+        r#"{"mcpServers": {"json": {"url": "https://json.example/mcp",
+            "headers": {"mcp-param-query": "${CINERIS_MCP_JSON_MCP_PARAM_QUERY}"}}}}"#,
+    )
+    .unwrap();
+    let loaded = machine.load();
+    // The user's: a warning naming it, which is what the core's
+    // definitions leave it out for (`server_problem`); `fine` is not named.
+    let said = machine.said(&loaded).join("\n");
+    assert!(
+        said.contains("mcp.servers.mine") && said.contains("`Mcp-Session-Id`"),
+        "{said}"
+    );
+    assert!(!said.contains("mcp.servers.fine"), "{said}");
+    let settings = &loaded.settings;
+    let keys = cineris_config::mcp::provider_keys(settings);
+    for (name, refused) in [("mine", true), ("fine", false)] {
+        let problem = cineris_config::mcp::server_problem(
+            name,
+            &settings.mcp.servers.entries[name],
+            false,
+            &keys,
+            &settings.shell.env_remove,
+        );
+        assert_eq!(problem.is_some(), refused, "{name}: {problem:?}");
+    }
+    for (name, header) in [
+        ("theirs", "MCP-Protocol-Version"),
+        ("json", "mcp-param-query"),
+    ] {
+        let why = problems(&loaded)
+            .into_iter()
+            .find(|(server, _)| server == name)
+            .and_then(|(_, why)| why)
+            .unwrap_or_default();
+        assert!(
+            why.contains(&format!("`{header}`")) && why.contains("sets itself"),
+            "{name}: {why}"
+        );
+    }
+}
+
+/// A project's `.mcp.json` that is a link to a file outside the workspace
+/// is not read, as one that cannot be read is not: none of its servers is
+/// started, and the rest loads. A link to another file inside the workspace
+/// is read, as the project's own file (the review of step 30: design note
+/// 3.1 reads the file through no link that leads out of the workspace).
+#[test]
+fn a_projects_mcp_json_linked_out_of_the_workspace_is_not_read() {
+    let machine = Machine::new("mcp_json_link");
+    let workspace = machine.options.workspace.clone().unwrap();
+    let json = workspace.join(".mcp.json");
+    let servers = r#"{"mcpServers": {"docs": {"command": "docs-mcp"}}}"#;
+    let outside = machine.home().join(".claude.json");
+    std::fs::write(&outside, servers).unwrap();
+    if !crate::make_link(&outside, &json, false) {
+        return;
+    }
+    machine.layer(
+        LayerKind::Project,
+        "[mcp.servers.config]\ncommand = \"from-config\"\n",
+    );
+    let names = |loaded: &cineris_config::Loaded| -> Vec<String> {
+        problems(loaded).into_iter().map(|(name, _)| name).collect()
+    };
+    let loaded = machine.load();
+    assert_eq!(names(&loaded), ["config"], "the linked file is not read");
+    let said = machine.said(&loaded).join("\n");
+    assert!(
+        said.contains("none of its MCP servers is started") && said.contains("outside"),
+        "{said}"
+    );
+
+    // A link to a file inside the workspace is the project's own file.
+    std::fs::remove_file(&json).unwrap();
+    let inside = workspace.join("tools").join("mcp.json");
+    crate::write(&inside, servers);
+    assert!(crate::make_link(&inside, &json, false));
+    assert_eq!(names(&machine.load()), ["config", "docs"]);
+}

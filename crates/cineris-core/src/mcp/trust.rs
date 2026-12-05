@@ -24,7 +24,7 @@ use super::standing::server_definition;
 
 /// The variables that change how a program, or the programs it starts, are
 /// found or loaded: an entry that sets one is said to, in the question.
-const LOADING: [&str; 18] = [
+const LOADING: [&str; 22] = [
     "PATH",
     "LD_PRELOAD",
     "LD_LIBRARY_PATH",
@@ -43,13 +43,28 @@ const LOADING: [&str; 18] = [
     "CLASSPATH",
     "BASH_ENV",
     "ENV",
+    // What a package manager fetches from, and what git runs (the review
+    // of step 30): each changes what a server's `npx`, `uvx` or `git` runs.
+    "PIP_INDEX_URL",
+    "UV_INDEX_URL",
+    "GIT_SSH_COMMAND",
+    "GIT_EXEC_PATH",
 ];
+
+/// The beginnings of the names of [`LOADING`]'s kind, in capitals: macOS's
+/// loader's, npm's settings (`npm_config_registry` among them, in either
+/// case) and git's settings given through the environment
+/// (`GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0`, `GIT_CONFIG_GLOBAL`).
+const LOADING_PREFIXES: [&str; 3] = ["DYLD_", "NPM_CONFIG_", "GIT_CONFIG_"];
 
 /// Whether a variable of this name changes how programs are found or
 /// loaded.
 fn changes_loading(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
-    LOADING.contains(&upper.as_str()) || upper.starts_with("DYLD_")
+    LOADING.contains(&upper.as_str())
+        || LOADING_PREFIXES
+            .iter()
+            .any(|prefix| upper.starts_with(prefix))
 }
 
 /// One of a project's servers as the trust question proposes it: its
@@ -368,6 +383,52 @@ mod tests {
             unconfined.contains("runs outside the sandbox on this system")
                 && !unconfined.contains("may reach the network"),
             "{unconfined}"
+        );
+    }
+
+    /// A variable that changes what a package manager fetches or what git
+    /// runs is said to change how the programs the server starts are found
+    /// or loaded, in either case (the review of step 30's `LOADING`); a
+    /// plain one is not.
+    #[test]
+    fn a_package_managers_or_gits_variable_is_said_to_change_loading() {
+        let loading = [
+            "npm_config_registry",
+            "NPM_CONFIG_USERCONFIG",
+            "PIP_INDEX_URL",
+            "uv_index_url",
+            "GIT_SSH_COMMAND",
+            "GIT_EXEC_PATH",
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_KEY_0",
+            "GIT_CONFIG_GLOBAL",
+        ];
+        let mut server = local(Origin::ProjectConfig);
+        let Launch::Local { env, .. } = &mut server.launch else {
+            unreachable!("a local server");
+        };
+        *env = loading
+            .iter()
+            .chain(&["DOCS_HOME"])
+            .map(|name| EnvEntry {
+                name: (*name).to_owned(),
+                value: ValueSource::Literal(Secret::new("x")),
+            })
+            .collect();
+        let said = detail(&proposed(server, ENTRY), false, true);
+        for name in loading {
+            assert!(
+                said.contains(&format!(
+                    "`{name}`, as its entry sets it, which changes how the programs it starts are \
+                     found or loaded"
+                )),
+                "{name} in {said}"
+            );
+        }
+        assert!(
+            said.contains("`DOCS_HOME`, as its entry sets it.")
+                || said.contains("`DOCS_HOME`, as its entry sets it;"),
+            "{said}"
         );
     }
 

@@ -1,0 +1,151 @@
+# The review 30 fixes step's breaks: entries and docs.
+# (docs/steps/review-30-fixes/parts/pr3-entries.md)
+
+# Finding 9: an entry may not set a header the MCP client sets itself.
+
+[break] a-framing-header-in-an-entry-is-taken
+rule: A remote entry's header that the MCP client sets itself refuses the server, the user's and a project's alike.
+file: crates/cineris-config/src/mcp.rs
+in: server_problem
+find: if framing_header(header) {
+replace: if framing_header(header) && header.is_empty() {
+caught-by:
+    cineris-config mcp::tests::a_header_the_client_sets_itself_is_refused
+    cineris-config::it mcp::a_header_the_client_sets_itself_refuses_its_server
+
+[break] an-mcp-param-header-in-an-entry-is-taken
+rule: Any `Mcp-Param-` header, which carries a call's argument, is one the client sets itself.
+file: crates/cineris-config/src/mcp.rs
+in: framing_header
+find: || lower.starts_with("mcp-param-")
+replace:
+caught-by:
+    cineris-config mcp::tests::a_header_the_client_sets_itself_is_refused
+    cineris-config mcp::tests::the_first_run_imports_no_server_the_loader_would_refuse
+
+[break] the-import-takes-a-framing-header
+rule: The import refuses a server whose header is one the MCP client sets itself, as the loader would.
+file: crates/cineris-config/src/import.rs
+in: givable
+find: && !crate::mcp::framing_header(&header.name)
+replace:
+caught-by:
+    cineris-config mcp::tests::the_first_run_imports_no_server_the_loader_would_refuse
+
+# Finding 8: two of a project's servers may not derive one header variable.
+
+[break] two-servers-of-one-variable-are-loaded
+rule: Two of a project's servers whose headers derive one variable are each refused at load, with a warning naming the other and the variable.
+file: crates/cineris-config/src/load.rs
+in: mcp_servers
+find: why.filter(|_| server.problem.is_none())
+replace: why.filter(|_| server.problem.is_some())
+caught-by:
+    cineris-config::it mcp::two_project_servers_that_derive_one_variable_are_refused
+
+[break] a-shared-variable-is-not-seen
+rule: A variable derived by another of the project's servers is found, whichever file each is in.
+file: crates/cineris-config/src/mcp.rs
+in: shared_header_variables
+find: theirs.iter().any(|(_, theirs)| theirs == variable)
+replace: theirs.iter().any(|(_, theirs)| theirs == variable && theirs.is_empty())
+caught-by:
+    cineris-config mcp::tests::two_servers_that_derive_one_variable_are_both_refused
+    cineris-config::it mcp::two_project_servers_that_derive_one_variable_are_refused
+
+# `.mcp.json` is read through no link that leads out of the workspace.
+
+[break] mcp-json-linked-out-of-the-workspace-is-read
+rule: A project's `.mcp.json` that a link leads out of the workspace is not read, and none of its servers is proposed.
+file: crates/cineris-config/src/load.rs
+in: LoadOptions::mcp_json_location
+find: Location::within(locator, &file)
+replace: Location::of(locator, &file)
+caught-by:
+    cineris-config::it mcp::a_projects_mcp_json_linked_out_of_the_workspace_is_not_read
+
+[break] a-location-outside-the-workspace-is-taken
+rule: A project file found only within the workspace is refused when it resolves outside it.
+file: crates/cineris-config/src/dirs.rs
+in: ProjectLocator::find
+find: if within && !resolved.is_inside_workspace() {
+replace: if false {
+caught-by:
+    cineris-config::it mcp::a_projects_mcp_json_linked_out_of_the_workspace_is_not_read
+
+# `LOADING`: the trust question says which variables change what a server runs.
+
+[break] npm-config-is-not-said-to-change-loading
+rule: An `npm_config_` variable, in either case, is said to change how the programs a server starts are found or loaded.
+file: crates/cineris-core/src/mcp/trust.rs
+in: LOADING_PREFIXES
+find: "NPM_CONFIG_"
+replace: "NPM-CONFIG-"
+caught-by:
+    cineris-core mcp::trust::tests::a_package_managers_or_gits_variable_is_said_to_change_loading
+
+[break] git-config-is-not-said-to-change-loading
+rule: A `GIT_CONFIG_` variable is said to change how the programs a server starts are found or loaded.
+file: crates/cineris-core/src/mcp/trust.rs
+in: LOADING_PREFIXES
+find: "GIT_CONFIG_"
+replace: "GIT-CONFIG-"
+caught-by:
+    cineris-core mcp::trust::tests::a_package_managers_or_gits_variable_is_said_to_change_loading
+
+[break] git-ssh-command-is-not-said-to-change-loading
+rule: `GIT_SSH_COMMAND` is said to change how the programs a server starts are found or loaded.
+file: crates/cineris-core/src/mcp/trust.rs
+in: LOADING
+in-string: GIT_SSH_COMMAND
+replace: GIT_SSH_COMMANDS
+caught-by:
+    cineris-core mcp::trust::tests::a_package_managers_or_gits_variable_is_said_to_change_loading
+
+# `Leaving::Changed` says when the server is started again.
+
+[break] a-changed-server-is-said-to-start-once-approved
+rule: A server stopped because its entry changed is told to start again only in the next session after the change is approved, as a server that left a session is not started again in it.
+file: crates/cineris-core/src/mcp/standing.rs
+in: Leaving::told
+in-string: only in the next session after the
+replace: once
+caught-by:
+    cineris-core mcp::standing::tests::a_running_server_leaves_with_its_trust_or_its_approval
+
+# The hash's canonical form (the review's lower-confidence note).
+
+[break] canonical-keys-in-another-order
+rule: A tool's canonical form writes every object's keys in ascending order, at every depth.
+file: crates/cineris-mcp/src/hash.rs
+in: write_canonical
+find: keys.sort();
+replace: keys.sort_by(|first, second| second.cmp(first));
+caught-by:
+    cineris-mcp hash::tests::a_tools_canonical_form_is_its_known_fields_sorted
+
+[break] canonical-keys-not-sorted
+rule: Kept so that nobody tries it again: taking the sort out changes nothing today, as `serde_json`'s map is ordered by key in this build (no `preserve_order`), so the keys come sorted already. The sort is the guard for the day that feature is turned on, and `canonical-keys-in-another-order` is the break a test catches.
+file: crates/cineris-mcp/src/hash.rs
+in: write_canonical
+find: keys.sort();
+replace:
+expect: survives
+
+[break] a-tools-title-is-not-pinned
+rule: A tool's `title` is one of the fields its pin is of.
+file: crates/cineris-mcp/src/hash.rs
+in: TOOL_FIELDS
+in-string: title
+replace: name
+caught-by:
+    cineris-mcp hash::tests::a_change_the_model_would_not_see_is_a_change
+
+[break] a-tools-output-schema-is-not-pinned
+rule: A tool's `outputSchema` is one of the fields its pin is of.
+file: crates/cineris-mcp/src/hash.rs
+in: TOOL_FIELDS
+in-string: outputSchema
+replace: inputSchema
+caught-by:
+    cineris-mcp hash::tests::a_change_the_model_would_not_see_is_a_change
