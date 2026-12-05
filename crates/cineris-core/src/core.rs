@@ -2139,10 +2139,10 @@ impl Core {
                 // are settled and looked at again, before the loop takes the
                 // prompt: its `prompt.submit` hooks see the expanded text, and
                 // a gate they hold refuses it (step 28).
-                let (input, command) = match (params.command, run.as_ref()) {
+                let (input, command, named) = match (params.command, run.as_ref()) {
                     (Some(call), Some((run, name))) => {
                         run.go_on(name)?;
-                        let (input, command) =
+                        let (input, command, named) =
                             crate::commands::expand(self, &live, call, run).await?;
                         // The text that came with it follows the expanded
                         // text after a blank line, in one text part, as
@@ -2165,10 +2165,10 @@ impl Core {
                                 text(&input).trim_end()
                             ))]
                         };
-                        (input, Some(command))
+                        (input, Some(command), named)
                     }
                     // A command always has its run, taken above.
-                    _ => (params.input, None),
+                    _ => (params.input, None, None),
                 };
                 // Refused with `history_changing` while a rewind is under
                 // way, under the session's own lock. Who sent it is noted
@@ -2183,9 +2183,14 @@ impl Core {
                     run.go_on(name)?;
                 }
                 let ticket = live.sink.sent_by(client.0);
-                let result = live
-                    .handle
-                    .prompt_from(input, params.delivery, Some(ticket), command);
+                let start = || {
+                    live.handle
+                        .prompt_from(input, params.delivery, Some(ticket), command)
+                };
+                // `/extend <name> …`: the turn the prompt belongs to is
+                // marked with the extension the person named, as it is
+                // handed to the loop (step 29, section 6).
+                let result = crate::commands::handed(&live, named, start);
                 if result.is_err() {
                     let _ = live.sink.forget(ticket);
                 }

@@ -92,6 +92,7 @@ caught-by:
 rule: A `deny` rule on `propose_extension` refuses it: its plan names it in an `ext` effect.
 file: crates/cineris-core/src/ext/propose.rs
 find: tool: NAME.to_owned()
+occurrence: 2
 replace: tool: format!("{NAME}-not")
 caught-by:
     cineris-core::it proposing::a_deny_rule_on_it_refuses_it
@@ -222,8 +223,8 @@ caught-by:
 [break] the-tools-schema-text-asks-less
 rule: The tool's argument schema, read from its text, is the one it was written as: the definition the model is given does not change with the way it is built.
 file: crates/cineris-core/src/ext/propose.rs
-find: "required": ["name", "files"]
+find: "required": ["name"]
 occurrence: 1
-replace: "required": ["name"]
+replace: "required": []
 caught-by:
     cineris-core ext::propose::tests::the_schema_is_the_text_read

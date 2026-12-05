@@ -72,14 +72,36 @@ pub const EXTEND_LINE: &str = "The person asks for an extension of Cineris, desc
 their own words. Write it, give it tests, and propose it with `propose_extension`, which puts it \
 to them for review: nothing is written or loaded unless they approve it with their password.";
 
+/// The line `/extend <name> <request>` adds after [`EXTEND_LINE`], where
+/// `<name>` is the person's own extension standing approved in the
+/// session: which extension they ask to change, and how its files are read.
+#[must_use]
+pub fn extend_change_line(name: &str) -> String {
+    format!(
+        "They ask to change their extension `{}`: read its files as they approved them with \
+         `propose_extension`'s `source` action, then propose the whole changed version under the \
+         same name.",
+        cineris_base::in_code(name)
+    )
+}
+
 /// `/extend <request>`: the harness's line, then the request as it was
 /// typed, where a review of what the model proposes could be put now
 /// ([`cannot_propose`]); refused elsewhere, saying why, and with nothing
 /// asked for.
+///
+/// `/extend <name> <request>`, where `<name>` is one of `approved` (the
+/// user's extensions standing approved in the session), says after the
+/// harness's line which extension the person asks to change, sends the
+/// rest as the request, and gives the name, for the turn to be marked with
+/// (section 6). It comes from the command's structured field, which only a
+/// user client sends, never from text in a prompt. A first word that names
+/// no such extension is the request's first word.
 fn extend(
     refused: Option<String>,
+    approved: Vec<String>,
     call: CommandCall,
-) -> Result<(Vec<Part>, PromptCommand), OpError> {
+) -> Result<(Vec<Part>, PromptCommand, Option<String>), OpError> {
     if let Some(why) = refused {
         return Err(error(ErrorKind::Usage, code::COMMAND_REFUSED, why));
     }
@@ -90,8 +112,18 @@ fn extend(
             "`/extend` takes what the extension should do: `/extend <what you want>`.",
         ));
     }
+    let typed = call.args.trim_start();
+    let first = typed.split_whitespace().next().unwrap_or_default();
+    let named = approved.into_iter().find(|name| name == first);
+    let text = match &named {
+        Some(name) => {
+            let rest = typed[first.len()..].trim_start();
+            format!("{EXTEND_LINE} {}\n\n{rest}", extend_change_line(name))
+        }
+        None => format!("{EXTEND_LINE}\n\n{}", call.args),
+    };
     Ok((
-        vec![Part::text(format!("{EXTEND_LINE}\n\n{}", call.args))],
+        vec![Part::text(text)],
         PromptCommand {
             name: EXTEND.to_owned(),
             // The person's own: typed by them, and sent only by a user
@@ -100,7 +132,52 @@ fn extend(
             extension: None,
             args: call.args,
         },
+        named,
     ))
+}
+
+/// Hands a prompt to the loop through `start`; with `named`, the person's
+/// own extension a `/extend <name> …` named ([`expand`]), the turn the
+/// prompt belongs to is marked with it as it is handed, under the lock the
+/// `source` read looks at it by (step 29's design, section 6).
+pub(crate) fn handed<E>(
+    #[cfg_attr(
+        not(feature = "scripts"),
+        allow(
+            unused_variables,
+            reason = "without the script engine nothing is named"
+        )
+    )]
+    live: &Live,
+    named: Option<String>,
+    start: impl FnOnce() -> Result<cineris_protocol::methods::TurnStartResult, E>,
+) -> Result<cineris_protocol::methods::TurnStartResult, E> {
+    #[cfg(feature = "scripts")]
+    if let (Some(named), Some(slot)) = (named, &live.reviews) {
+        return slot.naming(named, start);
+    }
+    #[cfg(not(feature = "scripts"))]
+    drop(named);
+    start()
+}
+
+/// The names of the user's extensions that stand approved in `live` now:
+/// loaded, from the user's own folder.
+#[cfg(feature = "scripts")]
+fn users_approved(live: &Live) -> Vec<String> {
+    live.command_hooks
+        .scripts
+        .extensions()
+        .iter()
+        .filter(|loaded| loaded.approved().source == cineris_ext::source::Source::User)
+        .map(|loaded| loaded.name().to_owned())
+        .collect()
+}
+
+/// Without the script engine no extension is loaded.
+#[cfg(not(feature = "scripts"))]
+fn users_approved(_live: &Live) -> Vec<String> {
+    Vec::new()
 }
 
 /// Why `/extend` is not available in `live` now: its sessions do not
@@ -238,7 +315,10 @@ pub(crate) async fn list(
 }
 
 /// The prompt `call` names, expanded, and where it came from: what
-/// `turn/start` hands the loop in place of a prompt written out.
+/// `turn/start` hands the loop in place of a prompt written out. With it,
+/// for `/extend <name> …`, the user's extension standing approved in the
+/// session that the person named ([`extend`]): the turn the prompt belongs
+/// to is marked with it.
 ///
 /// # Errors
 ///
@@ -250,16 +330,28 @@ pub(crate) async fn expand(
     core: &Core,
     live: &Arc<Live>,
     call: CommandCall,
+    run: &Run<'_>,
+) -> Result<(Vec<Part>, PromptCommand, Option<String>), OpError> {
+    // As the application matches it: in any case.
+    if call.name.eq_ignore_ascii_case(EXTEND) {
+        return extend(cannot_propose(core, live), users_approved(live), call);
+    }
+    let (input, command) = expand_found(core, live, call, run).await?;
+    Ok((input, command, None))
+}
+
+/// [`expand`] of a command that is not the harness's own: a file's or an
+/// extension's.
+async fn expand_found(
+    core: &Core,
+    live: &Arc<Live>,
+    call: CommandCall,
     #[cfg_attr(
         not(feature = "scripts"),
         allow(unused_variables, reason = "a file's command runs nothing")
     )]
     run: &Run<'_>,
 ) -> Result<(Vec<Part>, PromptCommand), OpError> {
-    // As the application matches it: in any case.
-    if call.name.eq_ignore_ascii_case(EXTEND) {
-        return extend(cannot_propose(core, live), call);
-    }
     let found = find(core, live).await?;
     let shown = cineris_base::in_code(&format!("/{}", call.name)).into_owned();
     if let Some(command) = found.files.get(&call.name) {

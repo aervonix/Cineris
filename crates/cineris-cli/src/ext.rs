@@ -313,6 +313,7 @@ pub(crate) fn ext(command: ExtCommand, name: &'static str) -> Done {
                     .block_on(core.evaluate_extension(&mut to_add))
                     .map_err(fail)?;
                 out(&to_add_text(&to_add));
+                out(&diff_text(&to_add));
                 if to_add.pinned && to_add.unchanged {
                     out(&format!(
                         "It is approved as it is already, at `{}`: nothing to do.\n",
@@ -569,6 +570,89 @@ fn to_add_text(to_add: &ToAdd) -> String {
         text.push('\n');
     }
     text
+}
+
+/// What `ext add` says where the version the person's pins approve has no
+/// approved copy to diff against (step 29's design, section 5).
+#[cfg(feature = "scripts")]
+pub(crate) const NOT_KEPT: &str =
+    "The approved version's files are not kept; the new version is shown whole.";
+
+/// What `ext add` shows, beside the rest, of a folder whose name the
+/// person's pins approve at another version (step 29's design, section 5,
+/// "At a terminal"): each changed file's diff against that version's
+/// approved copy, as the review of a change shows it (`crate::review`);
+/// where no copy is kept, [`NOT_KEPT`] and every file whole. Nothing for a
+/// name pinned at no other version. Every character that acts unseen in a
+/// line is written as its escape, and counted for each file.
+#[cfg(feature = "scripts")]
+fn diff_text(to_add: &ToAdd) -> String {
+    use cineris_protocol::methods::ReviewFile;
+    let Some(before) = &to_add.approved_before else {
+        return String::new();
+    };
+    let files = |texts: Vec<(String, String)>| -> Vec<ReviewFile> {
+        texts
+            .into_iter()
+            .map(|(path, text)| ReviewFile { path, text })
+            .collect()
+    };
+    let after = files(to_add.texts());
+    let mut text = String::new();
+    match before {
+        cineris_core::ApprovedBefore::Kept(approved) => {
+            // Two versions at two hashes differ in some file, so there is
+            // a diff of at least one.
+            let diffs = crate::review::diffs(&files(approved.clone()), &after, to_add.main());
+            for diff in diffs {
+                section(
+                    &mut text,
+                    &format!("Against the version you approved, {}", diff.title),
+                    &diff.lines,
+                    diff.unseen,
+                );
+            }
+        }
+        cineris_core::ApprovedBefore::NotKept => {
+            text.push_str(NOT_KEPT);
+            text.push('\n');
+            for file in crate::review::in_order(&after, to_add.main()) {
+                let (lines, unseen) = crate::review::file_lines(&file.text);
+                section(
+                    &mut text,
+                    &format!("`{}`", in_code(&file.path)),
+                    &lines,
+                    unseen,
+                );
+            }
+        }
+    }
+    text
+}
+
+/// One section of [`diff_text`]: its title, then its lines indented, then
+/// how many characters its lines write as escapes, where any do.
+#[cfg(feature = "scripts")]
+fn section(text: &mut String, title: &str, lines: &[String], unseen: usize) {
+    text.push_str(&format!("{title}:\n"));
+    for line in lines {
+        text.push_str(&format!("  {line}\n"));
+    }
+    if unseen > 0 {
+        text.push_str(&format!(
+            "  ({unseen} {} that would act unseen written as {})\n",
+            if unseen == 1 {
+                "character"
+            } else {
+                "characters"
+            },
+            if unseen == 1 {
+                "its escape"
+            } else {
+                "their escapes"
+            }
+        ));
+    }
 }
 
 /// What the password approves at `ext add`, under the prompt's sentence:
