@@ -10,7 +10,7 @@
 
 use std::path::Path;
 use std::process::Command;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The ref a measured commit is compared with.
 const MAIN: &str = "refs/remotes/origin/main";
@@ -20,8 +20,12 @@ const MAIN: &str = "refs/remotes/origin/main";
 pub(crate) enum Commit {
     /// Read from git: the short hash and the subject.
     Git { short: String, subject: String },
-    /// From `GITHUB_SHA`: a runner where git could not say.
+    /// From `GITHUB_SHA`, the run's commit, where git could not say: it may
+    /// not be the one built (`try`'s `commit` input checks out another).
     Github(String),
+    /// The tree has a `.git`, and git could not read it (git is not
+    /// installed, or refuses the repository as another user's).
+    Unreadable,
     /// Neither: a copy of the tree with no `.git`.
     Unknown,
 }
@@ -31,12 +35,15 @@ pub(crate) enum Commit {
 pub(crate) enum Main {
     /// The commits `origin/main` has that the measured one lacks
     /// (`behind`), those it has that `origin/main` lacks (`ahead`), and how
-    /// long ago the repository last fetched, when git's files say.
+    /// long ago `origin/main` last moved here, when its reflog says.
     Counted {
         behind: u64,
         ahead: u64,
-        fetched: Option<Duration>,
+        moved: Option<Duration>,
     },
+    /// A pull request's merge into its base (`--base`, the short hash): the
+    /// checkout is the merge, and has no `origin/main` to compare with.
+    PullRequest(String),
     /// The repository has no `origin/main`.
     Missing,
     /// There is no git to ask.
@@ -71,17 +78,18 @@ fn git(directory: &Path, arguments: &[&str]) -> Option<String> {
 /// alone). Git is asked only when `repository` has a `.git` of its own, so
 /// that a copy with none, inside some other repository, is not taken for
 /// that repository. Without git, `github_sha` (a runner's `GITHUB_SHA`) is
-/// the commit; without either, it is not known. `now` is the time a fetch's
-/// age is counted to.
+/// the commit; without either, it is not known. `base`, a pull request's
+/// base, says the checkout is its merge, which is not compared with
+/// `origin/main`. `now` is the time an age is counted to.
 pub(crate) fn gather(
     repository: &Path,
     at: Option<&str>,
+    base: Option<&str>,
     github_sha: Option<&str>,
     now: SystemTime,
 ) -> Measured {
-    let from_git = repository
-        .join(".git")
-        .exists()
+    let has_git = repository.join(".git").exists();
+    let from_git = has_git
         .then(|| {
             let name = at.unwrap_or("HEAD");
             let read = git(
@@ -102,6 +110,7 @@ pub(crate) fn gather(
     let Some((hash, short, subject)) = from_git else {
         let commit = match github_sha.map(str::trim).filter(|sha| !sha.is_empty()) {
             Some(sha) => Commit::Github(sha.to_owned()),
+            None if has_git => Commit::Unreadable,
             None => Commit::Unknown,
         };
         return Measured {
@@ -117,7 +126,9 @@ pub(crate) fn gather(
             &["--no-optional-locks", "status", "--porcelain"],
         )
         .is_some_and(|status| !status.is_empty());
-    let main = if git(
+    let main = if let Some(base) = base {
+        Main::PullRequest(base.chars().take(8).collect())
+    } else if git(
         repository,
         &[
             "rev-parse",
@@ -145,7 +156,7 @@ pub(crate) fn gather(
                 (Some(Ok(ahead)), Some(Ok(behind))) => Some(Main::Counted {
                     behind,
                     ahead,
-                    fetched: fetched(repository, now),
+                    moved: moved(repository, now),
                 }),
                 _ => None,
             }
@@ -159,15 +170,28 @@ pub(crate) fn gather(
     }
 }
 
-/// How long ago the repository last fetched: the age of its `FETCH_HEAD`,
-/// which every fetch writes. `None` when there is none.
-fn fetched(repository: &Path, now: SystemTime) -> Option<Duration> {
-    let path = git(repository, &["rev-parse", "--git-path", "FETCH_HEAD"])?;
-    let modified = std::fs::metadata(repository.join(path))
-        .ok()?
-        .modified()
-        .ok()?;
-    Some(now.duration_since(modified).unwrap_or_default())
+/// How long ago `origin/main` last moved here: the time of the newest entry
+/// of its reflog, which a fetch that moves it writes, and which every linked
+/// worktree shares. A fetch of another branch, which leaves it where it was,
+/// writes none. `None` when it has no reflog.
+fn moved(repository: &Path, now: SystemTime) -> Option<Duration> {
+    // `%gd` with `--date=unix` is the entry's own time
+    // (`refs/remotes/origin/main@{1700000000}`); `%ct` would be the commit's.
+    let entry = git(
+        repository,
+        &["log", "-g", "-1", "--date=unix", "--format=%gd", MAIN],
+    )?;
+    let seconds = entry_time(&entry)?;
+    Some(
+        now.duration_since(UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap_or_default(),
+    )
+}
+
+/// The time, in seconds since 1970, of a reflog entry's name as `%gd` with
+/// `--date=unix` gives it.
+fn entry_time(entry: &str) -> Option<u64> {
+    entry.rsplit_once("@{")?.1.strip_suffix('}')?.parse().ok()
 }
 
 /// An age as a person reads it: seconds, minutes, hours or days.
@@ -196,9 +220,13 @@ pub(crate) fn header(measured: &Measured, features: Option<&str>) -> Vec<String>
     let mut lines = vec![match &measured.commit {
         Commit::Git { short, subject } => format!("measured: commit {short} \"{subject}\""),
         Commit::Github(sha) => format!(
-            "measured: commit {} (from GITHUB_SHA: git cannot read this checkout)",
+            "measured: commit {} (GITHUB_SHA, the run's commit, which may not be the one built: \
+             git could not read this checkout)",
             sha.chars().take(10).collect::<String>()
         ),
+        Commit::Unreadable => {
+            "measured: the commit is not known here: git could not read this checkout".to_owned()
+        }
         Commit::Unknown => "measured: the commit is not known here: not a git checkout".to_owned(),
     }];
     if measured.uncommitted {
@@ -211,17 +239,18 @@ pub(crate) fn header(measured: &Measured, features: Option<&str>) -> Vec<String>
         Main::Counted {
             behind,
             ahead,
-            fetched,
+            moved,
         } => {
-            let fetched = fetched.map_or_else(String::new, |fetched| {
-                format!("; the repository last fetched {} ago", age(fetched))
+            let moved = moved.map_or_else(String::new, |moved| {
+                format!("; origin/main here last moved {} ago", age(moved))
             });
             format!(
-                "  {} behind origin/main, {} ahead of it{fetched}",
+                "  {} behind origin/main, {} ahead of it{moved}",
                 commits(*behind),
                 commits(*ahead)
             )
         }
+        Main::PullRequest(base) => format!("  the pull request merged into its base {base}"),
         Main::Missing => {
             "  origin/main is not in this repository: how far behind it the commit is is not \
              known"
@@ -238,13 +267,17 @@ pub(crate) fn header(measured: &Measured, features: Option<&str>) -> Vec<String>
 }
 
 /// The warning a measurement gets when a size read from it may mislead: its
-/// commit is behind `origin/main`, or is not known.
+/// commit is behind `origin/main`, or is not known. Never for a pull
+/// request's merge, which is measured against its own base.
 pub(crate) fn warning(measured: &Measured) -> Option<String> {
     const MISLEADS: &str = "a size compared with main's, or with a budget set on main, may \
                             mislead";
+    if matches!(measured.main, Main::PullRequest(_)) {
+        return None;
+    }
     match (&measured.commit, &measured.main) {
-        (Commit::Unknown, _) => Some(format!(
-            "the commit measured is not known (not a git checkout), and the tree may be far \
+        (Commit::Unknown | Commit::Unreadable, _) => Some(format!(
+            "the commit measured is not known (git could not tell), and the tree may be far \
              behind main: {MISLEADS}. Measure in a git checkout on top of current main"
         )),
         (Commit::Git { short, .. }, Main::Counted { behind, .. }) if *behind > 0 => Some(format!(
@@ -265,11 +298,11 @@ pub(crate) fn annotation(warning: &str, in_actions: bool) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn counted(behind: u64, ahead: u64, fetched: Option<u64>) -> Main {
+    fn counted(behind: u64, ahead: u64, moved: Option<u64>) -> Main {
         Main::Counted {
             behind,
             ahead,
-            fetched: fetched.map(Duration::from_secs),
+            moved: moved.map(Duration::from_secs),
         }
     }
 
@@ -284,18 +317,26 @@ mod tests {
         }
     }
 
+    fn without_git(commit: Commit) -> Measured {
+        Measured {
+            commit,
+            uncommitted: false,
+            main: Main::NotCompared,
+        }
+    }
+
     #[test]
     fn the_header_says_the_commit_its_changes_and_its_distance_from_main() {
-        // Behind main, with the age of the last fetch.
+        // Behind main, with the age of origin/main's last move.
         assert_eq!(
             header(&at_git(false, counted(3, 1, Some(7300))), None),
             [
                 "measured: commit a121a16e \"Expect the tests' folder\"",
-                "  3 commits behind origin/main, 1 commit ahead of it; the repository last \
-                 fetched 2 h ago",
+                "  3 commits behind origin/main, 1 commit ahead of it; origin/main here last \
+                 moved 2 h ago",
             ]
         );
-        // Up to date, and git cannot say when it fetched.
+        // Up to date, and no reflog to say when origin/main moved.
         assert_eq!(
             header(&at_git(false, counted(0, 2, None)), None)[1],
             "  0 commits behind origin/main, 2 commits ahead of it"
@@ -306,32 +347,39 @@ mod tests {
             dirty[1],
             "  with uncommitted changes: the size is not that commit's, nor any commit's"
         );
-        assert!(dirty[2].ends_with("last fetched 30 s ago"), "{dirty:?}");
+        assert!(dirty[2].ends_with("last moved 30 s ago"), "{dirty:?}");
         // No origin/main.
         assert_eq!(
             header(&at_git(false, Main::Missing), None)[1],
             "  origin/main is not in this repository: how far behind it the commit is is not \
              known"
         );
-        // A runner with no usable git.
-        let runner = Measured {
-            commit: Commit::Github("0123456789abcdef0123".to_owned()),
-            uncommitted: false,
-            main: Main::NotCompared,
-        };
+        // A pull request's merge, measured against its base.
         assert_eq!(
-            header(&runner, None),
+            header(
+                &at_git(false, Main::PullRequest("e73ef24a".to_owned())),
+                None
+            )[1],
+            "  the pull request merged into its base e73ef24a"
+        );
+        // A runner with no usable git.
+        assert_eq!(
+            header(
+                &without_git(Commit::Github("0123456789abcdef0123".to_owned())),
+                None
+            ),
             [
-                "measured: commit 0123456789 (from GITHUB_SHA: git cannot read this checkout)",
+                "measured: commit 0123456789 (GITHUB_SHA, the run's commit, which may not be the \
+                 one built: git could not read this checkout)",
                 "  not compared with origin/main: there is no git to ask",
             ]
         );
-        // A copy with no `.git`.
-        let unknown = Measured {
-            commit: Commit::Unknown,
-            uncommitted: false,
-            main: Main::NotCompared,
-        };
+        // A `.git` that git could not read, and none at all.
+        assert_eq!(
+            header(&without_git(Commit::Unreadable), None)[0],
+            "measured: the commit is not known here: git could not read this checkout"
+        );
+        let unknown = without_git(Commit::Unknown);
         assert_eq!(
             header(&unknown, None)[0],
             "measured: the commit is not known here: not a git checkout"
@@ -342,6 +390,17 @@ mod tests {
             "  features: --no-default-features --features mcp (not the shipped feature set: no \
              budget)"
         );
+    }
+
+    #[test]
+    fn a_reflog_entrys_time_is_read_from_its_name() {
+        assert_eq!(
+            entry_time("refs/remotes/origin/main@{981173106}"),
+            Some(981_173_106)
+        );
+        assert_eq!(entry_time("refs/remotes/origin/main@{0}x"), None);
+        assert_eq!(entry_time("refs/remotes/origin/main"), None);
+        assert_eq!(entry_time(""), None);
     }
 
     #[test]
@@ -366,22 +425,22 @@ mod tests {
             "{behind}"
         );
         assert!(behind.contains("on top of current main"), "{behind}");
-        let unknown = warning(&Measured {
-            commit: Commit::Unknown,
-            uncommitted: false,
-            main: Main::NotCompared,
-        })
-        .unwrap();
-        assert!(unknown.contains("not known"), "{unknown}");
-        assert!(unknown.contains("may mislead"), "{unknown}");
+        for commit in [Commit::Unknown, Commit::Unreadable] {
+            let unknown = warning(&without_git(commit)).unwrap();
+            assert!(unknown.contains("not known"), "{unknown}");
+            assert!(unknown.contains("may mislead"), "{unknown}");
+        }
         for quiet in [
             at_git(false, counted(0, 4, None)),
             at_git(true, counted(0, 0, None)),
             at_git(false, Main::Missing),
+            at_git(false, Main::PullRequest("e73ef24a".to_owned())),
+            without_git(Commit::Github("abc".to_owned())),
+            // A pull request's merge is never warned of, whatever git said.
             Measured {
-                commit: Commit::Github("abc".to_owned()),
+                commit: Commit::Unreadable,
                 uncommitted: false,
-                main: Main::NotCompared,
+                main: Main::PullRequest("e73ef24a".to_owned()),
             },
         ] {
             assert_eq!(warning(&quiet), None, "{quiet:?}");
@@ -394,8 +453,11 @@ mod tests {
         assert_eq!(annotation("w", false), None);
     }
 
-    fn run(repository: &Path, arguments: &[&str]) -> String {
-        let output = Command::new("git")
+    /// Runs git in `repository`, dated `date` when one is given, as a test
+    /// identity and with no global configuration.
+    fn run_at(repository: &Path, date: Option<&str>, arguments: &[&str]) -> String {
+        let mut command = Command::new("git");
+        command
             .args(arguments)
             .current_dir(repository)
             .env("GIT_AUTHOR_NAME", "Test")
@@ -405,11 +467,19 @@ mod tests {
             .env(
                 "GIT_CONFIG_GLOBAL",
                 if cfg!(windows) { "NUL" } else { "/dev/null" },
-            )
-            .output()
-            .expect("git runs");
+            );
+        if let Some(date) = date {
+            command
+                .env("GIT_AUTHOR_DATE", date)
+                .env("GIT_COMMITTER_DATE", date);
+        }
+        let output = command.output().expect("git runs");
         assert!(output.status.success(), "git {arguments:?}");
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    fn run(repository: &Path, arguments: &[&str]) -> String {
+        run_at(repository, None, arguments)
     }
 
     fn commit(repository: &Path, file: &str, subject: &str) -> String {
@@ -419,54 +489,99 @@ mod tests {
         run(repository, &["rev-parse", "HEAD"])
     }
 
-    /// A repository the test makes: `main` of three commits, `origin/main`
-    /// at its head, and a branch from the first with one of its own.
+    fn behind_and_moved(measured: &Measured) -> (u64, Option<Duration>) {
+        match measured.main {
+            Main::Counted { behind, moved, .. } => (behind, moved),
+            _ => panic!("not counted: {measured:?}"),
+        }
+    }
+
+    /// A remote with a `main` of three commits and another branch, cloned
+    /// long ago, and a branch of the clone from the first commit with one of
+    /// its own.
     #[test]
     #[cfg_attr(
         windows,
-        ignore = "starts git about thirty times, seconds on a Windows runner, for a tool run locally or on Linux CI: the nightly runs it on Windows"
+        ignore = "starts git about forty times, seconds on a Windows runner, for a tool run locally or on Linux CI: the nightly runs it on Windows"
     )]
     fn sys_a_real_repository_gives_the_commit_its_changes_and_its_distance_from_main() {
+        const LONG_AGO: &str = "2001-02-03T04:05:06+00:00";
         let directory = std::env::temp_dir().join(format!("xtask-measured-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
-        let repository = directory.join("repo");
-        std::fs::create_dir_all(&repository).unwrap();
-        run(&repository, &["init", "-q", "-b", "main"]);
-        let first = commit(&repository, "a.txt", "The first");
-        commit(&repository, "b.txt", "The second");
-        commit(&repository, "c.txt", "The third");
-        run(&repository, &["update-ref", MAIN, "HEAD"]);
+        let (remote, repository) = (directory.join("remote"), directory.join("repo"));
+        std::fs::create_dir_all(&remote).unwrap();
+        run(&remote, &["init", "-q", "-b", "main"]);
+        let first = commit(&remote, "a.txt", "The first");
+        run(&remote, &["branch", "other"]);
+        run(
+            &directory,
+            &["clone", "-q", &remote.to_string_lossy(), "repo"],
+        );
         run(&repository, &["checkout", "-q", "-b", "mine", &first]);
         commit(&repository, "d.txt", "Mine");
         let now = SystemTime::now();
-
-        // Behind main and ahead of it, with no fetch ever.
+        let years = Duration::from_secs(365 * 86_400);
+        // A clone writes no reflog for origin/main: no age is said.
         assert_eq!(
-            gather(&repository, None, Some("ignored"), now),
-            Measured {
-                commit: Commit::Git {
-                    short: run(&repository, &["rev-parse", "--short", "HEAD"]),
-                    subject: "Mine".to_owned(),
-                },
-                uncommitted: false,
-                main: counted(2, 1, None),
+            gather(&repository, None, None, None, now).main,
+            counted(0, 1, None)
+        );
+        // A fetch long ago moved origin/main two commits on.
+        commit(&remote, "b.txt", "The second");
+        commit(&remote, "c.txt", "The third");
+        run_at(&repository, Some(LONG_AGO), &["fetch", "-q", "origin"]);
+
+        // Behind main and ahead of it, and when origin/main moved.
+        let mine = gather(&repository, None, None, Some("ignored"), now);
+        assert_eq!(
+            mine.commit,
+            Commit::Git {
+                short: run(&repository, &["rev-parse", "--short", "HEAD"]),
+                subject: "Mine".to_owned(),
             }
         );
-        // A fetch's age, counted to a time the test gives.
-        let fetch_head =
-            repository.join(run(&repository, &["rev-parse", "--git-path", "FETCH_HEAD"]));
-        std::fs::write(&fetch_head, "").unwrap();
-        let later = SystemTime::now() + Duration::from_secs(7200);
-        let Main::Counted { fetched, .. } = gather(&repository, None, None, later).main else {
-            panic!("not counted");
-        };
+        assert!(!mine.uncommitted);
         assert!(
-            fetched.is_some_and(|fetched| fetched >= Duration::from_secs(7200)),
-            "{fetched:?}"
+            matches!(mine.main, Main::Counted { behind: 2, ahead: 1, moved: Some(moved) } if moved > years),
+            "{mine:?}"
         );
+        // A fetch of another branch writes `FETCH_HEAD` and leaves
+        // origin/main, and its age, as they were.
+        run(&remote, &["checkout", "-q", "other"]);
+        commit(&remote, "e.txt", "On the other branch");
+        run(&remote, &["checkout", "-q", "main"]);
+        run(&repository, &["fetch", "-q", "origin", "other"]);
+        let (behind, moved) = behind_and_moved(&gather(&repository, None, None, None, now));
+        assert_eq!(behind, 2);
+        assert!(moved.is_some_and(|moved| moved > years), "{moved:?}");
+        // A fetch that moves origin/main is the age, counted to a time the
+        // test gives.
+        commit(&remote, "f.txt", "The fourth");
+        run(&repository, &["fetch", "-q", "origin", "main"]);
+        let later = SystemTime::now() + Duration::from_secs(7200);
+        let (behind, moved) = behind_and_moved(&gather(&repository, None, None, None, later));
+        assert_eq!(behind, 3);
+        assert!(
+            moved.is_some_and(|moved| moved >= Duration::from_secs(7200) && moved < years),
+            "{moved:?}"
+        );
+        // A linked worktree shares origin/main and its reflog.
+        run(
+            &repository,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                "../linked",
+                "origin/main~1",
+            ],
+        );
+        let linked = gather(&directory.join("linked"), None, None, None, later);
+        assert_eq!(behind_and_moved(&linked), (1, moved));
         // Up to date, then with a change no commit holds.
-        run(&repository, &["checkout", "-q", "main"]);
-        let on_main = gather(&repository, None, None, now);
+        run(&repository, &["checkout", "-q", "--detach", "origin/main"]);
+        let on_main = gather(&repository, None, None, None, now);
         assert!(
             matches!(
                 on_main.main,
@@ -480,14 +595,14 @@ mod tests {
         );
         assert!(!on_main.uncommitted);
         std::fs::write(repository.join("a.txt"), "changed").unwrap();
-        assert!(gather(&repository, None, None, now).uncommitted);
+        assert!(gather(&repository, None, None, None, now).uncommitted);
         // A commit named is its own tree: the changes are not its.
-        let old = gather(&repository, Some(&first), None, now);
+        let old = gather(&repository, Some(&first), None, None, now);
         assert!(
             matches!(
                 old.main,
                 Main::Counted {
-                    behind: 2,
+                    behind: 3,
                     ahead: 0,
                     ..
                 }
@@ -499,22 +614,35 @@ mod tests {
             matches!(&old.commit, Commit::Git { subject, .. } if subject == "The first"),
             "{old:?}"
         );
+        // A pull request's merge is measured against its base, not compared.
+        assert_eq!(
+            gather(&repository, None, Some("e73ef24ab"), None, now).main,
+            Main::PullRequest("e73ef24a".to_owned())
+        );
         // No origin/main.
         run(&repository, &["update-ref", "-d", MAIN]);
-        assert_eq!(gather(&repository, None, None, now).main, Main::Missing);
+        assert_eq!(
+            gather(&repository, None, None, None, now).main,
+            Main::Missing
+        );
         // A copy with no `.git`: `GITHUB_SHA`, or nothing.
         let copy = directory.join("copy");
         std::fs::create_dir_all(&copy).unwrap();
         assert_eq!(
-            gather(&copy, None, Some("0123abc"), now),
-            Measured {
-                commit: Commit::Github("0123abc".to_owned()),
-                uncommitted: false,
-                main: Main::NotCompared,
-            }
+            gather(&copy, None, None, Some("0123abc"), now),
+            without_git(Commit::Github("0123abc".to_owned()))
         );
-        assert_eq!(gather(&copy, None, None, now).commit, Commit::Unknown);
-        assert_eq!(gather(&copy, None, Some(" "), now).commit, Commit::Unknown);
+        assert_eq!(gather(&copy, None, None, None, now).commit, Commit::Unknown);
+        assert_eq!(
+            gather(&copy, None, None, Some(" "), now).commit,
+            Commit::Unknown
+        );
+        // A `.git` git cannot read.
+        std::fs::write(copy.join(".git"), "not a repository\n").unwrap();
+        assert_eq!(
+            gather(&copy, None, None, None, now).commit,
+            Commit::Unreadable
+        );
         let _ = std::fs::remove_dir_all(&directory);
     }
 }

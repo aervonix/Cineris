@@ -45,21 +45,10 @@ pub(crate) fn host_target() -> Result<String> {
 /// The packages in a build of the binary for a target: every crate cargo
 /// compiles for it, ours included, with build dependencies and without
 /// development ones.
-fn crates_in_build(tree: &Path, target: &str, features: &[String]) -> Result<BTreeSet<String>> {
+/// `arguments` are cargo's, as [`Plan::crates_arguments`] makes them.
+fn crates_in_build(tree: &Path, arguments: &[String]) -> Result<BTreeSet<String>> {
     let output = Command::new(workspace::cargo())
-        .args([
-            "tree",
-            "--locked",
-            "--package",
-            BINARY_PACKAGE,
-            "--edges",
-            "normal,build",
-            "--prefix",
-            "none",
-            "--target",
-            target,
-        ])
-        .args(features)
+        .args(arguments)
         .current_dir(tree)
         .stderr(Stdio::inherit())
         .output()
@@ -638,6 +627,111 @@ impl SizeRequest {
     }
 }
 
+/// What a run of `size` builds and reads, decided from the request before
+/// anything runs: [`size`] only carries it out.
+#[derive(Debug, PartialEq)]
+struct Plan {
+    target: String,
+    profile: String,
+    /// Another commit's tree, extracted, or `None` for this one.
+    tree: Option<PathBuf>,
+    /// The build directory cargo is given, or `None` for the tree's own.
+    build_dir: Option<PathBuf>,
+    /// Where the measured build's binary and records are.
+    target_dir: PathBuf,
+    /// Where `--breakdown`'s unstripped build goes: a folder of its own, so
+    /// that neither build rebuilds the other.
+    breakdown_dir: PathBuf,
+    /// Cargo's feature arguments, for every build and for `cargo tree`.
+    cargo_features: Vec<String>,
+    /// The commit measured, when it is not the checkout's head (`--at`).
+    measured_at: Option<String>,
+    /// The pull request's base (`--base`).
+    base: Option<String>,
+}
+
+impl SizeRequest {
+    /// The plan of a run for `target`, whose tree's own build directory is
+    /// `tree_target_dir`, of this tree or of `archive` (another commit's
+    /// extracted tree and its hash).
+    fn plan(&self, target: &str, tree_target_dir: &Path, archive: Option<(&Path, &str)>) -> Plan {
+        // Another commit's tree is built in a folder of its own.
+        let own = archive.map(|(tree, _)| tree.join("target"));
+        let build_dir = match self.features_folder() {
+            // A feature set of its own is built in a folder of its own, so
+            // that it and the shipped build never rebuild each other.
+            Some(folder) => Some(
+                own.unwrap_or_else(|| tree_target_dir.to_path_buf())
+                    .join("size-features")
+                    .join(folder),
+            ),
+            None => own,
+        };
+        let target_dir = build_dir
+            .clone()
+            .unwrap_or_else(|| tree_target_dir.to_path_buf());
+        Plan {
+            target: target.to_owned(),
+            profile: self.profile.clone(),
+            tree: archive.map(|(tree, _)| tree.to_path_buf()),
+            breakdown_dir: target_dir.join("size-breakdown"),
+            target_dir,
+            build_dir,
+            cargo_features: self.feature_arguments(),
+            measured_at: archive.map(|(_, hash)| hash.to_owned()),
+            base: self.base.clone(),
+        }
+    }
+}
+
+impl Plan {
+    /// The measured build, with `variables` (the profile's stripping).
+    fn build<'a>(&'a self, variables: &'a [(&'a str, &'a str)]) -> shipped::Options<'a> {
+        shipped::Options {
+            profile: &self.profile,
+            target: Some(&self.target),
+            tree: self.tree.as_deref(),
+            target_dir: self.build_dir.as_deref(),
+            variables,
+            features: &self.cargo_features,
+        }
+    }
+
+    /// `--breakdown`'s build of the same code with its symbols kept, with
+    /// `variables` (the profile's `strip` turned off).
+    fn breakdown_build<'a>(&'a self, variables: &'a [(&'a str, &'a str)]) -> shipped::Options<'a> {
+        shipped::Options {
+            profile: &self.profile,
+            target: Some(&self.target),
+            tree: self.tree.as_deref(),
+            target_dir: Some(&self.breakdown_dir),
+            variables,
+            features: &self.cargo_features,
+        }
+    }
+
+    /// Cargo's arguments for the crates in the build: `cargo tree` of the
+    /// binary's package, for the target, with the feature set.
+    fn crates_arguments(&self) -> Vec<String> {
+        let mut arguments: Vec<String> = [
+            "tree",
+            "--locked",
+            "--package",
+            BINARY_PACKAGE,
+            "--edges",
+            "normal,build",
+            "--prefix",
+            "none",
+            "--target",
+            &self.target,
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        arguments.extend(self.cargo_features.iter().cloned());
+        arguments
+    }
+}
+
 /// Whether `cargo xtask size` would take `arguments` on a runner whose
 /// system is Linux (`linux`) or not, which it reads and runs nothing: how
 /// `try` refuses what it cannot pass on before it builds. A runner builds for
@@ -783,7 +877,6 @@ pub(crate) fn size(arguments: &[String]) -> Result<()> {
     let tree = archive
         .as_ref()
         .map_or_else(workspace::root, |archive| archive.tree.clone());
-    let own_target = archive.as_ref().map(|archive| archive.tree.join("target"));
     let metadata = workspace::metadata(&tree)?;
     if !request.features.is_empty() {
         let known: Vec<&str> = metadata
@@ -800,49 +893,35 @@ pub(crate) fn size(arguments: &[String]) -> Result<()> {
             .unwrap_or_default();
         known_features(&request.features, &known)?;
     }
-    let own_target = match request.features_folder() {
-        // A feature set of its own is built in a folder of its own, so that it
-        // and the shipped build never rebuild each other.
-        Some(folder) => Some(
-            own_target
-                .unwrap_or_else(|| metadata.target_directory.clone())
-                .join("size-features")
-                .join(folder),
-        ),
-        None => own_target,
-    };
-    let target_directory = match &own_target {
-        Some(directory) => directory.clone(),
-        None => metadata.target_directory.clone(),
-    };
-    let features = request.feature_arguments();
+    let plan = request.plan(
+        &target,
+        &metadata.target_directory,
+        archive
+            .as_ref()
+            .map(|archive| (archive.tree.as_path(), archive.hash.as_str())),
+    );
+    let target_directory = plan.target_dir.clone();
     let features_label = request.features_label();
     let stripping = stripped_as_shipped(&request.profile);
     let variables: Vec<(&str, &str)> = stripping
         .iter()
         .map(|(name, value)| (name.as_str(), *value))
         .collect();
-    shipped::build_with(&shipped::Options {
-        profile: &request.profile,
-        target: Some(&target),
-        tree: archive.as_ref().map(|archive| archive.tree.as_path()),
-        target_dir: own_target.as_deref(),
-        variables: &variables,
-        features: &features,
-    })?;
+    shipped::build_with(&plan.build(&variables))?;
 
     let binary = binary_in(&target_directory, &target, &request.profile);
     let bytes = fs::metadata(&binary)
         .map_err(|error| format!("could not read {}: {error}", binary.display()))?
         .len();
-    let crates = crates_in_build(&tree, &target, &features)?.len();
+    let crates = crates_in_build(&tree, &plan.crates_arguments())?.len();
     let limit = budget(&target);
 
     // What was measured, first: a size of a tree far behind `main` reads like
     // one of `main`'s.
     let measured = crate::measured::gather(
         &workspace::root(),
-        archive.as_ref().map(|archive| archive.hash.as_str()),
+        plan.measured_at.as_deref(),
+        plan.base.as_deref(),
         std::env::var("GITHUB_SHA").ok().as_deref(),
         std::time::SystemTime::now(),
     );
@@ -946,7 +1025,7 @@ pub(crate) fn size(arguments: &[String]) -> Result<()> {
     let readable = target.contains("linux");
     let explain = growth.is_some_and(|growth| growth > GROWTH_TO_EXPLAIN);
     let sizes = (request.breakdown || ((request.record_crates || explain) && readable))
-        .then(|| breakdown(&tree, &target_directory, &target, &request, bytes));
+        .then(|| breakdown(&plan, &request, bytes));
     let sizes = match (sizes, archive.is_none()) {
         (Some(Ok(sizes)), true) => {
             let file = target_directory
@@ -1022,24 +1101,10 @@ fn verdict(paths: Result<()>, over: Option<String>, check: bool) -> Result<()> {
 /// by its symbol table, which is not loaded. A symbol's size is the bytes of
 /// its code or data, and what is in no symbol (the headers, the unwind
 /// tables, what the linker pads) is the last row: `bytes` less the symbols'.
-fn breakdown(
-    tree: &Path,
-    target_directory: &Path,
-    target: &str,
-    request: &SizeRequest,
-    bytes: u64,
-) -> Result<Vec<(String, u64)>> {
-    let own = target_directory.join("size-breakdown");
+fn breakdown(plan: &Plan, request: &SizeRequest, bytes: u64) -> Result<Vec<(String, u64)>> {
     let variable = strip_variable(&request.profile);
-    shipped::build_with(&shipped::Options {
-        profile: &request.profile,
-        target: Some(target),
-        tree: Some(tree),
-        target_dir: Some(&own),
-        variables: &[(variable.as_str(), "none")],
-        features: &request.feature_arguments(),
-    })?;
-    let binary = binary_in(&own, target, &request.profile);
+    shipped::build_with(&plan.breakdown_build(&[(variable.as_str(), "none")]))?;
+    let binary = binary_in(&plan.breakdown_dir, &plan.target, &request.profile);
     let output = Command::new("nm")
         .args(["--print-size", "--demangle", "--radix=d", "--defined-only"])
         .arg(&binary)
@@ -1808,6 +1873,105 @@ cineris-protocol v0.0.0 (/repo/crates/cineris-protocol) (*)
             ),
             Ok(())
         );
+    }
+
+    #[test]
+    fn a_runs_plan_builds_each_kind_of_build_in_its_own_folder_with_its_features() {
+        let own = Path::new("work").join("target");
+        let extracted = Path::new("work").join("target").join("size-at").join("abc");
+        let plan = |words: &[&str], archive: Option<(&Path, &str)>| {
+            SizeRequest::parse(&strings(words))
+                .unwrap()
+                .plan(LINUX, &own, archive)
+        };
+        let some = |path: &Path| Some(path.to_path_buf());
+        let none = None::<PathBuf>;
+        // The shipped build of this tree: its own build directory, as cargo
+        // has it, and nothing more.
+        let shipped = plan(&["--breakdown"], None);
+        assert_eq!(
+            (
+                &shipped.build_dir,
+                &shipped.target_dir,
+                &shipped.breakdown_dir
+            ),
+            (&none, &own, &own.join("size-breakdown"))
+        );
+        assert_eq!(
+            (&shipped.tree, &shipped.measured_at, &shipped.base),
+            (&none, &None, &None)
+        );
+        // Another feature set: a folder of its own, the breakdown under it.
+        let features = own.join("size-features").join("none+mcp");
+        let set = plan(&["--no-default-features", "--features", "mcp"], None);
+        assert_eq!(
+            (&set.build_dir, &set.target_dir, &set.breakdown_dir),
+            (
+                &some(&features),
+                &features,
+                &features.join("size-breakdown")
+            )
+        );
+        // Another commit: its tree, its own build directory, its hash.
+        let commit = extracted.join("target");
+        let at = plan(&["--at", "abc"], Some((&extracted, "abc123")));
+        assert_eq!(
+            (&at.tree, &at.build_dir, &at.target_dir),
+            (&some(&extracted), &some(&commit), &commit)
+        );
+        assert_eq!(at.measured_at.as_deref(), Some("abc123"));
+        // Both: the feature set's folder under the commit's directory.
+        let both = plan(
+            &["--at", "abc", "--features", "mcp"],
+            Some((&extracted, "abc123")),
+        );
+        let folder = commit.join("size-features").join("default+mcp");
+        assert_eq!(
+            (&both.build_dir, &both.breakdown_dir),
+            (&some(&folder), &folder.join("size-breakdown"))
+        );
+        assert_eq!(both.measured_at.as_deref(), Some("abc123"));
+        // A pull request's base is said to what was measured.
+        assert_eq!(
+            plan(&["--against-main", "--base", "e73ef24ab"], None)
+                .base
+                .as_deref(),
+            Some("e73ef24ab")
+        );
+        // Every build and the count of crates take the feature set.
+        let variables = [("CARGO_PROFILE_DIST_STRIP", "none")];
+        for (plan, features) in [
+            (&shipped, &[][..]),
+            (&set, &["--no-default-features", "--features", "mcp"][..]),
+            (&both, &["--features", "mcp"][..]),
+        ] {
+            let build = plan.build(&[]);
+            assert_eq!(build.target_dir, plan.build_dir.as_deref());
+            assert_eq!(build.tree, plan.tree.as_deref());
+            assert_eq!(shipped::build_arguments(&build)[10..], *features);
+            let breakdown = plan.breakdown_build(&variables);
+            assert_eq!(breakdown.target_dir, Some(plan.breakdown_dir.as_path()));
+            assert_eq!(breakdown.tree, plan.tree.as_deref());
+            assert_eq!(breakdown.variables, variables);
+            assert_eq!(shipped::build_arguments(&breakdown)[10..], *features);
+            let crates = plan.crates_arguments();
+            assert_eq!(
+                crates[..10],
+                strings(&[
+                    "tree",
+                    "--locked",
+                    "--package",
+                    BINARY_PACKAGE,
+                    "--edges",
+                    "normal,build",
+                    "--prefix",
+                    "none",
+                    "--target",
+                    LINUX
+                ])
+            );
+            assert_eq!(crates[10..], strings(features));
+        }
     }
 
     #[test]
