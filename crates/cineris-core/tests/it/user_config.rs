@@ -779,6 +779,37 @@ fn a_listing_that_changed_since_it_was_shown_is_given_back_to_ask_again() {
     );
 }
 
+/// A yes signs every profile the file defines, so the question lists what
+/// a profile the session does not run widens too: with the file's own
+/// allow rule asked about, an allow rule in the user's profile `p`, with no
+/// profile chosen, is listed under `profiles.p.permissions.rules`. (A file
+/// whose only widening is in a profile not run asks nothing until it is
+/// run: nothing in force waits.)
+#[test]
+fn the_question_lists_another_profiles_widening() {
+    let world = World::new("user_config_other_profile", []);
+    world.unapproved_user_config(&format!(
+        "{ALLOW_CURL}\n[profiles.p]\n{}",
+        ALLOW_CURL
+            .replace("[[permissions.rules]]", "[[profiles.p.permissions.rules]]")
+            .replace("curl", "wget")
+    ));
+    let core = world.core();
+    world.run(async {
+        let (state, asked) = open(&world, &core, ClientInfo::user(), not_now).await;
+        state.unwrap();
+        let questions = about_the_file(&asked);
+        assert_eq!(questions.len(), 1, "{asked:?}");
+        assert!(
+            questions[0].resources.iter().any(|resource| {
+                resource.name == "profiles.p.permissions.rules" && resource.detail.contains("wget")
+            }),
+            "{:?}",
+            questions[0].resources
+        );
+    });
+}
+
 /// What `cineris config approve` lists before the password, with no
 /// approval kept yet, is what the password's key lists: where a provider's
 /// key is sent included, so that the yes is not refused as changed.
