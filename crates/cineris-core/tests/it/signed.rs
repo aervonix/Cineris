@@ -955,7 +955,20 @@ fn a_projects_pins_hold_their_gates_wherever_its_trust_does_not_count() {
         assert_eq!((report.pins, report.projects), (0, 1));
         assert!(core.approvals_open(), "open with the new key");
         let (asked, state, outcome, text, _) = read_in(&world, &core);
-        assert_eq!(asked.len(), 1, "asked again");
+        // The project's trust is asked about again; so is the user's own
+        // file, whose approval the reset unsigned (its credential store
+        // waits for the person's yes with the approvals open).
+        assert_eq!(
+            asked
+                .iter()
+                .filter(|request| !matches!(
+                    request.proposal,
+                    Some(cineris_protocol::methods::ApprovalProposal::UserConfig { .. })
+                ))
+                .count(),
+            1,
+            "asked again: {asked:?}"
+        );
         assert_eq!(state.trust, Some(TrustStanding::Untrusted));
         assert!(
             gate_holds(&outcome),
