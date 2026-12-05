@@ -96,6 +96,7 @@ mod trust;
 mod trusting;
 mod turns;
 mod usage;
+mod user_config;
 mod verify;
 
 use std::ffi::OsString;
@@ -436,8 +437,17 @@ impl World {
         dirs
     }
 
-    /// Writes the user's configuration: the main model, and `extra`.
+    /// Writes the user's configuration: the main model, and `extra`; and
+    /// the person approves it as it is ([`approve_user_config`](Self::approve_user_config)),
+    /// so that what it grants is in force.
     pub fn user_config(&self, extra: &str) {
+        self.unapproved_user_config(extra);
+        self.approve_user_config();
+    }
+
+    /// [`user_config`](Self::user_config), and nothing approved: what of
+    /// it widens past the pin waits for the person's yes.
+    pub fn unapproved_user_config(&self, extra: &str) {
         let path = self.dirs().user_config.unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         // Nothing is flushed to the disk: a flush takes as long as the
@@ -458,6 +468,35 @@ impl World {
     pub fn raw_user_config(&self, content: &str) {
         let path = self.dirs().user_config.unwrap();
         std::fs::write(path, content).unwrap();
+        self.approve_user_config();
+    }
+
+    /// The person approves the user's file as it is now, as their signed yes
+    /// does: its pinned part proposed, signed by [`person`] and committed
+    /// to `user-config.toml`. A file that does not load approves nothing.
+    pub fn approve_user_config(&self) {
+        let mut options = cineris_config::LoadOptions::new(
+            self.env.clone(),
+            cineris_config::UserPinState::FileAsIs,
+        );
+        options.dirs = self.dirs();
+        let Ok(loaded) = cineris_config::load(&options) else {
+            return;
+        };
+        let state = cineris_config::StateDir::from_dirs(&options.dirs).unwrap();
+        let store = cineris_policy::UserConfigStore::new(
+            state.user_config_file(),
+            Arc::new(self.clock.clone()),
+        );
+        let verifier = person().verifier();
+        if let Some(proposal) = store
+            .propose(&loaded.user_pin.canonical(), &verifier)
+            .expect("the user's configuration can be proposed")
+        {
+            store
+                .commit(&proposal, &person().sign(proposal.statement()), &verifier)
+                .expect("the user's configuration is approved");
+        }
     }
 
     /// Writes the project's configuration.

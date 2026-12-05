@@ -249,6 +249,12 @@ pub(crate) struct SessionHooks {
     /// ([`super::hooks::InSession::refused`]). A project's leave their
     /// events once its trust is taken away ([`HookCommands::in_force`]).
     pub(crate) refused: Vec<super::hooks::Refused>,
+    /// The user's own gates the pin of their file lacks, or that gate more
+    /// than it has (the signed approvals' third pull request): none of their
+    /// code runs, and what each gates waits for the person, on its event
+    /// whatever becomes of the project's trust
+    /// ([`super::hook_points::Waiting`]).
+    pub(crate) waiting: Vec<cineris_config::UserGate>,
     /// What runs them.
     pub(crate) commands: Arc<HookCommands>,
     /// The session's path resolver.

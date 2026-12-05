@@ -208,16 +208,16 @@ Every key a Cineris configuration file may hold. The design is in [architecture/
 
 | Key | Type | Default | From a project | From your own file | Takes effect | What it is |
 |---|---|---|---|---|---|---|
-| `tui.prose_width` | whole number, 20 to 1000 | `80` | user only | pinned | at once | The widest prose may be, in columns, its indent included. The window's width when that is less. |
-| `tui.tool_detail` | whole number, 1 to 1000 | `12` | user only | pinned | at once | The most diff lines a tool's box opens on by itself, and the most rows of detail an open box shows while its round runs. |
-| `tui.tool_output` | `"auto"`, `"always"`, `"never"` | `"auto"` | user only | pinned | at once | Which tool detail starts open: `auto` (a failure's output and a diff of up to `tool_detail` lines), `always` or `never`. |
-| `tui.reasoning` | `"summary"`, `"duration"` | `"summary"` | user only | pinned | at once | What finished reasoning leaves in the transcript: its `summary`, or only how long it took (`duration`). |
-| `tui.density` | `"comfortable"`, `"compact"` | `"comfortable"` | user only | pinned | at once | A blank line between blocks (`comfortable`), or only between turns (`compact`). |
-| `tui.turn_summary` | `true` or `false` | `false` | user only | pinned | at once | A dim line after each turn with its time, tokens and cost. |
-| `tui.reduced_motion` | `true` or `false` | `false` | user only | pinned | at once | A still mark in place of the spinner. |
-| `tui.glyphs` | `"auto"`, `"unicode"`, `"ascii"` | `"auto"` | user only | pinned | at once | The glyph set: `auto` (Unicode where the terminal can show it), `unicode` or `ascii`. `ascii` suits a terminal that draws the box's edges and the marks of East Asian ambiguous width wide. |
-| `tui.theme` | text | `"auto"` | user only | pinned | at once | The theme: `auto` (dark or light, from the terminal's background), `dark` or `light`. A name the interface does not know is said, and `auto` is used. |
-| `tui.presenter` | `"inline"`, `"fullscreen"` | `"inline"` | user only | pinned | restart | How the interface draws: `inline` (the transcript in the terminal's own scrollback) or `fullscreen` (the whole window, on the alternate screen, scrolled and searched there). `--fullscreen` chooses the second for one run. |
+| `tui.prose_width` | whole number, 20 to 1000 | `80` | user only | free | at once | The widest prose may be, in columns, its indent included. The window's width when that is less. |
+| `tui.tool_detail` | whole number, 1 to 1000 | `12` | user only | free | at once | The most diff lines a tool's box opens on by itself, and the most rows of detail an open box shows while its round runs. |
+| `tui.tool_output` | `"auto"`, `"always"`, `"never"` | `"auto"` | user only | free | at once | Which tool detail starts open: `auto` (a failure's output and a diff of up to `tool_detail` lines), `always` or `never`. |
+| `tui.reasoning` | `"summary"`, `"duration"` | `"summary"` | user only | free | at once | What finished reasoning leaves in the transcript: its `summary`, or only how long it took (`duration`). |
+| `tui.density` | `"comfortable"`, `"compact"` | `"comfortable"` | user only | free | at once | A blank line between blocks (`comfortable`), or only between turns (`compact`). |
+| `tui.turn_summary` | `true` or `false` | `false` | user only | free | at once | A dim line after each turn with its time, tokens and cost. |
+| `tui.reduced_motion` | `true` or `false` | `false` | user only | free | at once | A still mark in place of the spinner. |
+| `tui.glyphs` | `"auto"`, `"unicode"`, `"ascii"` | `"auto"` | user only | free | at once | The glyph set: `auto` (Unicode where the terminal can show it), `unicode` or `ascii`. `ascii` suits a terminal that draws the box's edges and the marks of East Asian ambiguous width wide. |
+| `tui.theme` | text | `"auto"` | user only | free | at once | The theme: `auto` (dark or light, from the terminal's background), `dark` or `light`. A name the interface does not know is said, and `auto` is used. |
+| `tui.presenter` | `"inline"`, `"fullscreen"` | `"inline"` | user only | free | restart | How the interface draws: `inline` (the transcript in the terminal's own scrollback) or `fullscreen` (the whole window, on the alternate screen, scrolled and searched there). `--fullscreen` chooses the second for one run. |
 
 ## `[keys]`
 

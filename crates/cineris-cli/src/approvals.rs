@@ -378,9 +378,12 @@ pub(crate) fn taken_for_the_password(env: &Env) -> Option<PasswordTerminal> {
     if std::fs::symlink_metadata(&key_file).is_err() {
         return None;
     }
-    let overrides = cineris_config::load(&LoadOptions::new(env.clone()))
-        .map(|loaded| crate::interactive::overrides(&loaded.settings.terminal))
-        .unwrap_or_default();
+    let overrides = cineris_config::load(&LoadOptions::new(
+        env.clone(),
+        cineris_config::UserPinState::NoPin,
+    ))
+    .map(|loaded| crate::interactive::overrides(&loaded.settings.terminal))
+    .unwrap_or_default();
     PasswordTerminal::enter_leaving_signals(overrides).ok()
 }
 
@@ -718,7 +721,11 @@ fn choose(name: &str, reset: bool) -> Result<Done, Done> {
     };
     before_asking(may_ask, at_terminal(), name, what).map_err(|why| refused(&why))?;
     let env = Env::from_process();
-    let loaded = cineris_config::load(&LoadOptions::new(env.clone())).map_err(|failure| {
+    let loaded = cineris_config::load(&LoadOptions::new(
+        env.clone(),
+        cineris_config::UserPinState::NoPin,
+    ))
+    .map_err(|failure| {
         say(name, &failure.render(&env));
         exit::USAGE
     })?;

@@ -180,13 +180,17 @@ impl Merger {
                 }
                 judging.held_hooks.push(name.clone());
                 let origin = self.origin(source, &key, None);
+                // A gate the pin lacks waits whole; one the pin has, changed
+                // to gate more, runs as pinned and the more it gates waits
+                // (the core part settled the loader's open point 3).
                 if let Some(gate) = user_pin::gate_of(hook)
-                    && pinned.as_ref().and_then(user_pin::gate_of).is_none()
+                    && let Some(tools) =
+                        user_pin::gated_beyond(&gate, pinned.as_ref().and_then(user_pin::gate_of))
                 {
                     self.user_gates.push(UserGate {
                         name: name.clone(),
                         event: gate.event.unwrap_or(HookEventName::ToolBefore),
-                        tools: gate.tools,
+                        tools,
                         origin: origin.clone(),
                     });
                 }
