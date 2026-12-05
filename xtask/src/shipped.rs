@@ -433,12 +433,19 @@ fn find_all(bytes: &[u8], needle: &[u8]) -> Vec<usize> {
 /// approvals): a shipped binary that holds it is one a variable could keep
 /// from asking for the approvals' password. `xtask` does not reach that
 /// crate: `cineris-sandbox`'s own test holds its constant to this name.
-const TEST_HOOK_MARKS: [&str; 5] = [
+/// And the name of the variable that moves the administrator's anchors'
+/// folder, with `cineris-core`'s `test-hooks` feature (the signed
+/// approvals' fourth pull request): a shipped binary that holds it is one a
+/// variable could point at a folder of its own, whose anchor would open the
+/// approvals with no password. `cineris-core`'s own test holds
+/// `anchor::TEST_ANCHORS` to this name.
+const TEST_HOOK_MARKS: [&str; 6] = [
     "CINERIS_TEST_READY_DIVISOR",
     "CINERIS_TEST_MARK_FAILS",
     "CINERIS_TEST_HOLD_CORE",
     "CINERIS_TEST_CHECKS_IN_PROCESS",
     "CINERIS_TEST_TRACED",
+    "CINERIS_TEST_ANCHORS",
 ];
 
 /// The marks of [`TEST_HOOK_MARKS`] that `bytes` holds.
@@ -682,6 +689,7 @@ mod tests {
                 cineris_testkit::HOLD_CORE,
                 cineris_testkit::CHECKS_IN_PROCESS,
                 "CINERIS_TEST_TRACED",
+                "CINERIS_TEST_ANCHORS",
             ]
         );
     }
