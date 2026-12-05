@@ -170,7 +170,7 @@ impl Request {
 }
 
 /// The module the file becomes: `scratch_` and its name, made a Rust name.
-fn module_name(file: &Path) -> Result<String> {
+pub(crate) fn module_name(file: &Path) -> Result<String> {
     let stem = file
         .file_stem()
         .and_then(|stem| stem.to_str())
@@ -190,7 +190,7 @@ fn module_name(file: &Path) -> Result<String> {
 
 /// Puts `source` in the copy at `copy` as module `module` of `package`'s
 /// integration tests. Returns the test filter that runs it alone.
-fn place(copy: &Path, package: &str, module: &str, source: &str) -> Result<String> {
+pub(crate) fn place(copy: &Path, package: &str, module: &str, source: &str) -> Result<String> {
     let tests = copy.join("crates").join(package).join("tests").join("it");
     let main = tests.join("main.rs");
     let mut text = fs::read_to_string(&main).map_err(|_| {
@@ -247,6 +247,13 @@ fn scratch_test(
     // The module goes again, pass or fail.
     let tidied = crate::mutate::sync(root, &copy, &files);
     ran.and(tidied)
+}
+
+/// Whether `cargo xtask scratch-test` would take `arguments`, which it reads
+/// and runs nothing: how `try` refuses what it cannot pass on before it
+/// builds.
+pub(crate) fn check_arguments(arguments: &[String]) -> Result<()> {
+    Request::parse(arguments).map(|_| ())
 }
 
 /// `cargo xtask scratch-test …`

@@ -26,6 +26,11 @@ usage: cargo xtask try --command 'COMMAND [ARGUMENTS]' [--profile ci|release|dis
                        Windows A/B against REF (main when not given), the
                        tests on Linux 22.04, and the binary's size against
                        main's; `try-result RUN` reads the three jobs
+       cargo xtask try --scratch CRATE FILE [--ignored] [--profile release|dist]
+                       [--against REF] [--count N] [--os OS]
+                       (--dry-run | --dispatch BRANCH)
+                       the same as --command 'scratch-test CRATE FILE
+                       [--ignored]': FILE, read here, run on a runner
        cargo xtask try --dispatch BRANCH --command '...' [the same inputs]
                        [--queued-warn MIN]
                        checks the inputs as a dry run does, resolves --against
@@ -79,6 +84,14 @@ COMMAND is one of:
                                    pass; --count, --load, --cores, --filter
                                    and --against are refused with it; with
                                    --shards N, shared out among N runners
+  scratch-test CRATE FILE [--ignored|--include-ignored] [--no-capture]
+                                   a throwaway test file run as a module of
+                                   CRATE's integration tests (`cargo xtask
+                                   scratch-test`); the profile release or dist
+                                   becomes --cargo-profile. With --against,
+                                   FILE's ignored tests (--ignored, which it
+                                   needs) of both trees compared as `perf -p`'s
+                                   are (`perf-ab --scratch`), --count rounds
   partial-landlock                 the nightly's job: cineris-sandbox's tests on
                                    a kernel with the partial Landlock (on
                                    os=linux-22.04, the one runner that has it)
@@ -160,11 +173,19 @@ built, with the word and the reason. --dry-run does only that: it prints the
 command the job would run, and fails as the job would; --os and --testkit are
 the workflow's other inputs, which it checks too.
 
+A scratch test is sent in the workflow's `scratch` input: --dry-run and
+--dispatch read FILE here, refuse one over 32,000 characters (GitHub takes
+65,535 characters of inputs in all, and Windows a variable of 32,767), and
+send it as NAME.rs, NAME made of its file's name as `scratch-test` makes a
+module's, of a-z, 0-9 and _ and starting with a letter. The job checks NAME
+again, and writes the input to $RUNNER_TEMP/scratch/NAME.rs alone.
+
 An empty value is the same as leaving the flag out.";
 
 /// The commands a `try` run may run.
-const COMMANDS: [&str; 12] = [
+const COMMANDS: [&str; 13] = [
     "test",
+    "scratch-test",
     "final",
     "stress",
     "startup",
@@ -236,6 +257,9 @@ struct Inputs {
     /// The folder the shares' records were downloaded to: the job that
     /// gathers them, which the workflow tells so.
     gather: Option<String>,
+    /// A scratch test's text, read locally from the file the command
+    /// names, for the workflow's `scratch` input.
+    scratch: Option<String>,
 }
 
 /// One job of a final run (`try --final`): its part, which the workflow
@@ -407,9 +431,24 @@ impl Inputs {
             ..Inputs::default()
         };
         let mut rest = arguments.iter();
+        let mut command_given = false;
+        let mut scratch_given = false;
+        let mut ignored = false;
         while let Some(flag) = rest.next() {
             if flag == "--help" || flag == "-h" {
                 return Err(USAGE.to_owned());
+            }
+            if flag == "--ignored" {
+                ignored = true;
+                continue;
+            }
+            if flag == "--scratch" {
+                let (Some(package), Some(file)) = (rest.next(), rest.next()) else {
+                    return Err(format!("`--scratch` needs a crate and a file\n\n{USAGE}"));
+                };
+                scratch_given = true;
+                inputs.words = vec!["scratch-test".to_owned(), package.clone(), file.clone()];
+                continue;
             }
             if flag == "--dry-run" {
                 inputs.dry_run = true;
@@ -424,6 +463,7 @@ impl Inputs {
                 .ok_or_else(|| format!("`{flag}` needs a value\n\n{USAGE}"))?;
             match flag.as_str() {
                 "--command" => {
+                    command_given = true;
                     inputs.words = value.split_whitespace().map(str::to_owned).collect();
                 }
                 "--profile" => {
@@ -548,6 +588,29 @@ impl Inputs {
                 other => return Err(format!("unknown flag `{other}`\n\n{USAGE}")),
             }
         }
+        if scratch_given
+            && (command_given
+                || inputs
+                    .words
+                    .first()
+                    .is_some_and(|verb| verb != "scratch-test"))
+        {
+            return Err(
+                "`--scratch CRATE FILE` is the command `scratch-test CRATE FILE`: give it or \
+                 `--command`, not both"
+                    .to_owned(),
+            );
+        }
+        if ignored {
+            if !scratch_given {
+                return Err(
+                    "`--ignored` goes with `--scratch`: it runs the file's ignored tests (in \
+                     `--command`, it is a word of `scratch-test`)"
+                        .to_owned(),
+                );
+            }
+            inputs.words.push("--ignored".to_owned());
+        }
         if inputs.is_final() {
             inputs.check_final()?;
             // A dispatch or a dry run compares with main when not told. A
@@ -639,6 +702,9 @@ impl Inputs {
         }
         if verb == "mutate" {
             return self.mutate(rest);
+        }
+        if verb == "scratch-test" {
+            return self.scratch_test(rest);
         }
         if NIGHTLY_JOBS.contains(&verb.as_str()) {
             return self.nightly_job(verb, rest);
@@ -907,6 +973,7 @@ fn validate(command: &[String]) -> Result<()> {
             .map_err(refused),
         "mutate" => crate::mutate::check_arguments(arguments).map_err(refused),
         "startup" => check_startup(arguments).map_err(refused),
+        "scratch-test" => crate::scratch_test::check_arguments(arguments).map_err(refused),
         _ => Ok(()),
     }
 }
@@ -1560,6 +1627,96 @@ impl Inputs {
         Ok(command)
     }
 
+    /// `scratch-test CRATE NAME.rs …`: the scratch file the job writes from
+    /// the `scratch` input, run as `cargo xtask scratch-test` runs one, in
+    /// the profile asked (`ci`, the input's default, adds none). With
+    /// `against`, a measurement of both trees (`perf-ab --scratch`), which
+    /// needs the file's ignored tests.
+    fn scratch_test(&self, rest: &[String]) -> Result<Vec<String>> {
+        let words = scratch_words(rest)?;
+        let name = sent_scratch_name(&words.file)?;
+        if self.load.is_some() || self.cores.is_some() {
+            return Err(
+                "`--load` and `--cores` go with a stress run, not a scratch test".to_owned(),
+            );
+        }
+        let path = format!("{SCRATCH_FOLDER}/{name}.rs");
+        let Some(against) = &self.against else {
+            if self.count.is_some() {
+                return Err(
+                    "`--count` is the rounds of a scratch file's comparison: it goes with \
+                     `--against`"
+                        .to_owned(),
+                );
+            }
+            let mut command = vec!["scratch-test".to_owned(), words.package.clone(), path];
+            if self.profile != "ci" {
+                command.extend(["--cargo-profile".to_owned(), self.profile.clone()]);
+            }
+            command.extend(words.flags());
+            return Ok(command);
+        };
+        if !words.ignored {
+            return Err(
+                "a scratch file run `--against` a ref is a measurement of both trees: give \
+                 `--ignored`, and the file's ignored tests are compared as `perf -p`'s are"
+                    .to_owned(),
+            );
+        }
+        if words.include_ignored {
+            return Err(
+                "`--include-ignored`: a scratch file's comparison runs its ignored tests alone \
+                 (`--ignored`)"
+                    .to_owned(),
+            );
+        }
+        let profile = if self.profile == "dist" {
+            "dist"
+        } else {
+            "release"
+        };
+        let mut command: Vec<String> = [
+            "perf-ab",
+            "--base",
+            AB_BASE,
+            "--label",
+            &self.label_of(against),
+            "--cargo-profile",
+            profile,
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        if let Some(count) = self.count {
+            command.extend(["--count".to_owned(), count.max(3).to_string()]);
+        }
+        command.extend(["-p".to_owned(), words.package, "--scratch".to_owned(), path]);
+        Ok(command)
+    }
+
+    /// Locally: reads the file a `scratch-test` command names with
+    /// `read`, refuses one that is empty or too long, and puts its text in
+    /// the `scratch` input and `NAME.rs` in its place in the command
+    /// ([`scratch_name_of`]).
+    fn read_scratch(&mut self, read: impl FnOnce(&Path) -> Result<String>) -> Result<()> {
+        let Some((_, rest)) = self.words.split_first() else {
+            return Ok(());
+        };
+        let words = scratch_words(rest)?;
+        let file = Path::new(&words.file);
+        let name = scratch_name_of(file)?;
+        let text = read(file)?;
+        check_scratch_text(&text, &words.file)?;
+        let mut command = vec![
+            "scratch-test".to_owned(),
+            words.package.clone(),
+            format!("{name}.rs"),
+        ];
+        command.extend(words.flags());
+        self.words = command;
+        self.scratch = Some(text);
+        Ok(())
+    }
+
     /// What an A/B's report calls the base: the label given (the ref as the
     /// dispatch was given it), else `against` ([`label_of`]).
     fn label_of(&self, against: &str) -> String {
@@ -1902,6 +2059,23 @@ fn check_with_tree(
     let Some((verb, rest)) = words.split_first() else {
         return Ok(());
     };
+    if verb == "scratch-test" {
+        let words = scratch_words(rest)?;
+        if !packages.iter().any(|package| package.name == words.package) {
+            let mut names: Vec<&str> = packages
+                .iter()
+                .map(|package| package.name.as_str())
+                .collect();
+            names.sort_unstable();
+            return Err(format!(
+                "`{}` is no crate of this workspace, and the job would stop on it after the \
+                 runner's set-up: its crates are {}. Nothing was dispatched.",
+                words.package,
+                names.join(", ")
+            ));
+        }
+        return Ok(());
+    }
     if !matches!(verb.as_str(), "test" | "stress" | "perf") {
         return Ok(());
     }
@@ -2194,6 +2368,206 @@ fn modules_in(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Where the job writes a scratch test's file, as a dry run shows it: the
+/// job puts the runner's temporary folder in place of the variable.
+const SCRATCH_FOLDER: &str = "$RUNNER_TEMP/scratch";
+
+/// The most characters a scratch test's file may have. GitHub takes 65,535
+/// characters of a dispatch's inputs in all, and Windows takes a variable
+/// (the job reads the file from `TRY_SCRATCH`) of 32,767: this leaves the
+/// other inputs room under both.
+const SCRATCH_MOST: usize = 32_000;
+
+/// The characters of `text`, as the limit counts them.
+fn characters(text: &str) -> usize {
+    text.chars().count()
+}
+
+/// What the workflow's job is told when the `scratch` input is empty.
+const NO_SCRATCH: &str = "the `scratch` input is empty: a `scratch-test` run takes its file's \
+                          text from it. `cargo xtask try --scratch CRATE FILE --dispatch BRANCH` \
+                          sends it; by hand, `-f scratch=\"$(cat FILE)\"`. A run with `-f \
+                          commit=` of a commit from before scratch tests on runners does not \
+                          know the input. Nothing was built";
+
+/// The words of a `scratch-test` command after its verb.
+#[derive(Debug, Clone, PartialEq)]
+struct ScratchWords {
+    package: String,
+    /// The file: a path locally, `NAME.rs` in the job.
+    file: String,
+    ignored: bool,
+    include_ignored: bool,
+    no_capture: bool,
+}
+
+impl ScratchWords {
+    /// The flags, in a fixed order.
+    fn flags(&self) -> Vec<String> {
+        [
+            (self.ignored, "--ignored"),
+            (self.include_ignored, "--include-ignored"),
+            (self.no_capture, "--no-capture"),
+        ]
+        .into_iter()
+        .filter(|(given, _)| *given)
+        .map(|(_, flag)| flag.to_owned())
+        .collect()
+    }
+}
+
+/// Reads `scratch-test CRATE FILE [--ignored|--include-ignored]
+/// [--no-capture]`'s words after the verb, and refuses any other.
+fn scratch_words(rest: &[String]) -> Result<ScratchWords> {
+    let mut positional = Vec::new();
+    let mut words = ScratchWords {
+        package: String::new(),
+        file: String::new(),
+        ignored: false,
+        include_ignored: false,
+        no_capture: false,
+    };
+    for word in rest {
+        match word.as_str() {
+            "--ignored" => words.ignored = true,
+            "--include-ignored" => words.include_ignored = true,
+            "--no-capture" => words.no_capture = true,
+            flag if flag.starts_with('-') => {
+                return Err(format!(
+                    "`{flag}`: a try run's scratch test takes `--ignored`, `--include-ignored` \
+                     and `--no-capture`, and the `profile` input for the build"
+                ));
+            }
+            other => positional.push(other.to_owned()),
+        }
+    }
+    if words.ignored && words.include_ignored {
+        return Err(
+            "`--ignored` and `--include-ignored` are two answers to one question: give one"
+                .to_owned(),
+        );
+    }
+    let [package, file] = <[String; 2]>::try_from(positional).map_err(|_| {
+        "`scratch-test` takes a crate and a file: `scratch-test CRATE FILE [--ignored]`".to_owned()
+    })?;
+    words.package = package;
+    words.file = file;
+    Ok(words)
+}
+
+/// Refuses a scratch file's NAME that is not of `a-z`, `0-9` and `_`,
+/// starting with a letter: the job writes `NAME.rs` in a folder of its own,
+/// and no path, drive or other folder can be made of such a name.
+fn check_scratch_name(name: &str) -> Result<()> {
+    let mut characters = name.chars();
+    let sound = characters
+        .next()
+        .is_some_and(|first| first.is_ascii_lowercase())
+        && characters.all(|character| {
+            character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_'
+        });
+    if sound {
+        Ok(())
+    } else {
+        Err(format!(
+            "`{name}` is not a scratch file's name: a-z, 0-9 and _ only, starting with a letter. \
+             Nothing was built"
+        ))
+    }
+}
+
+/// Locally: the NAME a scratch file is sent as, made of its file's name
+/// as `scratch-test` makes its module ([`crate::scratch_test::module_name`]),
+/// and checked ([`check_scratch_name`]).
+fn scratch_name_of(file: &Path) -> Result<String> {
+    let module = crate::scratch_test::module_name(file)?;
+    let name = module.strip_prefix("scratch_").unwrap_or(&module);
+    check_scratch_name(name).map_err(|error| {
+        format!(
+            "{} cannot be sent as a scratch test: {error}. Name the file another way",
+            file.display()
+        )
+    })?;
+    Ok(name.to_owned())
+}
+
+/// In the job: the NAME of the word `NAME.rs` a `scratch-test` command
+/// holds, checked again ([`check_scratch_name`]): the command is an input,
+/// and anyone who can dispatch may type it.
+fn sent_scratch_name(word: &str) -> Result<&str> {
+    let name = word.strip_suffix(".rs").ok_or_else(|| {
+        format!(
+            "`{word}`: a try run's scratch file is `NAME.rs`, its text in the `scratch` input \
+             (`cargo xtask try --scratch CRATE FILE` sends both). Nothing was built"
+        )
+    })?;
+    check_scratch_name(name)?;
+    Ok(name)
+}
+
+/// Refuses a scratch file's text that is empty or over [`SCRATCH_MOST`]
+/// characters, naming `what`.
+fn check_scratch_text(text: &str, what: &str) -> Result<()> {
+    if text.is_empty() {
+        return Err(format!("{what} is empty: a scratch test has tests to run"));
+    }
+    let size = characters(text);
+    if size > SCRATCH_MOST {
+        return Err(format!(
+            "{what} has {size} characters, and a try run takes a scratch file of {SCRATCH_MOST} \
+             at most: GitHub takes 65,535 characters of a dispatch's inputs in all, and Windows \
+             a variable of 32,767. Nothing was dispatched"
+        ));
+    }
+    Ok(())
+}
+
+/// In the job: writes `text`, the `scratch` input, to `folder/NAME.rs`, NAME
+/// checked from `word` ([`sent_scratch_name`]), and returns the file's path.
+/// Nothing but that file, in that folder, is written.
+fn write_scratch(folder: &Path, word: &str, text: Option<&str>) -> Result<std::path::PathBuf> {
+    let name = sent_scratch_name(word)?;
+    let text = text.filter(|text| !text.is_empty()).ok_or(NO_SCRATCH)?;
+    check_scratch_text(text, "the `scratch` input")?;
+    std::fs::create_dir_all(folder)
+        .map_err(|error| format!("could not make {}: {error}", folder.display()))?;
+    let path = folder.join(format!("{name}.rs"));
+    std::fs::write(&path, text)
+        .map_err(|error| format!("could not write {}: {error}", path.display()))?;
+    Ok(path)
+}
+
+/// The variable the workflow gives the `scratch` input in.
+const SCRATCH_VARIABLE: &str = "TRY_SCRATCH";
+
+/// In the job: writes the `scratch` input, read with `variable` from
+/// [`SCRATCH_VARIABLE`], to the runner's temporary folder (`RUNNER_TEMP`) as
+/// the `NAME.rs` that `words`, the command's, name ([`write_scratch`]), and
+/// puts its path in `command` in place of the one a dry run shows.
+fn scratch_for_job(
+    command: &mut [String],
+    words: &[String],
+    variable: impl Fn(&str) -> Option<String>,
+) -> Result<()> {
+    let runner_temp = variable("RUNNER_TEMP")
+        .filter(|folder| !folder.is_empty())
+        .ok_or(
+            "a `scratch-test` run is a runner's: RUNNER_TEMP is not set. Locally, run `cargo \
+             xtask scratch-test`, or `cargo xtask try --scratch CRATE FILE --dry-run`",
+        )?;
+    let word = scratch_words(words.get(1..).unwrap_or_default())?.file;
+    let text = variable(SCRATCH_VARIABLE);
+    let folder = Path::new(&runner_temp).join("scratch");
+    let written = write_scratch(&folder, &word, text.as_deref())?;
+    let placeholder = format!("{SCRATCH_FOLDER}/{word}");
+    for argument in command {
+        if *argument == placeholder {
+            *argument = written.display().to_string();
+        }
+    }
+    Ok(())
+}
+
 /// What the inputs come to: the inputs, the command the job runs, and what
 /// is worth saying of how they were read.
 #[derive(Debug)]
@@ -2211,6 +2585,17 @@ struct Plan {
 fn plan(arguments: &[String], packages: impl FnOnce() -> Result<Vec<Package>>) -> Result<Plan> {
     let mut inputs = Inputs::parse(arguments)?;
     let mut notes = Vec::new();
+    if inputs.dry_run
+        && inputs
+            .words
+            .first()
+            .is_some_and(|verb| verb == "scratch-test")
+    {
+        inputs.read_scratch(|file| {
+            std::fs::read_to_string(file)
+                .map_err(|error| format!("could not read {}: {error}", file.display()))
+        })?;
+    }
     if let Some(expanded) = inputs.resolve_dependents(packages)? {
         notes.push(expanded.said());
     }
@@ -2254,6 +2639,14 @@ fn plan(arguments: &[String], packages: impl FnOnce() -> Result<Vec<Package>>) -
             notes.push(format!(
                 "against {against}: `try --dispatch` would resolve it to its commit, as GitHub \
                  has it then, and pass the hash; a dry run asks GitHub nothing"
+            ));
+        }
+        if let Some(text) = &inputs.scratch {
+            notes.push(format!(
+                "scratch: {}, {} characters, goes in the `scratch` input; the job writes it to \
+                 {SCRATCH_FOLDER}/ and nowhere else",
+                inputs.words.get(2).map_or("", String::as_str),
+                characters(text)
             ));
         }
         if let Some(testkit @ ("profile" | "starts")) = inputs.testkit.as_deref()
@@ -2388,7 +2781,22 @@ fn dispatch_arguments(branch: &str, inputs: &Inputs) -> Vec<String> {
     {
         field("testkit", testkit.to_owned());
     }
+    if let Some(text) = &inputs.scratch {
+        field("scratch", text.clone());
+    }
     arguments
+}
+
+/// The dispatch's arguments as they are printed: a scratch file's text is
+/// said by its size, not shown.
+fn shown_arguments(arguments: &[String]) -> Vec<String> {
+    arguments
+        .iter()
+        .map(|argument| match argument.strip_prefix("scratch=") {
+            Some(text) => format!("scratch=<{} characters>", characters(text)),
+            None => argument.clone(),
+        })
+        .collect()
 }
 
 /// The runs of `after` that are not in `before`: the ones a dispatch made.
@@ -2491,9 +2899,9 @@ fn queued_on(branch: &str, limit_minutes: u64) -> Result<Vec<String>> {
 fn dispatch(branch: &str, inputs: &Inputs) -> Result<()> {
     let before = dispatched_runs(branch)?;
     let arguments = dispatch_arguments(branch, inputs);
-    let shown: Vec<&str> = arguments.iter().map(String::as_str).collect();
-    println!("$ gh {}", shown.join(" "));
-    crate::runs::gh(&shown)?;
+    println!("$ gh {}", shown_arguments(&arguments).join(" "));
+    let sent: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    crate::runs::gh(&sent)?;
     for _ in 0..30 {
         let made = new_runs(&before, &dispatched_runs(branch)?);
         if !made.is_empty() {
@@ -2578,6 +2986,18 @@ fn run(arguments: &[String]) -> Result<ExitCode> {
     if let Some(commit) = &plan.inputs.commit {
         check_checkout(commit, &head_commit()?)?;
     }
+    let mut plan = plan;
+    if plan
+        .inputs
+        .words
+        .first()
+        .is_some_and(|verb| verb == "scratch-test")
+    {
+        scratch_for_job(&mut plan.command, &plan.inputs.words, |name| {
+            std::env::var(name).ok()
+        })?;
+    }
+    let plan = plan;
     if reads_the_corpus(&plan.command) {
         // A measurement of real code reads the pinned corpus: the same
         // bytes on a runner as at a desk. It is fetched, or found in place
@@ -2654,10 +3074,13 @@ fn run_as_child(command: &[String], variables: &[(&str, &str)]) -> Result<ExitCo
 }
 
 /// Whether a command is the crates' ignored `perf_` tests (`perf -p CRATE`,
-/// alone or as a comparison of two trees), which may measure the corpus of
-/// real code.
+/// alone or as a comparison of two trees), or a scratch file's ignored tests
+/// (a measurement, alone or compared), which may measure the corpus of real
+/// code.
 fn reads_the_corpus(command: &[String]) -> bool {
-    command.first().is_some_and(|verb| verb == "perf-ab")
+    command.first().is_some_and(|verb| verb == "scratch-test")
+        && command.iter().any(|word| word == "--ignored")
+        || command.first().is_some_and(|verb| verb == "perf-ab")
         || command.first().is_some_and(|verb| verb == "test")
             && command
                 .windows(2)
@@ -2667,10 +3090,11 @@ fn reads_the_corpus(command: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        FINAL_PARTS, Inputs, NIGHTLY_JOBS, PerfTest, check_checkout, check_runner,
-        check_runner_ref, check_with_tree, dispatch_arguments, for_dispatch, job_words, label_of,
-        module_words, modules_in, new_runs, path_modules_in, perf_tests_in, perf_tests_of, plan,
-        resolve_against, url_path, waiting_too_long,
+        FINAL_PARTS, Inputs, NIGHTLY_JOBS, PerfTest, SCRATCH_VARIABLE, check_checkout,
+        check_runner, check_runner_ref, check_scratch_name, check_with_tree, dispatch_arguments,
+        for_dispatch, job_words, label_of, module_words, modules_in, new_runs, path_modules_in,
+        perf_tests_in, perf_tests_of, plan, resolve_against, scratch_for_job, scratch_name_of,
+        sent_scratch_name, shown_arguments, url_path, waiting_too_long, write_scratch,
     };
     use crate::workspace::{DepKind, Dependency, Package};
     use std::path::Path;
@@ -5183,5 +5607,435 @@ mod tests {
         assert!(workflow.contains("added+=(--shards \"$TRY_SHARDS\")"));
         assert!(workflow.contains("$added += @('--shards', $env:TRY_SHARDS)"));
         assert!(workflow.contains("--shards \"$TRY_SHARDS\" --gather \"$RUNNER_TEMP/shards\""));
+    }
+
+    /// A scratch file of `text` in a folder of its own, named `name`.
+    fn scratch_file(test: &str, name: &str, text: &str) -> std::path::PathBuf {
+        let folder =
+            std::env::temp_dir().join(format!("xtask-try-scratch-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(name);
+        std::fs::write(&file, text).unwrap();
+        file
+    }
+
+    fn owned(words: &[&str]) -> Vec<String> {
+        words.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_scratch_test_is_read_locally_and_sent_as_its_name_and_its_text() {
+        let text = "#[test]\nfn the_finding() { assert!(true); }\n";
+        let file = scratch_file("local", "Review_R4-check.rs", text);
+        let path = file.to_str().unwrap();
+        let planned = |arguments: &[&str]| {
+            plan(&owned(arguments), || Ok(workspace()))
+                .map(|plan| (plan.command.join(" "), plan.notes.join("\n"), plan.inputs))
+        };
+        let (command, notes, inputs) =
+            planned(&["--scratch", "base", path, "--dry-run", "--os", "linux"]).unwrap();
+        assert_eq!(
+            command,
+            "scratch-test base $RUNNER_TEMP/scratch/review_r4_check.rs"
+        );
+        assert!(
+            notes.contains(&format!(
+                "scratch: review_r4_check.rs, {} characters, goes in the `scratch` input",
+                text.len()
+            )),
+            "{notes}"
+        );
+        assert_eq!(
+            inputs.words,
+            owned(&["scratch-test", "base", "review_r4_check.rs"])
+        );
+        assert_eq!(inputs.scratch.as_deref(), Some(text));
+        // `--command` says the same; the profile becomes the build's, and the
+        // flags pass.
+        let (command, _, _) = planned(&[
+            "--command",
+            &format!("scratch-test base {path} --no-capture --ignored"),
+            "--profile",
+            "release",
+            "--dry-run",
+        ])
+        .unwrap();
+        assert_eq!(
+            command,
+            "scratch-test base $RUNNER_TEMP/scratch/review_r4_check.rs --cargo-profile release \
+             --ignored --no-capture"
+        );
+        // A dispatch sends the name in the command and the text in `scratch`,
+        // and prints the text's size, not the text.
+        let (_, _, inputs) =
+            planned(&["--scratch", "base", path, "--ignored", "--dispatch", "b"]).unwrap();
+        let arguments = dispatch_arguments("b", &inputs);
+        assert!(
+            arguments.windows(2).any(|pair| pair[0] == "-f"
+                && pair[1] == "command=scratch-test base review_r4_check.rs --ignored"),
+            "{arguments:?}"
+        );
+        assert!(
+            arguments.contains(&format!("scratch={text}")),
+            "{arguments:?}"
+        );
+        let shown = shown_arguments(&arguments).join(" ");
+        assert!(
+            shown.contains(&format!("scratch=<{} characters>", text.len())),
+            "{shown}"
+        );
+        assert!(!shown.contains("the_finding"), "{shown}");
+        // `--ignored` is `--scratch`'s, and `--scratch` is a command.
+        for (arguments, said) in [
+            (
+                &["--command", "test", "--ignored", "--dry-run"][..],
+                "`--ignored` goes with `--scratch`",
+            ),
+            (
+                &["--command", "test", "--scratch", "base", path, "--dry-run"],
+                "not both",
+            ),
+            (&["--scratch", "base"], "needs a crate and a file"),
+        ] {
+            let error = planned(arguments).unwrap_err();
+            assert!(error.contains(said), "{arguments:?}: {error}");
+        }
+        // A file that is not there is said, locally.
+        let error = planned(&["--scratch", "base", "/no/such/f.rs", "--dry-run"]).unwrap_err();
+        assert!(error.contains("could not read /no/such/f.rs"), "{error}");
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn a_scratch_file_over_the_limit_or_empty_is_refused_locally_and_in_the_job() {
+        let planned = |text: &str| {
+            let file = scratch_file("limit", "f.rs", text);
+            let outcome = plan(
+                &owned(&["--scratch", "base", file.to_str().unwrap(), "--dry-run"]),
+                || Ok(workspace()),
+            )
+            .map(|plan| plan.command.join(" "));
+            let _ = std::fs::remove_dir_all(file.parent().unwrap());
+            outcome
+        };
+        assert!(planned(&"x".repeat(32_000)).is_ok());
+        // Characters, not bytes: GitHub and Windows count characters.
+        assert!(planned(&"é".repeat(32_000)).is_ok());
+        let error = planned(&"x".repeat(32_001)).unwrap_err();
+        assert!(
+            error.contains("has 32001 characters") && error.contains("of 32000 at most"),
+            "{error}"
+        );
+        assert!(
+            error.contains("65,535") && error.contains("32,767"),
+            "{error}"
+        );
+        let error = planned("").unwrap_err();
+        assert!(error.contains("is empty"), "{error}");
+        // In the job too.
+        let folder = std::env::temp_dir().join(format!(
+            "xtask-try-scratch-job-limit-{}",
+            std::process::id()
+        ));
+        let error = write_scratch(&folder, "f.rs", Some(&"x".repeat(32_001))).unwrap_err();
+        assert!(error.contains("has 32001 characters"), "{error}");
+        assert!(!folder.join("f.rs").exists());
+    }
+
+    #[test]
+    fn a_scratch_files_name_is_sanitised_locally_and_checked_again_in_the_job() {
+        let refused = [
+            "../x", "a/b", "C:\\x", "", "X", "Finding", "1x", "_x", "x.y", "x-y",
+        ];
+        for name in refused {
+            // The rule both sides hold a name to.
+            assert!(check_scratch_name(name).is_err(), "{name:?}");
+            // The job, given the name in the command.
+            let word = format!("{name}.rs");
+            assert!(sent_scratch_name(&word).is_err(), "{word:?}");
+            let error = try_command(&["--command", &format!("scratch-test base {word}")]);
+            assert!(error.is_err(), "{word:?}: {error:?}");
+        }
+        for name in ["x", "finding", "review_r4_check", "a1_"] {
+            check_scratch_name(name).unwrap();
+            assert_eq!(sent_scratch_name(&format!("{name}.rs")), Ok(name));
+        }
+        // A word that is not `NAME.rs` at all.
+        assert!(sent_scratch_name("x").is_err());
+        assert!(sent_scratch_name("x.rs.rs").is_err());
+        // Locally, the name sent is made of the file's own, as `scratch-test`
+        // makes its module, so no folder, drive or case reaches the job...
+        for (file, sent) in [
+            ("../x.rs", "x"),
+            ("a/b.rs", "b"),
+            ("Finding.rs", "finding"),
+            ("Review R4-check.rs", "review_r4_check"),
+            ("C:\\x.rs", if cfg!(windows) { "x" } else { "c__x" }),
+        ] {
+            assert_eq!(
+                scratch_name_of(Path::new(file)).as_deref(),
+                Ok(sent),
+                "{file}"
+            );
+        }
+        // ... and refuses one that still makes no name.
+        for file in ["1x.rs", "_x.rs", ".rs", "-.rs", ""] {
+            assert!(scratch_name_of(Path::new(file)).is_err(), "{file:?}");
+        }
+    }
+
+    #[test]
+    fn the_job_writes_the_scratch_input_to_its_name_in_its_folder_and_nowhere_else() {
+        // The folder is inside one of the test's own, so that a file a name
+        // escaped to is seen there, and goes with it.
+        let outer =
+            std::env::temp_dir().join(format!("xtask-try-scratch-job-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&outer);
+        let folder = outer.join("scratch");
+        let text = "#[test]\nfn x() {}\n";
+        let written = write_scratch(&folder, "finding.rs", Some(text)).unwrap();
+        assert_eq!(written, folder.join("finding.rs"));
+        assert_eq!(std::fs::read_to_string(&written).unwrap(), text);
+        let listed: Vec<_> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(listed, ["finding.rs"]);
+        // No input, or an empty one, is said: an older commit's `try` does
+        // not know it, and a dispatch by hand may leave it out.
+        for text in [None, Some("")] {
+            let error = write_scratch(&folder, "other.rs", text).unwrap_err();
+            assert!(error.contains("takes its file's text from it"), "{error}");
+        }
+        // A name that is not one writes nothing, inside the folder or out.
+        for word in [
+            "../escaped.rs",
+            "a/b.rs",
+            "C:\\x.rs",
+            ".rs",
+            "X.rs",
+            "1x.rs",
+        ] {
+            assert!(write_scratch(&folder, word, Some(text)).is_err(), "{word}");
+        }
+        let listed: Vec<_> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(listed, ["finding.rs"]);
+        let outside: Vec<_> = std::fs::read_dir(&outer)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(outside, ["scratch"]);
+        let _ = std::fs::remove_dir_all(&outer);
+    }
+
+    #[test]
+    fn a_scratch_test_against_a_ref_is_a_measurement_of_both_trees() {
+        assert_eq!(
+            try_command(&[
+                "--command",
+                "scratch-test cineris-index perf_x.rs --ignored",
+                "--against",
+                "main",
+            ]),
+            Ok(
+                "perf-ab --base ../ab-base --label main --cargo-profile release -p \
+                cineris-index --scratch $RUNNER_TEMP/scratch/perf_x.rs"
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            try_command(&[
+                "--command",
+                "scratch-test cineris-index perf_x.rs --ignored",
+                "--against",
+                "main",
+                "--profile",
+                "dist",
+                "--count",
+                "5",
+            ]),
+            Ok(
+                "perf-ab --base ../ab-base --label main --cargo-profile dist --count 5 -p \
+                cineris-index --scratch $RUNNER_TEMP/scratch/perf_x.rs"
+                    .to_owned()
+            )
+        );
+        for (arguments, said) in [
+            (
+                &["--command", "scratch-test c f.rs", "--against", "main"][..],
+                "give `--ignored`",
+            ),
+            (
+                &[
+                    "--command",
+                    "scratch-test c f.rs --include-ignored",
+                    "--against",
+                    "main",
+                ],
+                "give `--ignored`",
+            ),
+            (
+                &[
+                    "--command",
+                    "scratch-test c f.rs --ignored --include-ignored",
+                    "--against",
+                    "main",
+                ],
+                "two answers",
+            ),
+            (
+                &["--command", "scratch-test c f.rs", "--count", "3"],
+                "goes with `--against`",
+            ),
+            (
+                &["--command", "scratch-test c f.rs", "--load", "3"],
+                "stress run",
+            ),
+            (
+                &["--command", "scratch-test c f.rs -- -E x"],
+                "takes `--ignored`",
+            ),
+            (
+                &["--command", "scratch-test c f.rs --cargo-profile ci"],
+                "`--cargo-profile`",
+            ),
+            (&["--command", "scratch-test c"], "a crate and a file"),
+            (
+                &["--command", "scratch-test c f.rs g.rs"],
+                "a crate and a file",
+            ),
+            (
+                &["--command", "scratch-test c f.rs", "--capture", "no"],
+                "`--capture no`",
+            ),
+        ] {
+            let error = try_command(arguments).unwrap_err();
+            assert!(error.contains(said), "{arguments:?}: {error}");
+        }
+        // Without one, the file as `scratch-test` runs it; ci adds no profile.
+        assert_eq!(
+            try_command(&["--command", "scratch-test c f.rs --include-ignored"]),
+            Ok("scratch-test c $RUNNER_TEMP/scratch/f.rs --include-ignored".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_scratch_tests_measurement_fetches_the_corpus_and_a_plain_one_does_not() {
+        let command =
+            |arguments: &[&str]| Inputs::parse(&owned(arguments)).unwrap().command().unwrap();
+        assert!(super::reads_the_corpus(&command(&[
+            "--command",
+            "scratch-test c f.rs --ignored",
+        ])));
+        assert!(super::reads_the_corpus(&command(&[
+            "--command",
+            "scratch-test c f.rs --ignored",
+            "--against",
+            "main",
+        ])));
+        for plain in ["scratch-test c f.rs", "scratch-test c f.rs --no-capture"] {
+            assert!(
+                !super::reads_the_corpus(&command(&["--command", plain])),
+                "{plain}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_scratch_tests_crate_must_be_the_workspaces() {
+        let none = |_: &Package| -> Result<Vec<PerfTest>, String> { Ok(Vec::new()) };
+        check_with_tree(
+            &owned(&["scratch-test", "base", "f.rs"]),
+            &workspace(),
+            &none,
+        )
+        .unwrap();
+        let error = check_with_tree(
+            &owned(&["scratch-test", "nope", "f.rs"]),
+            &workspace(),
+            &none,
+        )
+        .unwrap_err();
+        assert!(
+            error.contains("`nope` is no crate of this workspace"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_job_reads_the_scratch_input_from_its_variable_and_runs_the_file_it_wrote() {
+        let folder =
+            std::env::temp_dir().join(format!("xtask-try-scratch-variable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let runner_temp = folder.to_str().unwrap().to_owned();
+        let text = "#[test]\n#[ignore]\nfn perf_x() {}\n";
+        let variables = |runner: Option<&str>, scratch: Option<&str>| {
+            let runner = runner.map(str::to_owned);
+            let scratch = scratch.map(str::to_owned);
+            move |name: &str| match name {
+                "RUNNER_TEMP" => runner.clone(),
+                SCRATCH_VARIABLE => scratch.clone(),
+                _ => None,
+            }
+        };
+        let words = owned(&["scratch-test", "cineris-index", "perf_x.rs", "--ignored"]);
+        let mut command = Inputs::parse(&owned(&[
+            "--command",
+            "scratch-test cineris-index perf_x.rs --ignored",
+            "--against",
+            "main",
+        ]))
+        .unwrap()
+        .command()
+        .unwrap();
+        scratch_for_job(
+            &mut command,
+            &words,
+            variables(Some(&runner_temp), Some(text)),
+        )
+        .unwrap();
+        let written = folder.join("scratch").join("perf_x.rs");
+        assert_eq!(std::fs::read_to_string(&written).unwrap(), text);
+        assert_eq!(command.last(), Some(&written.display().to_string()));
+        assert!(
+            !command.iter().any(|word| word.contains("$RUNNER_TEMP")),
+            "{command:?}"
+        );
+        // No runner's folder, or no input, is refused, and nothing is run.
+        let mut command = owned(&["scratch-test", "c", "$RUNNER_TEMP/scratch/f.rs"]);
+        let words = owned(&["scratch-test", "c", "f.rs"]);
+        for (runner, scratch, said) in [
+            (None, Some(text), "RUNNER_TEMP is not set"),
+            (Some(""), Some(text), "RUNNER_TEMP is not set"),
+            (
+                Some(runner_temp.as_str()),
+                None,
+                "the `scratch` input is empty",
+            ),
+            (
+                Some(runner_temp.as_str()),
+                Some(""),
+                "takes its file's text from it",
+            ),
+        ] {
+            let error =
+                scratch_for_job(&mut command, &words, variables(runner, scratch)).unwrap_err();
+            assert!(error.contains(said), "{runner:?} {scratch:?}: {error}");
+        }
+        assert!(!folder.join("scratch").join("f.rs").exists());
+        // The workflow gives the input in that variable, to both run steps,
+        // from `env:`.
+        let workflow = include_str!("../../.github/workflows/try.yml");
+        assert_eq!(
+            workflow
+                .matches(&format!("{SCRATCH_VARIABLE}: ${{{{ inputs.scratch }}}}"))
+                .count(),
+            2
+        );
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }
