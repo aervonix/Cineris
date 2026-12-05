@@ -68,7 +68,7 @@ use cineris_base::admin_file::{self, AdminFileError, ElevationType, WindowsToken
 use cineris_protocol::ids::Timestamp;
 use serde::{Deserialize, Serialize};
 
-use super::{Verifier, from_hex, to_hex};
+use super::{PersonKey, Verifier, from_hex, to_hex};
 
 /// The folder of the anchors, under the managed folder, on Linux.
 pub const LINUX_FOLDER: &str = "/etc/cineris/anchors";
@@ -215,6 +215,61 @@ pub fn anchor_text(key: &Verifier, made_at: &Timestamp) -> String {
     };
     // Two strings serialise, always.
     toml::to_string(&disk).unwrap_or_default()
+}
+
+// ------------------------------------------------------- its effect (C4)
+
+impl Verifier {
+    /// What a session checks with when the administrator's anchor holds:
+    /// the anchor's key (C4, the owner's call; the design note
+    /// `docs/steps/signed-approvals/parts/admin-anchor.md`, "Its effect").
+    ///
+    /// **The one exception to the review's finding 10** ("no constructor
+    /// from bytes, text or a file"): beside [`PersonKey::verifier`], which
+    /// only a typed password makes, this is the second way to a
+    /// `Verifier`. It is safe only because an [`Anchor`] is made only by
+    /// [`Anchor::read`], after the check that no one but an administrator
+    /// can change its file; the test that reads the workspace's sources
+    /// holds both to that. Pending the owner.
+    #[must_use]
+    pub fn from_anchor(anchor: &Anchor) -> Self {
+        Self(anchor.key)
+    }
+}
+
+impl Anchor {
+    /// Whether `key`, made from the typed password, is the anchor's: a yes
+    /// signed with any other key is refused, since nothing it signs would
+    /// check against the anchor (after a reset, the anchor must be
+    /// replaced).
+    #[must_use]
+    pub fn is_made_by(&self, key: &PersonKey) -> bool {
+        key.verifier().0 == self.key
+    }
+}
+
+/// What a session's approvals open with (C4, the owner's call).
+///
+/// - **With an anchor and no typed key,** the anchor's key
+///   ([`Verifier::from_anchor`]): no password is asked at the open.
+/// - **With a typed key,** that key alone: the person typed the password
+///   because no anchor holds, or because a store did not check with the
+///   anchor's key (the fallback, C5), and after a fallback every store is
+///   checked with the typed key alone, never with the anchor's and the
+///   typed key in turn.
+/// - **With neither,** nothing: the password is to be asked.
+///
+/// **The anchor alone decides.** The key file takes no part: it is the
+/// user's, and the model's code could rewrite its public key to match an
+/// old anchor, so it is never compared with the anchor to choose between
+/// them, and is not an argument here.
+#[must_use]
+pub fn opening_verifier(anchor: Option<&Anchor>, typed: Option<&PersonKey>) -> Option<Verifier> {
+    match (typed, anchor) {
+        (Some(key), _) => Some(key.verifier()),
+        (None, Some(anchor)) => Some(Verifier::from_anchor(anchor)),
+        (None, None) => None,
+    }
 }
 
 // ------------------------------------------------------------ where it is
@@ -655,7 +710,7 @@ impl LinuxFacts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::signed::{Cost, KeyFile, PersonKey, Salt};
+    use crate::signed::{Cost, KeyFile, Salt, Statement, Unit};
     use crate::store_lock::tests::Scratch;
 
     fn at() -> Timestamp {
@@ -1098,6 +1153,82 @@ mod tests {
             assert!(matches!(facts, PlaceFacts::Windows(Ok(_))), "{facts:?}");
             assert!(anchor_path().unwrap().to_string_lossy().ends_with(".pub"));
         }
+    }
+
+    // ------------------------------------------------------------ the effect
+
+    fn statement(what: &str) -> Statement {
+        Statement::build(Unit::UserConfig).text(what).finish()
+    }
+
+    /// The anchor of a key made as this crate's tests make one: read from
+    /// its text, since no test can install a file of root's.
+    fn anchor_of(key: &PersonKey) -> Anchor {
+        anchor_from_text(anchor_text(&key.verifier(), &at()).as_bytes()).unwrap()
+    }
+
+    /// Stores signed with the anchor's key verify with the verifier the
+    /// anchor makes, with no password; another key's signatures do not;
+    /// and only a key the password makes that is the anchor's is the
+    /// anchor's.
+    #[test]
+    fn what_the_anchors_key_signed_verifies_with_the_anchor_alone() {
+        let person = key(b"correct horse battery", 1);
+        let anchor = anchor_of(&person);
+        let verifier = Verifier::from_anchor(&anchor);
+        assert_eq!(verifier, person.verifier());
+        let signed = statement("approved");
+        assert!(verifier.verify(&signed, &person.sign(&signed)));
+        assert!(!verifier.verify(&statement("other"), &person.sign(&signed)));
+
+        let other = key(b"another password here", 1);
+        assert!(!verifier.verify(&signed, &other.sign(&signed)));
+        assert!(anchor.is_made_by(&key(b"correct horse battery", 1)));
+        assert!(!anchor.is_made_by(&other));
+        // The same password with another salt (a reset) is another key.
+        assert!(!anchor.is_made_by(&key(b"correct horse battery", 2)));
+
+        assert_eq!(opening_verifier(Some(&anchor), None), Some(verifier));
+        assert_eq!(opening_verifier(None, None), None);
+        // After a fallback, the typed key alone.
+        assert_eq!(
+            opening_verifier(Some(&anchor), Some(&other)),
+            Some(other.verifier())
+        );
+        assert_eq!(opening_verifier(None, Some(&other)), Some(other.verifier()));
+    }
+
+    /// The model's code rewrites the user's key file to an old anchor's
+    /// key: the session still opens with the anchor now installed, and
+    /// what the old key signs does not verify. The key file takes no part
+    /// in the choice.
+    #[test]
+    fn a_key_file_rewritten_to_an_old_anchors_key_changes_nothing() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join(crate::signed::KEY_FILE);
+        let old = key(b"an old password, leaked", 3);
+        let current = key(b"the password of today", 4);
+        let anchor = anchor_of(&current);
+
+        let cost = Cost::new(64, 1, 1).unwrap();
+        let (planted, _) = KeyFile::make(
+            b"an old password, leaked",
+            Salt::from_bytes([3; Salt::LEN]),
+            cost,
+            at(),
+        )
+        .unwrap();
+        let clock = cineris_base::FakeClock::starting_at("2026-12-05T10:00:00Z").unwrap();
+        planted.write(&path, &clock).unwrap();
+        let read = KeyFile::read(&path).unwrap().unwrap();
+        assert!(read.opens(&old), "the file names the old key");
+
+        let opened = opening_verifier(Some(&anchor), None).unwrap();
+        assert_eq!(opened, current.verifier());
+        assert_ne!(opened, old.verifier());
+        let signed = statement("approved by the old key");
+        assert!(!opened.verify(&signed, &old.sign(&signed)));
+        assert!(!anchor.is_made_by(&old));
     }
 
     // ------------------------------------------------------ the constructors
