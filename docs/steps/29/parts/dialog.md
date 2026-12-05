@@ -62,22 +62,26 @@ The design is the step's ([../answered.md](../answered.md), sections 3, 4 and 6,
 - **Where the second part's bytes went,** from the symbols of the Linux `dist` build (unstripped, `x86_64-unknown-linux-musl`), `main` against the second part's head: of `serde_json`'s +45.4 KiB, almost all is a `Vec` of each new type read from a JSON value, one inlined copy per type (`checks::Test` 8.6 KiB, `ReviewTest` 8.6 KiB, `ReviewCall` 5.0 KiB, `ReviewHook` 4.5 KiB, `ReviewNamed` 4.1 KiB, `checks::Answer` 3.9 KiB, `ReviewFile` 3.7 KiB). It is the cost of each type the method and the tool's input carry, and the tool's tests and the review's tests differ in shape, so neither cut is cheap.
 - **Taken in this part:** the tool's argument schema, 10.8 KiB of code as `json!` built it, is JSON text read with `serde_json::from_str`, which the binary has already. A unit test holds the value read to the one `json!` wrote (`the_schema_is_the_text_read`).
 - **Left open:** the built-in tools build their schemas with `json!` too, about 40 KiB on Linux ([../../../outstanding/the-built-in-tools-schemas-are-built-with-code.md](../../../outstanding/the-built-in-tools-schemas-are-built-with-code.md)).
-- **This part's size,** `dist` builds on hosted runners against `main`, with the second part beneath it (measured at the commit before the last rebase onto `main`, which brought only `xtask` and the workflow):
-  - Linux (`x86_64-unknown-linux-musl`): 18.91 MiB of 20 MiB, +372.0 KiB with the second part, which alone was +228.0 KiB: this part about +144 KiB. The crates that grew most: `cineris_core` +79.5 KiB, `serde_json` +52.3 KiB, the standard library +48.1 KiB.
-  - Windows: 23.20 MiB of 25 MiB, +495.0 KiB with the second part (+327.5 KiB alone): this part about +168 KiB.
+- **This part's size,** `dist` builds on hosted runners against `main`, with the second part beneath it, at this part's head on `main` with the signed approvals' second part (cdc521ab):
+  - Linux (`x86_64-unknown-linux-musl`): 19.32 MiB of 20 MiB, +376.0 KiB with the second part, about 697 KiB below the budget. The crates that grew most: `cineris_core` +81.5 KiB, `serde_json` +52.3 KiB, the standard library +47.1 KiB.
+  - Windows: 23.70 MiB of 25 MiB, +497.0 KiB with the second part.
+  - On the earlier `main` (ab50a8d1) the two parts came apart: the second +228.0 KiB on Linux and +327.5 KiB on Windows, this part about +144 KiB and +168 KiB.
   - The step's estimate was raised with them ([../answered.md](../answered.md), section 9).
-- **The tiers.**
-  - **Linux 22.04 runner, with both parts:** unit 79%, integration 76%, system 77% of their budgets.
-  - **Windows, against `main` on one runner, the median of five rounds:**
+- **The tiers,** at the same head:
+  - **Linux 22.04 runner, with both parts:** unit 89%, integration 89%, system 87% of their budgets.
+  - **Windows, against `main` on one runner (6.0 ms a process start), the median of five rounds:**
 
     | Tier | Both parts | `main` | Change | Budget |
     |---|---|---|---|---|
-    | 1, unit | 24.7 s | 23.9 s | +0.7 s | 25 s |
-    | 2, integration | 61.1 s | 58.0 s | +3.1 s | 40 s |
-    | 3, system | 113.9 s | 113.3 s | +0.6 s | 90 s |
+    | 1, unit | 19.3 s | 18.5 s | +0.8 s | 25 s |
+    | 2, integration | 49.4 s | 47.2 s | +2.2 s | 40 s |
+    | 3, system | 90.2 s | 88.8 s | +1.4 s | 90 s |
 
-    - Of tier 2's +3.1 s, `cineris-core` is +2.83 s, mostly the second part's tests of proposing, and `cineris-tui` +0.15 s. Tier 3's two new tests are this part's terminal tests, +0.4 s each.
-    - `main` is already at 145% of tier 2 on Windows ([../../../outstanding/windows-tier-2-at-its-budget.md](../../../outstanding/windows-tier-2-at-its-budget.md)). The two parts take it to 153%, past the one and a half times at which CI fails. This was said to the maintainers, who judge it with the item.
+    - Of tier 2's +2.2 s, `cineris-core` is +1.94 s, mostly the second part's tests of proposing. Tier 3's two new tests are this part's terminal tests.
+    - `main`'s tier 2 on Windows is already over its budget, and on a usual runner past the one and a half times at which CI fails ([../../../outstanding/the-windows-integration-tier-is-over-its-budget-on-main.md](../../../outstanding/the-windows-integration-tier-is-over-its-budget-on-main.md)). The two parts add about 5% of the budget to it. On the earlier `main`, on a slower runner (7.0 ms), the same comparison was +3.1 s, 58.0 s against 61.1 s. This was said to the maintainers, who judge it with the item.
+- **Start-up and the first frame,** each against `main` on one runner (`cargo xtask startup` and `perf-ab`, both sides built alike):
+  - **Start-up** (`dist`, five rounds of 30 runs): on Windows every measurement is within noise. On Linux `--version` and a headless run to its request are within noise. Three of the headless breakdowns are slower by 0.09 to 0.17 ms (1.6 to 2.3%), the two sides' ranges apart. Nothing of this step runs before a headless request, and the tool is not declared there, so this is read as the larger binary's load.
+  - **The first frame** (`perf_start_to_first_frame_under_both_names`, release, three rounds): within noise on both systems, at about 2.9 ms on Linux and 10 to 16 ms on Windows on both sides.
 - **A review's frames at the proposal's cap** (`perf_a_reviews_frames_at_the_cap`, a release build on hosted runners), in ms:
 
   | | Linux | Windows |
@@ -90,10 +94,10 @@ The design is the step's ([../answered.md](../answered.md), sections 3, 4 and 6,
   | The rows, made on their thread (no frame waits for them) | 50.2 | 53.3 |
 
   The first frame was 35 to 62 ms before the rows moved to the review's thread. It still joins the head and the rows whole for the viewer, which takes about 5 ms once, within one frame at 60 a second. Every other frame is well inside 2 ms.
-- **Stress at this part's head** (before the last two rebases onto `main`, which changed tests, `xtask` and the workflow only):
-  - `cineris-tui`: 300 rounds on Linux. On Windows, 202 rounds before the runner's job limit stopped it. Every test passed every time.
-  - The core's proposing tests: 300 rounds on each system.
-  - The program's review tests, its two terminal tests among them: 20 rounds on each system.
+- **Stress at this part's head,** on hosted runners, every test passing every time on both systems:
+  - `cineris-tui`: 150 rounds of its 896 to 902 tests (300 rounds take longer than a runner's job is allowed; at the earlier head, 300 rounds on Linux and 202 on Windows passed).
+  - The core's proposing and approving tests: 300 rounds of 45 to 47 tests.
+  - The program's review tests, its two terminal tests among them: 20 rounds of 19 tests.
 - **On Windows:** nothing in this part is built for one system alone, and its tests run on both, the terminal tests under ConPTY. The breaks were run on Linux only; none of them is in code that only one system builds.
 
 ## Where this part stands (2026-12-05)
