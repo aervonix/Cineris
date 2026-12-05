@@ -6,9 +6,12 @@
 //! outside it can count it. `cineris_testkit::skip` prints the same reason
 //! and records it, and `cargo xtask test` and `ci` say after the run how
 //! many tests skipped and why. So in a function named `sys_…` the rule
-//! refuses the two forms a skip took before:
+//! refuses the forms a skip took before:
 //!
-//! - a `println!(…);` or `eprintln!(…);` followed at once by `return`;
+//! - a `println!(…);` or `eprintln!(…);` followed by a bare `return` in
+//!   its block, with or without statements between (`eprintln!(…); stop();
+//!   return;`);
+//! - a match arm that is a bare `return` (`None => return,`);
 //! - a `let … else { return }` (or `{ return; }`) whose expression calls no
 //!   function of the crate that records a skip: one whose body calls
 //!   `skip(`, or calls another such function (the sandbox's tests'
@@ -17,7 +20,8 @@
 //!
 //! An early `return` that is not a skip (a test binary's role as a child,
 //! a test that is done) says so on its line or the line before:
-//! `// not a skip: WHY`.
+//! `// not a skip: WHY`. Nor is one after the test has checked something
+//! (below): there the plain print and return is the form to use.
 //!
 //! **A record means the whole test did not run** ([`whole_skips`]). A
 //! break whose tests all recorded a skip is not judged on that machine, so
@@ -39,12 +43,37 @@
 //! the RPC tests' `probing()`, the session's `has_git()`, and the tools'
 //! `skipped()` and through it `bench::shell` and each shell's `run`.
 //!
+//! A helper's answer is returned on alone: in `if !has_git() && other() {
+//! return; }` the test may carry on with no git, so a recording helper's
+//! call beside `&&` or `||` is refused.
+//!
+//! **Nor after a check** ([`checked_before`]): a test that has asserted
+//! something has run in part, and a skip it records after that would set a
+//! break aside that the assertion catches. So in a test, a call of `skip`
+//! or of a recording helper after an `assert…!`, `debug_assert…!` or
+//! `panic!` made as a statement of the test is refused, a check in a
+//! closure the test called before it included. The checks that say what to
+//! do when something is missing are not counted: one inside a block that
+//! returns (an earlier skip's `assert!(!in_ci())`), in a match arm, or
+//! inside an expression (`.unwrap_or_else(|| panic!(…))`). A `.unwrap()` or
+//! `.expect(…)` is not counted at all: a test's set-up is full of them,
+//! and counting them refused nearly every skip on the tree, most of them
+//! right.
+//!
 //! It reads the functions by token ([`crate::mutate::lex`]), in every file
 //! of the crates but [`UNREAD`]'s, and knows a helper by its name: a bare
-//! name is the helper's in its own file and where a `use` brings it in,
-//! and not where the caller binds or defines the name itself. It cannot
-//! see a skip written another way (an `if` that returns with no print),
-//! nor tell a closure's `return` inside a test from the test's own.
+//! name is the helper's in its own file, where a `use` brings it in (under
+//! its own name or another, `use a::run as go;`), and in a file that
+//! brings in every name of its module (`use a::shell::*;`), and not where
+//! the caller binds or defines the name itself.
+//!
+//! **What it cannot see.** A skip written another way (an `if` that
+//! returns with no print); a closure's `return` inside a test, taken as the
+//! test's own; a check made by `.expect(…)` or `.unwrap()` (as in the
+//! extension tests' `a_link_outside_that_leads_in_is_judged_where_it_leads`,
+//! which returns with no record for that reason); a check in a helper
+//! function the test called; a helper re-exported under another path
+//! (`pub use`) in a crate other than its own.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -112,12 +141,15 @@ pub(super) fn check(sources: &BTreeMap<String, String>) -> Vec<Violation> {
 /// bare name (its module's, its `impl`'s type), whether it is a test, and
 /// the tokens of its body that are its own (a function written inside it
 /// is not), as `(text, offset)`, braces included; and its file, the names
-/// its file's `use` items bring in, and the names it binds itself.
+/// its file's `use` items bring in (and under which names, and the modules
+/// whose every name a glob brings in), and the names it binds itself.
 struct Function {
     name: String,
     owners: Vec<String>,
     file: String,
     imports: BTreeSet<String>,
+    aliases: BTreeMap<String, String>,
+    globs: BTreeSet<String>,
     locals: BTreeSet<String>,
     test: bool,
     body: Vec<(String, usize)>,
@@ -239,12 +271,23 @@ fn functions(file: &str, source: &str) -> Vec<Function> {
     let module = module_of(file);
     let impls = impls(&all, source);
     // The names the file's `use` items bring in.
+    // A name brought in under another (`use a::run as go;`) is kept by the
+    // name it is called by, and the module a glob opens (`use a::bench::*;`)
+    // as a module whose every function is brought in.
     let mut imports = BTreeSet::new();
+    let mut aliases = BTreeMap::new();
+    let mut globs = BTreeSet::new();
     let mut in_use = false;
     for index in 0..all.len() {
         match text(index) {
             "use" => in_use = true,
             ";" => in_use = false,
+            "as" if in_use && index > 0 && index + 1 < all.len() => {
+                aliases.insert(text(index + 1).to_owned(), text(index - 1).to_owned());
+            }
+            "*" if in_use && index >= 3 && text(index - 1) == ":" => {
+                globs.insert(text(index - 3).to_owned());
+            }
             word if in_use && is_identifier(word) => {
                 imports.insert(word.to_owned());
             }
@@ -315,6 +358,8 @@ fn functions(file: &str, source: &str) -> Vec<Function> {
                 owners: owners.clone(),
                 file: file.to_owned(),
                 imports: imports.clone(),
+                aliases: aliases.clone(),
+                globs: globs.clone(),
                 locals,
                 test: *test,
                 body,
@@ -353,18 +398,29 @@ fn calls_at(body: &[(String, usize)], caller: &Function, recorder: &Recorder) ->
     let text = |at: usize| body.get(at).map_or("", |(text, _)| text.as_str());
     (0..body.len())
         .filter(|&at| {
-            if text(at) != recorder.name || text(at + 1) != "(" || at > 0 && text(at - 1) == "." {
+            let called = text(at);
+            let aliased = caller.aliases.get(called) == Some(&recorder.name);
+            if (called != recorder.name && !aliased)
+                || text(at + 1) != "("
+                || at > 0 && text(at - 1) == "."
+            {
                 return false;
             }
             if at >= 3 && text(at - 1) == ":" && text(at - 2) == ":" {
                 let path = text(at - 3);
-                return matches!(path, "crate" | "self" | "super" | "Self")
-                    || recorder.owners.iter().any(|owner| owner == path);
+                return called == recorder.name
+                    && (matches!(path, "crate" | "self" | "super" | "Self")
+                        || recorder.owners.iter().any(|owner| owner == path));
             }
-            !caller.locals.contains(&recorder.name)
-                && (recorder.file.is_empty()
+            !caller.locals.contains(called)
+                && (aliased
+                    || recorder.file.is_empty()
                     || recorder.file == caller.file
-                    || caller.imports.contains(&recorder.name))
+                    || caller.imports.contains(&recorder.name)
+                    || recorder
+                        .owners
+                        .iter()
+                        .any(|owner| caller.globs.contains(owner)))
         })
         .collect()
 }
@@ -429,11 +485,26 @@ fn returned_at_once(body: &[(String, usize)], at: usize, tail: bool) -> bool {
     if start > 0 && text(start - 1) == "return" {
         return true;
     }
+    // `if other() && !has_git() { return; }`: not this call's answer alone.
+    let mut depth = 0usize;
+    for before in (0..start).rev() {
+        match text(before) {
+            ")" | "]" => depth += 1,
+            "(" | "[" if depth == 0 => break,
+            "(" | "[" => depth -= 1,
+            "{" | "}" | ";" | "if" | "let" | "=" | "return" if depth == 0 => break,
+            "&" | "|" if depth == 0 && before > 0 && text(before - 1) == text(before) => {
+                return false;
+            }
+            _ => {}
+        }
+    }
     let mut next = at + 1;
     let mut depth = 0usize;
     loop {
         match text(next) {
             "" => return false,
+            "&" | "|" if depth == 0 && text(next + 1) == text(next) => return false,
             "(" | "[" => depth += 1,
             ")" | "]" => depth = depth.saturating_sub(1),
             "{" if depth == 0 => return text(after_assertions(body, next + 1)) == "return",
@@ -497,6 +568,88 @@ fn ends_the_block(body: &[(String, usize)], from: usize) -> bool {
     false
 }
 
+/// The check (`assert!`, `assert_eq!`, `debug_assert!`, `panic!` and the
+/// like) that the test whose body is `body` makes before its call at `at`,
+/// if it makes one: where it is.
+///
+/// Only a check made as a statement of its own counts, in the test's own
+/// block or one it carries on from (a loop's, an `if`'s). One that is not a
+/// statement (`Err(e) => panic!(…)`, `.unwrap_or_else(|| panic!(…))`), one
+/// in a match arm's or a closure's block, and one in a block that returns
+/// (`if !made { assert!(!in_ci()); return; }`, an earlier skip's own
+/// condition) say what to do when something is missing, and check nothing
+/// the test is for. A `.unwrap()` or `.expect(…)` is not read as a check: a
+/// test's set-up is full of them, and they check the set-up.
+fn checked_before(body: &[(String, usize)], at: usize) -> Option<usize> {
+    let text = |at: usize| body.get(at).map_or("", |(text, _)| text.as_str());
+    // The `{` of the innermost block around `index`, 0 for the test's own.
+    let opening = |index: usize| {
+        let mut depth = 0usize;
+        for before in (0..index).rev() {
+            match text(before) {
+                "}" => depth += 1,
+                "{" if depth == 0 => return before,
+                "{" => depth -= 1,
+                _ => {}
+            }
+        }
+        0
+    };
+    // Whether the block opened at `open` has a `return` of its own.
+    let returns = |open: usize| {
+        let mut depth = 0usize;
+        for index in open + 1..body.len() {
+            match text(index) {
+                "{" => depth += 1,
+                "}" if depth == 0 => return false,
+                "}" => depth -= 1,
+                "return" if depth == 0 => return true,
+                _ => {}
+            }
+        }
+        false
+    };
+    let block = opening(at);
+    let until = if block == 0 { at } else { block };
+    (0..until).find(|&index| {
+        let word = text(index);
+        if !(word.starts_with("assert") || word.starts_with("debug_assert") || word == "panic")
+            || text(index + 1) != "!"
+            || !matches!(text(index.wrapping_sub(1)), "{" | ";" | "}")
+        {
+            return false;
+        }
+        let open = opening(index);
+        if open == 0 {
+            return true;
+        }
+        match text(open - 1) {
+            ">" => false,
+            // A closure checks where it is called: before the call at `at`.
+            "|" => called_before(body, open, at),
+            _ => !returns(open),
+        }
+    })
+}
+
+/// Whether the closure whose block opens at `open`, bound by a `let`
+/// (`let round = |n| { … };`), is called after it and before `at`.
+fn called_before(body: &[(String, usize)], open: usize, at: usize) -> bool {
+    let text = |at: usize| body.get(at).map_or("", |(text, _)| text.as_str());
+    let Some(name) = (0..open)
+        .rev()
+        .take_while(|&index| !matches!(text(index), ";" | "{" | "}"))
+        .find(|&index| text(index) == "=" && index > 0)
+        .map(|index| text(index - 1))
+        .filter(|name| is_identifier(name))
+    else {
+        return false;
+    };
+    (open..at).any(|index| {
+        text(index) == name && text(index + 1) == "(" && text(index.wrapping_sub(1)) != "."
+    })
+}
+
 /// The calls of `function` that record a skip and are not returned from
 /// at once: a test that records a skip and then carries on would be
 /// counted as not run, though it checked something.
@@ -516,6 +669,24 @@ fn whole_skips(
     for recorder in &names {
         let name = &recorder.name;
         for at in calls_at(body, function, recorder) {
+            if function.test
+                && let Some(check) = checked_before(body, at)
+            {
+                violations.push(Violation::new(
+                    file,
+                    Some(lex::line_of(source, body[at].1)),
+                    format!(
+                        "`{}` calls `{name}`, which records a skip, after it has checked \
+                         something (`{}!` on line {}): a record says the whole test did \
+                         not run, and this one ran that far. Print the reason and return \
+                         without a record here, or move the skip before the first check.",
+                        function.name,
+                        body[check].0,
+                        lex::line_of(source, body[check].1),
+                    ),
+                ));
+                continue;
+            }
             if returned_at_once(body, at, !function.test) {
                 continue;
             }
@@ -558,7 +729,9 @@ fn check_function(
     let mut violations = Vec::new();
     let mut refuse = |at: usize, what: &str| {
         let line = lex::line_of(source, body[at].1);
-        if !allowed(line) {
+        // After a check the test has run in part: a plain return is right
+        // there, and a record would be wrong (`whole_skips`).
+        if !allowed(line) && checked_before(body, at).is_none() {
             violations.push(Violation::new(
                 file,
                 Some(line),
@@ -593,10 +766,18 @@ fn check_function(
             }
             if let Some(end) = end
                 && text(end + 1) == ";"
-                && text(end + 2) == "return"
+                && let Some(bare) = bare_return_after(body, end + 2)
             {
-                refuse(end + 2, "prints a reason and returns");
+                refuse(bare, "prints a reason and returns");
             }
+        }
+        // `None => return`, `Err(_) => return,`: a match that skips.
+        if text(at) == "="
+            && text(at + 1) == ">"
+            && text(at + 2) == "return"
+            && matches!(text(at + 3), "," | "}" | ";")
+        {
+            refuse(at + 2, "returns from a match arm");
         }
         // `let … else { return }`.
         if text(at) == "else"
@@ -617,6 +798,25 @@ fn check_function(
         }
     }
     violations
+}
+
+/// The bare `return` (`return;`, `return }`) that the statements from
+/// `from` reach in their own block, past any that are not one
+/// (`eprintln!(…); stop(); return;`): `None` when the block ends first.
+fn bare_return_after(body: &[(String, usize)], from: usize) -> Option<usize> {
+    let text = |at: usize| body.get(at).map_or("", |(text, _)| text.as_str());
+    let mut depth = 0usize;
+    for at in from..body.len() {
+        match text(at) {
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" => depth = depth.saturating_sub(1),
+            "}" if depth == 0 => return None,
+            "}" => depth -= 1,
+            "return" if depth == 0 && matches!(text(at + 1), ";" | "}") => return Some(at),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The `let` that begins the statement whose `else` is at `at`: the
@@ -768,12 +968,104 @@ mod tests {
         }
         // Imported, it is, and a test that ends with it carries nothing on.
         let imported = "use crate::shell::run;\n#[test]\nfn a() { let x = run(); assert!(x); \
-                        }\n#[test]\nfn b() { assert!(true); run(); }\n";
+                        }\n#[test]\nfn b() { let y = 1; run(); }\n";
         let found = found(&[
             ("crates/cineris-tools/tests/it/shell.rs", helper),
             ("crates/cineris-tools/tests/it/main.rs", imported),
         ]);
         assert_eq!(found.len(), 1, "{found:?}");
+    }
+
+    #[test]
+    fn a_skip_after_a_check_is_refused() {
+        let helper = "fn has_git() -> bool { let on = probe(); if !on { \
+                      cineris_testkit::skip(\"no git\"); } on }\n";
+        for checked in [
+            "#[test]\nfn a() { assert!(x); if !made() { return cineris_testkit::skip(\"no\"); } \
+             }\n",
+            "#[test]\nfn a() { assert_eq!(x, 1); if !has_git() { return; } }\n",
+            "#[test]\nfn a() { if y { panic!(\"no\"); } let Some(z) = has_git().then_some(1) \
+             else { return }; }\n",
+            "#[test]\nfn a() { debug_assert!(x); return cineris_testkit::skip(\"no\"); }\n",
+            "#[test]\nfn a() { for n in 0..3 { assert!(n < 3); } if !has_git() { return; } }\n",
+            // A closure that checks, called before the skip.
+            "#[test]\nfn a() { let round = |n: usize| { assert_eq!(n, 1); }; round(1); let \
+             Some(b) = has_git().then_some(1) else { return }; round(b); }\n",
+        ] {
+            let found = found(&[(FILE, &format!("{helper}{checked}"))]);
+            assert_eq!(found.len(), 1, "{checked}: {found:?}");
+            assert!(found[0].contains("after it has checked"), "{found:?}");
+        }
+        // The skip's own condition may assert, in its block; a check after
+        // the skip, or a set-up's `.unwrap()` before it, is no check before.
+        for fine in [
+            "#[test]\nfn a() { if let Err(e) = linked() { assert!(!in_ci(), \"{e}\"); return \
+             cineris_testkit::skip(\"no\"); } assert!(x); }\n",
+            "#[test]\nfn a() { write().unwrap(); if !has_git() { assert!(!in_ci()); return; } \
+             assert!(x); }\n",
+            // Checks that say what to do when something is missing: an
+            // earlier skip's own, a match arm's, a closure's not yet called.
+            "#[test]\nfn a() { if !other() { assert!(!in_ci()); return; } if !has_git() { \
+             return; } }\n",
+            "#[test]\nfn a() { match made() { Ok(()) => {} Err(e) if in_ci() => { \
+             panic!(\"{e}\") } Err(e) => { return cineris_testkit::skip(\"no\"); } } }\n",
+            "#[test]\nfn a() { let x = find().unwrap_or_else(|| panic!(\"no\")); let later = \
+             || { assert!(x); }; if !has_git() { return; } later(); }\n",
+        ] {
+            let found = found(&[(FILE, &format!("{helper}{fine}"))]);
+            assert!(found.is_empty(), "{fine}: {found:?}");
+        }
+        // After a check, a plain print and return is the form to use.
+        let partial = "fn sys_a() {\n    assert!(x);\n    if bad {\n        \
+                       println!(\"not run\");\n        return;\n    }\n}\n";
+        assert!(found(&[(FILE, partial)]).is_empty());
+    }
+
+    #[test]
+    fn a_condition_that_is_not_the_helpers_answer_alone_is_refused() {
+        let helper = "fn has_git() -> bool { let on = probe(); if !on { \
+                      cineris_testkit::skip(\"no git\"); } on }\n";
+        for both in [
+            "#[test]\nfn a() { if !has_git() && other() { return; } assert!(x); }\n",
+            "#[test]\nfn a() { if other() || !has_git() { return; } assert!(x); }\n",
+        ] {
+            let found = found(&[(FILE, &format!("{helper}{both}"))]);
+            assert_eq!(found.len(), 1, "{both}: {found:?}");
+            assert!(found[0].contains("carries on"), "{found:?}");
+        }
+    }
+
+    #[test]
+    fn a_helper_brought_in_under_another_name_or_by_a_glob_is_known() {
+        let helper = "pub(crate) fn make() -> bool { if made() { true } else { skip(\"no\"); \
+                      false } }\n";
+        for caller in [
+            "use crate::helpers::make as go;\n#[test]\nfn a() { let x = go(); assert!(x); }\n",
+            "use crate::helpers::*;\n#[test]\nfn a() { let x = make(); assert!(x); }\n",
+        ] {
+            let found = found(&[
+                ("crates/cineris-core/tests/it/helpers.rs", helper),
+                ("crates/cineris-core/tests/it/tests.rs", caller),
+            ]);
+            assert_eq!(found.len(), 1, "{caller}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn a_sys_test_that_prints_cleans_up_and_returns_or_returns_from_a_match_is_refused() {
+        for old in [
+            "fn sys_a() {\n    if bad {\n        eprintln!(\"not run\");\n        stop();\n        \
+             return;\n    }\n}\n",
+            "fn sys_a() {\n    let shell = match find() {\n        Some(shell) => shell,\n        \
+             None => return,\n    };\n}\n",
+        ] {
+            let found = found(&[(FILE, old)]);
+            assert_eq!(found.len(), 1, "{old}: {found:?}");
+        }
+        let said = "fn sys_a() {\n    let shell = match find() {\n        Some(shell) => shell,\n\
+                    \x20       // not a skip: the child's role\n        None => return,\n    \
+                    };\n}\n";
+        assert!(found(&[(FILE, said)]).is_empty());
     }
 
     #[test]

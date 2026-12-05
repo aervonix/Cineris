@@ -97,16 +97,23 @@ pub(crate) fn cargo<S: AsRef<OsStr>>(arguments: &[S]) -> Result<()> {
     cargo_with(arguments, &[])
 }
 
+/// `cargo <arguments>` in the repository root, given the variables of
+/// [`set_for_every_command`]: what [`cargo_code`] and [`cargo_with`] run.
+fn cargo_command<S: AsRef<OsStr>>(arguments: &[S]) -> Command {
+    let mut command = Command::new(workspace::cargo());
+    command
+        .args(arguments)
+        .envs(every_command())
+        .current_dir(workspace::root());
+    command
+}
+
 /// [`cargo`], with the exit status of the command too: `None` when it
 /// could not be started or ended by a signal.
 pub(crate) fn cargo_code(arguments: &[String]) -> (Result<()>, Option<i32>) {
     let shown = arguments.join(" ");
     println!("$ cargo {shown}");
-    let status = Command::new(workspace::cargo())
-        .args(arguments)
-        .envs(every_command())
-        .current_dir(workspace::root())
-        .status();
+    let status = cargo_command(arguments).status();
     match status {
         Ok(status) if status.success() => (Ok(()), status.code()),
         Ok(status) => (Err(format!("`cargo {shown}` failed")), status.code()),
@@ -125,11 +132,8 @@ pub(crate) fn cargo_with<S: AsRef<OsStr>>(
         .collect();
     let shown = shown.join(" ");
     println!("$ cargo {shown}");
-    let status = Command::new(workspace::cargo())
-        .args(arguments)
-        .envs(every_command())
+    let status = cargo_command(arguments)
         .envs(variables.iter().copied())
-        .current_dir(workspace::root())
         .status()
         .map_err(|error| format!("could not run cargo {shown}: {error}"))?;
     if status.success() {
@@ -223,5 +227,32 @@ pub(crate) fn append_job_summary(markdown: &str) {
     // The summary is a convenience. Failing to write it must not fail the job.
     if let Ok(mut file) = OpenOptions::new().append(true).create(true).open(path) {
         let _ = file.write_all(markdown.as_bytes());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_cargo_command_is_given_the_variables_set_for_every_command() {
+        set_for_every_command("XTASK_STEPS_PROBE", OsString::from("one"));
+        // Set again, the newer value is the one given.
+        set_for_every_command("XTASK_STEPS_PROBE", OsString::from("two"));
+        let command = cargo_command(&["nextest", "run"]);
+        let given: Vec<(String, Option<String>)> = command
+            .get_envs()
+            .map(|(name, value)| {
+                (
+                    name.to_string_lossy().into_owned(),
+                    value.map(|value| value.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            given,
+            [("XTASK_STEPS_PROBE".to_owned(), Some("two".to_owned()))],
+            "{command:?}"
+        );
     }
 }

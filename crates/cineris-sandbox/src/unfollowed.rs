@@ -1021,9 +1021,8 @@ mod tests {
                 std::env::var_os("GITHUB_ACTIONS").is_none(),
                 "the CI runner cannot make a symbolic link: {error}"
             );
-            return cineris_testkit::skip(format_args!(
-                "skipped: cannot make a symbolic link here ({error})"
-            ));
+            println!("skipped: cannot make a symbolic link here ({error})");
+            return;
         }
         // Through the link, by its path, the folder outside is reached; from
         // the place down, it is refused.
