@@ -865,17 +865,26 @@ caught-by:
 rule: A dispatch leaves --changed to GitHub, which knows main and not origin/main.
 file: xtask/src/try_run.rs
 in: Inputs::mutate
-find: if self.dispatch.is_none() {
-replace: if self.dispatch.is_none() || true {
+find: dispatch_changed_ref(reference, dispatched)?;
+replace: dispatch_changed_ref(reference, dispatched)?; check_runner_ref(reference)?;
 caught-by:
     try_run::tests::mutate_changed_takes_only_a_ref_a_runners_checkout_has
 
 [break] try-dispatch-takes-origin
 rule: A dispatch refuses an origin/ ref, which GitHub does not resolve, naming the branch.
 file: xtask/src/try_run.rs
-in: Inputs::mutate
-find: } else if let Some(branch) = reference.strip_prefix("origin/") {
-replace: } else if let Some(branch) = reference.strip_prefix("no-such-prefix/") {
+in: dispatch_changed_ref
+find: if let Some(name) = reference.strip_prefix("origin/") {
+replace: if let Some(name) = reference.strip_prefix("no-such-prefix/") {
+caught-by:
+    try_run::tests::mutate_changed_takes_only_a_ref_a_runners_checkout_has
+
+[break] try-dispatch-takes-head
+rule: A dispatch refuses HEAD, which GitHub reads as the default branch's, naming the dispatched branch.
+file: xtask/src/try_run.rs
+in: dispatch_changed_ref
+find: && (suffix.is_empty() || suffix.starts_with(['~', '^']))
+replace: && suffix == "never"
 caught-by:
     try_run::tests::mutate_changed_takes_only_a_ref_a_runners_checkout_has
 
@@ -934,13 +943,40 @@ caught-by:
     try_run::tests::the_tree_refuses_a_crate_it_has_not_and_a_perf_name_no_test_holds
 
 [break] try-option-value-read-as-a-name
-rule: An option's value is not taken as a perf name.
+rule: The value of an option that takes one is not taken as a perf name.
 file: xtask/src/try_run.rs
 in: check_with_tree
-find: option_value = !word.contains('=');
+find: option_value = TAKES_A_VALUE.contains(&word.as_str());
 replace: option_value = false;
 caught-by:
     try_run::tests::the_tree_refuses_a_crate_it_has_not_and_a_perf_name_no_test_holds
+
+[break] try-flag-hides-the-next-name
+rule: A flag takes no value: the word after it is checked as a perf name.
+file: xtask/src/try_run.rs
+in: check_with_tree
+find: option_value = TAKES_A_VALUE.contains(&word.as_str());
+replace: option_value = true;
+caught-by:
+    try_run::tests::the_tree_refuses_a_crate_it_has_not_and_a_perf_name_no_test_holds
+
+[break] try-names-after-the-separator-unchecked
+rule: The words after -- are checked as perf names too.
+file: xtask/src/try_run.rs
+in: check_with_tree
+find: for word in others.iter().chain(after) {
+replace: for word in others.iter().chain(&after[..0]) {
+caught-by:
+    try_run::tests::the_tree_refuses_a_crate_it_has_not_and_a_perf_name_no_test_holds
+
+[break] try-path-module-read-by-its-file
+rule: A file a #[path] module includes is named by that module.
+file: xtask/src/try_run.rs
+in: perf_tests_of
+find: included.insert(target, words);
+replace: included.insert(target, words[..0].to_vec());
+caught-by:
+    try_run::tests::perf_tests_are_read_from_the_crates_sources_with_their_files_and_modules
 
 [break] try-perf-path-keeps-the-target-folders
 rule: A perf test's path words are its modules, without the target's folder and binary name.
