@@ -68,9 +68,11 @@ runs:
                 # is in the shipped binary.
                 examples/*) code=true ;;
                 docs/* | *.md) ;;
-                # The files the shipped build and its verdict go through.
+                # The files the shipped build and its verdict go through, and
+                # what the report says was measured.
                 xtask/src/shipped.rs | xtask/src/nonblocking.rs | xtask/src/steps.rs | \
-                xtask/src/workspace.rs | xtask/src/rules/home_paths.rs) code=true; binary=true ;;
+                xtask/src/workspace.rs | xtask/src/rules/home_paths.rs | \
+                xtask/src/measured.rs) code=true; binary=true ;;
                 # The size job itself and this action: a change to them is run on
                 # its own pull request before it merges.
                 .github/workflows/ci.yml | .github/workflows/main.yml | \

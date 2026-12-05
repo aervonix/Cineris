@@ -2114,8 +2114,8 @@ caught-by:
 rule: A commit that is not known is warned of.
 file: xtask/src/measured.rs
 in: warning
-find: (Commit::Unknown, _) => Some(
-replace: (Commit::Unknown, _) if false => Some(
+find: (Commit::Unknown | Commit::Unreadable, _) => Some(
+replace: (Commit::Unknown | Commit::Unreadable, _) if false => Some(
 caught-by:
     measured::tests::a_commit_behind_main_or_unknown_is_warned_of_and_no_other
 
@@ -2182,3 +2182,94 @@ find: "none".to_owned()
 replace: "default".to_owned()
 caught-by:
     nonblocking::tests::a_feature_set_is_read_refused_where_it_makes_no_sense_and_reaches_cargo
+
+[break] size-moved-of-another-ref
+rule: The age said is of `origin/main`'s own reflog, which a fetch of another branch does not write (review round 1, finding 1).
+file: xtask/src/measured.rs
+in: moved
+find: "--format=%gd", MAIN]
+replace: "--format=%gd", "HEAD"]
+caught-by:
+    measured::tests::sys_a_real_repository_gives_the_commit_its_changes_and_its_distance_from_main
+
+[break] size-moved-of-the-commit
+rule: The age is the reflog entry's own time, not the time of the commit it points at (review round 1, finding 1).
+file: xtask/src/measured.rs
+in: entry_time
+find: .rsplit_once("@{")?
+replace: .rsplit_once("@{0")?
+caught-by:
+    measured::tests::a_reflog_entrys_time_is_read_from_its_name
+    measured::tests::sys_a_real_repository_gives_the_commit_its_changes_and_its_distance_from_main
+
+[break] size-plan-measured-at-dropped
+rule: With `--at`, the commit said to be measured is the one named, not the checkout's head (review round 1, finding 2).
+file: xtask/src/nonblocking.rs
+in: SizeRequest::plan
+find: archive.map(|(_, hash)| hash.to_owned())
+replace: None
+caught-by:
+    nonblocking::tests::a_runs_plan_builds_each_kind_of_build_in_its_own_folder_with_its_features
+
+[break] size-plan-breakdown-without-features
+rule: `--breakdown`'s build has the feature set of the build it breaks down (review round 1, finding 2).
+file: xtask/src/nonblocking.rs
+in: Plan::breakdown_build
+find: features: &self.cargo_features
+replace: features: &[]
+caught-by:
+    nonblocking::tests::a_runs_plan_builds_each_kind_of_build_in_its_own_folder_with_its_features
+
+[break] size-plan-crates-without-features
+rule: The crates are counted with the feature set that was built (review round 1, finding 2).
+file: xtask/src/nonblocking.rs
+in: Plan::crates_arguments
+find: arguments.extend(self.cargo_features.iter().cloned());
+replace: arguments.extend(self.cargo_features.iter().take(0).cloned());
+caught-by:
+    nonblocking::tests::a_runs_plan_builds_each_kind_of_build_in_its_own_folder_with_its_features
+
+[break] size-plan-features-folder-ignored
+rule: A feature set is built in a folder of its own, not in the shipped build's (review round 1, finding 2).
+file: xtask/src/nonblocking.rs
+in: SizeRequest::plan
+find: match self.features_folder() {
+replace: match self.features_folder().filter(|_| false) {
+caught-by:
+    nonblocking::tests::a_runs_plan_builds_each_kind_of_build_in_its_own_folder_with_its_features
+
+[break] size-unreadable-said-not-a-checkout
+rule: A `.git` that git could not read is said as that, not as no checkout (review round 1, finding 4).
+file: xtask/src/measured.rs
+in: gather
+find: None if has_git => Commit::Unreadable,
+replace: None if false => Commit::Unreadable,
+caught-by:
+    measured::tests::sys_a_real_repository_gives_the_commit_its_changes_and_its_distance_from_main
+
+[break] size-github-sha-said-as-built
+rule: `GITHUB_SHA` is said as the run's commit, which may not be the one built (review round 1, finding 4).
+file: xtask/src/measured.rs
+in: header
+in-string: which may not be the one built
+replace: which is the one built
+caught-by:
+    measured::tests::the_header_says_the_commit_its_changes_and_its_distance_from_main
+
+[break] size-base-compared-with-main
+rule: With `--base`, the checkout is a pull request's merge, said as merged into its base and not compared with `origin/main` (review round 1, finding 5).
+file: xtask/src/measured.rs
+in: gather
+find: let main = if let Some(base) = base {
+replace: let main = if let Some(base) = base.filter(|_| false) {
+caught-by:
+    measured::tests::sys_a_real_repository_gives_the_commit_its_changes_and_its_distance_from_main
+
+[break] size-base-warned
+rule: A pull request's merge is never warned of (review round 1, finding 5).
+file: xtask/src/measured.rs
+in: warning
+find: if matches!(measured.main, Main::PullRequest(_)) {
+replace: if false {
+caught-by:
+    measured::tests::a_commit_behind_main_or_unknown_is_warned_of_and_no_other
