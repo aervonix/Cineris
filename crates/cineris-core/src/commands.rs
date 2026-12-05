@@ -153,8 +153,8 @@ pub(crate) fn handed<E>(
     start: impl FnOnce() -> Result<cineris_protocol::methods::TurnStartResult, E>,
 ) -> Result<cineris_protocol::methods::TurnStartResult, E> {
     #[cfg(feature = "scripts")]
-    if let (Some(named), Some(slot)) = (named, &live.reviews) {
-        return slot.naming(named, start);
+    if let (Some(named), Some(reviews)) = (named, &live.reviews) {
+        return reviews.slot().naming(named, start);
     }
     #[cfg(not(feature = "scripts"))]
     drop(named);
