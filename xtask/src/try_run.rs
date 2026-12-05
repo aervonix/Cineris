@@ -306,21 +306,17 @@ const GATHERED: &str = "$RUNNER_TEMP/shards";
 /// The `testkit` inputs of the workflow.
 const TESTKITS: [&str; 3] = ["none", "profile", "starts"];
 
-/// Whether `text` is a full commit hash: 40 hexadecimal digits, in lower
-/// case. A short one, or a name, is not: the workflow checks the commit out
-/// by what it says, and a name is the ref's.
 /// Refuses a ref for `mutate --changed` that a runner's checkout cannot
 /// resolve: it checks out the branch alone, and keeps every other branch
 /// as `origin/<branch>`, so a bare branch name (`main`) is no ref there,
 /// and `mutate` would stop on it after the job had set itself up. A
 /// commit, `HEAD`, `origin/…` or `refs/…`, each with a `~N` or `^` after
-/// it, is taken.
+/// it, is taken. A dispatch does not ask this: it sends the commit GitHub
+/// resolves the ref to ([`for_dispatch`]).
 fn check_runner_ref(reference: &str) -> Result<()> {
     let base = reference.split(['~', '^']).next().unwrap_or(reference);
-    let short_hash = (7..=40).contains(&base.len())
-        && base
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+    let short_hash =
+        (7..=40).contains(&base.len()) && base.bytes().all(|byte| byte.is_ascii_hexdigit());
     if short_hash || base == "HEAD" || base.starts_with("origin/") || base.starts_with("refs/") {
         return Ok(());
     }
@@ -331,6 +327,9 @@ fn check_runner_ref(reference: &str) -> Result<()> {
     ))
 }
 
+/// Whether `text` is a full commit hash: 40 hexadecimal digits, in lower
+/// case. A short one, or a name, is not: the workflow checks the commit out
+/// by what it says, and a name is the ref's.
 fn commit_hash(text: &str) -> bool {
     text.len() == 40
         && text
@@ -1235,7 +1234,14 @@ impl Inputs {
                     if !plain(reference) || reference.starts_with('-') {
                         return Err(format!("`--changed {reference}` is not a ref"));
                     }
-                    check_runner_ref(reference)?;
+                    if self.dispatch.is_none() {
+                        check_runner_ref(reference)?;
+                    } else if let Some(branch) = reference.strip_prefix("origin/") {
+                        return Err(format!(
+                            "`--changed {reference}`: a dispatch sends the commit GitHub \
+                             resolves the ref to, and GitHub has no `origin/`: name `{branch}`"
+                        ));
+                    }
                     command.extend([word.clone(), reference.clone()]);
                     named = true;
                 }
@@ -1908,9 +1914,30 @@ fn check_with_tree(
     for package in &chosen {
         tests.extend(perf_tests(package)?);
     }
-    // The words of a `perf -p` that are not options choose tests by name,
-    // as nextest's own filter does: a part of the test's path.
-    for name in others.iter().filter(|word| !word.starts_with('-')) {
+    // The words of a `perf -p` that are not options, or an option's value,
+    // choose tests by name, as nextest's own filter does: a part of the
+    // test's path. With a filter expression (`-E`), nextest's own reading
+    // of the two together decides, and none is checked here.
+    if others.iter().any(|word| {
+        ["-E", "--filter-expr", "--filterset"].contains(&word.as_str())
+            || word.starts_with("--filter-expr=")
+            || word.starts_with("--filterset=")
+            || (word.starts_with("-E") && word.len() > 2)
+    }) {
+        return Ok(());
+    }
+    let mut names = Vec::new();
+    let mut option_value = false;
+    for word in &others {
+        if word.starts_with('-') {
+            // An option's value may follow it: it is not taken as a name.
+            option_value = !word.contains('=');
+        } else if std::mem::take(&mut option_value) {
+        } else {
+            names.push(word);
+        }
+    }
+    for name in names {
         if tests.iter().any(|test| test.may_be_named(name)) {
             continue;
         }
@@ -1985,11 +2012,7 @@ fn perf_tests_of(root: &Path, package: &Package) -> Result<Vec<PerfTest>> {
             continue;
         }
         let relative = file.strip_prefix(&folder).unwrap_or(&file);
-        let mut path: Vec<String> = relative
-            .with_extension("")
-            .components()
-            .map(|part| part.as_os_str().to_string_lossy().into_owned())
-            .collect();
+        let mut path = module_words(relative);
         path.extend(modules_in(&text));
         for name in found {
             tests.push(PerfTest {
@@ -1999,6 +2022,33 @@ fn perf_tests_of(root: &Path, package: &Package) -> Result<Vec<PerfTest>> {
         }
     }
     Ok(tests)
+}
+
+/// The modules a file under a crate's folder is, as a test's name in
+/// nextest begins with them: its path, less the target's folder and root
+/// (`src`, `src/bin/NAME`, `tests/NAME` or `tests/NAME.rs`, and the same
+/// for `benches` and `examples`, whose NAME is the binary's, not a module)
+/// and a `lib`, `main` or `mod` file's own name.
+fn module_words(relative: &Path) -> Vec<String> {
+    let mut words: Vec<String> = relative
+        .with_extension("")
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    let target = match words.first().map(String::as_str) {
+        Some("src") if words.get(1).is_some_and(|word| word == "bin") => 3,
+        Some("src") => 1,
+        Some("tests" | "benches" | "examples") => 2,
+        _ => 0,
+    };
+    words.drain(..target.min(words.len()));
+    if words
+        .last()
+        .is_some_and(|word| ["lib", "main", "mod"].contains(&word.as_str()))
+    {
+        words.pop();
+    }
+    words
 }
 
 /// The names of the `fn perf_…` in a file's text.
@@ -2511,10 +2561,11 @@ mod tests {
     use super::{
         FINAL_PARTS, Inputs, NIGHTLY_JOBS, PerfTest, check_checkout, check_runner,
         check_runner_ref, check_with_tree, dispatch_arguments, for_dispatch, job_words, label_of,
-        modules_in, new_runs, perf_tests_in, perf_tests_of, plan, resolve_against, url_path,
-        waiting_too_long,
+        module_words, modules_in, new_runs, perf_tests_in, perf_tests_of, plan, resolve_against,
+        url_path, waiting_too_long,
     };
     use crate::workspace::{DepKind, Dependency, Package};
+    use std::path::Path;
 
     #[test]
     fn a_dispatch_passes_each_input_that_is_set_and_no_other() {
@@ -3436,7 +3487,6 @@ mod tests {
         }
     }
 
-    /// base <- tools <- agent <- core; stats dev-uses base; other alone.
     #[test]
     fn mutate_changed_takes_only_a_ref_a_runners_checkout_has() {
         for taken in [
@@ -3449,6 +3499,7 @@ mod tests {
             "4a1d05e1",
             "4a1d05e1f00d4a1d05e1f00d4a1d05e1f00d4a1d",
             "4a1d05e~1",
+            "4A1D05E1",
         ] {
             assert_eq!(check_runner_ref(taken), Ok(()), "{taken}");
         }
@@ -3466,6 +3517,26 @@ mod tests {
         let (command, _) =
             planned(&["--command", "mutate tooling-13 --changed origin/main"]).unwrap();
         assert!(command.ends_with("--changed origin/main"), "{command}");
+        // A dispatch resolves the ref on GitHub, which knows `main` and not
+        // `origin/main`.
+        for dispatched in ["main", "main~1", "refs/heads/main", "HEAD"] {
+            let words = format!("mutate tooling-13 --changed {dispatched}");
+            assert!(
+                planned(&["--dispatch", "b", "--command", &words]).is_ok(),
+                "{dispatched}"
+            );
+        }
+        let error = planned(&[
+            "--dispatch",
+            "b",
+            "--command",
+            "mutate tooling-13 --changed origin/main",
+        ])
+        .unwrap_err();
+        assert!(
+            error.contains("GitHub has no `origin/`: name `main`"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -3506,11 +3577,8 @@ mod tests {
         let perf = |package: &Package| -> Result<Vec<PerfTest>, String> {
             Ok(match package.name.as_str() {
                 "base" => vec![
-                    perf_test(
-                        &["tests", "it", "main", "search"],
-                        "perf_search_a_large_tree",
-                    ),
-                    perf_test(&["src", "index", "tests"], "perf_index_build"),
+                    perf_test(&["search"], "perf_search_a_large_tree"),
+                    perf_test(&["index", "tests"], "perf_index_build"),
                 ],
                 _ => Vec::new(),
             })
@@ -3527,10 +3595,14 @@ mod tests {
             "perf -p base search::perf_",
             "perf -p base search",
             "perf -p base index::tests::perf_index",
-            "perf -p base it::search",
-            "perf -p base it",
             "perf -p base index::tests",
             "perf -p base -- --exact",
+            // A filter expression, and options' values.
+            "perf -p base -E test(=perf_index_build)",
+            "perf -p base -E test(=perf_index_build) perf_not_by_its_name",
+            "perf -p base --filter-expr=test(=x)",
+            "perf -p base --test-threads 1 perf_search",
+            "perf -p base --partition count:1/2",
             "size --check",
             "ci -p nothing-checked-here",
             "mutate tooling-13",
@@ -3550,6 +3622,9 @@ mod tests {
                 "`perf_no_such` names no perf test of base",
             ),
             ("perf -p base other::perf_search", "`other::perf_search`"),
+            // The target's folders are no part of a test's name.
+            ("perf -p base it", "`it` names no perf test"),
+            ("perf -p base tests::perf_search", "`tests::perf_search`"),
             (
                 "perf -p stats perf_x",
                 "of stats, and nextest would find none to run after a release build: it has none",
@@ -3573,6 +3648,21 @@ mod tests {
 
     #[test]
     fn perf_tests_are_read_from_the_crates_sources_with_their_files_and_modules() {
+        for (file, words) in [
+            ("tests/it/search.rs", &["search"][..]),
+            ("tests/it/main.rs", &[]),
+            ("tests/it/app/screen.rs", &["app", "screen"]),
+            ("tests/single.rs", &[]),
+            ("src/lib.rs", &[]),
+            ("src/index/mod.rs", &["index"]),
+            ("src/index/tests.rs", &["index", "tests"]),
+            ("src/bin/tool/main.rs", &[]),
+            ("src/bin/tool/args.rs", &["args"]),
+            ("benches/speed.rs", &[]),
+        ] {
+            assert_eq!(module_words(Path::new(file)), words, "{file}");
+        }
+
         let text = "fn perf_one() {}\n#[test]\n#[ignore]\nfn perf_two_words() {}\nfn not_perf_three() {}\nfn helper_perf_() {}\n\
                     mod inner {\n    fn perf_four() {}\n}\npub(crate) mod shown;\n";
         assert_eq!(
@@ -3599,13 +3689,11 @@ mod tests {
             .find(|package| package.name == "base")
             .unwrap();
         let tests = perf_tests_of(&root, &base).unwrap();
-        assert_eq!(
-            tests,
-            [perf_test(&["tests", "it", "search"], "perf_search")]
-        );
+        assert_eq!(tests, [perf_test(&["search"], "perf_search")]);
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// base <- tools <- agent <- core; stats dev-uses base; other alone.
     fn workspace() -> Vec<Package> {
         let package = |name: &str, edges: &[(&str, DepKind)]| Package {
             name: name.to_owned(),
