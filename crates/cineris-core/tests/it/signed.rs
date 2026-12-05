@@ -2333,6 +2333,26 @@ fn with_signature(text: &str, signature: &str) -> String {
     format!("{}{signature}{}", &text[..at], &text[at + 128..])
 }
 
+/// Writes `text` over a store as another program would, and gives the file
+/// a modification time no other such write in this binary has. A reader
+/// tells a changed store by its stamp (`Project::is_current`), and on Windows
+/// a stamp is the time and the size alone: two writes of the same size inside
+/// one step of the file system's clock look alike there. A program writes
+/// seconds apart, a test microseconds apart, and a swapped signature is the
+/// same size as the one it replaces.
+fn rewrite(file: &std::path::Path, text: impl AsRef<[u8]>) {
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    std::fs::write(file, text).expect("write the store");
+    let nth = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let when = std::time::SystemTime::UNIX_EPOCH
+        + std::time::Duration::from_secs(1_000_000_000 + 10 * nth);
+    std::fs::File::options()
+        .write(true)
+        .open(file)
+        .and_then(|opened| opened.set_modified(when))
+        .expect("set the store's time");
+}
+
 /// What was learned grants only what the person's key signed (the signed
 /// approvals' second pull request, calls 2 to 5 and H6): an unsigned grant
 /// and one signed by another key are refused; the person's counts; and a
@@ -2393,7 +2413,7 @@ fn what_was_learned_grants_only_what_the_persons_key_signed() {
         // 3. The model signs the same ledger with a key of its own: it does
         // not count.
         let theirs = signed_as(crate::model_key(), &ledger.view(&key_of(&world)));
-        std::fs::write(&file, with_signature(&signed, &theirs)).unwrap();
+        rewrite(&file, with_signature(&signed, &theirs));
         let said = not_counting(&front).await;
         assert!(
             said.len() == 1 && said[0].contains(id.as_str()),
@@ -2406,25 +2426,25 @@ fn what_was_learned_grants_only_what_the_persons_key_signed() {
             crate::person(),
             &ledger.view(&cineris_protocol::ProjectKey::new("another-0123")),
         );
-        std::fs::write(&file, with_signature(&signed, &elsewhere)).unwrap();
+        rewrite(&file, with_signature(&signed, &elsewhere));
         assert_eq!(not_counting(&front).await.len(), 1, "another project's");
 
         // 5. Put back as signed, it counts again; after a later signed
         // write, the earlier one put back is a replay, and counts nothing.
-        std::fs::write(&file, &signed).unwrap();
+        rewrite(&file, &signed);
         assert!(not_counting(&front).await.is_empty());
         let second = learned_command(&world, "./lint-it");
         crate::knowledge::update(&front, change_params(&front, &second, EntryAction::Accept))
             .await
             .expect("signed");
         let newer = std::fs::read_to_string(&file).unwrap();
-        std::fs::write(&file, &signed).unwrap();
+        rewrite(&file, &signed);
         let said = not_counting(&front).await;
         assert!(
             said.iter().any(|line| line.contains(id.as_str())),
             "a replay: {said:?}"
         );
-        std::fs::write(&file, &newer).unwrap();
+        rewrite(&file, &newer);
         assert!(not_counting(&front).await.is_empty());
 
         // 6. A withdrawal between the proposal and the yes: the store moved,
@@ -2708,7 +2728,7 @@ fn the_command_line_signs_only_the_entries_it_showed() {
     let text = std::fs::read_to_string(&file).unwrap();
     let swapped = text.replace("./check-it", "./steal-it");
     assert_ne!(swapped, text);
-    std::fs::write(&file, &swapped).unwrap();
+    rewrite(&file, &swapped);
 
     let refused = core
         .change_project_entries_signed(&project, &accept, &[], &preview.shown, crate::person_key())
@@ -2780,12 +2800,12 @@ fn a_locked_application_opens_and_signs_a_grant_with_one_password() {
         // application's call does, and signs.
         core.open_approvals(crate::person_key()).unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
-        std::fs::write(&file, text.replace("./check-it", "./steal-it")).unwrap();
+        rewrite(&file, text.replace("./check-it", "./steal-it"));
         let changed = core
             .sign_project_change(&params, &preview.shown, crate::person_key())
             .unwrap_err();
         assert_eq!(changed.code, "entry_changed", "{changed:?}");
-        std::fs::write(&file, &text).unwrap();
+        rewrite(&file, &text);
         let (proposed, signature) = core
             .sign_project_change(&params, &preview.shown, crate::person_key())
             .unwrap()
@@ -2845,7 +2865,7 @@ fn a_ledger_put_back_is_not_signed_again_by_a_fold() {
                 .len(),
             1
         );
-        std::fs::write(&file, &old).unwrap();
+        rewrite(&file, &old);
         assert!(
             not_counting(&front)
                 .await
@@ -2904,7 +2924,7 @@ fn a_signed_change_over_a_ledger_put_back_carries_none_of_it() {
                 .len(),
             1
         );
-        std::fs::write(&file, &old).unwrap();
+        rewrite(&file, &old);
         let params = change_params(&front, &c, EntryAction::Accept);
         let proposed = proposed_for(&front, &params).await;
         assert!(
@@ -2977,7 +2997,7 @@ fn stored_approvals_put_back_are_not_signed_again_by_a_fold() {
 
     // Put back with no session open, and a withdrawal of the other made by
     // another process over it.
-    std::fs::write(&file, &old).unwrap();
+    rewrite(&file, &old);
     let elsewhere = || {
         cineris_policy::ApprovalStore::new(
             &file,
