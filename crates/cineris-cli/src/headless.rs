@@ -564,8 +564,13 @@ fn approvals(core: &Core, front: &Front<'_>, asking: Option<Asking>) -> bool {
         None => (None, None),
     };
     let project = core.project(&front.plan.workspace).ok();
-    let at_start =
-        crate::approvals::open_at_start(core, project.as_ref(), terminal, without_a_terminal());
+    let at_start = crate::approvals::open_at_start(
+        core,
+        project.as_ref(),
+        &front.plan.workspace,
+        terminal,
+        without_a_terminal(),
+    );
     if let Some(left) = left {
         let _ = left.send(());
     }
