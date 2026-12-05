@@ -460,6 +460,13 @@ An approval never outlives its scope. Session approvals are not saved. Stored ap
 - **With nobody to ask** (headless, or no `user` client over RPC) the call is refused, kept as a denial, with how to approve the tool in one's own terminal: `cineris mcp approve NAME`, which shows it.
 - **The registry's own hold counts too** (the full review of step 30's third part): `tool_call` plans a held tool's call with its hold (`Plan::hold`), and a call held so, of which the session's table of held tools has no definition to show (its server stopped, and its tools stay registered for its restart at their next use), is refused, needing approval by that command, never run, in the registry's own words (`Hold::refusal`). `tool_call`'s run refuses a tool the registry still holds besides, and a yes lifts that hold (`ToolRegistry::lift_hold`); a yes the store cannot keep pins nothing and runs nothing, the tool still held, so that its next call is asked again. No path runs a held tool without a person's yes to the definition shown.
 
+**A read of an extension's approved files** (since step 29's fourth pull request; `propose_extension`'s `source` action, [12-extensions.md](12-extensions.md), "Self-written extensions"). The model asks for the files of one of the person's own extensions as they approved them, to change it. They are sent to the model's provider, so a person is asked each time, as for a held tool:
+
+- **Asked of a person, at every level, whatever the rules.** A `deny` rule on `propose_extension` still refuses the call: its plan is an `ext` effect, as a proposal's is.
+- **Only "allow once" and "deny" are offered,** with the extension's name and its files' count and size. A "deny" carries the person's note to the model as their words.
+- **Only the session's `user` clients that answer approvals are asked.** Where there is none, the read is refused, whether or not the person's approvals are open.
+- **It is not asked** when the model proposed that extension and the person approved it in the same session, or when the person named it with `/extend <name>` in the same turn.
+
 ## Project trust
 
 Opening a project for the first time asks one question before anything from the project that can run code or grant permissions is used.

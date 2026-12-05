@@ -514,7 +514,7 @@ Tools that are not built in (MCP tools and extension tools) are not declared to 
 | `plan` | yes | The live, editable plan. |
 | `remember` | yes | Project memory. |
 | `tool_search`, `tool_call` | yes | MCP and extension tools. |
-| `propose_extension` | yes | The agent writes an extension for the user to review ([12-extensions.md](12-extensions.md)). It only proposes; nothing loads without approval. |
+| `propose_extension` | yes | The agent writes an extension for the user to review ([12-extensions.md](12-extensions.md)). It only proposes; nothing loads without approval. Since step 29 its `source` action reads one of the person's own extensions as they approved it, to change it, asked of a person ([06-permissions-and-sandbox.md](06-permissions-and-sandbox.md)). |
 | A second edit format (`patch`) | after | Needed before edit formats can be chosen per model. See [14-adaptation.md](14-adaptation.md). |
 | `fetch` (retrieve a URL as text) | after | Needs an HTML-to-text step and the injection and SSRF defences in [../security.md](../security.md). |
 | `task` (sub-agents) | after | Needs budgets and a session-tree UI. |
