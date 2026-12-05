@@ -32,3 +32,15 @@ An independent reviewer read the whole diff before the first push. What it found
 - **Waits with no limit were left:** a run that never connected and never ended, and the wait for a run's end after a failed read. A run not ended 60 s after it started is now stopped, and the A/B fails saying so; the test above holds its runs to 5 s, so a run that took the wrong connection fails in seconds.
 - **The waiter had no break:** one now removes its connection, and the test of a run that ends early catches it (by its time limit, which is what the waiter prevents).
 - Nothing measured is added: the thread is started before the clock, and inside the measured time there is one send on a channel.
+
+## Measured
+
+`try -f command=startup -f profile=dist -f against=main`, at 8b5e692, whose `cineris` differs from main's in nothing (the branch changes `xtask` and a test): five rounds of 30 runs a row.
+
+| Runner | Run | Job | Rows | Spread of a side's rounds |
+|---|---|---:|---|---|
+| Windows | 47498576395 | 14 min | 8 of 8 within noise, the largest difference +0.86 ms (+3.8%) | about 1 to 2 ms of 6 to 25 ms |
+| Linux | 47498579140 | 6 min | 8 of 8 within noise, the largest difference +0.29 ms (+4.6%) | about 0.05 to 0.9 ms of 1 to 9 ms |
+
+- **Two identical binaries read as identical,** on both systems: the check that an A/B does not invent a change.
+- **What it saves:** a change's start-up against main's, on one runner, in one run of 14 minutes on Windows. Before, it was two `startup` runs on two runners, which differ in speed by up to a factor of two on Windows (`AGENTS.md`), so a change of a few percent could not be told from the runners at all.
