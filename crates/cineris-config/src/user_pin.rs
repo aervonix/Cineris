@@ -73,11 +73,12 @@ const FREE: [&str; 14] = [
 /// own: the user's MCP servers (step 30).
 const OWN_PINS: [&str; 1] = ["mcp.servers.*"];
 
-/// The pinned keys that decide where a provider's key is read and sent:
-/// with no verified pin they are the file's as it is, so that a run with
-/// nobody to approve can still reach its model (the maintainers,
-/// 2026-12-05). With a verified pin they are pinned as any other.
-const KEPT_WITHOUT_PIN: [&str; 3] = ["providers.*", "credentials.store", "http.*"];
+/// The pinned keys that decide where a provider's key is read and sent, and
+/// which model it is sent to: with no verified pin they are the file's as
+/// it is, so that a run with nobody to approve can still reach its model
+/// (the maintainers, 2026-12-05; `models.*` the same day). With a verified
+/// pin they are pinned as any other.
+const KEPT_WITHOUT_PIN: [&str; 4] = ["providers.*", "credentials.store", "http.*", "models.*"];
 
 /// The detail of the origin of a restriction the pin puts back: the file
 /// dropped it, and dropping it waits for a yes.
@@ -178,7 +179,8 @@ pub fn user_class(key: &KeyPath) -> UserClass {
 
 /// Whether a pinned key is the file's as it is when there is no verified
 /// pin: where a provider's key is read and sent (`providers.*` but its two
-/// waits, `credentials.store`, the reserved `[http]`).
+/// waits, `credentials.store`, the reserved `[http]`), and the models'
+/// own entries (`models.*`).
 #[must_use]
 pub fn kept_without_pin(key: &KeyPath) -> bool {
     let key = setting_key(key);
@@ -705,6 +707,7 @@ mod tests {
         assert!(kept_without_pin(&key("http.proxy")));
         assert!(kept_without_pin(&key("profiles.p.credentials.store")));
         assert!(!kept_without_pin(&key("shell.program")));
+        assert!(kept_without_pin(&key("models.my-model.context_window")));
     }
 
     #[test]

@@ -26,7 +26,7 @@ providers.*.headers                pinned  [the file's with no pin]
 providers.*.idle_timeout           free
 providers.*.first_event_timeout    free
 providers.*.capabilities.*         pinned  [the file's with no pin]
-models.*                           pinned
+models.*                           pinned  [the file's with no pin]
 http.*                             pinned  [the file's with no pin]
 retry.attempts                     free
 retry.backoff_base                 free
