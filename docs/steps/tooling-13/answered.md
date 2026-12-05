@@ -13,5 +13,6 @@ This step is not a numbered step of the build plan. CI verification sets the pac
 
 - **Part A, a `mutate` run shared out** ([parts/a-sharded-mutate.md](parts/a-sharded-mutate.md)): merged.
 - **Part B, a start-up A/B on one runner** ([parts/b-startup-ab.md](parts/b-startup-ab.md)): merged.
-- **Part C, reading runs without a local machine** ([parts/c-reading-runs.md](parts/c-reading-runs.md)): built; its review and its pull request are next.
-- **Then, in order:** `try`'s checks of what it is sent; scratch tests on runners; then, as time allows, needs a break or a test cannot meet here, what `size` measured, and the scratch branch and worktree commands.
+- **Part C, reading runs without a local machine** ([parts/c-reading-runs.md](parts/c-reading-runs.md)): merged.
+- **Part D, what `try` checks before it sends a run** ([parts/d-try-checks.md](parts/d-try-checks.md)): built and reviewed; its pull request is next.
+- **Then, in order:** scratch tests on runners; then, as time allows, needs a break or a test cannot meet here, what `size` measured, and the scratch branch and worktree commands.
