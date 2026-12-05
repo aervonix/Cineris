@@ -280,7 +280,9 @@ impl<'de> Deserialize<'de> for Signature {
 /// checks with from something another program wrote (the review of the
 /// design, finding 10). The key file's record of the key is kept apart, and
 /// can only say whether a typed password is the chosen one
-/// ([`KeyFile::opens`]).
+/// ([`KeyFile::opens`]). **The one exception** (the fourth pull request,
+/// pending the owner): [`Verifier::from_anchor`], from an [`Anchor`],
+/// which only the check that its file is an administrator's makes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Verifier([u8; Self::LEN]);
 
