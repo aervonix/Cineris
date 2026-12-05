@@ -2,27 +2,43 @@
 # model's code can cause that reads wider than a verified, empty store. It
 # found none that widens; it found that a change over a project's entry, or
 # over the user's pins, that another program wrote at the last revision a
-# store holds was not refused: a project's revision overflowed (a panic
-# where overflow is checked, a wrap to 0 where it is not), and the pins'
-# stayed where it was, signing a second set at it.
+# store holds went wrong: a project's revision overflowed (a panic where
+# overflow is checked, a wrap to 0 where it is not), and the pins' stayed
+# where it was, signing a second set at it. Now a yes over an entry or a set
+# that does not count is written at revision 1, and one the person's key
+# signed at the limit is refused.
 
 [break] a-projects-next-revision-is-not-bounded
-rule: A change over a project's entry at the last revision a store holds is refused, and the file left as it is: never a revision that overflows or passes what TOML holds.
+rule: A signed change over a set or an entry the person's key signed at the last revision a store holds is refused, and the file left as it is; over one that does not count, it is written at revision 1: never a revision that overflows or passes what TOML holds.
 file: crates/cineris-policy/src/trust.rs
 packages: cineris-policy
 in: next_revision
 find: .filter(|next| *next <= MAX_REVISION)
 replace: .or(Some(0))
 caught-by:
-    cineris-policy trust::tests::a_change_over_an_entry_at_the_last_revision_is_refused_and_writes_nothing
-    cineris-policy trust::pins::tests::a_change_over_a_set_at_the_last_revision_is_refused_and_writes_nothing
+    cineris-policy trust::tests::a_change_over_a_signed_entry_at_the_last_revision_is_refused_and_writes_nothing
+    cineris-policy trust::tests::a_yes_over_an_entry_not_theirs_at_the_last_revision_writes_at_revision_one
+    cineris-policy trust::pins::tests::a_change_over_a_signed_set_at_the_last_revision_is_refused_and_writes_nothing
+    cineris-policy trust::pins::tests::a_yes_over_a_set_not_theirs_at_the_last_revision_writes_at_revision_one
 
 [break] the-pins-next-revision-stays-where-it-was
-rule: A change over the user's pins at the last revision a store holds is refused, and the file left as it is: a set is never signed at the revision of one before it.
+rule: A change over the user's pins at the last revision a store holds is never signed at the revision of the set before it: refused over a signed set, written at revision 1 over one that does not count.
 file: crates/cineris-policy/src/trust/pins.rs
 packages: cineris-policy
 in: propose
-find: super::next_revision(file.revision)
+find: super::next_revision(file.revision, checked == Checked::Signed)
 replace: Some(file.revision.saturating_add(1))
 caught-by:
-    cineris-policy trust::pins::tests::a_change_over_a_set_at_the_last_revision_is_refused_and_writes_nothing
+    cineris-policy trust::pins::tests::a_change_over_a_signed_set_at_the_last_revision_is_refused_and_writes_nothing
+    cineris-policy trust::pins::tests::a_yes_over_a_set_not_theirs_at_the_last_revision_writes_at_revision_one
+
+[break] a-store-not-theirs-at-the-limit-is-refused
+rule: The person's yes over a set or an entry that does not count, at the last revision a store holds, is written at revision 1 rather than refused: what another program wrote there cannot keep the person from signing.
+file: crates/cineris-policy/src/trust.rs
+packages: cineris-policy
+in: next_revision
+find: None if !counts => Some(1)
+replace: None if !counts => None
+caught-by:
+    cineris-policy trust::tests::a_yes_over_an_entry_not_theirs_at_the_last_revision_writes_at_revision_one
+    cineris-policy trust::pins::tests::a_yes_over_a_set_not_theirs_at_the_last_revision_writes_at_revision_one
