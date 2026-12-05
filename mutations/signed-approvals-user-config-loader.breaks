@@ -191,8 +191,8 @@ caught-by:
 rule: A pinned key the file changed keeps the pinned value.
 file: crates/cineris-config/src/merge.rs
 in: Merger::admit_users
-find: (pinned == Some(value), pinned.cloned())
-replace: (true, pinned.cloned())
+find: (approved.as_ref() == Some(value), approved)
+replace: (true, approved)
 caught-by:
     cineris-config::it user_pin::a_pinned_key_changed_waits
     cineris-config::it user_pin::a_profiles_widening_waits
@@ -212,8 +212,8 @@ caught-by:
 rule: With no verified pin, a pinned key has its default.
 file: crates/cineris-config/src/merge.rs
 in: Merger::admit_users
-find: (false, default_of(key))
-replace: (true, default_of(key))
+find: (approved.as_ref() == Some(value), approved)
+replace: (approved.as_ref() == Some(value) || judging.scope.is_none(), approved)
 caught-by:
     cineris-config::it user_pin::with_no_pin_the_defaults_are_approved
 
@@ -294,3 +294,23 @@ caught-by:
     cineris-config::it user_pin::the_canonical_form_is_fixed
     cineris-config::it user_pin::rules_take_the_narrower_of_the_file_and_the_pin
     cineris-config::it user_pin::hooks_run_as_pinned
+
+# ----------------------------------------- found while the front ends were built
+
+[break] a-pinned-key-at-the-value-in-force-waits
+rule: A pinned key of the user's file set to the value in force (the pin's, the file's pin in a profile, else the default) applies, and waits for nothing.
+file: crates/cineris-config/src/merge.rs
+in: Merger::admit_users
+find: (approved.as_ref() == Some(value), approved)
+replace: (false, approved)
+caught-by:
+    cineris-config::it user_pin::a_pinned_key_at_the_value_in_force_waits_for_nothing
+
+[break] another-tools-files-read-again-is-narrower
+rule: The compatibility switches are protective in the user's own file, and off is their narrow side: off applies at once, on waits for the person's yes.
+file: crates/cineris-config/src/user_pin.rs
+in: narrower_or_same
+find: ["compat", _] => file.as_bool() == Some(false)
+replace: ["compat", _] => file.as_bool() == Some(true)
+caught-by:
+    cineris-config::it user_pin::a_pinned_key_at_the_value_in_force_waits_for_nothing

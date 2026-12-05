@@ -58,9 +58,9 @@ limits.day.time                    free
 credentials.store                  pinned  [the file's with no pin]
 session.data_dir                   pinned
 session.durability                 free
-compat.instructions                pinned
-compat.mcp                         pinned
-compat.skills                      pinned
+compat.instructions                protective
+compat.mcp                         protective
+compat.skills                      protective
 log.level                          pinned
 tools.*                            pinned
 shell.program                      pinned

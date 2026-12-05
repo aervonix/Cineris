@@ -251,10 +251,16 @@ impl Merger {
                 user_pin::narrower_or_same(key, value, approved.as_ref()),
                 approved,
             )
-        } else if verified {
-            (pinned == Some(value), pinned.cloned())
         } else {
-            (false, default_of(key))
+            // A pinned key applies at the value in force: the pin's, else,
+            // in a profile, the file's pin, else the default. One the
+            // person never signed, set to what applies anyway, changes
+            // nothing and waits for nothing.
+            let approved = pinned
+                .or_else(|| judging.fallback.as_ref().and_then(|file| get(file, key)))
+                .cloned()
+                .or_else(|| default_of(key));
+            (approved.as_ref() == Some(value), approved)
         };
         if !admitted {
             if !entry && let Some(judging) = self.judging.as_mut() {
