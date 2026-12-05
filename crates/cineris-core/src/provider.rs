@@ -915,6 +915,32 @@ mod tests {
         }
     }
 
+    /// Every built-in provider's key variable is on the session's own list
+    /// of what its commands, its git and its shell's probe are not given,
+    /// whichever protocol the provider speaks, and with nothing configured.
+    /// A test of a command's environment cannot see a gap here: the static
+    /// list every program the harness starts is held to
+    /// (`cineris_base::child_env::KNOWN_KEYS`, which
+    /// `mcp::definitions::tests::every_built_in_providers_key_is_a_known_key`
+    /// keeps a superset of the built-in table) withholds the same names (the
+    /// fourth small fixes).
+    #[test]
+    fn every_built_in_providers_key_variable_is_withheld() {
+        let withheld = key_variables(&Settings::default());
+        let mut with_a_key = 0;
+        for name in builtin_names() {
+            if let Some((_, Some(variable))) = builtin(name) {
+                with_a_key += 1;
+                assert!(
+                    withheld.iter().any(|known| known == variable),
+                    "{name}'s `{variable}` is not withheld: {withheld:?}"
+                );
+            }
+        }
+        // Anthropic's and the hosted providers of the other protocol.
+        assert!(with_a_key > 1, "{with_a_key} built-in key variable(s)");
+    }
+
     fn levels(effort: &str) -> Result<Option<String>, String> {
         // The fixture model has the levels low, medium and high.
         reasoning(
