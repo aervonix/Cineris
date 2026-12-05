@@ -70,7 +70,12 @@ tokio = { workspace = true, features = ["rt", "time"] }
 # The test that a process with a real debugger is told it is traced
 # (`harden::traced`): the test is the debugger, and services its events.
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { workspace = true, features = ["Win32_System_Diagnostics_Debug"] }
+windows-sys = { workspace = true, features = [
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
+    "Win32_System_StationsAndDesktops",
+] }
 
 [lints]
 workspace = true

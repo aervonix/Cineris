@@ -21,6 +21,8 @@ mod bare;
 mod confined;
 #[cfg(windows)]
 mod console;
+#[cfg(windows)]
+mod dacl_probe;
 mod harden;
 #[cfg(target_os = "linux")]
 mod helpers;
