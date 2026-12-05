@@ -784,7 +784,15 @@ fn start_session() -> io::Result<()> {
 pub(super) struct OutputPipe {
     pipe: PipeReader,
     stop: PipeReader,
+    /// Once the stop has been seen: how many bytes more may still be read
+    /// from what the pipe holds, without waiting.
+    draining: Option<usize>,
 }
+
+/// What a stopped reader still reads of its pipe, at most: a full pipe's
+/// worth at Linux's default size. The bytes written before the stop are
+/// read, and a process that goes on writing cannot keep the reader.
+const DRAIN_LIMIT: usize = 64 * 1024;
 
 /// The other end of the pipe that stops a read. Closing it is the signal.
 #[derive(Debug, Clone)]
@@ -796,7 +804,11 @@ impl OutputPipe {
     pub(super) fn new(pipe: PipeReader) -> io::Result<(Self, StopHandle)> {
         let (stop, writer) = io::pipe()?;
         Ok((
-            Self { pipe, stop },
+            Self {
+                pipe,
+                stop,
+                draining: None,
+            },
             StopHandle {
                 writer: Arc::new(Mutex::new(Some(writer))),
             },
@@ -804,6 +816,9 @@ impl OutputPipe {
     }
 
     pub(super) fn read(&mut self, buffer: &mut [u8]) -> io::Result<ReadOutcome> {
+        if let Some(left) = self.draining {
+            return self.drain(buffer, left);
+        }
         loop {
             let mut waits = [
                 libc::pollfd {
@@ -829,9 +844,11 @@ impl OutputPipe {
                 return Err(error);
             }
             // The stop pipe is never written: anything on it is its other
-            // end having closed.
+            // end having closed. What the pipe holds already was written
+            // before the stop, and is read first.
             if waits[1].revents != 0 {
-                return Ok(ReadOutcome::Stopped);
+                self.draining = Some(DRAIN_LIMIT);
+                return self.drain(buffer, DRAIN_LIMIT);
             }
             if waits[0].revents != 0 {
                 // There are bytes, or every writer is gone and this
@@ -843,6 +860,47 @@ impl OutputPipe {
                     Err(error) => return Err(error),
                 });
             }
+        }
+    }
+}
+
+impl OutputPipe {
+    /// A read after the stop: what the pipe holds now, up to `left` bytes
+    /// more, without waiting for more to come.
+    fn drain(&mut self, buffer: &mut [u8], left: usize) -> io::Result<ReadOutcome> {
+        loop {
+            if left == 0 {
+                return Ok(ReadOutcome::Stopped);
+            }
+            let mut wait = [libc::pollfd {
+                fd: self.pipe.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            }];
+            // SAFETY: `wait` is an array of one valid `pollfd` entry that
+            // lives for the length of the call, and the descriptor is open:
+            // `self` owns it. A timeout of 0 does not wait.
+            let ready = unsafe { libc::poll(wait.as_mut_ptr(), 1, 0) };
+            if ready == -1 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(error);
+            }
+            if wait[0].revents == 0 {
+                return Ok(ReadOutcome::Stopped);
+            }
+            let room = buffer.len().min(left);
+            return Ok(match self.pipe.read(&mut buffer[..room]) {
+                Ok(0) => ReadOutcome::Closed,
+                Ok(bytes) => {
+                    self.draining = Some(left - bytes);
+                    ReadOutcome::Bytes(bytes)
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            });
         }
     }
 }
@@ -859,6 +917,68 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+
+    /// What the pipe holds when the read is stopped was written before the
+    /// stop, and is read before the reader says it was stopped; then
+    /// nothing waits, though a writer still holds the pipe.
+    #[test]
+    fn a_stopped_read_gives_what_the_pipe_held_first() {
+        let (reader, mut writer) = io::pipe().expect("make a pipe");
+        let (mut output, stop) = OutputPipe::new(reader).expect("make the stop");
+        io::Write::write_all(&mut writer, b"shell-err\n").expect("write");
+        stop.stop();
+        let mut buffer = [0u8; 64];
+        assert!(matches!(
+            output.read(&mut buffer),
+            Ok(ReadOutcome::Bytes(10))
+        ));
+        assert_eq!(&buffer[..10], b"shell-err\n");
+        // Nothing more is there, and the writer still holds the pipe.
+        assert!(matches!(output.read(&mut buffer), Ok(ReadOutcome::Stopped)));
+        drop(writer);
+    }
+
+    /// A writer that goes on writing after the stop cannot keep the reader:
+    /// what it reads after the stop is at most [`DRAIN_LIMIT`].
+    #[test]
+    fn a_stopped_read_takes_at_most_a_pipes_worth() {
+        let (reader, mut writer) = io::pipe().expect("make a pipe");
+        let (mut output, stop) = OutputPipe::new(reader).expect("make the stop");
+        let piece = vec![b'x'; 16 * 1024];
+        io::Write::write_all(&mut writer, &piece).expect("write");
+        stop.stop();
+        let mut buffer = vec![0u8; 4096];
+        let mut after_the_stop = 0;
+        loop {
+            match output.read(&mut buffer).expect("read") {
+                ReadOutcome::Bytes(bytes) => {
+                    after_the_stop += bytes;
+                    // The writer keeps the pipe from ever running dry.
+                    io::Write::write_all(&mut writer, &buffer[..bytes]).expect("write");
+                }
+                ReadOutcome::Stopped => break,
+                ReadOutcome::Closed => panic!("the pipe is still open"),
+            }
+        }
+        assert_eq!(after_the_stop, DRAIN_LIMIT);
+    }
+
+    /// A stop with nothing in the pipe ends the read at once, and a pipe
+    /// whose writers have gone still reads as closed after a stop.
+    #[test]
+    fn a_stopped_read_with_nothing_to_give_ends_at_once() {
+        let (reader, writer) = io::pipe().expect("make a pipe");
+        let (mut output, stop) = OutputPipe::new(reader).expect("make the stop");
+        stop.stop();
+        let mut buffer = [0u8; 64];
+        assert!(matches!(output.read(&mut buffer), Ok(ReadOutcome::Stopped)));
+        drop(writer);
+        let (reader, writer) = io::pipe().expect("make a pipe");
+        let (mut output, stop) = OutputPipe::new(reader).expect("make the stop");
+        drop(writer);
+        stop.stop();
+        assert!(matches!(output.read(&mut buffer), Ok(ReadOutcome::Closed)));
+    }
 
     /// The count reads only part of the process table for a young tree,
     /// and all of it for an old one. Both must find the same members.
