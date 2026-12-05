@@ -931,6 +931,70 @@ fn a_change_to_either_file_is_seen_at_the_next_look() {
     assert!(project.is_current(&updated.snapshot));
 }
 
+/// Gives `file` a modification time `before` the clock's now.
+fn date(world: &World, file: &std::path::Path, before: std::time::Duration) {
+    let now = world.now();
+    let when = std::time::SystemTime::UNIX_EPOCH
+        + std::time::Duration::new(u64::try_from(now.unix_secs()).unwrap(), now.subsec_nanos());
+    std::fs::File::options()
+        .write(true)
+        .open(file)
+        .and_then(|opened| opened.set_modified(when - before))
+        .unwrap();
+}
+
+/// A stamp is the time and the size (on Unix the file and its change time
+/// too), so a second write of the same size inside one step of the file
+/// system's clock leaves it as it was: on Windows nothing else tells the
+/// two writes apart. A file modified within two seconds of a snapshot's
+/// reading is unsettled, and the snapshot is not current while it is,
+/// though the file looks as it was read: it is read again at every look,
+/// until a reading two seconds after the write. The times are set, and the
+/// clock is the test's: nothing waits.
+#[test]
+fn a_file_written_just_before_its_reading_is_read_again_until_it_settles() {
+    use std::time::Duration;
+
+    let world = World::new(scratch!("project_unsettled"));
+    world.write_store(MIXED);
+    world.write_shared(TEAM);
+    let store = world.store_file();
+    let shared = world.scratch.join("work/.cineris/profile.toml");
+    let project = world.project();
+    date(&world, &store, Duration::from_secs(10));
+    date(&world, &shared, Duration::from_secs(10));
+    let snapshot = project.load(None);
+    assert!(project.is_current(&snapshot), "both files are settled");
+
+    // The private store, written at the moment it is read.
+    date(&world, &store, Duration::ZERO);
+    let snapshot = project.load(Some(&snapshot));
+    assert!(project.looks_as_read(&snapshot));
+    assert!(
+        !project.is_current(&snapshot),
+        "a store written within two seconds of its reading is read again"
+    );
+    assert!(!project.is_current(&project.load(Some(&snapshot))));
+
+    // The shared file, written a second before.
+    date(&world, &store, Duration::from_secs(10));
+    date(&world, &shared, Duration::from_secs(1));
+    let snapshot = project.load(Some(&snapshot));
+    assert!(project.looks_as_read(&snapshot));
+    assert!(
+        !project.is_current(&snapshot),
+        "a shared file written within two seconds of its reading is read again"
+    );
+
+    // Two seconds on, the write is three seconds old: a reading now is
+    // current, and stays so.
+    world.clock.advance(Duration::from_secs(2));
+    let snapshot = project.load(Some(&snapshot));
+    assert!(project.is_current(&snapshot));
+    world.clock.advance(Duration::from_secs(60));
+    assert!(project.is_current(&snapshot));
+}
+
 /// The write's own guards, which the read's stand in front of: a link put
 /// at the shared file's name, or at `.cineris`, between the read and the
 /// write is not written through either.

@@ -34,7 +34,6 @@ One line an item: what it covers and who settles it. It is the place to look fir
 
 ### cineris-base
 
-- [a-break-of-the-test-hooks-permits-caught-only-sometimes](a-break-of-the-test-hooks-permits-caught-only-sometimes.md): The break `tooling-7/one-let-go-lets-every-thread-go` is caught by its own test only some of the time: a break run can call it not caught, and say so again, with nothing changed. Owner: the next small-fix session.
 - [a-windows-program-lookup-takes-a-file-with-no-extension](a-windows-program-lookup-takes-a-file-with-no-extension.md): On Windows, looking a program up by name takes a file of that name with no extension before a later folder's `.exe`, and then fails to start it. Owner: step 32 (hardening pass).
 - [an-aws-secret-key-beside-its-id-is-not-masked](an-aws-secret-key-beside-its-id-is-not-masked.md): The secret filter masks an AWS access key id (`AKIA…`) but not the secret access key printed beside it, and `/export` and the first run's import rely on the filter's formats. Owner: step 32.
 - [log-crate-bridge](log-crate-bridge.md): The logging subscriber has no bridge for dependencies that log through the `log` crate at `warn` and above. Owner: step 32, or the first step whose dependency needs it.
@@ -77,7 +76,6 @@ One line an item: what it covers and who settles it. It is the place to look fir
 - [a-rewind-not-told-to-the-sessions-other-clients](a-rewind-not-told-to-the-sessions-other-clients.md): A rewind or undo made by one client of a session is not told to its other clients, which go on showing, copying and undoing the branch as it was. Owner: step 32.
 - [a-sessions-open-walks-the-same-paths-again](a-sessions-open-walks-the-same-paths-again.md): Windows' integration tier is about 7 s from its failure line on an 8 ms runner, and what is left of a Windows session's extra cost (the open's 29 walks, the first private folder's look-ups, the tools' assembly) is for step 33's performance pass. Owner: step 33, its performance pass.
 - [a-supervisor-lowering-a-wait](a-supervisor-lowering-a-wait.md): A client that is not a `user` is refused every tighten-only key in `session/new`'s overrides, a shorter value too; taking a lower one needs a comparison with a second load. Owner: step 37.
-- [a-test-of-the-map-turned-off-that-can-miss-its-break-under-load](a-test-of-the-map-turned-off-that-can-miss-its-break-under-load.md): The test that a session with the map turned off starts no background pass can miss its break under load: with the break, the pass it should see may not have reached its gate before the session closes. Owner: the maintainers, a small-fix session.
 - [an-approved-hooks-gate-is-held-on-every-call](an-approved-hooks-gate-is-held-on-every-call.md): A trusted project's approved hook command that is changed, taken out, turned off or broken holds a failing gate on every call and every prompt, since its pin keeps only a hash and what it gated is not known. Owner: step 32.
 - [an-exec-argument-is-not-checked-against-the-code-pages-best-fit](an-exec-argument-is-not-checked-against-the-code-pages-best-fit.md): An extension's program is refused an argument with one of a list of characters a Windows code page's best fit turns into `"`, `\` or `-`; an argument is not converted as Windows converts it, so a character the list does not name gets through. Owner: step 32 (hardening pass).
 - [an-extensions-progress-is-shown-only-when-its-tool-call-ends](an-extensions-progress-is-shown-only-when-its-tool-call-ends.md): An extension's `cineris.progress` lines are added to its tool's output only when the call ends, and a hook's or a command's are kept nowhere. Owner: step 32 (hardening pass).
@@ -109,7 +107,6 @@ One line an item: what it covers and who settles it. It is the place to look fir
 ### cineris-knowledge
 
 - [a-promote-while-a-confined-command-runs](a-promote-while-a-confined-command-runs.md): A promote made from another process while a confined command of the same project runs is taken for a change from outside, and stops that command's turn. Owner: a fix session that changes the continuity check.
-- [a-same-size-rewrite-within-a-clock-tick-on-windows](a-same-size-rewrite-within-a-clock-tick-on-windows.md): On Windows a file's stamp is its time and size, so a same-size rewrite within the clock's tick is not seen by the look for a changed profile. Owner: a step that changes `cineris-base`'s `watch`, or step 32.
 - [the-item-an-entry-was-learned-from](the-item-an-entry-was-learned-from.md): An entry's source has the session and the date and not the item: the tools' contract gives a tool no call id. Owner: a step that changes the tools' contract, or step 24.
 - [which-test-of-a-flaky-command-flipped](which-test-of-a-flaky-command-flipped.md): A flaky entry names a command, not the test that flipped, so a check's retry runs the whole command and may call a real failure flaky. Owner: step 52, with its per-ecosystem test selection.
 
@@ -134,7 +131,6 @@ One line an item: what it covers and who settles it. It is the place to look fir
 ### cineris-policy
 
 - [a-hook-cannot-run-a-line-read-as-only-reading-where-another-program-may-run](a-hook-cannot-run-a-line-read-as-only-reading-where-another-program-may-run.md): On Windows, and in a PowerShell or `cmd` session, an extension's script hook can never run a line the engine reads as only reading (`git status`, `cat notes.txt`), and no rule of the user's changes that; settled with the engine's judging of a program by the session's shell. Owner: step 32 (hardening pass).
-- [a-store-lock-let-go-before-its-write-survives-every-test](a-store-lock-let-go-before-its-write-survives-every-test.md): Letting the trust store's or the approvals store's lock go between their read and their write survives every test: no test has a second writer come between them. Owner: the next small-fix session.
 - [an-extensions-program-is-judged-by-the-sessions-shell](an-extensions-program-is-judged-by-the-sessions-shell.md): The permission engine judges an extension's program by a line in the session's shell, whose own commands and aliases are not the program that runs; step 28 asks about what PowerShell and `cmd` call read-only rather than allow it. Owner: step 32 (hardening pass).
 - [approvals-signed-with-a-key-that-needs-a-person](approvals-signed-with-a-key-that-needs-a-person.md): Since the signed approvals step's first pull request the user's pins and each project's trust count only signed by the key the person's password makes, and since its second the stored "always allow" rules and the accepted commands of what was learned do too, and the registration cache counts only at the registration a signed pin carries; the user's own configuration still approves unsigned. Owner: the signed approvals step's third pull request, the maintainers.
 - [cd-readings-the-analysis-does-not-share](cd-readings-the-analysis-does-not-share.md): The command analysis reads `cd` differently from bash (mode-000 directories) and probably from Git for Windows. Owner: step 32, with a Windows run.
@@ -270,7 +266,6 @@ One line an item: what it covers and who settles it. It is the place to look fir
 
 ### Windows
 
-- [a-file-rewritten-at-its-size-within-one-clock-step-goes-unseen-on-windows](a-file-rewritten-at-its-size-within-one-clock-step-goes-unseen-on-windows.md): On Windows, a reader that tells a changed file by its modification time and size alone misses a rewrite of the same size inside one step of the file system's clock, and the knowledge store is one. Owner: the maintainers.
 - [key-latency-over-conpty](key-latency-over-conpty.md): A key through ConPTY on a hosted Windows runner takes 16 ms at the median, against 2 ms. Owner: the owner; before step 23.
 - [the-windows-terminal-check-of-step-25](the-windows-terminal-check-of-step-25.md): The checklist for the real interface on Windows Terminal, step 25's `pr3-wt-checklist.md`, has not been run. Owner: the owner (Windows Terminal check).
 

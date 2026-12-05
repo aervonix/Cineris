@@ -783,3 +783,58 @@ fn the_aggregates_are_read_again_only_when_they_are_not_the_files() {
     );
     world.run(core.shutdown());
 }
+
+/// Aggregates read from a file modified within two seconds of the report
+/// are not kept: the file's state (the file, its length, its time) could
+/// not tell a rewrite of it in place, at its length and in the same step of
+/// the file system's clock, from the file read. The next report reads it
+/// again, until it settles. The file's time is set, and the clock is the
+/// world's: nothing waits.
+#[test]
+fn the_aggregates_of_a_file_written_a_moment_before_are_read_again() {
+    let world = World::new("usage_unsettled", [says("Done.")]);
+    let stats = cineris_stats::StatsDir::new(world.dirs().state.unwrap().join("stats"));
+    let recording = world.core_with(|options| options.zone = Some(cineris_base::Zone::utc()));
+    world.run(async {
+        let front = Front::start(&world, &recording).await;
+        front.turn("go").await;
+        front.close().await;
+        recording.shutdown().await;
+    });
+    let core = world.core_with(|options| options.zone = Some(cineris_base::Zone::utc()));
+    let date = |before: Duration| {
+        let now = cineris_base::Clock::now(&world.clock);
+        let when = std::time::SystemTime::UNIX_EPOCH
+            + Duration::new(u64::try_from(now.unix_secs()).unwrap(), now.subsec_nanos());
+        std::fs::File::options()
+            .write(true)
+            .open(stats.aggregates_file())
+            .and_then(|file| file.set_modified(when - before))
+            .unwrap();
+    };
+    // Written at the moment of the reports.
+    date(Duration::ZERO);
+    let before = cineris_stats::reads(&stats);
+    let _ = world.run(report(&core, UsageRange::Today));
+    let reading = cineris_stats::reads(&stats) - before;
+    let before = cineris_stats::reads(&stats);
+    let again = world.run(report(&core, UsageRange::Today));
+    assert_eq!(again.totals.requests, 1);
+    assert_eq!(
+        cineris_stats::reads(&stats) - before,
+        reading,
+        "the aggregates of an unsettled file were kept"
+    );
+
+    // Settled: read once more (its time moved), then kept.
+    date(Duration::from_secs(10));
+    let _ = world.run(report(&core, UsageRange::Today));
+    let before = cineris_stats::reads(&stats);
+    let _ = world.run(report(&core, UsageRange::Today));
+    assert_eq!(
+        cineris_stats::reads(&stats) - before,
+        reading - 1,
+        "the aggregates of a settled file were read again"
+    );
+    world.run(core.shutdown());
+}

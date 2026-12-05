@@ -180,6 +180,14 @@ fn the_outline_tool_and_a_large_read_have_the_indexs_outlines() {
 
 /// With no map, a session makes nothing ahead: no background pass, no
 /// cache (the review of step 18).
+///
+/// What the session decided is read from the points where it decides
+/// ([`cineris_core::THE_MAP_PASS_IS_STARTED`] and
+/// [`cineris_core::NO_MAP_PASS_IS_STARTED`]), which every arrival passes
+/// and is counted at, once the session is open: a pass started and then
+/// slowed by the machine's load, and cancelled at the close before it
+/// touched a file, is seen as started all the same. The gate and the cache
+/// are looked at too, after the close.
 #[test]
 fn with_the_map_off_no_pass_runs_in_the_background() {
     let world = World::new("index_map_off", [says("Done.")]);
@@ -195,8 +203,19 @@ fn with_the_map_off_no_pass_runs_in_the_background() {
             true
         }));
     });
+    // Every arrival passes, and is counted.
+    let started =
+        cineris_testkit::Hold::new(cineris_core::THE_MAP_PASS_IS_STARTED).skipping(usize::MAX);
+    let not_started =
+        cineris_testkit::Hold::new(cineris_core::NO_MAP_PASS_IS_STARTED).skipping(usize::MAX);
     world.run(async {
         let front = Front::start(&world, &core).await;
+        // The session is open: it has decided.
+        assert_eq!(
+            (started.arrivals(), not_started.arrivals()),
+            (0, 1),
+            "the opening session decided once, and started no pass"
+        );
         front.turn("go").await;
         assert!(map_notices(&front).is_empty());
         front.close().await;

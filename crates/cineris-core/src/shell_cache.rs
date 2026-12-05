@@ -7,6 +7,10 @@
 //! headless run's 212 ms on a hosted Windows runner (step 13b). So the
 //! answer is kept here, under the shell's resolved path, its size and its
 //! modification time: a shell that is replaced or updated is asked again.
+//! A shell modified within two seconds of when it was looked at is
+//! unsettled (`cineris_base::is_unsettled`): another write of the same size
+//! could leave its time as it was, so its answer is not kept, and it is
+//! asked again the next time.
 //!
 //! On a miss the session starts with the shell's name and no version, and
 //! the shell is asked on a thread of its own, which writes the answer here
@@ -28,7 +32,7 @@
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use cineris_base::{AtomicWriteOptions, Clock, write_atomic};
+use cineris_base::{AtomicWriteOptions, Clock, UtcTime, write_atomic};
 use serde_json::{Value, json};
 
 /// The file's name in the state directory.
@@ -51,26 +55,26 @@ pub(crate) struct Stamp {
     size: u64,
     /// Nanoseconds since 1970, as text: a `u128` is not a JSON number.
     modified: String,
+    /// Whether the program was modified more than two seconds from when
+    /// the stamp was taken: an answer is kept only for a settled stamp,
+    /// which a later write of the same size cannot leave as it is.
+    settled: bool,
 }
 
 impl Stamp {
-    /// The stamp of `program` now. `None` when the file cannot be looked
-    /// at, or `program` is not an absolute path, which leaves the shell to
-    /// be asked.
-    pub(crate) fn of(program: &Path) -> Option<Self> {
+    /// The stamp of `program` now, which is `taken` by the core's clock.
+    /// `None` when the file cannot be looked at, or `program` is not an
+    /// absolute path, which leaves the shell to be asked.
+    pub(crate) fn of(program: &Path, taken: UtcTime) -> Option<Self> {
         let program = resolved(program)?;
         let metadata = std::fs::metadata(&program).ok()?;
-        let modified = metadata
-            .modified()
-            .ok()?
-            .duration_since(UNIX_EPOCH)
-            .ok()?
-            .as_nanos()
-            .to_string();
+        let time = metadata.modified().ok()?;
+        let modified = time.duration_since(UNIX_EPOCH).ok()?.as_nanos().to_string();
         Some(Self {
             program,
             size: metadata.len(),
             modified,
+            settled: !cineris_base::is_unsettled(Some(time), taken),
         })
     }
 
@@ -110,6 +114,11 @@ pub(crate) fn lookup(file: &Path, stamp: &Stamp) -> Option<String> {
 /// the log and changes nothing: the shell is asked again next time.
 pub(crate) fn store(file: &Path, stamp: &Stamp, version: &str, clock: &dyn Clock) {
     if !plausible(version) {
+        return;
+    }
+    // A shell written a moment before it was looked at could be written
+    // again at its size with the same time: what it answered is not kept.
+    if !stamp.settled {
         return;
     }
     let Some(program) = stamp.program.to_str() else {
@@ -192,10 +201,48 @@ mod tests {
         FakeClock::starting_at("2026-11-13T10:00:00Z").unwrap()
     }
 
+    /// When the tests look at a program: the clock's time, well after the
+    /// programs they write.
+    fn now() -> UtcTime {
+        clock().now()
+    }
+
+    /// A shell modified within two seconds of when it was looked at is
+    /// unsettled: a write of the same size in the same step of the file
+    /// system's clock would leave its stamp as it is, so its answer is not
+    /// kept, and it is asked again. Settled, it is kept. The program's time
+    /// is set, and the clock is the test's: nothing waits.
+    #[test]
+    fn the_answer_of_a_shell_written_a_moment_before_is_not_kept() {
+        let place = place("unsettled");
+        let at = |before: std::time::Duration| {
+            let now = now();
+            let time = UNIX_EPOCH
+                + std::time::Duration::new(
+                    u64::try_from(now.unix_secs()).unwrap(),
+                    now.subsec_nanos(),
+                );
+            std::fs::File::options()
+                .write(true)
+                .open(&place.program)
+                .unwrap()
+                .set_modified(time - before)
+                .unwrap();
+        };
+        at(std::time::Duration::from_secs(1));
+        let stamp = Stamp::of(&place.program, now()).unwrap();
+        store(&place.file, &stamp, "7.4.6", &clock());
+        assert_eq!(lookup(&place.file, &stamp), None, "an unsettled shell");
+        at(std::time::Duration::from_secs(2));
+        let stamp = Stamp::of(&place.program, now()).unwrap();
+        store(&place.file, &stamp, "7.4.6", &clock());
+        assert_eq!(lookup(&place.file, &stamp), Some("7.4.6".to_owned()));
+    }
+
     #[test]
     fn a_version_kept_is_found_while_the_shell_is_the_same() {
         let place = place("same");
-        let stamp = Stamp::of(&place.program).unwrap();
+        let stamp = Stamp::of(&place.program, now()).unwrap();
         assert_eq!(lookup(&place.file, &stamp), None);
         store(&place.file, &stamp, "7.4.6", &clock());
         assert_eq!(lookup(&place.file, &stamp), Some("7.4.6".to_owned()));
@@ -204,7 +251,7 @@ mod tests {
     #[test]
     fn a_changed_size_or_time_or_program_asks_again() {
         let place = place("changed");
-        let stamp = Stamp::of(&place.program).unwrap();
+        let stamp = Stamp::of(&place.program, now()).unwrap();
         store(&place.file, &stamp, "7.4.6", &clock());
         let other_size = Stamp {
             size: stamp.size + 1,
@@ -237,7 +284,7 @@ mod tests {
     #[test]
     fn a_shell_is_kept_under_its_resolved_path() {
         let place = place("resolved");
-        let stamp = Stamp::of(&place.program).unwrap();
+        let stamp = Stamp::of(&place.program, now()).unwrap();
         let real = std::fs::canonicalize(&place.program).unwrap();
         assert_eq!(
             stamp.program,
@@ -251,12 +298,12 @@ mod tests {
         {
             let link = place.program.with_file_name("pwsh-link");
             std::os::unix::fs::symlink(&place.program, &link).unwrap();
-            assert_eq!(Stamp::of(&link).unwrap().program, stamp.program);
+            assert_eq!(Stamp::of(&link, now()).unwrap().program, stamp.program);
         }
         // The same file by a relative path, which leads to it from here.
         if let Some(relative) = relative_to_here(&place.program) {
             assert!(relative.is_relative() && relative.is_file());
-            assert_eq!(Stamp::of(&relative), None);
+            assert_eq!(Stamp::of(&relative, now()), None);
         }
     }
 
@@ -293,7 +340,7 @@ mod tests {
     #[test]
     fn a_file_that_is_not_understood_is_a_miss() {
         let place = place("corrupt");
-        let stamp = Stamp::of(&place.program).unwrap();
+        let stamp = Stamp::of(&place.program, now()).unwrap();
         for content in [
             "not json".to_owned(),
             json!({"shape": 2, "shells": []}).to_string(),
@@ -318,6 +365,7 @@ mod tests {
                 program: place.program.with_file_name(format!("shell{index}")),
                 size: 1,
                 modified: "1".to_owned(),
+                settled: true,
             };
             store(&place.file, &stamp, "1.0", &clock());
         }

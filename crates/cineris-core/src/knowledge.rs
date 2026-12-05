@@ -504,14 +504,22 @@ impl Knowledge {
     /// is not used: the files are read again, here, under the rules' own
     /// lock, and the rules made from that reading. Files that go on
     /// changing under it leave no learned rule in force.
+    ///
+    /// Here a snapshot is the files' when they look as it read them
+    /// (`Project::looks_as_read`), settled or not: asked whether it is
+    /// current (`Project::is_current`), a reading of files written a
+    /// moment ago never would be, and no learned rule would be in force for
+    /// two seconds after each write. The rule of the unsettled file is
+    /// kept by the looks that read the files again (a turn's, and the one
+    /// before each command is decided), which hand a fresh reading here.
     fn give_rules(&self, snapshot: &Arc<Snapshot>) -> Arc<Snapshot> {
         let mut given = lock(&self.learned);
         let mut snapshot = Arc::clone(snapshot);
-        let mut current = self.project.is_current(&snapshot);
+        let mut current = self.project.looks_as_read(&snapshot);
         let mut reloads = 0;
         while !current && reloads < MAX_RELOADS {
             snapshot = Arc::new(self.project.load(Some(&snapshot)));
-            current = self.project.is_current(&snapshot);
+            current = self.project.looks_as_read(&snapshot);
             reloads += 1;
         }
         let now = self.project.now();

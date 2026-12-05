@@ -1506,6 +1506,39 @@ fn accepted(world: &World, line: &str) -> String {
     added.changed[0].id.as_str().to_owned()
 }
 
+/// A store written a moment ago is unsettled: its stamp cannot show a
+/// rewrite of the same size in the same step of the clock, so it is read
+/// again at every look until two seconds have passed since
+/// (`Project::is_current`). What it accepted still runs unasked meanwhile:
+/// the rules are made from a reading that looks as the files do, settled or
+/// not (`Project::looks_as_read`). The store's time is set to the world's
+/// clock, which the test does not move, so it stays unsettled throughout.
+#[test]
+fn sys_an_accepted_command_runs_unasked_while_its_store_was_just_written() {
+    let mut world = World::new("knowledge_unsettled", []);
+    let line = passing(&world);
+    world.provider = cineris_testkit::ScriptedProvider::new([run("c1", &line), says("Done.")]);
+    accepted(&world, &line);
+    let now = world.clock.now();
+    let written = std::time::SystemTime::UNIX_EPOCH
+        + std::time::Duration::new(u64::try_from(now.unix_secs()).unwrap(), now.subsec_nanos());
+    std::fs::File::options()
+        .write(true)
+        .open(store_file(&world, &world.workspace))
+        .unwrap()
+        .set_modified(written)
+        .unwrap();
+    let core = world.core_with(|options| options.trust_project = true);
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        // An unanswered question fails the test at once.
+        front.turn("test it").await;
+        assert!(front.approvals().is_empty(), "the accepted command asked");
+        assert_eq!(front.results().len(), 1, "{:?}", front.results());
+        front.close().await;
+    });
+}
+
 /// Step 17's case, closed by the re-decide step of step 12: a learned
 /// command turned off while an earlier call of the same response waits
 /// for its answer. The command was allowed when it was planned, and waits

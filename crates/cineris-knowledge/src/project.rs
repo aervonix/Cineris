@@ -191,9 +191,20 @@ pub struct Snapshot {
     shared_stands_in: bool,
     private_stamp: FileStamp,
     shared_stamp: FileStamp,
+    /// When the stamps were taken, by the project's clock: a file modified
+    /// within two seconds of it is unsettled, and its stamp proves nothing
+    /// ([`Project::is_current`]).
+    taken: UtcTime,
 }
 
 impl Snapshot {
+    /// Whether either file was modified within two seconds of when the
+    /// snapshot was taken: its stamp then proves nothing.
+    fn unsettled(&self) -> bool {
+        self.private_stamp.is_unsettled_at(self.taken)
+            || self.shared_stamp.is_unsettled_at(self.taken)
+    }
+
     /// Every entry: the private store's in its order, then the shared
     /// file's in its order.
     #[must_use]
@@ -437,6 +448,8 @@ impl Project {
     /// when there is no `previous`).
     #[must_use]
     pub fn load(&self, previous: Option<&Snapshot>) -> Snapshot {
+        // Before either stamp, so that no stamp is of a moment after it.
+        let taken = self.now();
         let loaded = self.store.load();
         let mut problems = Vec::new();
         let degraded = loaded.problem.is_some();
@@ -475,6 +488,7 @@ impl Project {
             (degraded, shared_stands_in),
             loaded.stamp,
             shared_stamp,
+            taken,
         )
     }
 
@@ -508,11 +522,32 @@ impl Project {
         }
     }
 
-    /// Whether both files look as they did when `snapshot` was read: two
-    /// `stat` calls. `false` means [`load`](Self::load) should be called
-    /// again.
+    /// Whether `snapshot` is still the files': both look as they did when
+    /// it was read, and neither had been modified within two seconds of
+    /// that (`cineris_base::UNSETTLED_WINDOW`). Two `stat` calls. `false`
+    /// means [`load`](Self::load) should be called again.
+    ///
+    /// A stamp is the modification time and the size (on Unix the file
+    /// and its change time too), and a second write of the same size in
+    /// the same step of the file system's clock leaves it as it was. So a
+    /// file written just before the snapshot is read again at every look
+    /// until two seconds have passed since, as the configuration's reload
+    /// does (`cineris_base::WatchList`): a rewrite of the same size within
+    /// one clock step is not missed, and only how often the files are read
+    /// changes.
     #[must_use]
     pub fn is_current(&self, snapshot: &Snapshot) -> bool {
+        self.looks_as_read(snapshot) && !snapshot.unsettled()
+    }
+
+    /// Whether both files look as they did when `snapshot` was read, by
+    /// their stamps alone: two `stat` calls. A snapshot just read looks as
+    /// read even when a file in it is unsettled: this is the question
+    /// whether another change came after it, and
+    /// [`is_current`](Self::is_current) the question whether to read the
+    /// files again.
+    #[must_use]
+    pub fn looks_as_read(&self, snapshot: &Snapshot) -> bool {
         self.store.stamp() == snapshot.private_stamp
             && FileStamp::of(&self.shared_file()) == snapshot.shared_stamp
     }
@@ -529,6 +564,7 @@ impl Project {
         previous: Option<&Snapshot>,
     ) -> Snapshot {
         cineris_base::hook::point(BEFORE_THE_SNAPSHOT);
+        let taken = self.now();
         let shared_stamp = FileStamp::of(&self.shared_file());
         let mut problems = Vec::new();
         let (shared, shared_stands_in) = self.shared_or(previous, &mut problems);
@@ -540,6 +576,7 @@ impl Project {
             (false, shared_stands_in),
             private_stamp,
             shared_stamp,
+            taken,
         )
     }
 
@@ -781,6 +818,7 @@ fn snapshot(
     (degraded, shared_stands_in): (bool, bool),
     private_stamp: FileStamp,
     shared_stamp: FileStamp,
+    taken: UtcTime,
 ) -> Snapshot {
     let mut entries = private.entries.clone();
     let own: BTreeSet<[u8; 32]> = private
@@ -806,6 +844,7 @@ fn snapshot(
         shared_stands_in,
         private_stamp,
         shared_stamp,
+        taken,
     }
 }
 

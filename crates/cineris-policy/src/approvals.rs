@@ -120,6 +120,12 @@ use crate::signed::{
 use crate::store_lock;
 use crate::trust::Checked;
 
+/// A point of the store's (`cineris_base::hook`): a change has read the
+/// file and changed it, under the lock, and is about to write it. A test
+/// holds it to bring a second writer in between a read and its write.
+pub const BEFORE_THE_APPROVALS_ARE_WRITTEN: &str =
+    "approvals: the file is read and changed, and is about to be written";
+
 /// The version of the file's format this build writes.
 const VERSION: u32 = 2;
 
@@ -910,6 +916,7 @@ impl ApprovalStore {
         let mut file = self.read_file()?;
         let (answer, changed) = change(&mut file)?;
         if changed {
+            cineris_base::hook::point(BEFORE_THE_APPROVALS_ARE_WRITTEN);
             self.write(&file)?;
         }
         Ok(answer)
@@ -1184,6 +1191,70 @@ mod tests {
         refused(store.strip_signature().map(drop));
         refused(store.fold(person.key()).map(drop));
         assert_eq!(store.held().unwrap(), (0, true));
+    }
+
+    /// Two sessions that change the store at once never lose each other's
+    /// change: the lock is held from the read to the write, as the pins'
+    /// store holds its own. The test chooses the order. Two approvals are
+    /// stored; the first writer, withdrawing one, has read the file under
+    /// the lock and is stopped before its write
+    /// (`BEFORE_THE_APPROVALS_ARE_WRITTEN`), and a second, withdrawing the
+    /// other, comes then. The lock is held, so the second waits for it, and
+    /// reads the file only once the first has written it: both withdrawals
+    /// are kept. Where nothing held the lock, the second would read the
+    /// file the first read: the test waits until it too is stopped before
+    /// its write, and whichever then writes last writes back a file without
+    /// the other's withdrawal, every time. No wait is on a clock, and none
+    /// is for a thread in the system's lock, where a test cannot see it.
+    #[test]
+    fn a_writer_between_anothers_read_and_write_waits_and_both_changes_are_kept() {
+        use crate::store_lock::tests::{Scratch, is_held};
+
+        let scratch = Scratch::new();
+        let file = scratch.0.join("approvals").join("k.toml");
+        let person = crate::test_support::Person::new();
+        for pattern in ["make *", "ls *"] {
+            let store = store_at(&file);
+            let proposal = store
+                .propose(
+                    ApprovalChange::Allow(vec![allow(pattern)]),
+                    &person.verifier(),
+                )
+                .unwrap()
+                .unwrap();
+            store
+                .commit(
+                    &proposal,
+                    &person.sign(proposal.statement()),
+                    &person.verifier(),
+                )
+                .unwrap();
+        }
+        assert_eq!(store_at(&file).held().unwrap(), (2, true));
+        let hold = cineris_testkit::Hold::new(BEFORE_THE_APPROVALS_ARE_WRITTEN);
+        // A store of its own for each, as each session has.
+        let writer = |id: &'static str| {
+            let store = store_at(&file);
+            std::thread::spawn(move || store.withdraw(&[ApprovalId::new(id)]))
+        };
+        let first = writer("ap_1");
+        hold.reach();
+        // The first has read the file, and has not written it.
+        let kept_out = is_held(&file);
+        let second = writer("ap_2");
+        if !kept_out {
+            // Nothing keeps the second out: it reads what the first read.
+            hold.reach_times(2);
+        }
+        hold.release();
+        assert_eq!(first.join().unwrap().unwrap(), 1);
+        assert_eq!(second.join().unwrap().unwrap(), 1);
+        assert_eq!(hold.timed_out(), 0, "a writer was let go by the bound");
+        assert_eq!(
+            store_at(&file).held().unwrap().0,
+            0,
+            "a withdrawal was lost"
+        );
     }
 
     /// The review of the second pull request's first part: a counter at

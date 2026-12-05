@@ -88,6 +88,21 @@ pub const BEFORE_THE_PUT_BACK_IS_ASKED: &str =
 /// back. An awaited point ([`cineris_base::hook::await_point!`]).
 pub const BEFORE_A_SESSION_ENDS: &str = "core: a session is to end, and is still open";
 
+/// A session that is opening has decided to start the repository index's
+/// first pass in the background (the map is on), and has not started it.
+/// An awaited point ([`cineris_base::hook::await_point!`]): a test counts
+/// the arrivals at it and at [`NO_MAP_PASS_IS_STARTED`] once the session is
+/// open, so that what it decided is seen whatever the pass did after.
+pub const THE_MAP_PASS_IS_STARTED: &str =
+    "core: an opening session starts the index's first pass in the background";
+
+/// A session that is opening has decided to start no background pass of
+/// the repository index (no index, or the map is off). An awaited point
+/// ([`cineris_base::hook::await_point!`]), the other side of
+/// [`THE_MAP_PASS_IS_STARTED`].
+pub const NO_MAP_PASS_IS_STARTED: &str =
+    "core: an opening session starts no background pass of the index";
+
 /// Where a rewind goes back to.
 #[derive(Debug, Clone)]
 enum Back {
@@ -1029,7 +1044,10 @@ impl Core {
         // on the path that puts the session together. With no map there is
         // nothing to make ahead: the `outline` tool reads what it needs.
         if let Some(repo) = repo.as_ref().filter(|_| loaded.settings.index.map) {
+            cineris_base::hook::await_point!(THE_MAP_PASS_IS_STARTED);
             repo.warm();
+        } else {
+            cineris_base::hook::await_point!(NO_MAP_PASS_IS_STARTED);
         }
         self.probe_context(&handle, &loaded);
         let live = Arc::new(Live {

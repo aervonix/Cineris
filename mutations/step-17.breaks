@@ -1089,7 +1089,7 @@ caught-by:
 rule: The learned rules are made only from a reading of the files that is still the files' while the rules are held: one that another change overtook is read again.
 file: crates/cineris-core/src/knowledge.rs
 in: Knowledge::give_rules
-find: let mut current = self.project.is_current(&snapshot);
+find: let mut current = self.project.looks_as_read(&snapshot);
 replace: let mut current = true;
 caught-by:
     cineris-core::it knowledge::sys_a_snapshot_another_change_overtook_does_not_put_a_rule_back

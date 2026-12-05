@@ -24,8 +24,32 @@ use crate::time::UtcTime;
 /// How close to "now" a file's modification time can be for a later change
 /// to go unseen: file systems record times in steps as coarse as two
 /// seconds, so a second write inside the same step leaves the time as it
-/// was.
-const UNSETTLED_WINDOW: Duration = Duration::from_secs(2);
+/// was. A file modified this close to the moment its stamp was taken is
+/// **unsettled** ([`is_unsettled`]): its stamp cannot be trusted to tell
+/// a later write of the same size from it.
+pub const UNSETTLED_WINDOW: Duration = Duration::from_secs(2);
+
+/// Whether a file last modified at `modified` was modified so shortly
+/// before (or, by a skewed clock, after) `taken`, the moment its stamp was
+/// taken, that another write could hide behind the same modification time:
+/// within [`UNSETTLED_WINDOW`] of it. A time the file system does not give
+/// is not unsettled.
+///
+/// The rule every reader that tells a changed file by its time and size
+/// follows: a stamp of an unsettled file is not taken as proof that the
+/// file is as it was, and the file is read again (on Windows a stamp is the
+/// time and the size alone; on Unix the change time, which moves once a
+/// tick on some file systems, too). Only how often a file is read changes.
+#[must_use]
+pub fn is_unsettled(modified: Option<SystemTime>, taken: UtcTime) -> bool {
+    let Some(modified) = modified.and_then(UtcTime::from_system) else {
+        return false;
+    };
+    let apart = taken
+        .duration_since(modified)
+        .or_else(|| modified.duration_since(taken));
+    apart.is_some_and(|apart| apart < UNSETTLED_WINDOW)
+}
 
 /// What a file looked like at one moment: enough to tell, later, that it
 /// has changed.
@@ -77,6 +101,15 @@ impl FileStamp {
     #[must_use]
     pub fn exists(&self) -> bool {
         !matches!(self, Self::Missing)
+    }
+
+    /// Whether the file was modified within [`UNSETTLED_WINDOW`] of
+    /// `taken`, the moment this stamp was taken ([`is_unsettled`]): a
+    /// later stamp equal to this one does not show that the file is as it
+    /// was. A missing or unreadable file is never unsettled.
+    #[must_use]
+    pub fn is_unsettled_at(&self, taken: UtcTime) -> bool {
+        is_unsettled(self.modified(), taken)
     }
 
     fn modified(&self) -> Option<SystemTime> {
@@ -264,13 +297,7 @@ impl WatchList {
 /// after) its stamp was taken that another write could hide behind the same
 /// modification time.
 fn unsettled(stamp: &FileStamp, taken: UtcTime) -> bool {
-    let Some(modified) = stamp.modified().and_then(UtcTime::from_system) else {
-        return false;
-    };
-    let apart = taken
-        .duration_since(modified)
-        .or_else(|| modified.duration_since(taken));
-    apart.is_some_and(|apart| apart < UNSETTLED_WINDOW)
+    stamp.is_unsettled_at(taken)
 }
 
 #[cfg(test)]
