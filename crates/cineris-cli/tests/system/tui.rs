@@ -227,7 +227,7 @@ fn first_frame(session: &mut Session, phases: &Phases) {
 /// and `sys_attach_ends_when_the_server_goes`). A test of what an approval
 /// does with a key is not the place to measure it: squeezed onto two cores
 /// beside six busy loops (`stress --cores 2 --load 6`), `attach`'s first
-/// frame passed the bound by 4 to 50 ms on a Windows runner, which failed
+/// frame passed the bound by 4 to 58 ms on a Windows runner, which failed
 /// the approvals' tests for nothing they test (try runs 47521984528 and
 /// 47541018771, small fixes IV).
 fn first_frame_untimed(session: &mut Session, phases: &Phases) {
