@@ -1,0 +1,156 @@
+# Step 29, the `source` read, `/extend <name>`'s mark and `ext add`'s diff:
+# what a read reaches, from where, who is asked and when not, what the model
+# is given, and what `ext add` shows of a change. Broken one at a time, with
+# the tests that must fail (step 29's design, sections 5, 6 and 8).
+
+[break] a-projects-extension-is-read
+rule: The `source` read reaches only the person's own extension that stands approved in the session, never a project's.
+file: crates/cineris-core/src/ext/propose.rs
+find: one.name() == name && one.approved().source == cineris_ext::source::Source::User
+replace: one.name() == name
+caught-by:
+    cineris-core::it proposing_source::a_projects_extension_is_refused_unasked
+
+[break] a-version-the-pins-no-longer-approve-is-read
+rule: The version read is the one the person's pins approve now, as well as the one the session loaded.
+file: crates/cineris-core/src/ext/propose.rs
+find: let Some(hash) = pinned.filter(|hash| *hash == loaded_hash) else {
+replace: let Some(hash) = Some(loaded_hash) else {
+caught-by:
+    cineris-core::it proposing_source::a_pin_moved_since_the_session_loaded_it_refuses_the_read
+
+[break] a-read-is-never-asked
+rule: A read is asked of a person each time, unless the model proposed the extension in this session or the person named it in this turn.
+file: crates/cineris-core/src/ext/propose.rs
+find: if !exempt {
+replace: if false {
+caught-by:
+    cineris-core::it proposing_source::a_read_is_asked_and_once_allowed_gives_the_approved_files
+    cineris-core::it proposing_source::a_read_denied_gives_nothing
+    cineris-core::it proposing_source::extend_with_a_name_marks_its_turn_and_the_next_is_asked
+    cineris-core::it proposing_source::extend_marks_only_from_the_commands_field_and_a_name_it_holds
+    cineris-core::it proposing_source::a_pin_moved_since_the_session_loaded_it_refuses_the_read
+    cineris-core::it proposing_source::with_no_person_to_ask_it_is_refused
+
+[break] the-models-approved-proposal-is-asked-about
+rule: A read of an extension the model proposed and the person approved in this session is not asked.
+file: crates/cineris-core/src/ext/propose.rs
+find: .contains(name)
+replace: .contains("")
+caught-by:
+    cineris-core::it proposing_source::a_read_after_the_models_approved_proposal_is_not_asked
+
+[break] an-approved-proposal-is-not-remembered
+rule: A proposal the person approved is remembered by its name for the session's reads.
+file: crates/cineris-core/src/ext/propose.rs
+find: .insert(proposal.name.clone());
+replace: .insert(String::new());
+caught-by:
+    cineris-core::it proposing_source::a_read_after_the_models_approved_proposal_is_not_asked
+
+[break] a-mark-outlives-its-turn
+rule: `/extend <name>` marks its own turn alone: a read in the next turn is asked again.
+file: crates/cineris-core/src/ext/propose.rs
+find: .any(|(marked, named)| marked == turn && named == name)
+replace: .any(|(_, named)| named == name)
+caught-by:
+    cineris-core::it proposing_source::extend_with_a_name_marks_its_turn_and_the_next_is_asked
+
+[break] the-turn-is-not-marked
+rule: The turn a person's `/extend <name>` starts is marked with the name as the prompt is handed to the loop.
+file: crates/cineris-core/src/commands.rs
+find: return slot.naming(named, start);
+replace: return start();
+caught-by:
+    cineris-core::it proposing_source::extend_with_a_name_marks_its_turn_and_the_next_is_asked
+
+[break] any-first-word-marks-an-extension
+rule: Only a first word that names the person's own extension standing approved marks it; any other is the request's first word.
+file: crates/cineris-core/src/commands.rs
+find: let named = approved.into_iter().find(|name| name == first);
+replace: let named = approved.into_iter().next();
+caught-by:
+    cineris-core::it proposing_source::extend_marks_only_from_the_commands_field_and_a_name_it_holds
+
+[break] the-expansion-does-not-name-the-extension
+rule: `/extend <name> …`'s expansion says which extension the person asks to change.
+file: crates/cineris-core/src/commands.rs
+find: format!("{EXTEND_LINE} {}\n\n{rest}", extend_change_line(name))
+replace: format!("{EXTEND_LINE} {}\n\n{rest}", name)
+caught-by:
+    cineris-core::it proposing_source::extend_with_a_name_marks_its_turn_and_the_next_is_asked
+
+[break] a-read-offers-more-than-once
+rule: A read's question offers only "allow once" and "deny", whatever the rules or the level say.
+file: crates/cineris-core/src/policy.rs
+in: put_to_a_person
+find: vec![ApprovalChoice::AllowOnce, ApprovalChoice::Deny]
+replace: vec![ApprovalChoice::AllowOnce, ApprovalChoice::AllowSession, ApprovalChoice::Deny]
+caught-by:
+    cineris-core::it proposing_source::a_read_is_asked_and_once_allowed_gives_the_approved_files
+
+[break] a-denied-read-is-allowed
+rule: A person's "deny" refuses the read, and nothing of the files is given.
+file: crates/cineris-core/src/policy.rs
+find: PersonAnswer::Denied(response.note)
+replace: PersonAnswer::Allowed
+caught-by:
+    cineris-core::it proposing_source::a_read_denied_gives_nothing
+    cineris-core::it proposing_source::extend_marks_only_from_the_commands_field_and_a_name_it_holds
+
+[break] a-read-nobody-can-be-asked-is-allowed
+rule: Where no person can be asked, the read is refused.
+file: crates/cineris-core/src/policy.rs
+find: return PersonAnswer::Nobody;
+replace: return PersonAnswer::Allowed;
+caught-by:
+    cineris-core::it proposing_source::with_no_person_to_ask_it_is_refused
+
+[break] a-read-is-given-as-it-is
+rule: What a read gives is made visible before it reaches the model: each character that acts unseen written as its escape.
+file: crates/cineris-core/src/ext/propose.rs
+find: let shown = cineris_base::visible_keeping(content, &['\n', '\t']);
+replace: let shown = std::borrow::Cow::Borrowed(content);
+caught-by:
+    cineris-core ext::propose::tests::the_files_given_are_made_visible
+
+[break] a-reads-selectors-are-kept
+rule: A variation selector in what a read gives is its escape, wherever it stands.
+file: crates/cineris-core/src/ext/propose.rs
+find: let shown = cineris_base::selectors_escaped(&shown);
+replace: let shown: &str = &shown;
+caught-by:
+    cineris-core ext::propose::tests::the_files_given_are_made_visible
+
+[break] the-size-asked-about-is-rounded-down
+rule: The question names the size a read sends, in KiB rounded up.
+file: crates/cineris-core/src/ext/propose.rs
+find: format!("{} KiB", bytes.div_ceil(1024))
+replace: format!("{} KiB", bytes / 1024)
+caught-by:
+    cineris-core ext::propose::tests::the_question_counts_the_files_and_their_size
+
+[break] a-read-takes-a-proposals-fields
+rule: `source` takes the extension's name alone: files or tests given with it are refused.
+file: crates/cineris-core/src/ext/propose.rs
+find: .find(|key| object.get(*key).is_some_and(|value| !value.is_null()))
+replace: .find(|_| false)
+caught-by:
+    cineris-core ext::propose::tests::a_source_read_takes_its_name_alone
+
+[break] ext-add-diffs-against-nothing
+rule: `ext add` of a name pinned at another version diffs against that version's approved copy.
+file: crates/cineris-core/src/ext/manage.rs
+find: .map(|(hash, _)| self.approved_files(hash));
+replace: .map(|_| ApprovedBefore::NotKept);
+packages: cineris-core, cineris-cli
+caught-by:
+    cineris-cli::bin/cineris ext::tests::ext_add_shows_the_diff_against_the_approved_copy
+
+[break] ext-add-without-a-copy-shows-nothing-whole
+rule: Where the approved version's files are not kept, `ext add` says so and shows the new version whole.
+file: crates/cineris-cli/src/ext.rs
+find: for file in crate::review::in_order(&after, to_add.main()) {
+replace: for file in crate::review::in_order(&[], to_add.main()) {
+caught-by:
+    cineris-cli::bin/cineris ext::tests::ext_add_shows_the_diff_against_the_approved_copy

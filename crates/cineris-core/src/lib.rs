@@ -39,7 +39,7 @@ mod exposed;
 pub mod ext;
 #[cfg(feature = "scripts")]
 pub use commands::A_SCRIPT_COMMAND_RUNS;
-pub use commands::{A_COMMAND_IS_TAKEN, EXTEND, EXTEND_LINE};
+pub use commands::{A_COMMAND_IS_TAKEN, EXTEND, EXTEND_LINE, extend_change_line};
 mod instructions;
 mod knowledge;
 mod manage;
@@ -80,8 +80,8 @@ pub use crate::core::{
 };
 pub use crate::events::{EventQueue, Outgoing, QUEUE_CAPACITY};
 pub use crate::ext::manage::{
-    Added, DisableOutcome, ExtensionListed, ExtensionStanding, ExtensionsListing, Gates,
-    Registered, Removal, Removed, ToAdd,
+    Added, ApprovedBefore, DisableOutcome, ExtensionListed, ExtensionStanding, ExtensionsListing,
+    Gates, Registered, Removal, Removed, ToAdd,
 };
 pub use crate::knowledge::{AFTER_THE_RULES, ProjectPreview, SignedEntries};
 pub use crate::manage::{
