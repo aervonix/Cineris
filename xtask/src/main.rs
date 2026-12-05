@@ -22,6 +22,7 @@ mod alias;
 mod api_diff;
 mod apply;
 mod branch;
+mod cache;
 #[cfg(test)]
 mod checkout_dates;
 mod checks;
@@ -144,6 +145,9 @@ Checks and tests
                     workflow (the nightly's too): a run's failed jobs, the jobs
                     named, or all; or one job by its id. --grep prints the
                     matching lines with their neighbours.
+  cache prune [--delete] [--ref REF]
+                    The main branch's GitHub Actions caches no run will read
+                    again, through gh: listed, and deleted with --delete.
   rules             The repo-rule checks alone: no home-directory paths, the
                     crate dependency rules, docs/dependencies.md, workflows,
                     links and the layout of the step records.
@@ -505,6 +509,7 @@ fn run(command: &str, rest: &[String]) -> Result<()> {
         "ci" => checks::ci(rest),
         "ci-times" => runs::ci_times(rest),
         "ci-log" => ci_log::run(rest),
+        "cache" => cache::run(rest),
         "replace" => replace::run(rest),
         "rename" => rename::run(rest),
         "apply" => apply::run(rest),
