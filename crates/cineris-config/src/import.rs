@@ -613,7 +613,8 @@ pub enum Refusal {
     /// variable's or a header's name cannot be one (it holds `=` or begins
     /// with a digit), or a variable it takes from the environment is a
     /// provider's key or one of the harness's own, which no server is
-    /// given.
+    /// given; or, since the review 30 fixes, a header is one the MCP client
+    /// sets itself (`crate::mcp::framing_header`).
     NotUnderstood,
 }
 
@@ -853,7 +854,8 @@ impl HeaderVariables {
 
 /// Whether a server's variables and headers can be given as the loader
 /// gives them (since step 30, `crate::mcp::server_problem`): each name one,
-/// and no variable it takes from the environment by its own name a
+/// no header one the MCP client sets itself (`crate::mcp::framing_header`,
+/// since the review 30 fixes), and no variable it takes from the environment by its own name a
 /// provider's key, one of the harness's own, or one that tells the system's
 /// loader what to run (`crate::mcp::loads_code`).
 fn givable(server: &ImportedServer) -> bool {
@@ -864,10 +866,10 @@ fn givable(server: &ImportedServer) -> bool {
         .env
         .iter()
         .all(|name| crate::mcp::bad_source_name(name).is_none())
-        && server
-            .headers
-            .iter()
-            .all(|header| crate::mcp::bad_variable_name(&header.name).is_none());
+        && server.headers.iter().all(|header| {
+            crate::mcp::bad_variable_name(&header.name).is_none()
+                && !crate::mcp::framing_header(&header.name)
+        });
     named
         && !server
             .env

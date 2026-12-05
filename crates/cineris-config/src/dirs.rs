@@ -256,6 +256,25 @@ impl ProjectLocator {
     /// When the way there is refused: a link to a network share, a link to
     /// nothing, a name that is not a file name. The message says which.
     pub(crate) fn locate(&self, path: &Path) -> Result<Option<PathBuf>, String> {
+        self.find(path, false)
+    }
+
+    /// [`locate`](Self::locate), refusing a location outside the workspace:
+    /// a file of the project's that is a link, or under one, to a file
+    /// elsewhere (`.mcp.json` linked to `~/.claude.json`) is not the
+    /// project's file (since the review 30 fixes). A link to another file
+    /// inside the workspace leads to one of the project's own.
+    ///
+    /// # Errors
+    ///
+    /// As `locate`, and when the location is outside the workspace.
+    pub(crate) fn locate_within(&self, path: &Path) -> Result<Option<PathBuf>, String> {
+        self.find(path, true)
+    }
+
+    /// [`locate`](Self::locate), or with `within`
+    /// [`locate_within`](Self::locate_within).
+    fn find(&self, path: &Path, within: bool) -> Result<Option<PathBuf>, String> {
         let resolver = match &self.resolver {
             Ok(Some(resolver)) => resolver,
             Ok(None) => return Ok(None),
@@ -268,10 +287,16 @@ impl ProjectLocator {
                 relative.to_string_lossy()
             ));
         };
-        resolver
+        let resolved = resolver
             .resolve(relative)
-            .map(|resolved| Some(resolved.to_fs_path()))
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        if within && !resolved.is_inside_workspace() {
+            return Err(format!(
+                "`{relative}` leads outside the workspace, to `{}`, through a link",
+                resolved.shown()
+            ));
+        }
+        Ok(Some(resolved.to_fs_path()))
     }
 }
 

@@ -96,16 +96,22 @@ pub struct LiveConfig {
 #[derive(Debug)]
 struct ProjectPlaces {
     locator: ProjectLocator,
-    /// Each project file, as named, and where it was.
-    places: Vec<(std::path::PathBuf, Location)>,
+    /// Each project file, as named, where it was, and whether it is found
+    /// only within the workspace (`.mcp.json`, [`Location::within`]).
+    places: Vec<(std::path::PathBuf, Location, bool)>,
 }
 
 impl ProjectPlaces {
     /// Whether a project file is now somewhere other than it was.
     fn moved(&self) -> bool {
-        self.places
-            .iter()
-            .any(|(file, was)| Location::of(&self.locator, file) != *was)
+        self.places.iter().any(|(file, was, within)| {
+            let now = if *within {
+                Location::within(&self.locator, file)
+            } else {
+                Location::of(&self.locator, file)
+            };
+            now != *was
+        })
     }
 }
 
@@ -326,7 +332,7 @@ fn look_before(options: &LoadOptions, watch: &WatchList) -> Before {
             stamps.push((path.clone(), stamp));
         }
         if kind.is_project() {
-            places.push((file, location));
+            places.push((file, location, false));
         }
     }
     // The project's `.mcp.json`, read as its servers (since step 30): a
@@ -335,7 +341,7 @@ fn look_before(options: &LoadOptions, watch: &WatchList) -> Before {
         if let Location::At(path) = &location {
             stamps.push((path.clone(), watch.stamp(path)));
         }
-        places.push((file, location));
+        places.push((file, location, true));
     }
     Before {
         stamps,

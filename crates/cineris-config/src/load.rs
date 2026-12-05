@@ -179,14 +179,15 @@ impl LoadOptions {
     }
 
     /// The project's `.mcp.json` (since step 30), as named and where it is
-    /// really read from, when there is a workspace.
+    /// really read from, when there is a workspace: refused when a link
+    /// leads it out of the workspace ([`Location::within`]).
     pub(crate) fn mcp_json_location(
         &self,
         locator: Option<&ProjectLocator>,
     ) -> Option<(PathBuf, Location)> {
         let file = ProjectFiles::at(self.workspace.as_deref()?).mcp_json;
         let location = match locator {
-            Some(locator) => Location::of(locator, &file),
+            Some(locator) => Location::within(locator, &file),
             None => Location::At(file.clone()),
         };
         Some((file, location))
@@ -234,6 +235,19 @@ impl Location {
         match locator.locate(file) {
             Ok(Some(found)) => Self::At(found),
             // No workspace directory: opening the name finds nothing.
+            Ok(None) => Self::At(file.to_path_buf()),
+            Err(why) => Self::Refused(why),
+        }
+    }
+
+    /// Where a project's file named `file` is, refused when a link leads
+    /// it out of the workspace: the project's `.mcp.json` (since the review
+    /// 30 fixes, as design note 3.1 of step 30 says), whose servers are
+    /// proposed as the project's. A link to a file inside the workspace is
+    /// followed: that file is the project's too.
+    pub(crate) fn within(locator: &ProjectLocator, file: &Path) -> Self {
+        match locator.locate_within(file) {
+            Ok(Some(found)) => Self::At(found),
             Ok(None) => Self::At(file.to_path_buf()),
             Err(why) => Self::Refused(why),
         }
@@ -987,6 +1001,35 @@ fn mcp_servers(
         servers.push(crate::mcp::ProjectMcpServer::new(
             name, settings, origin, problem, entry, file,
         ));
+    }
+    // Two of the project's servers, from either file, whose headers derive
+    // one variable: each is refused, as a header written as text is (the
+    // review of step 30's finding 8).
+    let shared = crate::mcp::shared_header_variables(servers.iter().map(|server| {
+        (
+            server.name.as_str(),
+            server
+                .settings
+                .headers
+                .0
+                .keys()
+                .map(String::as_str)
+                .collect(),
+        )
+    }));
+    for (server, why) in servers.iter_mut().zip(shared) {
+        let Some(why) = why.filter(|_| server.problem.is_none()) else {
+            continue;
+        };
+        said.push(Diagnostic {
+            severity: Severity::Warning,
+            layer: Some(server.origin.layer),
+            file: server.origin.file.clone(),
+            line: server.origin.line,
+            key: Some(KeyPath::new(["mcp", "servers", server.name.as_str()])),
+            message: refused(&why),
+        });
+        server.problem = Some(why);
     }
     diagnostics.append(&mut said);
     servers

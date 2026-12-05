@@ -12,7 +12,8 @@
 //! part, `https` or `http`, a plain ASCII host), so that the host the trust
 //! question names is the one a connection reaches; neither its
 //! `command` nor its `cwd` is under `/proc`; each variable's and header's
-//! name can be one; a value is taken from the environment only by a
+//! name can be one, and no header is one the MCP client sets itself
+//! ([`framing_header`]); a value is taken from the environment only by a
 //! variable's exact name, never a pattern (`ANTHROPIC_API_KE*` would read
 //! the key: the full review of step 30's first part), and never from a
 //! provider's key, a variable of the harness's own (`CINERIS_…`) or one
@@ -127,6 +128,30 @@ fn withheld_by_list(variable: &str, keys: &[String], env_remove: &[String]) -> b
         .any(|pattern| cineris_base::child_env::matches(variable, pattern, windows))
 }
 
+/// The headers the MCP client sets on a remote server's requests itself
+/// (`MCP-Protocol-Version` and the rest of 13-mcp's framing, and the body's
+/// `Content-Type` and `Accept`), in lower case: an entry's own of one of
+/// these names would go out beside the client's, twice on every request
+/// (the review of step 30's finding 9).
+const FRAMING_HEADERS: [&str; 6] = [
+    "mcp-session-id",
+    "mcp-protocol-version",
+    "mcp-method",
+    "mcp-name",
+    "content-type",
+    "accept",
+];
+
+/// Whether `header` is one the MCP client sets itself on a remote server's
+/// requests, in any case: one of [`FRAMING_HEADERS`], or an `Mcp-Param-…`
+/// header, which carries a call's argument. No entry, the user's or a
+/// project's, may set one.
+#[must_use]
+pub fn framing_header(header: &str) -> bool {
+    let lower = header.to_ascii_lowercase();
+    FRAMING_HEADERS.contains(&lower.as_str()) || lower.starts_with("mcp-param-")
+}
+
 /// The variable a project's server takes its header `header` from: in a
 /// namespace only Cineris projects use, `CINERIS_MCP_` and the server's
 /// and the header's names in capitals, joined by `_`, each character that
@@ -137,6 +162,50 @@ fn withheld_by_list(variable: &str, keys: &[String], env_remove: &[String]) -> b
 #[must_use]
 pub fn project_header_variable(server: &str, header: &str) -> String {
     format!("CINERIS_MCP_{}", derived_variable(server, header))
+}
+
+/// For each of a project's servers, given by name with each header it
+/// sends, why it is refused for the variable one of its headers derives
+/// ([`project_header_variable`]) being one that another of the project's
+/// servers derives too, when it is: `my-tracker` and `my_tracker` both
+/// derive `CINERIS_MCP_MY_TRACKER_AUTHORIZATION`, and `a`'s `b_c` and
+/// `a_b`'s `c` both `CINERIS_MCP_A_B_C`, so a token set for one host would
+/// be sent to the other's (the review of step 30's finding 8). Each server
+/// of such a pair is refused, naming the other and the variable; the
+/// project's other servers are not. In the order given, `None` for a
+/// server that shares no variable.
+#[must_use]
+pub fn shared_header_variables<'a>(
+    servers: impl IntoIterator<Item = (&'a str, Vec<&'a str>)>,
+) -> Vec<Option<String>> {
+    let servers: Vec<(&str, Vec<&str>)> = servers.into_iter().collect();
+    let derived: Vec<Vec<(&str, String)>> = servers
+        .iter()
+        .map(|(name, headers)| {
+            headers
+                .iter()
+                .map(|header| (*header, project_header_variable(name, header)))
+                .collect()
+        })
+        .collect();
+    servers
+        .iter()
+        .zip(&derived)
+        .map(|((name, _), own)| {
+            own.iter().find_map(|(header, variable)| {
+                let (other, _) = servers.iter().zip(&derived).find(|((other, _), theirs)| {
+                    other != name && theirs.iter().any(|(_, theirs)| theirs == variable)
+                })?;
+                Some(format!(
+                    "its header `{}` would take `{variable}`, which the project's server `{}` \
+                     takes too, so a value set for one would be sent to both: two of a project's \
+                     servers may not take one variable",
+                    cineris_base::in_code(header),
+                    cineris_base::in_code(other.0)
+                ))
+            })
+        })
+        .collect()
 }
 
 /// Why a server's `url` is not one this build reads one way only, if it is
@@ -439,6 +508,13 @@ pub fn server_problem(
         if let Some(why) = bad_variable_name(header) {
             return Some(format!("its header `{}` {why}", shown(header)));
         }
+        if framing_header(header) {
+            return Some(format!(
+                "its header `{}` is one the MCP client sets itself on every request, and no \
+                 entry may set it",
+                shown(header)
+            ));
+        }
         let derived = project_header_variable(name, header);
         let only = || {
             format!(
@@ -696,7 +772,9 @@ mod tests {
                 "equals": {"url": "https://h.example.com/mcp", "headers": {"A=B": "x"}},
                 "key": {"command": "run", "env": {"ANTHROPIC_API_KEY": "x"}},
                 "loader": {"command": "run", "env": {"LD_PRELOAD": "x"}},
-                "pattern": {"command": "run", "env": {"ANTHROPIC_API_KE*": "x"}}
+                "pattern": {"command": "run", "env": {"ANTHROPIC_API_KE*": "x"}},
+                "framed": {"url": "https://h.example.com/mcp", "headers": {"Mcp-Session-Id": "x"}},
+                "param": {"url": "https://h.example.com/mcp", "headers": {"mcp-param-q": "x"}}
             }}"#,
             false,
         )
@@ -713,6 +791,9 @@ mod tests {
             ("key", Some(Refusal::NotUnderstood)),
             ("loader", Some(Refusal::NotUnderstood)),
             ("pattern", Some(Refusal::NotUnderstood)),
+            // A header the MCP client sets itself (the review 30 fixes).
+            ("framed", Some(Refusal::NotUnderstood)),
+            ("param", Some(Refusal::NotUnderstood)),
         ] {
             assert!(refused.contains(&(name, expected)), "{name}: {refused:?}");
         }
@@ -928,6 +1009,86 @@ mod tests {
             &["CINERIS_*".to_owned()],
         );
         assert!(removed.is_some());
+    }
+
+    /// Two of a project's servers whose headers derive one variable are
+    /// each refused, naming the other and the variable; a server that
+    /// shares none is not, and one server's two headers of one variable
+    /// go to one host (the review of step 30's finding 8).
+    #[test]
+    fn two_servers_that_derive_one_variable_are_both_refused() {
+        let said = shared_header_variables([
+            ("my-tracker", vec!["Authorization"]),
+            ("my_tracker", vec!["Authorization"]),
+            ("a", vec!["b_c"]),
+            ("a_b", vec!["c"]),
+            ("alone", vec!["Authorization", "X-Token", "X_Token"]),
+            ("local", vec![]),
+        ]);
+        for (index, (variable, other)) in [
+            ("CINERIS_MCP_MY_TRACKER_AUTHORIZATION", "my_tracker"),
+            ("CINERIS_MCP_MY_TRACKER_AUTHORIZATION", "my-tracker"),
+            ("CINERIS_MCP_A_B_C", "a_b"),
+            ("CINERIS_MCP_A_B_C", "a"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let why = said[index].clone().unwrap_or_default();
+            assert!(
+                why.contains(&format!("`{variable}`")) && why.contains(&format!("`{other}`")),
+                "{index}: {why}"
+            );
+        }
+        assert_eq!(said[4], None);
+        assert_eq!(said[5], None);
+    }
+
+    /// A header the MCP client sets itself (its framing, the body's type,
+    /// a call's `Mcp-Param-…`) is refused in a remote entry's `headers`, in
+    /// any case, the user's and a project's alike: it would go out twice on
+    /// every request (the review of step 30's finding 9). A header that only
+    /// begins like one is the entry's.
+    #[test]
+    fn a_header_the_client_sets_itself_is_refused() {
+        for header in [
+            "Mcp-Session-Id",
+            "MCP-Protocol-Version",
+            "mcp-method",
+            "MCP-NAME",
+            "Content-Type",
+            "accept",
+            "Mcp-Param-Query",
+            "mcp-param-x",
+        ] {
+            for project in [false, true] {
+                let derived = project_header_variable("a", header);
+                let text = format!(
+                    "url = \"https://h\"\nheaders = {{ \"{header}\" = {{ env = \"{derived}\" }} \
+                     }}"
+                );
+                let source = if project {
+                    text
+                } else {
+                    text.replace(&derived, "MY_VALUE")
+                };
+                let said = problem("a", &source, project).unwrap_or_default();
+                assert!(
+                    said.contains(&format!("`{header}`")) && said.contains("sets itself"),
+                    "{header}, project {project}: {said}"
+                );
+            }
+        }
+        for header in [
+            "Authorization",
+            "X-Mcp-Name",
+            "Accept-Language",
+            "Mcp-Params",
+        ] {
+            let text =
+                format!("url = \"https://h\"\nheaders = {{ \"{header}\" = {{ env = \"V\" }} }}");
+            assert_eq!(problem("a", &text, false), None, "{header}");
+        }
     }
 
     /// A value is read from the environment by a variable's exact name: a
