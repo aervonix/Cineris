@@ -35,8 +35,10 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+pub mod anchor;
 mod key;
 
+pub use anchor::{Anchor, AnchorError};
 pub use key::{
     Cost, KEY_FILE, KeyError, KeyFile, MIN_PASSWORD_CHARS, PersonKey, Salt, fresh_salt,
     password_chars,
