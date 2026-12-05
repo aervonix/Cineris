@@ -1014,7 +1014,7 @@ async fn next_or_signal(
 /// it is, unjudged, as before the pin; `Defaults` judges it against the
 /// built-in defaults, every widening of it left out of the run.
 fn without_a_terminal() -> UserFileWithoutPin {
-    UserFileWithoutPin::AsIs
+    UserFileWithoutPin::Defaults
 }
 
 /// Starts the core with what the command line says.
@@ -1320,6 +1320,15 @@ mod tests {
     use cineris_protocol::methods::{CommandInfo, CommandsListResult};
 
     use super::*;
+
+    /// A headless run with no terminal judges the user's own file against
+    /// the defaults where there is no verified pin, as every front end
+    /// does: the owner's call (B4 ii). Nothing of the file that widens runs
+    /// unapproved because nobody was there to be asked.
+    #[test]
+    fn without_a_terminal_the_file_is_judged_against_the_defaults() {
+        assert_eq!(without_a_terminal(), UserFileWithoutPin::Defaults);
+    }
 
     /// A `/name` is sent as a command when the session lists it, or when it
     /// is an extension's (`extension:command`) that neither list has: an
