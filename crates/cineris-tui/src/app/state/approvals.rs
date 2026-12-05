@@ -341,10 +341,15 @@ impl App {
     }
 
     /// Why no password may be asked now, if none may: the program's word.
-    fn approvals_refused_here(&self) -> Option<String> {
+    pub(super) fn approvals_refused_here(&self) -> Option<String> {
         self.approvals
             .as_ref()
             .and_then(|here| here.approvals.why_not_asked())
+    }
+
+    /// How the program's approvals stand, if it gave any.
+    pub(super) fn approvals_state(&self) -> Option<ApprovalsState> {
+        self.approvals.as_ref().map(|here| here.approvals.state())
     }
 
     /// The open waits no more: it is sent, if it waited.

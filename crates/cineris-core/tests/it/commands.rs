@@ -946,3 +946,146 @@ fn a_command_runs_nothing_where_its_prompt_would_be_refused_and_its_stop_is_the_
     });
     assert_eq!(world.read("out.txt"), None);
 }
+
+/// `/extend <request>`, the harness's own command, in a session that
+/// declares `propose_extension`: the harness's line asking for an extension
+/// proposed with it, then the request as it was typed, recorded as the
+/// person's own `/extend`. It is not in `commands/list` (a front end lists
+/// it with its built-ins), and a file of the same name does not replace it.
+/// With nothing asked for, it is refused.
+#[test]
+fn extend_asks_for_an_extension_where_the_tool_is_declared() {
+    let world = World::new("commands_extend", [says("Done.")]);
+    let user = world.dirs().config.unwrap().join("commands");
+    std::fs::create_dir_all(&user).unwrap();
+    std::fs::write(user.join("extend.md"), "Not the harness's.").unwrap();
+    let core = world.core_with(|options| options.reviews = true);
+    world.run(async {
+        let front = reviewing(&world, &core).await;
+        let refused = send(&front, "extend", "  ").await.unwrap_err();
+        assert!(refused.starts_with(code::COMMAND_ARGUMENTS), "{refused}");
+        let asked = "a tool that counts  \"lines\" in `src/`";
+        // In any case, as the application matches it.
+        send(&front, "Extend", asked).await.unwrap();
+        front.turns(1).await;
+        let (text, command) = last_prompt(&front);
+        assert_eq!(text, format!("{}\n\n{asked}", cineris_core::EXTEND_LINE));
+        assert!(text.contains("`propose_extension`"), "{text}");
+        assert_eq!(
+            command,
+            Some(PromptCommand {
+                name: "extend".to_owned(),
+                source: CommandSource::User,
+                extension: None,
+                args: asked.to_owned(),
+            })
+        );
+        let list = listed(&front).await;
+        assert!(
+            list.commands.iter().all(|command| command.name != "extend"),
+            "{:?}",
+            list.commands
+        );
+        assert!(
+            list.not_used
+                .iter()
+                .any(|left| left.name == "extend" && left.reason.contains("harness's own")),
+            "{:?}",
+            list.not_used
+        );
+    });
+}
+
+/// Where the session does not declare `propose_extension` (a headless
+/// run's), `/extend` says it is not available, and no turn starts.
+#[test]
+fn extend_is_not_available_where_the_tool_is_not() {
+    let world = World::new("commands_extend_absent", [says("Done.")]);
+    let core = world.core();
+    world.run(async {
+        let front = start(&world, &core).await;
+        let refused = send(&front, "extend", "a tool").await.unwrap_err();
+        assert!(refused.starts_with(code::COMMAND_REFUSED), "{refused}");
+        assert!(refused.contains("not available"), "{refused}");
+        assert!(refused.contains("propose_extension"), "{refused}");
+        assert!(
+            refused.contains("only a session where a person can review it declares"),
+            "{refused}"
+        );
+        assert!(
+            front
+                .items()
+                .iter()
+                .all(|item| !matches!(item, Item::UserMessage(_))),
+            "a prompt was sent"
+        );
+    });
+}
+
+/// A front end that can review and sign an extension: the session's
+/// reviewer.
+async fn reviewing(world: &World, core: &cineris_core::Core) -> Front {
+    let mut info = cineris_core::ClientInfo::user();
+    info.capabilities.reviews = true;
+    crate::extensions_found::open_as(
+        world,
+        core,
+        info,
+        cineris_protocol::methods::TrustResponse::default(),
+    )
+    .await
+    .0
+}
+
+/// `/extend` is available only where the tool's own checks before any
+/// other would put a review: where no front end can sign one, at
+/// `read-only`, and while the approvals are locked in a core that cannot
+/// open them at the yes, it says why in the tool's words, and no turn
+/// starts. Where the core can open them (the application's), it is.
+#[test]
+fn extend_is_available_only_where_a_review_could_be_put() {
+    let world = World::new("commands_extend_where", [says("Done.")]);
+    let core = world.core_with(|options| options.reviews = true);
+    let locked = world.closed_core_with(|options| options.reviews = true);
+    let unlocking = world.closed_core_with(|options| {
+        options.reviews = true;
+        options.unlocks = true;
+    });
+    world.run(async {
+        let no_reviewer = start(&world, &core).await;
+        let refused = send(&no_reviewer, "extend", "a tool").await.unwrap_err();
+        assert!(refused.starts_with(code::COMMAND_REFUSED), "{refused}");
+        assert!(
+            refused.contains("No front end of this session can review"),
+            "{refused}"
+        );
+
+        let mut info = cineris_core::ClientInfo::user();
+        info.capabilities.reviews = true;
+        let settings = cineris_protocol::session::SessionSettings {
+            level: Some(cineris_protocol::lease::Level::ReadOnly),
+            ..cineris_protocol::session::SessionSettings::default()
+        };
+        let front = Front::start_as(&world, &core, info, settings)
+            .await
+            .expect("the session starts");
+        let refused = send(&front, "extend", "a tool").await.unwrap_err();
+        assert!(refused.contains("`read-only`"), "{refused}");
+
+        let front = reviewing(&world, &locked).await;
+        let refused = send(&front, "EXTEND", "a tool").await.unwrap_err();
+        assert!(refused.contains("approvals are not open"), "{refused}");
+        for front in [&no_reviewer, &front] {
+            assert!(
+                front
+                    .items()
+                    .iter()
+                    .all(|item| !matches!(item, Item::UserMessage(_))),
+                "a prompt was sent"
+            );
+        }
+
+        let front = reviewing(&world, &unlocking).await;
+        send(&front, "extend", "a tool").await.unwrap();
+    });
+}

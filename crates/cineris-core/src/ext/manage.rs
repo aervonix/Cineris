@@ -587,6 +587,19 @@ pub fn folder_name_refused(name: &str) -> Option<&'static str> {
     None
 }
 
+/// The version the person's pins approve of an extension `cineris ext
+/// add` reads at another hash: what its diff is made against (step 29's
+/// design, section 5, "At a terminal").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApprovedBefore {
+    /// Its files, by path, read from its approved copy and checked by its
+    /// hash: each as text, a byte that is not UTF-8 replaced.
+    Kept(Vec<(String, String)>),
+    /// No copy of it is kept, or the one kept does not hash to it: the
+    /// new version is shown whole.
+    NotKept,
+}
+
 /// What [`Core::extension_to_add`] read, to show before asking: the
 /// snapshot that a yes writes, pins and registers, and nothing read again.
 #[derive(Debug)]
@@ -614,6 +627,10 @@ pub struct ToAdd {
     pub pinned: bool,
     /// Its earlier pin, at another hash, which a yes replaces.
     pub pinned_before: Option<(ContentHash, String)>,
+    /// For an earlier pin, the files of the version it approves, from its
+    /// approved copy, which the new version is diffed against; `None`
+    /// with no earlier pin.
+    pub approved_before: Option<ApprovedBefore>,
     /// What else the person should know before the yes, each a sentence.
     pub notes: Vec<String>,
     /// The whole text of the file it adds to the system prompt, quoted and
@@ -628,18 +645,9 @@ pub struct ToAdd {
     pub commands: Vec<(String, String)>,
     /// Whether it was evaluated: what it registers is known.
     pub evaluated: bool,
-    // What a yes writes and pins. Without the script engine `cineris ext
-    // add` refuses before any yes (`cineris-cli`'s `no_script_engine`), so
-    // nothing reads them.
-    #[cfg_attr(
-        not(feature = "scripts"),
-        expect(dead_code, reason = "without the script engine no extension is added")
-    )]
+    // What a yes writes and pins, and what a diff shows ([`ToAdd::texts`],
+    // [`ToAdd::main`]).
     snapshot: Arc<Snapshot>,
-    #[cfg_attr(
-        not(feature = "scripts"),
-        expect(dead_code, reason = "without the script engine no extension is added")
-    )]
     manifest: Manifest,
     /// The registration cache's entry its checks gave, checked again in
     /// the core.
@@ -670,6 +678,52 @@ pub struct ToAdd {
     )]
     project: Project,
 }
+
+impl ToAdd {
+    /// The files read, by path, each as text (a byte that is not UTF-8
+    /// replaced), for a diff against [`ToAdd::approved_before`].
+    #[must_use]
+    pub fn texts(&self) -> Vec<(String, String)> {
+        self.snapshot
+            .paths()
+            .map(|path| {
+                (
+                    path.to_owned(),
+                    String::from_utf8_lossy(self.snapshot.file(path).unwrap_or_default())
+                        .into_owned(),
+                )
+            })
+            .collect()
+    }
+
+    /// The path of its main module, the manifest's, which a diff shows
+    /// first.
+    #[must_use]
+    pub fn main(&self) -> &str {
+        &self.manifest.main
+    }
+
+    /// Takes over `earlier`'s evaluation when it was of this very snapshot
+    /// (the same hash), so that a version read again, as `ext add` reads it
+    /// once the approvals are open, is not evaluated twice; otherwise
+    /// nothing is taken and this one is evaluated as any is.
+    #[cfg(feature = "scripts")]
+    pub fn evaluated_as(&mut self, earlier: ToAdd) {
+        if earlier.hash == self.hash && earlier.evaluated && self.entry.is_none() {
+            self.tools = earlier.tools;
+            self.commands = earlier.commands;
+            self.evaluated = true;
+            self.entry = earlier.entry;
+        }
+    }
+}
+
+/// The code of [`Core::add_extension`]'s refusal of a version whose
+/// approved version, which it replaces, was not shown: the approvals were
+/// locked when it was read, so no diff against it was. `cineris ext add`
+/// opens them with the key, reads the extension again with its diff, and
+/// asks once more.
+pub const APPROVED_VERSION_NOT_SHOWN: &str = "approved_version_not_shown";
 
 /// What [`Core::add_extension`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -890,7 +944,7 @@ fn clear_leftovers(target: &Path) {
         reason = "without the script engine no extension's folder is written"
     )
 )]
-fn write_folder(
+pub(crate) fn write_folder(
     target: &Path,
     snapshot: &Snapshot,
 ) -> std::io::Result<Option<(PathBuf, std::io::Error)>> {
@@ -1100,6 +1154,34 @@ impl Core {
         Ok(listing)
     }
 
+    /// The files of the approved version `hash`, from its approved copy,
+    /// checked by its hash: [`ApprovedBefore::NotKept`] where there is none,
+    /// it does not hash to `hash`, or there is no state directory. Blocks.
+    #[cfg(feature = "scripts")]
+    fn approved_files(&self, hash: &ContentHash) -> ApprovedBefore {
+        self.state_dir()
+            .and_then(|state| super::approving::copies::read(&state, hash).ok())
+            .map_or(ApprovedBefore::NotKept, |copy| {
+                ApprovedBefore::Kept(
+                    copy.files()
+                        .map(|(path, content)| {
+                            (
+                                path.to_owned(),
+                                String::from_utf8_lossy(content).into_owned(),
+                            )
+                        })
+                        .collect(),
+                )
+            })
+    }
+
+    /// Without the script engine no copy is read: `ext add` refuses before
+    /// anything is shown.
+    #[cfg(not(feature = "scripts"))]
+    fn approved_files(&self, _hash: &ContentHash) -> ApprovedBefore {
+        ApprovedBefore::NotKept
+    }
+
     /// Reads the folder at `path` once, through handles that follow no link,
     /// as an extension of the user's own to add (`cineris ext add`): what is
     /// shown before the question, and the snapshot a yes takes. Nothing is
@@ -1221,6 +1303,11 @@ impl Core {
         let pinned_before = pin
             .filter(|pin| pin.hash != snapshot.hash())
             .map(|pin| (pin.hash, pin.at.as_str().to_owned()));
+        // The version the earlier pin approves, from its approved copy,
+        // checked by its hash; never the folder as it is now.
+        let approved_before = pinned_before
+            .as_ref()
+            .map(|(hash, _)| self.approved_files(hash));
         let mut notes = Vec::new();
         let projects = discover::names(&[Root::project(&resolver.root().to_fs_path())], &resolver);
         if let Some((_, theirs)) = projects.names.iter().find(|(source, theirs)| {
@@ -1288,6 +1375,7 @@ impl Core {
             unchanged,
             pinned,
             pinned_before,
+            approved_before,
             notes,
             snapshot: Arc::new(snapshot),
             manifest,
@@ -1407,8 +1495,9 @@ impl Core {
     ///
     /// When `key` may not sign (`Core::signing_key_refusal`: no key is set
     /// up, it does not open the key file, or the approvals are open with
-    /// another; nothing is evaluated, written or pinned then), its
-    /// evaluation fails (nothing is written or pinned then), its folder
+    /// another; nothing is evaluated, written or pinned then), the version
+    /// it replaces was not shown ([`Core::approved_version_shown`]; nor
+    /// then), its evaluation fails (nothing is written or pinned then), its folder
     /// cannot be written, or the pin cannot be kept (the pins changed while
     /// the person was asked among the reasons: add it again).
     #[cfg(feature = "scripts")]
@@ -1430,6 +1519,7 @@ impl Core {
                 ),
             ));
         }
+        self.approved_version_shown(&to_add, key)?;
         if to_add.entry.is_none() {
             self.evaluate_extension(&mut to_add).await?;
         }
@@ -1486,6 +1576,18 @@ impl Core {
         // The fold at the person's password, said with what was signed.
         let mut summary = summary;
         summary.extend(self.fold_at_password(key, &to_add.project, None));
+        // The approved copy of what was pinned (step 29's design, section
+        // 5): the base of a later change's diff. Not kept, a later change
+        // is shown whole, so it fails nothing.
+        if let Ok(state) = self.state()
+            && let Err(why) = super::approving::copies::write(
+                &state,
+                &to_add.snapshot,
+                &*self.inner.options.clock,
+            )
+        {
+            tracing::warn!(%why, "an approved extension's copy was not kept");
+        }
         // Built in the core from the manifest and snapshot shown and the
         // registration the checks reported, checked again
         // (`Report::checked`): a registration other than the script's
@@ -1507,6 +1609,55 @@ impl Core {
             left_aside,
             summary,
         })
+    }
+
+    /// Whether the version of `to_add`'s name that the person's pins
+    /// approve, read with `key` (never the approvals the core has open, if
+    /// any), is the one it was read with: its earlier pin, or none. One
+    /// read while the approvals were locked found no pin that counts, so a
+    /// change of an approved version was shown with no diff; the password
+    /// is the yes, so it is refused before anything is evaluated, written
+    /// or pinned, with [`APPROVED_VERSION_NOT_SHOWN`], for the change to be
+    /// shown against that version and asked again (step 29's design,
+    /// section 5, and the third pull request's full review: a locked change
+    /// is not signed without its diff). A pin at the snapshot's own hash
+    /// replaces nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`APPROVED_VERSION_NOT_SHOWN`] as above; and when the pins cannot be
+    /// read.
+    #[cfg(feature = "scripts")]
+    pub fn approved_version_shown(&self, to_add: &ToAdd, key: &PersonKey) -> Result<(), OpError> {
+        let code = in_code(&to_add.name).into_owned();
+        let verifier = key.verifier();
+        let pins = self.pin_store()?.pins(Some(&verifier)).map_err(|failure| {
+            error(
+                ErrorKind::Internal,
+                "extension_not_added",
+                format!(
+                    "The extension `{code}` was not added, and nothing was written or pinned: \
+                     the pins could not be read: {failure}"
+                ),
+            )
+        })?;
+        let approved = pins
+            .get(&TrustResourceKind::Extension, &to_add.name)
+            .map(|pin| pin.hash)
+            .filter(|hash| *hash != to_add.hash);
+        let seen = to_add.pinned_before.as_ref().map(|(hash, _)| *hash);
+        match approved {
+            Some(hash) if Some(hash) != seen => Err(error(
+                ErrorKind::Usage,
+                APPROVED_VERSION_NOT_SHOWN,
+                format!(
+                    "The extension `{code}` was not added, and nothing was written or pinned: \
+                     it replaces the version you approved at {hash}, which was not shown, so \
+                     its changes against that version were not shown either."
+                ),
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// The gates the user's extension `name` holds, which turning it off
@@ -1895,16 +2046,13 @@ impl Core {
     }
 }
 
-/// What `extensions/status` says of each extension: of a session, as its
-/// finding loaded it and with the gates it holds; with none, of the user's
-/// own, as a session with no project would find them (since step 28's third
-/// pull request). Blocks.
-pub(crate) fn status(
+/// Each extension of a session (`view`), or with none the user's own, as
+/// [`status`] judges them now, from the same stores a session reads, with
+/// what could not be read. Blocks.
+pub(crate) fn listed_now(
     core: &Core,
     view: Option<&super::found::SessionView>,
-    gates: &[(String, String, String, String)],
-) -> cineris_protocol::methods::ExtensionsStatusResult {
-    use cineris_protocol::methods::{ComponentStatus, ExtensionsStatusResult, HeldGate};
+) -> (Vec<ExtensionListed>, Vec<String>) {
     let options = &core.inner.options;
     let home = options.env.home();
     let (resolver, config, state, project, for_the_run, disabled) = match view {
@@ -1919,13 +2067,10 @@ pub(crate) fn status(
         None => none_of(core),
     };
     let Some(resolver) = resolver else {
-        return ExtensionsStatusResult {
-            extensions: Vec::new(),
-            problems: Vec::new(),
-        };
+        return (Vec::new(), Vec::new());
     };
     let verifier = core.verifier();
-    let (listed, problems) = judge(
+    judge(
         &JudgedFrom {
             resolver: &resolver,
             config: config.as_deref(),
@@ -1938,7 +2083,20 @@ pub(crate) fn status(
             home: home.as_deref(),
         },
         judged,
-    );
+    )
+}
+
+/// What `extensions/status` says of each extension: of a session, as its
+/// finding loaded it and with the gates it holds; with none, of the user's
+/// own, as a session with no project would find them (since step 28's third
+/// pull request). Blocks.
+pub(crate) fn status(
+    core: &Core,
+    view: Option<&super::found::SessionView>,
+    gates: &[(String, String, String, String)],
+) -> cineris_protocol::methods::ExtensionsStatusResult {
+    use cineris_protocol::methods::{ComponentStatus, ExtensionsStatusResult, HeldGate};
+    let (listed, problems) = listed_now(core, view);
     let extensions = listed
         .into_iter()
         .map(|one| {

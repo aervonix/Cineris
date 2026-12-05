@@ -192,13 +192,86 @@ impl Entry {
     /// at every level, the tools' `input` schemas included. The sort is this
     /// function's own, not the JSON library's map order. It is not the bytes
     /// of `registered.json`.
+    ///
+    /// The value is built field by field ([`hashed`](Self::hashed)), with
+    /// no serialization that could fail and leave every failed entry one
+    /// hash (the review of the signed approvals).
     #[must_use]
     pub fn hash(&self) -> ContentHash {
-        let value =
-            serde_json::to_value(RawEntry::from(self.clone())).unwrap_or(serde_json::Value::Null);
         let mut text = String::new();
-        write_sorted(&value, &mut text);
+        write_sorted(&self.hashed(), &mut text);
         ContentHash::of(text.as_bytes())
+    }
+
+    /// The entry as its JSON value, the same value it serializes as in
+    /// `registered.json`, made of its fields alone: [`hash`](Self::hash)'s
+    /// input before its keys are sorted. Nothing in it can fail.
+    fn hashed(&self) -> serde_json::Value {
+        use serde_json::{Map, Value};
+        fn strings(items: &[String]) -> Value {
+            Value::Array(items.iter().cloned().map(Value::String).collect())
+        }
+        // One function for every object, its fields inserted one by one: a
+        // map collected from an array of each length put a sort of its own
+        // in the binary for each length, about 13 KiB in all. `write_sorted`
+        // sorts the keys either way.
+        fn object(fields: Vec<(&str, Value)>) -> Value {
+            let mut map = Map::new();
+            for (key, value) in fields {
+                map.insert(key.to_owned(), value);
+            }
+            Value::Object(map)
+        }
+        let registration = &self.registration;
+        let tools = registration
+            .tools
+            .iter()
+            .map(|tool| {
+                object(vec![
+                    ("name", Value::String(tool.name.clone())),
+                    ("description", Value::String(tool.description.clone())),
+                    ("input", tool.input.clone()),
+                    ("read_only", Value::Bool(tool.read_only)),
+                ])
+            })
+            .collect();
+        let commands = registration
+            .commands
+            .iter()
+            .map(|command| {
+                object(vec![
+                    ("name", Value::String(command.name.clone())),
+                    ("description", Value::String(command.description.clone())),
+                    ("arguments", strings(&command.arguments)),
+                ])
+            })
+            .collect();
+        let hooks = registration
+            .hooks
+            .iter()
+            .map(|hook| {
+                object(vec![
+                    ("event", Value::String(hook.event.clone())),
+                    ("tools", strings(&hook.tools)),
+                    ("observe", Value::Bool(hook.observe)),
+                    (
+                        "timeout_ms",
+                        hook.timeout_ms.map_or(Value::Null, Value::from),
+                    ),
+                ])
+            })
+            .collect();
+        let mut value = object(vec![
+            ("name", Value::String(self.name.clone())),
+            ("api", Value::from(self.api)),
+            ("tools", Value::Array(tools)),
+            ("commands", Value::Array(commands)),
+            ("hooks", Value::Array(hooks)),
+        ]);
+        if let (Value::Object(fields), Some(prompt)) = (&mut value, &self.prompt) {
+            fields.insert("prompt".to_owned(), Value::String(prompt.clone()));
+        }
+        value
     }
 
     /// Whether the entry is one the cache keeps: what a live runtime could
@@ -932,6 +1005,56 @@ mod tests {
         let mut no_prompt = entry.clone();
         no_prompt.prompt = None;
         assert_ne!(no_prompt.hash(), entry.hash());
+    }
+
+    /// The value an entry's hash is over is exactly the one it serializes
+    /// as, with a prompt and without, with a hook's time and without: built
+    /// field by field, it has no serialization that could fail, and a field
+    /// added to what the file holds and not to the hash fails here.
+    #[test]
+    fn an_entrys_hashed_value_is_the_one_it_serializes_as() {
+        let entry = fixed_entry();
+        let mut bare = entry.clone();
+        bare.prompt = None;
+        bare.registration.hooks[0].timeout_ms = None;
+        bare.registration.tools[0].read_only = false;
+        for one in [entry, bare] {
+            assert_eq!(
+                one.hashed(),
+                serde_json::to_value(RawEntry::from(one.clone())).unwrap()
+            );
+        }
+    }
+
+    /// Every field of an entry counts in its hash: two entries that differ
+    /// in any one field never share a hash.
+    #[test]
+    fn every_field_of_an_entry_counts_in_its_hash() {
+        let entry = fixed_entry();
+        let changes: [fn(&mut Entry); 14] = [
+            |one| one.name.push('x'),
+            |one| one.api += 1,
+            |one| one.registration.tools[0].name.push('x'),
+            |one| one.registration.tools[0].description.push('x'),
+            |one| one.registration.tools[0].input = serde_json::json!({"type": "object"}),
+            |one| one.registration.tools[0].read_only = false,
+            |one| one.registration.commands[0].name.push('x'),
+            |one| one.registration.commands[0].description.push('x'),
+            |one| one.registration.commands[0].arguments.clear(),
+            |one| one.registration.hooks[0].event.push('x'),
+            |one| one.registration.hooks[0].tools.clear(),
+            |one| one.registration.hooks[0].observe = true,
+            |one| one.registration.hooks[0].timeout_ms = None,
+            |one| one.prompt = Some(String::new()),
+        ];
+        let mut seen = vec![entry.hash()];
+        for change in changes {
+            let mut changed = entry.clone();
+            change(&mut changed);
+            let hash = changed.hash();
+            assert!(!seen.contains(&hash), "{changed:?}");
+            seen.push(hash);
+        }
     }
 
     /// Key order in the input changes nothing: a schema written in another

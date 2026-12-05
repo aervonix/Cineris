@@ -20,6 +20,8 @@ export interface ClientMethods {
   "config/get": { params: ConfigGetParams; result: ConfigGetResult };
   /** Re-reads the configuration files, judges the project's trust again, and applies what changed to the open sessions. */
   "config/reload": { params: ConfigReloadParams; result: ConfigReloadResult };
+  /** Puts a review of a user's extension whose files changed outside a proposal to the person, and answers with their answer (since step 29). Only a `user` client. */
+  "extensions/review": { params: ExtensionsReviewParams; result: ExtensionsReviewResult };
   /** The state of the extensions. */
   "extensions/status": { params: ExtensionsStatusParams; result: ExtensionsStatusResult };
   /** The handshake. It must be the first request on a connection. */
@@ -92,6 +94,8 @@ export interface ClientMethods {
 export interface ServerMethods {
   /** Asks whether a tool call may run. Unanswered: deny. */
   "approval/request": { params: ApprovalRequest; result: ApprovalResponse };
+  /** Asks the person to review, and sign, an extension the model wrote (since step 29). Unanswered: not approved. */
+  "extension/review": { params: ExtensionReviewRequest; result: ExtensionReviewResponse };
   /** Asks the user a question. Unanswered: the asker is told "no answer". */
   "question/ask": { params: QuestionRequest; result: QuestionResponse };
   /** Asks whether to trust a project's executable resources. Unanswered: not trusted. */
@@ -341,6 +345,8 @@ export interface ClientCapabilities {
   experimental?: Array<string>;
   /** It answers `question/ask`. */
   questions?: boolean;
+  /** It answers `extension/review` (since step 29): it can show a self-written extension's proposal whole and sign the person's yes with the key their password makes. Absent: `false`. */
+  reviews?: boolean;
   /** It answers `trust/request`. */
   trust?: boolean;
 }
@@ -761,11 +767,73 @@ export interface Expiry {
 /** When a lease ends. */
 export type ExpiryKind = "never" | "at" | "end_of_task" | "end_of_session";
 
+/** `extension/review` (since step 29): may this extension the model wrote, which passed its checks, be approved? Put only to the session's `user` clients that declared `reviews`. A front end works out the hash of the files, the manifest in words, the broad capabilities and the prompt's text itself, from the files it shows, and signs only what it showed (`docs/steps/29/answered.md`, section 3). */
+export interface ExtensionReviewRequest {
+  /** For a change of an extension the person approved: the version their pins approve now, counted with the session's key. Absent when the user's pins approve nothing of this name. */
+  approved?: ReviewApproved | null;
+  /** A review of files changed outside a proposal (since step 29's fourth pull request): put by `extensions/review`, for an extension of the user's whose folder no longer hashes to its pin, or that was never pinned, rather than for a proposal of the model's. A front end says so at the review's head: the files were changed by the person, or by a program, the model's commands included where nothing confines them. Such a review has no `turn_id` and no tests. Absent, or false, for a proposal's review. */
+  changed_outside?: boolean;
+  /** The folder a yes writes the files to, as the person is shown paths: under `~` with `/` between names where it is in the home directory, and elsewhere as the system writes it (`\` on Windows). */
+  destination: string;
+  /** The proposal's files, whole, by path. */
+  files: Array<ReviewFile>;
+  /** The hash of the files, lowercase hexadecimal: what the pin names. */
+  hash: string;
+  /** The extension's name. */
+  name: string;
+  /** What a yes writes, which the person signs: the user's pins with this extension pinned at `hash`, with what it registered. Absent, with `summary` empty, when the review was put while the person's approvals were locked, in a core whose front end in its own process can open them at the yes: the pins cannot be proposed without the person's open key, so that front end opens them with the password the yes is, has the core propose them then, checks that what it proposes pins exactly these files and this registration, and signs that. A yes to a review with no proposal is refused, as an unsigned yes is. A core reached over RPC never puts one: there nothing opens the approvals, and the tool is refused at once. */
+  proposal?: ApprovalProposal | null;
+  /** What its script registered when the checks evaluated it. */
+  registered: ReviewRegistered;
+  /** The session. */
+  session_id: SessionId;
+  /** What a yes changes, one line each, for the person to read before they sign. */
+  summary?: Array<string>;
+  /** Each test the model gave, with what it did. The tests ran with the host's functions simulated: they show what the script asked for in those cases, not what it will do. */
+  tests?: Array<ReviewTest>;
+  /** What is at `destination` now, which a yes replaces, read afresh each time the review is put. */
+  there: ReviewThere;
+  /** The turn whose call proposed it. */
+  turn_id?: TurnId | null;
+}
+
+/** The answer to `extension/review`. */
+export interface ExtensionReviewResponse {
+  /** Whether the person approved it. */
+  approved?: boolean;
+  /** Without `approved`: why the front end answered without the person's answer, in its own words. It could not show the review, or could not sign the person's yes (their password could not be asked, or what it would sign was not what it showed). Such an answer is not the person's no: the core neither records it as one nor tells the model that they rejected it. */
+  failed?: string | null;
+  /** Without `approved`: the person's note, which reaches the model as their words. */
+  note?: string | null;
+  /** With `approved`: the person's signature over the request's `proposal`, 128 lowercase hexadecimal digits, as `trust/request`'s. A yes without one, or with one that is not the person's key's over exactly that proposal, approves nothing, and the question stays open. */
+  signature?: string | null;
+}
+
 /** Whose an extension is (since step 28). */
 export type ExtensionSource = "user" | "project" | (string & {});
 
 /** How an extension stands against its approval (since step 28; `docs/architecture/12-extensions.md`, the table of how a found extension stands). */
 export type ExtensionStanding = "approved" | "changed" | "not_approved" | "turned_off" | "unjudged" | "not_used" | "project_not_trusted" | "gone" | "left_out" | (string & {});
+
+/** `extensions/review` (since step 29): the person asks to review a user's extension of the session whose files changed outside a proposal (its folder's hash is not its pin's), or that was never approved, so that it can be approved as it is now. Only a `user` client may call it. The core reads the folder once, checks it, and puts `extension/review` to the session's `user` clients that declared `reviews`, marked `changed_outside`; it answers once that review is answered. */
+export interface ExtensionsReviewParams {
+  /** The extension's name: one of the user's own that the session holds. */
+  name: string;
+  /** The session, which the client has open. */
+  session_id: SessionId;
+}
+
+/** The result of `extensions/review`: the person's answer to the review it put, or why nothing was approved after it was put. A review that could not be put at all is refused with an error instead. */
+export interface ExtensionsReviewResult {
+  /** Whether the person approved it, signed: pinned, its folder as they were shown it, and the session settled with it. */
+  approved?: boolean;
+  /** With `rejected`: the person's note, if they gave one. */
+  note?: string | null;
+  /** Without `approved`: whether the person rejected it. Neither: nothing was approved, for the reason `said` gives (nobody answered, their front end could not complete the review, the pins could not be kept). */
+  rejected?: boolean;
+  /** What happened, in the core's words, for the front end to show. */
+  said: string;
+}
 
 /** `extensions/status` */
 export interface ExtensionsStatusParams {
@@ -1777,6 +1845,123 @@ export interface RetryNotice {
   message: string;
   /** When the next attempt starts. */
   next_attempt_at: Timestamp;
+}
+
+/** The version of an extension the user's pins approve now, for a review of a change to it. */
+export interface ReviewApproved {
+  /** The approved version's files, whole, by path, read from the copy kept when it was approved. Absent when no copy is kept or it does not hash to its name: a front end then says that the approved version's files are not kept. */
+  files?: Array<ReviewFile> | null;
+  /** The approved version's hash, lowercase hexadecimal: the pin's. */
+  hash: string;
+}
+
+/** One host call a test's script made. */
+export interface ReviewCall {
+  /** Its arguments, as JSON. */
+  arguments: string;
+  /** Or the error it was given. */
+  error?: string | null;
+  /** The function: `exec`, `fs.read`, `http.fetch`, …. */
+  function: string;
+  /** Why the manifest refused it, when it did. */
+  refused?: string | null;
+  /** What the script was given: a result, as JSON. */
+  result?: string | null;
+}
+
+/** A command an extension registered. */
+export interface ReviewCommand {
+  /** Its named arguments. */
+  arguments?: Array<string>;
+  /** Its author's description. */
+  description: string;
+  /** The name typed after `/` and its extension's name. */
+  name: string;
+}
+
+/** One file of an [`ExtensionReviewRequest`]. */
+export interface ReviewFile {
+  /** Its path in the extension's folder, `/` between names. */
+  path: string;
+  /** Its text, whole. */
+  text: string;
+}
+
+/** A hook an extension registered. */
+export interface ReviewHook {
+  /** The event, as written (`tool.before`). */
+  event: string;
+  /** It only observes: never waited for, its answer not read. */
+  observe?: boolean;
+  /** What a hook on the event lets the extension see, in words. */
+  sees: string;
+  /** Its time, in milliseconds, when not the default. */
+  timeout_ms?: number | null;
+  /** For a tool event, the tools it runs on. Empty: every tool. */
+  tools?: Array<string>;
+}
+
+/** What an extension's script registered, as a review shows it. The descriptions are its author's words. */
+export interface ReviewRegistered {
+  /** Its commands. */
+  commands?: Array<ReviewCommand>;
+  /** Its hooks. */
+  hooks?: Array<ReviewHook>;
+  /** Its tools. */
+  tools?: Array<ReviewTool>;
+}
+
+/** One test of a review, as the checks ran it. Every test of a proposal that is put to the person passed. */
+export interface ReviewTest {
+  /** The host calls it made, in order, with their answers. */
+  calls?: Array<ReviewCall>;
+  /** How many of its calls were left out, to keep the checks' report within its size. */
+  calls_left_out?: number | null;
+  /** What was expected, if anything. */
+  expected?: string | null;
+  /** Its name, as the model gave it. */
+  name: string;
+  /** Whether it passed. */
+  passed: boolean;
+  /** What came back, as compact JSON. */
+  returned?: string | null;
+}
+
+/** What is at an extension review's destination now: what a yes replaces there. */
+export type ReviewThere = ({
+    kind: "nothing";
+  } & Empty) | ({
+    kind: "link";
+  } & Empty) | ({
+    kind: "file";
+  } & Empty) | ({
+    kind: "folder";
+  } & ReviewThereFolder) | ({
+    kind: "unreadable";
+  } & ReviewThereUnreadable);
+
+/** A folder at an [`ExtensionReviewRequest`]'s destination. */
+export interface ReviewThereFolder {
+  /** Its hash as an extension's folder, lowercase hexadecimal, read without following links: the hash a pin of it would name. */
+  hash: string;
+}
+
+/** Something at an [`ExtensionReviewRequest`]'s destination that could not be read as an extension's folder. */
+export interface ReviewThereUnreadable {
+  /** Why, in words. */
+  why: string;
+}
+
+/** A tool an extension registered: everything of it the registration's hash covers, so that a front end can rebuild the hash the proposal pins from what it shows. */
+export interface ReviewTool {
+  /** Its author's description. */
+  description: string;
+  /** The JSON Schema of its arguments, as the script gave it: data, shown as code. */
+  input_schema: unknown;
+  /** Its name within the extension. */
+  name: string;
+  /** What its author says: it changes nothing. It decides nothing. */
+  read_only?: boolean;
 }
 
 /** One file of a rewind's plan. */

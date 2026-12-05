@@ -63,6 +63,7 @@ mod panel;
 mod password;
 mod recolour;
 mod restyle;
+mod review;
 mod rewind;
 pub(super) mod screen;
 mod viewer;
@@ -135,6 +136,11 @@ enum Pending {
     Permissions,
     /// `/mcp`: the servers' status, listed (since step 30).
     Mcp,
+    /// `/extensions`' list (step 29).
+    Extensions,
+    /// A hand edit's review, opened from `/extensions` (step 29): its
+    /// answer is said once the person has answered the review it put.
+    ExtensionReview,
     /// `/status` or `/config` of this session.
     Config(Shown, SessionId),
     /// A change of this session's settings, from a picker.
@@ -301,6 +307,11 @@ const COMMANDS: &[(&str, &str)] = &[
         "export",
         "Write the session to a file: Markdown, or JSON with json",
     ),
+    (
+        "extend",
+        "Ask the model to write an extension, for you to review",
+    ),
+    ("extensions", "The session's extensions and how each stands"),
     ("help", "The commands and the keys"),
     (
         "mcp",
@@ -337,9 +348,12 @@ const COMMANDS: &[(&str, &str)] = &[
     ("view", "Open the session in a full-screen view"),
 ];
 
+/// The built-in command the core expands, its request after it (step 29).
+const EXTEND: &str = "extend";
+
 /// The slash commands of 09-tui that this build does not have yet: one is
 /// said to be missing, not sent to the model as a prompt.
-const NOT_YET: &[&str] = &["lease", "extend", "extensions"];
+const NOT_YET: &[&str] = &["lease"];
 
 /// The panels' block and the bottom of a frame, and where the cursor goes
 /// in the bottom: a row of it and a column, or none for a dialog.
@@ -358,6 +372,9 @@ pub struct App {
     link: Box<dyn Link>,
     settings: Settings,
     look: Look,
+    /// How many times the look changed: rows a thread made with an older
+    /// one are not kept (step 29's review).
+    looks: u64,
     input: Input,
     transcript: Transcript,
     mapper: Mapper,
@@ -498,6 +515,9 @@ pub struct App {
     /// The program's approvals, and where the application is with them
     /// (the signed approvals step): `None` where the program gives none.
     approvals: Option<approvals::Here>,
+    /// The program's reviews of self-written extensions (step 29): `None`
+    /// where it gives none (`cineris attach`).
+    reviews: Option<review::Here>,
     /// When the running turn began, from this app's point of view.
     running: Option<Instant>,
     /// Whether a turn runs, as the core last said: the open, the history's
@@ -613,6 +633,7 @@ impl App {
             link,
             settings: start.settings,
             look,
+            looks: 0,
             input,
             transcript,
             mapper: Mapper::new(highlighter),
@@ -667,6 +688,7 @@ impl App {
             dialogs: VecDeque::new(),
             passwords: VecDeque::new(),
             approvals: start.approvals.map(approvals::Here::new),
+            reviews: start.reviews.map(review::Here::new),
             restyle: start.restyle,
             writer: start.export,
             points: None,
@@ -754,6 +776,7 @@ impl App {
     /// the rows the viewer and the full-screen view made with the old one
     /// are dropped (since step 25).
     pub(super) fn look_changed(&mut self) {
+        self.looks = self.looks.wrapping_add(1);
         if let Some(viewer) = self.viewer.as_mut() {
             viewer.forget_rows();
         }
@@ -764,6 +787,11 @@ impl App {
 
     /// The window changed size.
     pub fn resize(&mut self, width: usize, rows: usize) {
+        // A review's rows change with the width: it is read whole again
+        // before it can be approved (step 29).
+        if width != self.width {
+            self.dialogs.iter_mut().for_each(Dialog::width_changed);
+        }
         self.width = width;
         self.rows = rows;
         self.input.set_width(view::input::text_width(width));
@@ -1250,9 +1278,11 @@ impl App {
                 // neither (a global key, one it had no use for).
                 let (holds, typing, took) = match &keyed {
                     Keyed::Pass => (true, true, false),
-                    Keyed::Answer(_) | Keyed::Rewound(_) | Keyed::Changed | Keyed::ShowWhole => {
-                        (false, false, true)
-                    }
+                    Keyed::Answer(_)
+                    | Keyed::Rewound(_)
+                    | Keyed::Changed
+                    | Keyed::ShowWhole
+                    | Keyed::Sign => (false, false, true),
                     Keyed::Nothing if !ready => (true, !after_taken, false),
                     Keyed::Nothing if repeat => (false, false, true),
                     Keyed::Nothing | Keyed::Global(_) => {
@@ -1272,7 +1302,11 @@ impl App {
                 // quit it armed is disarmed.
                 if matches!(
                     keyed,
-                    Keyed::Answer(_) | Keyed::Rewound(_) | Keyed::Changed | Keyed::ShowWhole
+                    Keyed::Answer(_)
+                        | Keyed::Rewound(_)
+                        | Keyed::Changed
+                        | Keyed::ShowWhole
+                        | Keyed::Sign
                 ) {
                     self.input.disarm_quit();
                 }
@@ -1308,6 +1342,10 @@ impl App {
                     }
                     Keyed::ShowWhole => {
                         self.open_whole();
+                        true
+                    }
+                    Keyed::Sign => {
+                        self.review_yes(None);
                         true
                     }
                     Keyed::Changed | Keyed::Nothing => true,
@@ -1569,6 +1607,10 @@ impl App {
         let (name, rest) = command
             .split_once(char::is_whitespace)
             .unwrap_or((command, ""));
+        // `/extend` with a request goes as a command, as a prompt goes.
+        if name.eq_ignore_ascii_case(EXTEND) && !rest.trim().is_empty() {
+            return false;
+        }
         if let Some((known, _)) = COMMANDS
             .iter()
             .find(|(known, _)| known.eq_ignore_ascii_case(name))
@@ -1733,6 +1775,7 @@ impl App {
             }
             self.link.respond(id, response);
         }
+        self.review_to_viewer();
     }
 
     // ------------------------------------------------------------- core
@@ -1823,6 +1866,10 @@ impl App {
         if self.approvals_answers() {
             drained.changed = true;
         }
+        // And each call of the reviews (step 29).
+        if self.review_answers() {
+            drained.changed = true;
+        }
         let mut taken = 0;
         while taken < most {
             let Some(inbound) = self.link.next() else {
@@ -1873,6 +1920,11 @@ impl App {
             }
             ServerRequest::Trust(trust) => Dialog::trust(id, trust),
             ServerRequest::Question(question) => Dialog::question(id, question),
+            // Worded by the program off this thread, then shown (step 29).
+            ServerRequest::ExtensionReview(review) => {
+                self.review_asked(id, review);
+                return;
+            }
         };
         self.show_dialog(dialog);
     }
@@ -2097,6 +2149,12 @@ impl App {
             }
             (Pending::Mcp, Ok(OpResult::McpStatus(status))) => {
                 self.mcp_listed(&status.servers);
+            }
+            (Pending::Extensions, Ok(OpResult::ExtensionsStatus(status))) => {
+                self.extensions_listed(&status);
+            }
+            (Pending::ExtensionReview, Ok(OpResult::ExtensionsReview(result))) => {
+                self.say(&result.said);
             }
             (Pending::Profiles(id), _) if !self.is_open(&id) => {}
             (Pending::Artifact { session, .. }, _) if !self.is_open(&session) => {}
@@ -2687,8 +2745,15 @@ impl App {
                 if let Some(turn) = cost(&completed.usage) {
                     self.last_cost = Some((turn, session.unwrap_or_default()));
                 }
-                let closed: Vec<Dialog> = self.dialogs.drain(..).collect();
+                // A review put outside any turn (a hand edit's, step 29)
+                // is not the turn's: it stays.
+                let (kept, closed): (Vec<Dialog>, Vec<Dialog>) = self
+                    .dialogs
+                    .drain(..)
+                    .partition(|dialog| dialog.outside_a_turn());
+                self.dialogs = kept.into();
                 self.closed_from_outside(closed, now);
+                self.turn_reviews_withdrawn();
                 self.stop_running();
                 self.last_interrupt = None;
             }
@@ -2732,6 +2797,7 @@ impl App {
                 }
             }
             Event::RequestResolved(resolved) => {
+                self.review_withdrawn(Some(&resolved.request_id));
                 if let Some(at) = self
                     .dialogs
                     .iter()
@@ -2742,6 +2808,7 @@ impl App {
                         self.mapper.answered(&mut self.transcript, call);
                     }
                     self.closed_from_outside(vec![dialog], now);
+                    self.review_to_viewer();
                 }
             }
             // A response thrown away to be tried again: the reasoning it
@@ -2864,6 +2931,9 @@ impl App {
         // A `/` menu that has just opened asks for the custom commands again
         // (since step 28).
         self.ask_commands_for_menu();
+        // A review's rows for the width, asked of a thread: the frame draws
+        // a line that says they are being made until they come (step 29).
+        self.ask_review_rows(width);
         // An export's writer that has answered.
         self.take_export();
         // What the first run's worker answered, and what follows (step 25).

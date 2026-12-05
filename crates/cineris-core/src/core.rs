@@ -345,6 +345,22 @@ pub struct CoreOptions {
     /// servers. Empty by default.
     #[cfg(feature = "mcp")]
     pub mcp: crate::mcp::Given,
+    /// Whether a person may review what the model proposes in this core's
+    /// sessions, so that they declare `propose_extension` (step 29): the
+    /// interactive application's and `serve`'s, never a headless run's,
+    /// which has no person. Used only where one of a session's `user`
+    /// clients declares `reviews`, and only in a build with the script
+    /// engine. Off by default.
+    pub reviews: bool,
+    /// Whether a front end in this core's own process can open the
+    /// person's approvals at a review's yes (step 29's third pull request):
+    /// the interactive application's, never `serve`'s, whose clients are in
+    /// other processes. With it, `propose_extension` goes on while the
+    /// approvals are locked, and puts its review with no proposal, which
+    /// that front end has made with [`Core::propose_review`] once its
+    /// password has opened them; without it, the tool is refused at once
+    /// while they are locked. Off by default.
+    pub unlocks: bool,
 }
 
 /// A test's look at a session's registry of dynamic tools
@@ -420,6 +436,8 @@ impl CoreOptions {
             on_registry: None,
             #[cfg(feature = "mcp")]
             mcp: crate::mcp::Given::default(),
+            reviews: false,
+            unlocks: false,
         }
     }
 }
@@ -467,9 +485,26 @@ pub(crate) struct Live {
     /// registered before it starts, and its start looks again at what they
     /// were found in (step 28).
     pub(crate) extensions: Arc<crate::ext::found::Extensions>,
+    /// What a signed yes to a self-written extension does in this session
+    /// (step 29): `propose_extension`'s, bound to its extensions.
+    #[cfg(feature = "scripts")]
+    #[cfg_attr(
+        not(feature = "test-hooks"),
+        expect(
+            dead_code,
+            reason = "read by the tests' seam until the tool that proposes an extension is given it"
+        )
+    )]
+    pub(crate) approve: Arc<crate::ext::approving::SessionApprove>,
+    /// The session's `propose_extension` (step 29): its slot holds the
+    /// review put while the person's approvals were locked, and it puts a
+    /// hand edit's review (`extensions/review`). `Some` exactly where the
+    /// session declares the tool.
+    #[cfg(feature = "scripts")]
+    pub(crate) reviews: Option<Arc<crate::ext::propose::ProposeTool>>,
     /// One turn's start at a time: the looks at its start and the prompt's
     /// handing to the loop are one step (step 28).
-    pub(crate) turn_start: tokio::sync::Mutex<()>,
+    pub(crate) turn_start: Arc<tokio::sync::Mutex<()>>,
     /// The tokens of each command sent in a `turn/start` whose step has
     /// not ended, by its run: an interrupt cancels them without waiting
     /// behind the step, and a second one kills their programs
@@ -629,6 +664,10 @@ pub(crate) struct Inner {
     /// step, `crate::person`): shared with each session's MCP stores, which
     /// read it at each proposal, commit and look.
     pub(crate) person: Arc<crate::person::Opened>,
+    /// What a signed yes to a self-written extension does, in place of the
+    /// session's own approval: a test's recorder (`Core::approve_with`).
+    #[cfg(all(feature = "scripts", feature = "test-hooks"))]
+    pub(crate) approve: Mutex<Option<Arc<dyn crate::ext::approving::Approve>>>,
 }
 
 /// What a shell was looked for with: `shell.program` and `shell.args`.
@@ -744,8 +783,82 @@ impl Core {
                 day: Mutex::new(None),
                 not_now: Mutex::new(std::collections::HashSet::new()),
                 person: Arc::default(),
+                #[cfg(all(feature = "scripts", feature = "test-hooks"))]
+                approve: Mutex::new(None),
             }),
         })
+    }
+
+    /// Hands every signed yes to a self-written extension in the sessions
+    /// opened from now on to `recorder`, in place of the session's own
+    /// approval: the seam of the harness's own tests, built only with the
+    /// test hooks.
+    #[cfg(all(feature = "scripts", feature = "test-hooks"))]
+    pub fn approve_with(&self, recorder: Arc<crate::ext::approvals_recording::Recorder>) {
+        *lock(&self.inner.approve) = Some(recorder);
+    }
+
+    /// The proposal of the user's pins for the review of `session` whose
+    /// files hash to `hash` (lowercase hexadecimal), put with none while the
+    /// person's approvals were locked (step 29, call 12): what the
+    /// application's yes signs, once the password the yes is has opened
+    /// the approvals. It is proposed with the open key, as the review of a
+    /// session whose approvals were open is: the user's pins with the
+    /// extension pinned at `hash`, with its registration's hash. It is kept
+    /// as the pending review's, so that the answer's signature is checked
+    /// against it, and the same proposal is given again when asked again.
+    ///
+    /// In process only: no RPC method reaches it, so over `serve` and
+    /// `attach` nothing is proposed for a review that has no proposal (and
+    /// none is put there: [`CoreOptions::unlocks`]). Blocks: it reads the
+    /// pins.
+    ///
+    /// # Errors
+    ///
+    /// Why not, as a sentence: the approvals are not open in this core, no
+    /// such session is open, its sessions do not propose extensions, no
+    /// review of that hash waits in it for its proposal, or the pins could
+    /// not be read.
+    #[cfg(feature = "scripts")]
+    pub fn propose_review(
+        &self,
+        session: &SessionId,
+        hash: &str,
+    ) -> Result<cineris_protocol::methods::ApprovalProposal, String> {
+        let Some(verifier) = self.inner.person.verifier() else {
+            return Err(
+                "your approvals are not open, so nothing can be proposed for you to sign"
+                    .to_owned(),
+            );
+        };
+        let Some(live) = lock(&self.inner.sessions).get(session).cloned() else {
+            return Err("the session the review is of is not open".to_owned());
+        };
+        let Some(tool) = &live.reviews else {
+            return Err("the session the review is of does not propose extensions".to_owned());
+        };
+        let clients = Arc::clone(&self.inner.clients);
+        tool.slot().propose(hash, &verifier, |proposal| {
+            clients.give_review_proposal(session, hash, proposal)
+        })
+    }
+
+    /// Has the review of `hash` waiting in `session` put to the person
+    /// again at its answer: for a front end in this process that could not
+    /// sign their yes over what it showed (the approval would also change
+    /// what it did not show, the pins moved since it was shown, or a change
+    /// was proposed while the approvals were locked, with no diff). Its
+    /// answer is then a failed one (`ExtensionReviewResponse::failed`),
+    /// which is never the person's no; a plain no ignores the mark. Says
+    /// whether such a review waits.
+    #[cfg(feature = "scripts")]
+    pub fn review_again(&self, session: &SessionId, hash: &str) -> bool {
+        let Some(live) = lock(&self.inner.sessions).get(session).cloned() else {
+            return false;
+        };
+        live.reviews
+            .as_ref()
+            .is_some_and(|tool| tool.slot().ask_again(hash))
     }
 
     /// Connects a front end.
@@ -993,6 +1106,10 @@ impl Core {
             command_hooks,
             #[cfg(feature = "mcp")]
             mcp,
+            #[cfg(feature = "scripts")]
+            approve,
+            #[cfg(feature = "scripts")]
+            reviews,
         } = assembled;
         // The client is listening before the session can say anything.
         sink.subscribe(client.0, queue);
@@ -1025,6 +1142,8 @@ impl Core {
             finding
         });
         let extensions = crate::ext::found::start(extensions);
+        #[cfg(feature = "scripts")]
+        approve.bind(&extensions);
         // The repository index's first pass, now that the loop runs: never
         // on the path that puts the session together. With no map there is
         // nothing to make ahead: the `outline` tool reads what it needs.
@@ -1058,7 +1177,11 @@ impl Core {
             command_hooks,
             #[cfg(feature = "mcp")]
             mcp,
-            turn_start: tokio::sync::Mutex::new(()),
+            #[cfg(feature = "scripts")]
+            approve,
+            #[cfg(feature = "scripts")]
+            reviews,
+            turn_start: Arc::new(tokio::sync::Mutex::new(())),
             running_commands: Mutex::new(Vec::new()),
             sent_commands: Mutex::new(Vec::new()),
             interrupts_sent: Mutex::new(Vec::new()),
@@ -2017,11 +2140,18 @@ impl Core {
                 // are settled and looked at again, before the loop takes the
                 // prompt: its `prompt.submit` hooks see the expanded text, and
                 // a gate they hold refuses it (step 28).
-                let (input, command) = match (params.command, run.as_ref()) {
+                // Whether the sender is a person's client: only a `user`
+                // client's `/extend <name>` marks its turn (sections 6 and 7).
+                let by_person = self
+                    .inner
+                    .clients
+                    .info(client)
+                    .is_some_and(|info| info.role == ClientRole::User);
+                let (input, command, named) = match (params.command, run.as_ref()) {
                     (Some(call), Some((run, name))) => {
                         run.go_on(name)?;
-                        let (input, command) =
-                            crate::commands::expand(self, &live, call, run).await?;
+                        let (input, command, named) =
+                            crate::commands::expand(self, &live, call, run, by_person).await?;
                         // The text that came with it follows the expanded
                         // text after a blank line, in one text part, as
                         // headless mode joins its standard input and words.
@@ -2043,10 +2173,10 @@ impl Core {
                                 text(&input).trim_end()
                             ))]
                         };
-                        (input, Some(command))
+                        (input, Some(command), named)
                     }
                     // A command always has its run, taken above.
-                    _ => (params.input, None),
+                    _ => (params.input, None, None),
                 };
                 // Refused with `history_changing` while a rewind is under
                 // way, under the session's own lock. Who sent it is noted
@@ -2061,9 +2191,14 @@ impl Core {
                     run.go_on(name)?;
                 }
                 let ticket = live.sink.sent_by(client.0);
-                let result = live
-                    .handle
-                    .prompt_from(input, params.delivery, Some(ticket), command);
+                let start = || {
+                    live.handle
+                        .prompt_from(input, params.delivery, Some(ticket), command)
+                };
+                // `/extend <name> …`: the turn the prompt belongs to is
+                // marked with the extension the person named, as it is
+                // handed to the loop (step 29, section 6).
+                let result = crate::commands::handed(&live, named, start);
                 if result.is_err() {
                     let _ = live.sink.forget(ticket);
                 }
@@ -2200,7 +2335,16 @@ impl Core {
                 if let Some(why) = live.verifier.why_none().await {
                     return Err(error(ErrorKind::Usage, code::NO_CHECKS, why.message()));
                 }
-                live.handle.verify()?;
+                // Begun under the lock a turn's start holds, as a prompt's
+                // turn is, and only for the moment the run is marked: a hand
+                // edit's yes settles the session only when no turn runs and
+                // none is starting, and a verify-only run is a turn to it
+                // (the second round of step 29's fourth pull request's
+                // review). The checks themselves run after it is let go.
+                {
+                    let _starting = live.turn_start.lock().await;
+                    live.handle.verify()?;
+                }
                 Ok(OpResult::VerifyRun(Empty {}))
             }
             Op::ModelsList(_) => Ok(OpResult::ModelsList(ModelsListResult {
@@ -2340,6 +2484,9 @@ impl Core {
                 .await?;
                 Ok(OpResult::ExtensionsStatus(status))
             }
+            Op::ExtensionsReview(params) => Ok(OpResult::ExtensionsReview(
+                self.review_hand_edit(client, params).await?,
+            )),
             Op::Shutdown(_) => {
                 self.may_drive(client)?;
                 self.shutdown().await;
@@ -2358,6 +2505,60 @@ impl Core {
                 code::ROLE_NOT_ALLOWED,
                 "Only a `user` client may ask the providers' usage endpoints.",
             )),
+        }
+    }
+
+    /// `extensions/review` (step 29): a hand edit's review, which only a
+    /// `user` client may ask for, put through the session's
+    /// `propose_extension` (`ext::propose::hand_edit`).
+    async fn review_hand_edit(
+        &self,
+        client: ClientId,
+        params: cineris_protocol::methods::ExtensionsReviewParams,
+    ) -> Result<cineris_protocol::methods::ExtensionsReviewResult, OpError> {
+        if !matches!(
+            self.inner.clients.info(client).map(|info| info.role),
+            Some(ClientRole::User)
+        ) {
+            return Err(error(
+                ErrorKind::Usage,
+                code::ROLE_NOT_ALLOWED,
+                "Only a `user` client may ask for an extension's review: it is the person's own \
+                 to ask for.",
+            ));
+        }
+        let live = self.open_for(client, &params.session_id)?;
+        let refused = |why: String| error(ErrorKind::Usage, code::REVIEW_REFUSED, why);
+        #[cfg(not(feature = "scripts"))]
+        {
+            let _ = live;
+            Err(refused(
+                "This build of Cineris has no script engine, so no extension can be checked or \
+                 loaded in it: use a build that has one."
+                    .to_owned(),
+            ))
+        }
+        #[cfg(feature = "scripts")]
+        {
+            let Some(tool) = live.reviews.clone() else {
+                return Err(refused(
+                    "This session does not review extensions: none of its front ends can sign \
+                     one, or it runs without a person."
+                        .to_owned(),
+                ));
+            };
+            // Judged now, from the same stores a session reads, as
+            // `extensions/status` judges them.
+            let view = live.extensions.view().await;
+            let core = self.clone();
+            let (listed, _) =
+                Self::blocking(move || Ok(crate::ext::manage::listed_now(&core, view.as_ref())))
+                    .await?;
+            let idle =
+                crate::ext::approving::Settle::WhenIdle(Arc::new(LiveIdle(Arc::downgrade(&live))));
+            tool.review_hand_edit(&params.session_id, &params.name, &listed, idle)
+                .await
+                .map_err(refused)
         }
     }
 
@@ -3213,6 +3414,27 @@ fn not_settled(why: &str) -> OpError {
             cineris_base::visible(why)
         ),
     ))
+}
+
+/// A session's idleness, for a hand edit's yes (step 29): no turn running,
+/// and none starting while its guard lives.
+#[cfg(feature = "scripts")]
+struct LiveIdle(std::sync::Weak<Live>);
+
+#[cfg(feature = "scripts")]
+impl crate::ext::approving::Idle for LiveIdle {
+    fn idle(&self) -> BoxFuture<'_, Option<Box<dyn std::any::Any + Send>>> {
+        Box::pin(async move {
+            let live = self.0.upgrade()?;
+            // A turn's start looks at the extensions under this lock, and
+            // only when no turn runs: the same look, held the same way.
+            let starting = Arc::clone(&live.turn_start).lock_owned().await;
+            if live.handle.turn_running() {
+                return None;
+            }
+            Some(Box::new(starting) as Box<dyn std::any::Any + Send>)
+        })
+    }
 }
 
 #[cfg(test)]

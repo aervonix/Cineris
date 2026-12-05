@@ -343,6 +343,30 @@ Dialogs appear in the live region, above the hint row, in place of the input box
 - **The answers** are on one line, each key in the accent. Letters choose directly, and `Esc` denies. A choice is offered only where [06-permissions-and-sandbox.md](06-permissions-and-sandbox.md) offers it. `a Always allow here` is offered only where the yes can be signed: the question proposes the project's stored approvals (the person's approvals are open), and the program gave the application its approvals (`cineris attach` gives none). It asks for the approvals password with the lines of what it keeps and drops; `Esc` at the password goes back to the question.
 - **Leaving the sandbox,** in a session whose sandbox is enforcing, asks `Run outside the sandbox?`. It shows the command and its folder, and says in the warning colour that it would run with the user's full rights and that this is asked every time. It offers only `y Run once outside the sandbox` and `n Deny`.
 
+**The review of an extension** (since step 29; [12-extensions.md](12-extensions.md)). A self-written extension the model proposed (`extension/review`) is asked in a dialog of its own, `Asks::Review`, over what the program worded of it (`cineris_tui::app::Reviews`, given as `Approvals` is, since this crate sees neither the core nor the policy): nothing of the request's own words is drawn.
+
+```
+? Approve the extension `words`?
+  ! `bash` runs any program or code it is given: in effect, any program
+  A yes writes it to ~/.config/cineris/extensions/words, where nothing is now.
+
+  main.js
+       1 │ let n = 0;
+       2 │ // a comment long enough that a narrow window has to wrap it onto
+         │ the rows below it
+
+  y Approve and sign   n Reject   e Reject with a note
+
+  esc rejects · ctrl+o shows it whole                                 opus-5.5 high
+```
+
+- **It is worded off the interface's thread.** The program's `Reviews::shown` runs on a thread of its own and wakes the loop; the dialog opens when it answers, and opens in the viewer, with its search, unless the viewer shows something else or a password is asked. A review the program refuses to show, or fails at inside, is said, and answered as a failure (`failed`, in the program's words), which the core does not take as the person's no; so is a call no thread can be made for. Without a `Reviews` (`cineris attach`), a review is answered at once as a failure. Every answer the person did not choose is a failure; `n`, `Esc` and a note are their no, and never set `failed`.
+- **The flags come first,** as warnings, then what a yes replaces at the destination, then the sections in the program's order, each under its heading. A file's and a diff's lines each keep a numbered row, and a line too long for the width goes on below with its number blank, never in another line's place; a diff's line is coloured by its first character. A file or a diff whose characters that act unseen are written as escapes is flagged with how many.
+- **Approving is offered only once every row has been on screen,** in the dialog or in the viewer, at the window's width: a change of width starts the reading again, since the rows change, and what was offered at the old width is taken away at once. It is offered only where the program gave `Approvals`; elsewhere the dialog says why. While the yes is signed, only the plain rejection is offered: a note begun then would be overtaken by the signature, and the plain rejection wins over a signature that comes after it. The review's rows are made once for each width, on a thread and never at a frame: the call that words the review makes them for the width at the time, and a frame at another width, or after the look changed, asks one call for them. The dialog and the viewer draw from them. Until they come, both say the review is being laid out, approving is not offered, and what the viewer shows does not count as read. At a proposal's cap they take tens of milliseconds, which no frame waits for.
+- **The yes is the password.** Approving asks `Approvals::why_not_asked`, then the password with *sign* and the review's own lines, or *choose* with no key set up, and calls `Reviews::sign` with it on a thread of its own. The signature answers the yes; a password that is not the person's asks again; a failure is said ("Your yes was not signed: …", which reads before the program's words whether they say why or that the review is put again) and answered as a failure, as are approvals that may not be asked here and a yes no thread can be made to sign; a failure that comes after the person rejected the review while it was signed is neither said nor sent, and their no stands; `Esc` at the password goes back to the review. The password goes to that call alone.
+- **Rejecting** takes a note (`e`), which goes to the model as the person's words; `n` and `Esc` reject with none, as `Esc` denies an approval. A review the core withdraws closes its dialog, its viewer and the password asked for its yes; one withdrawn while it is worded is never shown, and a signature that comes after it answers nothing. A second review waits behind the first, as any dialog does.
+- **A hand edit's review** (since step 29's fourth pull request; `/extensions`, above) is the same dialog, its request marked `changed_outside`. Under the question, before the flags, it says "These files were changed outside a proposal: by you, or by a program, the model's commands included where nothing confines them.", and its tests' section says that a hand edit has none. It belongs to no turn: a turn's end, which closes the turn's dialogs and what is being worded for them, leaves it open, and only the core withdraws it (when no front end that can sign is left in the session, or the session ends). What came of it is said once it is answered: approved and loaded now, or, approved while a turn ran, loaded when a turn next starts with none running, the session keeping what it had until then.
+
 **Menus** (slash commands, file completion, model and session pickers) open below the input box, in place of the hint row. They show up to 8 rows, filtered as the user types. The selected row is marked with `◆` and drawn in the accent, in bold. `Tab` or `Enter` accepts, and `Esc` closes. The `/effort` menu ends with its fast-mode row, `tab - fast mode` and its state, when the model offers a fast speed.
 
 ### The viewer
@@ -556,13 +580,13 @@ What steps 23 to 25 build on, in `cineris-tui`. Its public items are documented 
 | `/profile <name>` | Switches the settings profile. |
 | `/verify` | Runs the project's checks now. |
 | `/reload` | Reloads configuration, extensions, themes and key bindings. |
-| `/extend <request>` | Asks the harness to write a new tool or command as an extension ([12-extensions.md](12-extensions.md)). |
+| `/extend <request>` | Asks the harness to write a new tool or command as an extension ([12-extensions.md](12-extensions.md)). Since step 29 it is sent as the command `extend` (`turn/start`'s `command`, the request as its arguments, with the white space around it taken off), which the core expands; with nothing after it, it says how to use it and sends nothing. `/extend <name> <request>`, where the first word names one of the person's own extensions loaded in the session, asks for a change of it: the turn is marked with the name, so that the model's read of its approved files is not asked of the person again in that turn ([06-permissions-and-sandbox.md](06-permissions-and-sandbox.md)). |
 | `/status` | Provider, limits, sandbox, MCP servers, extensions. |
 | `/view [n]` | Opens an item in the viewer. |
 | `/copy` | Copies the last answer to the clipboard through the terminal. |
 | `/config` | Shows the effective configuration and where each value comes from. |
 | `/theme` | Picks a theme. |
-| `/mcp`, `/extensions` | Status and management. |
+| `/mcp`, `/extensions` | Status and management. Since step 29 `/extensions` lists the session's extensions (`extensions/status`), each with how it stands, and what could not be read. After the list it offers a review of each of the user's extensions that is changed, not approved, or not judged while the approvals are locked; picking one asks for it (`extensions/review`) and shows what came of it. |
 | `/export` | Writes the session as Markdown or JSON, redacted (since step 25): `/export`, `/export json`, or `/export <file>` by its ending, `.md` or `.json`. See "Exporting a session". |
 | `/quit` | Exits. |
 

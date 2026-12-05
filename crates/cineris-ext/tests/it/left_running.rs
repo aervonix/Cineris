@@ -22,10 +22,11 @@ use cineris_ext::capability::Capabilities;
 use cineris_ext::engine::{
     A_CALL_IS_STARTED, A_MAIN_MODULE_IS_EVALUATED, A_THREAD_ENDS, AFTER_A_CALLS_END_IS_TOLD,
     CallContext, CallError, EVALUATION_TIME, GRACE, Limit, LoadError, MAX_ABANDONED, ScriptRuntime,
-    Source, Target, abandoned_threads, is_disabled, threads_being_stopped,
+    Source, StartWatch, Target, abandoned_threads, is_disabled, threads_being_stopped,
 };
 use cineris_ext::folder::Snapshot;
 use cineris_ext::manifest::Manifest;
+use cineris_ext::source::Source as Found;
 use cineris_testkit::{FakeTimer, Hold, block_on, join};
 use serde_json::{Value as Json, json};
 
@@ -571,4 +572,234 @@ async fn yield_once() {
         Poll::Pending
     })
     .await;
+}
+
+// ------------------------------------------- a new version of an extension
+
+/// A start of the extension `name` found in `found`, from `snapshot`: the
+/// core's start, which names the extension so that its wait covers every
+/// version of it (step 29's design, section 5).
+async fn starting_as(
+    name: &str,
+    found: Found,
+    snapshot: &Arc<Snapshot>,
+    timer: &FakeTimer,
+) -> Result<ScriptRuntime, LoadError> {
+    ScriptRuntime::start_watched(
+        name,
+        Source::Snapshot(Arc::clone(snapshot)),
+        Some(found),
+        None,
+        timer,
+        &StartWatch::default(),
+    )
+    .await
+}
+
+/// A runtime of the user's `probe` from `snapshot`, whose call is given up
+/// while its thread is held where the call started: its thread is told to
+/// stop, and is being stopped until the test lets it go or a start judges
+/// it. The runtime is given back, with the hold on the thread.
+fn an_old_version_being_stopped(
+    snapshot: &Arc<Snapshot>,
+    timer: &FakeTimer,
+) -> (ScriptRuntime, Hold) {
+    let capabilities = capabilities(snapshot);
+    let runtime = block_on(starting_as("probe", Found::User, snapshot, timer)).unwrap();
+    let host = FakeHost::new();
+    let started = Hold::new(A_CALL_IS_STARTED);
+    {
+        let mut given_up = Box::pin(call(&runtime, &capabilities, &host, timer));
+        assert!(poll_once(given_up.as_mut()).is_pending());
+        started.reach();
+    }
+    assert!(!runtime.is_alive());
+    assert_eq!(threads_being_stopped(), 1);
+    (runtime, started)
+}
+
+/// Whether a start is evaluating its main module: past its wait for threads
+/// being stopped, it waits for its evaluation's time.
+fn evaluating(timer: &FakeTimer, time: Duration) -> bool {
+    timer.running().contains(&time)
+}
+
+/// A version approved again (a new hash) of an extension whose old
+/// version's thread is being stopped (its runtime dropped at the reload)
+/// waits for that thread, though its hash is not the new one's: it does not
+/// evaluate beside it. Once the old thread's grace has passed it is left
+/// running, its hash disabled, and the new version, whose hash is not,
+/// starts.
+#[test]
+fn a_new_version_waits_for_the_old_versions_thread_and_starts_once_that_one_is_left() {
+    let timer = timer();
+    let old = tool(0);
+    let new = tool(1);
+    let before = abandoned_threads();
+    let (runtime, started) = an_old_version_being_stopped(&old, &timer);
+    let mut next = Box::pin(starting_as("probe", Found::User, &new, &timer));
+    assert!(poll_once(next.as_mut()).is_pending());
+    assert!(
+        !evaluating(&timer, EVALUATION_TIME),
+        "the new version started beside the old version's thread being stopped"
+    );
+    timer.advance(GRACE);
+    let next = block_on(next);
+    assert!(
+        next.as_ref().is_ok_and(ScriptRuntime::is_alive),
+        "the new version did not start once the old version's thread was left: {next:?}"
+    );
+    assert!(runtime.was_abandoned());
+    assert_eq!(abandoned_threads(), before + 1);
+    assert!(is_disabled(&old.hash()));
+    assert!(!is_disabled(&new.hash()));
+    started.release();
+    assert_eq!(started.timed_out(), 0, "the held thread went on by itself");
+}
+
+/// The new version's start waits for the old version's thread, and goes on
+/// once that thread ends within its grace: nothing is left running and
+/// nothing disabled.
+#[test]
+fn a_new_version_waits_for_the_old_versions_thread_and_starts_once_that_one_ends() {
+    let timer = timer();
+    let old = tool(0);
+    let new = tool(1);
+    let before = abandoned_threads();
+    let (runtime, started) = an_old_version_being_stopped(&old, &timer);
+    let mut next = Box::pin(starting_as("probe", Found::User, &new, &timer));
+    assert!(poll_once(next.as_mut()).is_pending());
+    assert!(
+        !evaluating(&timer, EVALUATION_TIME),
+        "the new version started beside the old version's thread being stopped"
+    );
+    // Let go, the old thread finds its runtime stopped and ends.
+    started.release();
+    let next = block_on(next);
+    assert!(
+        next.as_ref().is_ok_and(ScriptRuntime::is_alive),
+        "the new version did not start once the old version's thread ended: {next:?}"
+    );
+    assert!(!runtime.was_abandoned());
+    assert_eq!(abandoned_threads(), before);
+    assert!(!is_disabled(&old.hash()));
+    assert_eq!(started.timed_out(), 0, "the held thread went on by itself");
+}
+
+/// A session that registers a new version of the extension, its cache
+/// missing it, waits for the old version's thread being stopped as a start
+/// to load it does: it does not evaluate beside it.
+#[test]
+fn a_new_versions_registration_waits_for_the_old_versions_thread() {
+    let timer = timer();
+    let new = tool(1);
+    let (_runtime, started) = an_old_version_being_stopped(&tool(0), &timer);
+    let mut registering = Box::pin(cineris_ext::engine::register_found(
+        Arc::clone(&new),
+        Found::User,
+        &timer,
+    ));
+    assert!(poll_once(registering.as_mut()).is_pending());
+    assert!(
+        !evaluating(&timer, EVALUATION_TIME),
+        "the new version was registered beside the old version's thread being stopped"
+    );
+    started.release();
+    let registered = block_on(registering);
+    assert!(registered.is_ok(), "{registered:?}");
+    assert_eq!(started.timed_out(), 0, "the held thread went on by itself");
+}
+
+/// Another extension is not held by a thread of `probe` being stopped,
+/// short of the cap: one of another name, and the project's `probe`, which
+/// is another extension than the user's.
+#[test]
+fn another_extensions_start_is_not_held_by_a_thread_being_stopped() {
+    let timer = timer();
+    let (_runtime, started) = an_old_version_being_stopped(&tool(0), &timer);
+    let mut others = Vec::new();
+    for (name, found, mark) in [("other", Found::User, 1), ("probe", Found::Project, 2)] {
+        let snapshot = tool(mark);
+        let mut other = Box::pin(starting_as(name, found, &snapshot, &timer));
+        let polled = poll_once(other.as_mut());
+        assert!(
+            polled.is_ready() || evaluating(&timer, EVALUATION_TIME),
+            "the {} `{name}` waited for the user's `probe`",
+            found.as_str()
+        );
+        let other = match polled {
+            Poll::Ready(other) => other,
+            Poll::Pending => block_on(other),
+        };
+        // Kept, so that no thread of theirs is told to stop meanwhile.
+        others.push(other.expect("another extension started"));
+    }
+    assert_eq!(threads_being_stopped(), 1);
+    started.release();
+    assert_eq!(started.timed_out(), 0, "the held thread went on by itself");
+}
+
+/// The pre-review checks' start names no extension: it waits by its
+/// snapshot's hash alone, and is not held by a thread of an extension of
+/// its name being stopped.
+#[test]
+fn a_checks_start_is_not_held_by_an_extension_of_its_name_being_stopped() {
+    let timer = timer();
+    let (_runtime, started) = an_old_version_being_stopped(&tool(0), &timer);
+    let snapshot = tool(1);
+    // Not the grace's length, which a wait would sleep for.
+    let within = Duration::from_millis(1500);
+    let mut checked = Box::pin(ScriptRuntime::start_within(
+        "probe",
+        Source::Snapshot(Arc::clone(&snapshot)),
+        None,
+        &timer,
+        within,
+    ));
+    let polled = poll_once(checked.as_mut());
+    assert!(
+        polled.is_ready() || evaluating(&timer, within),
+        "the checks' start waited for the user's `probe`"
+    );
+    let checked = match polled {
+        Poll::Ready(checked) => checked,
+        Poll::Pending => block_on(checked),
+    };
+    assert!(checked.is_ok(), "{checked:?}");
+    started.release();
+    assert_eq!(started.timed_out(), 0, "the held thread went on by itself");
+}
+
+/// An extension disabled for the process (its thread left running) is so
+/// by its hash: a new version the person approves starts, and the old one
+/// is still refused.
+#[test]
+fn a_new_version_of_a_disabled_extension_starts() {
+    let timer = timer();
+    let old = tool(0);
+    let new = tool(1);
+    let capabilities = capabilities(&old);
+    let runtime = block_on(starting_as("probe", Found::User, &old, &timer)).unwrap();
+    let host = FakeHost::new();
+    let started = Hold::new(A_CALL_IS_STARTED);
+    let (result, ()) = block_on(join(call(&runtime, &capabilities, &host, &timer), async {
+        started.reach();
+        out_of_time(&timer).await;
+        timer.advance(GRACE);
+    }));
+    assert_eq!(result, Err(CallError::TimedOut));
+    assert!(runtime.was_abandoned());
+    assert!(is_disabled(&old.hash()));
+    let next = block_on(starting_as("probe", Found::User, &new, &timer));
+    assert!(
+        next.as_ref().is_ok_and(ScriptRuntime::is_alive),
+        "a new version of a disabled extension was refused: {next:?}"
+    );
+    let again = block_on(starting_as("probe", Found::User, &old, &timer));
+    assert!(
+        matches!(again, Err(LoadError::Disabled)),
+        "the version left running started again: {again:?}"
+    );
+    started.release();
+    assert_eq!(started.timed_out(), 0, "the held thread went on by itself");
 }

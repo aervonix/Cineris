@@ -1295,3 +1295,98 @@ fn example(
         _ => Value::Null,
     }
 }
+
+/// A new version of an extension (approved again, so of a new hash) does
+/// not start while the old version's thread is being stopped: the core
+/// names the extension to the engine by where it was found and its name,
+/// and its start waits for that thread under any hash (step 29's design,
+/// section 5). Two cores of one process, each with a version of the user's
+/// `probe`, stand for a session that has the old version and one that has
+/// the new. The old version's call runs out of its time and its thread,
+/// held where the call started, is in its grace; the new version's call
+/// meanwhile waits for it, and runs once the grace has passed.
+#[test]
+fn a_new_versions_start_waits_for_the_old_versions_thread_being_stopped() {
+    use std::time::Duration;
+
+    use cineris_ext::engine::{GRACE, abandoned_threads, threads_being_stopped};
+    use cineris_testkit::Hold;
+
+    let world = World::new(
+        "ext_new_version",
+        [
+            call_tool("c1", "t", json!({})),
+            call_tool("c2", "t", json!({})),
+            says("Done."),
+            says("Done."),
+        ],
+    );
+    world.user_config(
+        "[[permissions.rules]]\neffect = \"ext\"\nmatch = \"probe/*\"\naction = \"allow\"\n",
+    );
+    let old = approve(
+        &world.dir.join("old"),
+        "\n[limits]\ntime = 5",
+        "cineris.tool({ name: 't', run: () => 'old' });",
+    );
+    let new = approve(
+        &world.dir.join("new"),
+        "",
+        "cineris.tool({ name: 't', run: () => 'new' });",
+    );
+    assert_ne!(old.hash, new.hash);
+    let core_old = world.core_with(|options| options.extensions = vec![old]);
+    let core_new = world.core_with(|options| options.extensions = vec![new]);
+    let started = Hold::new(cineris_ext::engine::A_CALL_IS_STARTED);
+    let before = abandoned_threads();
+    let graces = || {
+        world
+            .timer
+            .running()
+            .iter()
+            .filter(|length| **length == GRACE)
+            .count()
+    };
+    world.run(async {
+        let first = Front::start(&world, &core_old).await;
+        first.prompt("use the old version").await;
+        assert!(
+            started
+                .wait_reached_times_async(1, Duration::from_secs(5))
+                .await,
+            "the old version's call never started"
+        );
+        world.timer.sleeping_for(Duration::from_secs(5)).await;
+        world.timer.advance(Duration::from_secs(5));
+        world.timer.sleeping_for(GRACE).await;
+        assert_eq!(threads_being_stopped(), 1);
+        let second = Front::start(&world, &core_new).await;
+        let waits = graces();
+        second.prompt("use the new version").await;
+        // Driven until its start waits, a grace of its own running, or its
+        // turn has ended.
+        while second.ends().is_empty() && graces() == waits {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            second.ends().is_empty(),
+            "the new version ran beside the old version's thread being stopped: {:?}",
+            second.results()
+        );
+        world.timer.advance(GRACE);
+        first.turns(1).await;
+        // The old thread, left running, is let go (it runs nothing and
+        // ends), and the new version's call passes where it was held.
+        started.release();
+        second.turns(1).await;
+        let results = first.results();
+        assert!(results[0].2.contains("ran out of its time"), "{results:?}");
+        let results = second.results();
+        assert_eq!(results[0].1, "success", "{results:?}");
+        assert!(results[0].2.contains("new"), "{results:?}");
+        first.close().await;
+        second.close().await;
+    });
+    assert_eq!(abandoned_threads(), before + 1);
+    assert_eq!(started.timed_out(), 0, "the old thread went on by itself");
+}

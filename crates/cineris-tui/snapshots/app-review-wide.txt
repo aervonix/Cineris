@@ -1,0 +1,28 @@
+== 120 columns, 40 rows
+-- committed: 0 lines
+-- live region: 24 lines
+{fg=a11}?{} {b}Approve this change to the extension `words`?|
+  {fg=a11}! `bash` runs any program or code it is given: in effect, any program|
+  {fg=a11}! the programs it runs may reach any host|
+  {fg=a8}A yes writes it to ~/.config/cineris/extensions/words, where nothing is now.|
+|
+  {b}What it may do|
+    It runs `bash`.|
+|
+  {b}main.lua, changed|
+    {fg=a8}1 │ @@ -1,2 +1,2 @@|
+    {fg=a8}2 │  local n = 0|
+    {fg=a8}3 │ {fg=a9}-return n|
+    {fg=a8}4 │ {fg=a10}+return n + 1|
+|
+  {b}main.lua|
+    {fg=a11}! 1 character that acts unseen is shown as escapes: they can make code read|
+    {fg=a11}as something it is not|
+    {fg=a8}1 │ {fg=a14}local n = 0|
+    {fg=a8}2 │ {fg=a14}-- a comment long enough that a narrow window has to wrap it onto the rows below it|
+    {fg=a8}3 │ {fg=a14}return n + 1 \u{{202e}|
+|
+  {fg=#8D57FC b}y{} Approve and sign   {fg=#8D57FC b}n{} Reject   {fg=#8D57FC b}e{} Reject with a note|
+|
+  {fg=a8}esc rejects · ctrl+o shows it whole{}                                                                   {fg=a8}opus-5.5 high{}  |
+cursor at row 23, column 0|

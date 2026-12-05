@@ -2256,6 +2256,7 @@ fn the_last_step_waits_for_the_full_screens_search() {
         export: None,
         setup: Some(Arc::new(setup.clone())),
         approvals: None,
+        reviews: None,
     };
     let mut app = crate::app::App::new(
         Box::new(link.clone()),

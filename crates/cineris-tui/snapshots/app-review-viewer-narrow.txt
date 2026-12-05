@@ -1,0 +1,20 @@
+{b} Viewer{fg=a8}   ~/src/app · session of 10:00|
+{fg=a8}───────────────────────────────────────────────────────────|
+{fg=a11}?{} {b}Approve this change to the extension `words`?|
+  {fg=a11}! `bash` runs any program or code it is given: in effect,|
+  {fg=a11}any program|
+  {fg=a11}! the programs it runs may reach any host|
+  {fg=a8}A yes writes it to ~/.config/cineris/extensions/words,|
+  {fg=a8}where nothing is now.|
+|
+  {b}What it may do|
+    It runs `bash`.|
+|
+  {b}main.lua, changed|
+    {fg=a8}1 │ @@ -1,2 +1,2 @@|
+    {fg=a8}2 │  local n = 0|
+    {fg=a8}3 │ {fg=a9}-return n|
+    {fg=a8}4 │ {fg=a10}+return n + 1|
+|
+{fg=a8}───────────────────────────────────────────────────────────|
+{fg=a8} up/down scrolls · / searches · esc returns{}                |

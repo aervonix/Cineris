@@ -421,6 +421,14 @@ impl App {
     /// judges it.
     pub(super) fn custom_call(&self, text: &str) -> Option<CommandCall> {
         let (name, rest) = named(text)?;
+        // `/extend <request>` is the core's to expand (step 29): sent as
+        // its command, the rest its arguments, trimmed.
+        if name.eq_ignore_ascii_case(super::EXTEND) {
+            return (!rest.trim().is_empty()).then(|| CommandCall {
+                name: super::EXTEND.to_owned(),
+                args: rest.trim().to_owned(),
+            });
+        }
         let known = self.custom.list.iter().any(|command| command.name == name)
             || self
                 .custom

@@ -773,3 +773,181 @@ fn sys_a_junction_or_a_directory_link_is_neither_followed_nor_written_through() 
         untouched();
     }
 }
+
+/// `ext add` of a folder whose name the person's pins approve at another
+/// version shows, beside the rest, each changed file's diff against that
+/// version's approved copy (step 29's design, section 5, "At a
+/// terminal"); with no copy kept, it says so and shows the new version
+/// whole; a name pinned at no other version shows neither. A character
+/// that acts unseen in a line is its escape, and counted.
+#[cfg(feature = "scripts")]
+#[test]
+fn ext_add_shows_the_diff_against_the_approved_copy() {
+    let world = World::new("ext_add_diff");
+    let source = world.dir.join("src/tracker");
+    World::extension(&source, "tracker", "find");
+    let to_add = world
+        .core
+        .extension_to_add(&world.project, &source)
+        .unwrap();
+    // New: pinned at no version, nothing of a diff.
+    assert_eq!(to_add.approved_before, None);
+    assert_eq!(diff_text(&to_add), "");
+    world
+        .runtime
+        .block_on(world.core.add_extension(to_add, &world.key))
+        .unwrap();
+    // Changed: its one tool renamed, with a character that acts unseen.
+    World::extension(&source, "tracker", "find\u{200b}_more");
+    let to_add = world
+        .core
+        .extension_to_add(&world.project, &source)
+        .unwrap();
+    assert!(
+        matches!(
+            to_add.approved_before,
+            Some(cineris_core::ApprovedBefore::Kept(_))
+        ),
+        "{:?}",
+        to_add.approved_before
+    );
+    let shown = diff_text(&to_add);
+    assert!(
+        shown.contains("Against the version you approved, `main.js`, changed:\n"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("  -cineris.tool({ name: \"find\","),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("  +cineris.tool({ name: \"find\\u{200b}_more\","),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("(1 character that would act unseen written as its escape)"),
+        "{shown}"
+    );
+    assert!(!shown.contains("extension.toml"), "unchanged: {shown}");
+    assert!(!shown.contains(NOT_KEPT), "{shown}");
+    // Its copy gone: said, and the new version shown whole.
+    let copies = cineris_config::StateDir::from_dirs(&world.dirs)
+        .unwrap()
+        .approved_copies_dir();
+    for copy in std::fs::read_dir(&copies).unwrap() {
+        std::fs::remove_file(copy.unwrap().path()).unwrap();
+    }
+    let to_add = world
+        .core
+        .extension_to_add(&world.project, &source)
+        .unwrap();
+    assert_eq!(
+        to_add.approved_before,
+        Some(cineris_core::ApprovedBefore::NotKept)
+    );
+    let shown = diff_text(&to_add);
+    assert!(shown.starts_with(&format!("{NOT_KEPT}\n")), "{shown}");
+    assert!(
+        shown.find("`main.js`:\n") < shown.find("`extension.toml`:\n"),
+        "the main module first: {shown}"
+    );
+    assert!(
+        shown.contains("  cineris.tool({ name: \"find\\u{200b}_more\","),
+        "{shown}"
+    );
+    assert!(shown.contains("  api = 1\n"), "{shown}");
+    assert!(!shown.contains("  -"), "no diff: {shown}");
+}
+
+/// `ext add` of a change read while the approvals are locked showed no
+/// diff, since no pin counted: the core refuses the add with the key the
+/// password made, and `ext add` asks again on that refusal alone. Read
+/// again with the approvals opened by that key, the change is diffed
+/// against the version approved, its evaluation kept, and then it is
+/// added. The password's second ask needs a terminal, and is not run here.
+#[cfg(feature = "scripts")]
+#[test]
+fn a_locked_ext_add_of_a_change_is_read_again_against_the_approved_version() {
+    let home = crate::test_home::Home::new("ext_add_locked");
+    let key = home.put_key();
+    home.core.open_approvals(&key).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let source = home.dir.join("src/tracker");
+    World::extension(&source, "tracker", "find");
+    let project = home.core.project(&home.workspace).unwrap();
+    let to_add = home.core.extension_to_add(&project, &source).unwrap();
+    runtime
+        .block_on(home.core.add_extension(to_add, &key))
+        .unwrap();
+
+    World::extension(&source, "tracker", "find_more");
+    let locked = home.another_core();
+    let project = locked.project(&home.workspace).unwrap();
+    let mut to_add = locked.extension_to_add(&project, &source).unwrap();
+    runtime
+        .block_on(locked.evaluate_extension(&mut to_add))
+        .unwrap();
+    assert_eq!(diff_text(&to_add), "", "locked, no version is known");
+    let refused = locked.approved_version_shown(&to_add, &key).unwrap_err();
+    assert!(asks_again(&refused), "{refused:?}");
+    assert!(!asks_again(&Box::new(cineris_protocol::ErrorData::new(
+        ErrorKind::Usage,
+        "key_refused",
+        "another refusal",
+    ))));
+    let again = read_again(&locked, &project, &source, to_add, key).unwrap();
+    // The key went with the read; the password makes it again.
+    let key = crate::test_home::person_key().1;
+    assert!(again.evaluated, "the evaluation is kept");
+    let shown = diff_text(&again);
+    assert!(
+        shown.contains("Against the version you approved, `main.js`, changed:\n")
+            && shown.contains("  +cineris.tool({ name: \"find_more\","),
+        "{shown}"
+    );
+    locked.approved_version_shown(&again, &key).unwrap();
+    runtime.block_on(locked.add_extension(again, &key)).unwrap();
+}
+
+/// Read again once the approvals are open, a folder put back meanwhile to
+/// the version approved is approved as it is already: `ext add` says there
+/// is nothing to do, and asks no password again (the independent review of
+/// the fourth pull request).
+#[cfg(feature = "scripts")]
+#[test]
+fn a_change_read_again_as_the_approved_version_is_nothing_to_do() {
+    let home = crate::test_home::Home::new("ext_add_locked_back");
+    let key = home.put_key();
+    home.core.open_approvals(&key).unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let source = home.dir.join("src/tracker");
+    World::extension(&source, "tracker", "find");
+    let project = home.core.project(&home.workspace).unwrap();
+    let to_add = home.core.extension_to_add(&project, &source).unwrap();
+    assert_eq!(nothing_to_do(&to_add), None);
+    runtime
+        .block_on(home.core.add_extension(to_add, &key))
+        .unwrap();
+
+    World::extension(&source, "tracker", "find_more");
+    let locked = home.another_core();
+    let project = locked.project(&home.workspace).unwrap();
+    let to_add = locked.extension_to_add(&project, &source).unwrap();
+    assert_eq!(nothing_to_do(&to_add), None);
+    let refused = locked.approved_version_shown(&to_add, &key).unwrap_err();
+    assert!(asks_again(&refused), "{refused:?}");
+    World::extension(&source, "tracker", "find");
+    // As the `Add` arm takes it after the key: nothing to do, and no
+    // password asked again.
+    match after_the_key(&locked, &project, &source, to_add, key, &runtime).unwrap() {
+        ReadAgain::NothingToDo(said) => {
+            assert!(said.contains("nothing to do"), "{said}");
+            assert!(!said.contains(SHOWN_AGAIN), "{said}");
+        }
+        ReadAgain::AskAgain(_, shown) => panic!("asked again: {shown}"),
+    }
+}

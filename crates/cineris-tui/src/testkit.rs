@@ -538,6 +538,7 @@ fn first_run_app_opening(
         export: None,
         setup: Some(setup),
         approvals: None,
+        reviews: None,
     };
     let app = App::new(
         Box::new(link.clone()),
@@ -557,7 +558,7 @@ fn app_built_with(
     settings: Settings,
     highlighter: Highlighter,
 ) -> (App, Scripted) {
-    app_built_full(now, prompt, open, settings, highlighter, None)
+    app_built_full(now, prompt, open, settings, highlighter, None, None)
 }
 
 /// As [`app`], with the program's approvals `approvals` (the signed
@@ -579,6 +580,31 @@ pub fn app_with_approvals(
         Settings::default(),
         Highlighter::off(),
         Some(approvals),
+        None,
+    )
+}
+
+/// As [`app`], with the program's reviews `reviews` and approvals
+/// `approvals` (step 29): fakes, for the tests of the review of a
+/// self-written extension.
+#[must_use]
+pub fn app_with_reviews(
+    now: Instant,
+    reviews: Arc<dyn crate::app::Reviews>,
+    approvals: Option<Arc<dyn crate::app::Approvals>>,
+) -> (App, Scripted) {
+    app_built_full(
+        now,
+        None,
+        Open::New {
+            workspace: WORKSPACE.to_owned(),
+            settings: SessionSettings::default(),
+            ephemeral: false,
+        },
+        Settings::default(),
+        Highlighter::off(),
+        approvals,
+        Some(reviews),
     )
 }
 
@@ -589,6 +615,7 @@ fn app_built_full(
     settings: Settings,
     highlighter: Highlighter,
     approvals: Option<Arc<dyn crate::app::Approvals>>,
+    reviews: Option<Arc<dyn crate::app::Reviews>>,
 ) -> (App, Scripted) {
     let link = Scripted::default();
     let start = Start {
@@ -607,6 +634,7 @@ fn app_built_full(
         export: None,
         setup: None,
         approvals,
+        reviews,
     };
     let app = App::new(Box::new(link.clone()), start, &caps(), 99, 40, now);
     (app, link)

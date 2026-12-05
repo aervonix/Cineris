@@ -50,6 +50,8 @@ pub(super) struct PasswordDialog {
     /// The last frame was due to draw its field and could not fit its
     /// rows: no frame is due for it until the window changes.
     small: bool,
+    /// The review it signs, whose withdrawal closes it (step 29).
+    for_review: Option<cineris_protocol::jsonrpc::RequestId>,
 }
 
 impl std::fmt::Debug for PasswordDialog {
@@ -84,6 +86,51 @@ impl App {
             handler: Some(Box::new(handler)),
             field: false,
             small: false,
+            for_review: None,
+        });
+    }
+
+    /// [`ask_password`](Self::ask_password) for the yes to the review `id`
+    /// (step 29): closed, its handler not called, when the review is
+    /// withdrawn.
+    pub(super) fn ask_password_for_review(
+        &mut self,
+        id: cineris_protocol::jsonrpc::RequestId,
+        ask: PasswordAsk,
+        handler: impl FnOnce(&mut App, Option<Password>) + Send + 'static,
+    ) {
+        self.ask_password(ask, handler);
+        if let Some(dialog) = self.passwords.back_mut() {
+            dialog.for_review = Some(id);
+        }
+    }
+
+    /// The passwords asked for the review `id`, or for every review
+    /// (`None`), are closed: the review was withdrawn. Their buffers are
+    /// wiped and their handlers not called.
+    pub(super) fn close_review_passwords(
+        &mut self,
+        id: Option<&cineris_protocol::jsonrpc::RequestId>,
+    ) {
+        self.passwords
+            .retain(|dialog| match (&dialog.for_review, id) {
+                (None, _) => true,
+                (Some(_), None) => false,
+                (Some(owner), Some(id)) => owner != id,
+            });
+    }
+
+    /// Closes the password asked for every review's yes but those of the
+    /// reviews `keep` names.
+    pub(super) fn close_review_passwords_but(
+        &mut self,
+        keep: &[cineris_protocol::jsonrpc::RequestId],
+    ) {
+        self.passwords.retain(|dialog| {
+            dialog
+                .for_review
+                .as_ref()
+                .is_none_or(|owner| keep.contains(owner))
         });
     }
 

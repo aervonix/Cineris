@@ -33,6 +33,7 @@
 //! | `panels` | The panels: the `Panel` kind, their layout in the live region, their focus and readiness (step 24) |
 //! | [`setup`] | What the first run asks of the program: the [`Setup`] trait and the worker its calls run on (step 25) |
 //! | [`approvals`] | What opens the person's approvals and signs the trust question's yes: the [`Approvals`] trait (the signed approvals step) |
+//! | [`reviews`] | What words a self-written extension's review and signs its yes: the [`Reviews`] trait (step 29) |
 //! | `wording` | What an error says, and what to do next |
 
 pub mod approvals;
@@ -42,6 +43,7 @@ mod items;
 pub mod link;
 mod panels;
 pub(crate) mod ready;
+pub mod reviews;
 mod scroll;
 mod search;
 pub mod setup;
@@ -62,6 +64,7 @@ use cineris_term::{Device, Event, Frame, Full, Inline, Scheduler, Screen, Termin
 
 pub use approvals::{Approvals, ApprovalsState, Yes};
 pub use link::{Inbound, Link, Ticket};
+pub use reviews::Reviews;
 pub use setup::Setup;
 pub use state::{App, Drained, Effect, Restyle, Restyled, SECOND_INTERRUPT};
 
@@ -238,6 +241,12 @@ pub struct Start {
     /// question's yes. `cineris attach` gives approvals that build what
     /// they sign on its own side ([`Approvals::builds_its_own`]).
     pub approvals: Option<std::sync::Arc<dyn Approvals>>,
+    /// The review of a self-written extension (step 29): what words it and
+    /// signs its yes. The program declares the `reviews` capability where
+    /// it gives one (`cineris-cli`'s `interactive::app_client`); `cineris
+    /// attach` gives none, and the application then answers each review
+    /// at once as a failure.
+    pub reviews: Option<std::sync::Arc<dyn Reviews>>,
 }
 
 impl std::fmt::Debug for Start {
@@ -248,6 +257,7 @@ impl std::fmt::Debug for Start {
             .field("settings", &self.settings)
             .field("setup", &self.setup.is_some())
             .field("approvals", &self.approvals.is_some())
+            .field("reviews", &self.reviews.is_some())
             .finish_non_exhaustive()
     }
 }
