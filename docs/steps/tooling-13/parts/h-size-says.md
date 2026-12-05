@@ -103,3 +103,11 @@ An independent reviewer read the whole diff. Every finding is fixed with a test 
 5. In the pull-request size job (`--base`), whose checkout is GitHub's merge with no `origin/main`, every report would have said `origin/main` is missing. With `--base` the line says "the pull request merged into its base", nothing is compared, and nothing is warned.
 
 The ten breaks of round 1, with `size-unknown-not-warned` (whose code round 1 changed) and the two earlier feature breaks whose tests round 1 added to, were caught ("13 break(s): 13 did what the list expects, 0 flagged.").
+
+**Round 2:**
+1. With `--base`, a checkout git could not read, or one with no `.git`, still warned: the base was looked at only after git had answered. It is decided first now, so such a run says "the pull request merged into its base" and is never warned of; the test calls `gather` on a folder with no `.git` and on one with a `.git` git cannot read, each with a base, where round 1's test built the value by hand.
+2. `testing-and-ci.md` named `%ct`, which is the commit's time; it names `git log -g -1 --date=unix --format=%gd refs/remotes/origin/main` now, and says that is the entry's time.
+3. `size` still passed some of the plan's fields on by hand: the binary's path, built from the build directory, the stripping variables and what `gather` is told. They are the plan's now (`Plan::binary`, `Plan::build_variables`, `Plan::measured_inputs`), each tested, so a feature set's run cannot read the shipped build's binary.
+4. `--at C --against-main --base X` said C was the pull request's merge. `--base` is refused with `--at`.
+
+The six breaks of round 2, with `size-base-warned` (now held by the test that goes through `gather`), `size-base-compared-with-main` (whose code moved) and the two earlier breaks whose code round 2 touched, were caught ("10 break(s): 10 did what the list expects, 0 flagged.").

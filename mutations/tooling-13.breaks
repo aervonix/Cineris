@@ -2260,8 +2260,8 @@ caught-by:
 rule: With `--base`, the checkout is a pull request's merge, said as merged into its base and not compared with `origin/main` (review round 1, finding 5).
 file: xtask/src/measured.rs
 in: gather
-find: let main = if let Some(base) = base {
-replace: let main = if let Some(base) = base.filter(|_| false) {
+find: let main = if let Some(pull_request) = pull_request {
+replace: let main = if let Some(pull_request) = pull_request.filter(|_| false) {
 caught-by:
     measured::tests::sys_a_real_repository_gives_the_commit_its_changes_and_its_distance_from_main
 
@@ -2272,4 +2272,58 @@ in: warning
 find: if matches!(measured.main, Main::PullRequest(_)) {
 replace: if false {
 caught-by:
-    measured::tests::a_commit_behind_main_or_unknown_is_warned_of_and_no_other
+    measured::tests::sys_a_real_repository_gives_the_commit_its_changes_and_its_distance_from_main
+
+[break] size-base-lost-without-git
+rule: A pull request's merge that git cannot read is still measured against its base, and not compared or warned of (review round 2, finding 1).
+file: xtask/src/measured.rs
+in: gather
+find: pull_request.unwrap_or(Main::NotCompared)
+replace: Main::NotCompared
+caught-by:
+    measured::tests::sys_a_real_repository_gives_the_commit_its_changes_and_its_distance_from_main
+
+[break] size-plan-binary-from-metadata
+rule: The binary is read from the plan's own build directory, never the tree's, which holds the shipped build (review round 2, finding 3).
+file: xtask/src/nonblocking.rs
+in: SizeRequest::plan
+find: let target_dir = build_dir
+replace: let target_dir = Some(tree_target_dir.to_path_buf())
+caught-by:
+    nonblocking::tests::a_runs_plan_builds_each_kind_of_build_in_its_own_folder_with_its_features
+
+[break] size-plan-build-variables-dropped
+rule: A profile other than the shipped one is built stripped as the shipped one is (review round 2, finding 3).
+file: xtask/src/nonblocking.rs
+in: SizeRequest::plan
+find: stripping: stripped_as_shipped(&self.profile)
+replace: stripping: Vec::new()
+caught-by:
+    nonblocking::tests::a_runs_plan_builds_each_kind_of_build_in_its_own_folder_with_its_features
+
+[break] size-plan-at-not-measured
+rule: What was measured is told the commit `--at` names (review round 2, finding 3).
+file: xtask/src/nonblocking.rs
+in: Plan::measured_inputs
+find: (self.measured_at.as_deref(), self.base.as_deref())
+replace: (None, self.base.as_deref())
+caught-by:
+    nonblocking::tests::a_runs_plan_builds_each_kind_of_build_in_its_own_folder_with_its_features
+
+[break] size-plan-base-not-measured
+rule: What was measured is told the pull request's base (review round 2, finding 3).
+file: xtask/src/nonblocking.rs
+in: Plan::measured_inputs
+find: (self.measured_at.as_deref(), self.base.as_deref())
+replace: (self.measured_at.as_deref(), None)
+caught-by:
+    nonblocking::tests::a_runs_plan_builds_each_kind_of_build_in_its_own_folder_with_its_features
+
+[break] size-base-with-at-taken
+rule: `--base` is refused with `--at`, whose commit is no pull request's merge (review round 2, finding 4).
+file: xtask/src/nonblocking.rs
+in: SizeRequest::parse
+find: if request.base.is_some() && request.at.is_some() {
+replace: if false && request.at.is_some() {
+caught-by:
+    nonblocking::tests::a_size_request_is_read_and_what_makes_no_sense_is_refused
