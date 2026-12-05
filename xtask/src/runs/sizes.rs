@@ -33,6 +33,10 @@ pub(crate) struct SizeLog {
     /// What `size` said of main's record: one not of the pull request's
     /// base.
     pub(crate) notes: Vec<String>,
+    /// How the job ended, when it did not succeed: `size --check` prints
+    /// the size and then fails on what it found in the binary (a home
+    /// folder's path, a test hook), so a size read is no pass.
+    pub(crate) ended: Option<String>,
 }
 
 /// Main's size as the log gives it.
@@ -96,6 +100,7 @@ fn binary_line(text: &str) -> Option<SizeLog> {
         .take_while(|c| c.is_ascii_digit() || *c == '.')
         .collect();
     Some(SizeLog {
+        ended: None,
         bytes: bytes.trim().parse().ok()?,
         budget: budget.parse().ok()?,
         main: Main::None,
@@ -191,7 +196,12 @@ pub(crate) fn before_log(jobs: &[SizeJob], name: &str) -> Option<State> {
         )));
     }
     match (job.conclusion.as_deref(), job.build.as_deref()) {
-        (_, Some("skipped")) => Some(State::NotBuilt),
+        // The build skipped by the job's own choice: the job passed. A
+        // step before it that failed, or a cancel, skips it too.
+        (Some("success"), Some("skipped")) => Some(State::NotBuilt),
+        (Some(ended @ ("failure" | "timed_out")), Some("skipped")) => Some(State::Missing(
+            format!("the job ended as {ended} before its build: a step before it failed"),
+        )),
         (Some("skipped"), _) => Some(State::Missing("skipped".to_owned())),
         (Some("cancelled"), _) => Some(State::Missing("cancelled".to_owned())),
         _ => None,
@@ -201,7 +211,14 @@ pub(crate) fn before_log(jobs: &[SizeJob], name: &str) -> Option<State> {
 /// What a size job came to from its log's lines.
 pub(crate) fn from_log(job: &SizeJob, lines: &[String]) -> State {
     match parse_size_log(lines) {
-        Some(size) => State::Measured(size),
+        Some(mut size) => {
+            size.ended = job
+                .conclusion
+                .clone()
+                .filter(|ended| ended != "success")
+                .or_else(|| job.conclusion.is_none().then(|| "nothing".to_owned()));
+            State::Measured(size)
+        }
         None => State::Missing(format!(
             "its log shows no size (the job ended as {})",
             job.conclusion.as_deref().unwrap_or("nothing")
@@ -293,11 +310,14 @@ pub(crate) fn table(pulls: &[Pull]) -> String {
             let (size, change, budget) = match state {
                 State::Measured(size) => {
                     let mebibytes = mebibytes(size.bytes);
-                    let over = if mebibytes > size.budget {
-                        " **over the budget**"
+                    let mut over = if mebibytes > size.budget {
+                        " **over the budget**".to_owned()
                     } else {
-                        ""
+                        String::new()
                     };
+                    if let Some(ended) = &size.ended {
+                        over.push_str(&format!(" **the job ended as {ended}**"));
+                    }
                     let change = match &size.main {
                         Main::Read { change, run, .. } => {
                             format!("{} (main's run {run})", signed_bytes(*change))
@@ -541,8 +561,49 @@ mod tests {
         );
         assert!(matches!(
             from_log(&jobs[0], &lines(LINUX)),
-            State::Measured(_)
+            State::Measured(SizeLog { ended: None, .. })
         ));
+    }
+
+    #[test]
+    fn a_size_job_that_failed_is_never_read_as_not_built_or_as_a_pass() {
+        // A step before the build failed: the build is skipped, and the
+        // binary did change.
+        let failed_early = size_jobs(
+            r#"{"jobs":[{"id":1,"name":"pr-size-linux","status":"completed","conclusion":"failure",
+             "steps":[{"name":"Install the toolchain from rust-toolchain.toml, and the target","conclusion":"failure"},
+                      {"name":"Release build, binary size against the budget and main","conclusion":"skipped"}]},
+             {"id":2,"name":"pr-size-windows","status":"completed","conclusion":"cancelled",
+             "steps":[{"name":"Release build, binary size against the budget and main","conclusion":"skipped"}]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            before_log(&failed_early, "pr-size-linux"),
+            Some(State::Missing(
+                "the job ended as failure before its build: a step before it failed".to_owned()
+            ))
+        );
+        assert_eq!(
+            before_log(&failed_early, "pr-size-windows"),
+            Some(State::Missing("cancelled".to_owned()))
+        );
+        // It measured, then `size --check` failed on what it found.
+        let mut failed_late = size_jobs(JOBS_JSON).unwrap().remove(0);
+        failed_late.conclusion = Some("failure".to_owned());
+        let state = from_log(&failed_late, &lines(LINUX));
+        assert!(
+            matches!(&state, State::Measured(SizeLog { ended: Some(ended), .. }) if ended == "failure"),
+            "{state:?}"
+        );
+        let text = table(&[Pull {
+            number: 1,
+            run: Some(2),
+            states: vec![("Linux", state)],
+        }]);
+        assert!(
+            text.contains("19,451,160 bytes (18.55 MiB) **the job ended as failure** |"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -568,6 +629,7 @@ mod tests {
             budget: 20.0,
             main: Main::NotRead("expired".to_owned()),
             notes: vec!["The record is of `a`".to_owned()],
+            ended: None,
         };
         let text = table(&[
             Pull {

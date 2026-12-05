@@ -48,9 +48,12 @@ and for a job that failed with no failed test in a report, the last lines of its
 log. It exits with an error naming what failed when the run did.
 --top N is the tests a tier lists (8 when not given), --tail N the lines of a
 log (30). --output TEST prints, for each job, what each test whose name
-contains TEST printed, from every report the job kept (passed or failed; a
-passing test's output is kept when the run captured it, as `test` runs do),
-at most 10 tests a job.
+contains TEST printed, whole, from every report the job kept, at most 10
+tests a job. A report keeps the output of a test that failed, and not of
+one that passed (nextest keeps that only where a profile sets
+`store-success-output`, which none of this repository's does); a passing
+test is named, with no output. `-f capture=no` puts a passing test's
+output in the job's log, which `ci-log RUN --grep` reads.
 
 A run that has not finished is not read. When it has sat queued (or in
 progress with no job started) for longer than --queued-warn MIN minutes (10
@@ -816,8 +819,8 @@ fn outputs_text(test: &str, found: &[(String, junit::Output)]) -> String {
         );
         if output.stdout.is_empty() && output.stderr.is_empty() {
             text.push_str(
-                "  (none kept: the report keeps a passing test's output only when the run \
-                 captured it)\n",
+                "  (none kept: a report keeps a test's output only when it failed; a run \
+                 with `-f capture=no` puts it in the log, for `ci-log RUN --grep`)\n",
             );
         }
         for (stream, said) in [("stdout", &output.stdout), ("stderr", &output.stderr)] {
@@ -1275,8 +1278,8 @@ mod tests {
     #[test]
     fn output_prints_what_each_test_named_printed_passed_or_failed_from_every_report() {
         let dir = scratch("output");
-        // A passing test's output, as CI's profile keeps it, and a failing
-        // one's; a third test whose name does not match; a stress run's
+        // A passing test's output, as a profile that sets
+        // `store-success-output` would keep it, and a failing one's; a third test whose name does not match; a stress run's
         // repeat; and a `mutate` run's kept report of a baseline.
         keep(
             &dir,
