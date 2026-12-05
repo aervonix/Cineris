@@ -35,6 +35,7 @@ pub(crate) mod lex;
 mod list;
 mod merge;
 mod names;
+pub(crate) mod needs;
 mod readers;
 pub(crate) mod shard;
 
@@ -101,6 +102,8 @@ Without one, every break.
   --test NAME    A test that must fail, as a list's `caught-by` entry; given
                  more than once, each. Without one any failing test catches
                  the break.
+  --needs NEEDS  What the machine must have to judge the break, as a list's
+                 `needs:` (`landlock>=6`, `user-namespaces | sudo-on-runner`).
   --flagged      Run again only the breaks the last run left without a verdict
                  for this code: COULD NOT BE JUDGED (a stall included) and
                  DOES NOT COMPILE. Says which it chose and why; with none it
@@ -180,6 +183,16 @@ A break with `os: windows` (or `linux`) is run only on that system. On the other
 it is checked and not run, and reported as left to a run there, which is neither
 a pass nor a failure: `gh workflow run try --ref BRANCH -f os=windows -f
 command=\"mutate NAME\"` runs it on a hosted Windows runner.
+
+A break whose `needs:` this machine does not meet (`user-namespaces`,
+`landlock>=N`, `btrfs`, `windows-admin`, `sudo-on-runner`) is not built or run.
+It is reported as not judged here, with the need and why it is not met, and
+where it can be judged; the report counts it apart, the run's last line says
+how many there were, and it is neither a pass nor a failure.
+`landlock>=N` asks the kernel through python3 (xtask has no unsafe code), so
+without python3 such a break is not judged here.
+CINERIS_NEEDS_OVERRIDE=\"landlock=4,user-namespaces=no\" gives probes' answers
+in their place (`landlock=N`, the others `yes` or `no`).
 
 Exit status: 0 when every chosen break did what its list expects; 1 when one
 did not, or something failed; 2 when the time ran out with work left: run
@@ -434,7 +447,7 @@ impl Request {
                     request.merge = Some(step.clone());
                 }
                 "--break" | "--find" | "--in-string" | "--replace" | "--in" | "--packages"
-                | "--test" | "--occurrence" => {
+                | "--test" | "--occurrence" | "--needs" => {
                     let value = rest
                         .next()
                         .ok_or_else(|| format!("`{argument}` needs a value\n\n{USAGE}"))?
@@ -446,6 +459,7 @@ impl Request {
                         "--in-string" => one.in_string = Some(value),
                         "--replace" => one.replace = Some(value),
                         "--in" => one.anchor = Some(value),
+                        "--needs" => one.needs = Some(value),
                         "--test" => one.tests.push(value),
                         "--packages" => one.packages.extend(
                             value
@@ -545,8 +559,8 @@ impl Request {
         if one_off {
             if self.one_off.file.is_none() {
                 return Err(format!(
-                    "`--find`, `--in-string`, `--replace`, `--in`, `--occurrence`, `--packages` \
-                     and `--test` are for use with `--break FILE`\n\n{USAGE}"
+                    "`--find`, `--in-string`, `--replace`, `--in`, `--occurrence`, `--packages`, \
+                     `--test` and `--needs` are for use with `--break FILE`\n\n{USAGE}"
                 ));
             }
             if !self.only.is_empty() || !self.files.is_empty() {
@@ -874,9 +888,12 @@ fn run(arguments: &[String], share: &mut Option<shard::State>) -> Result<drive::
     }
     if request.mode == Mode::List {
         for chosen in &chosen {
-            let only = chosen
+            let mut only = chosen
                 .os
                 .map_or_else(String::new, |os| format!("  [{} only]", os.word()));
+            if !chosen.needs.is_empty() {
+                only.push_str(&format!("  [needs {}]", needs::words(&chosen.needs)));
+            }
             println!(
                 "{}  ({}){only}\n    {}",
                 chosen.id,
@@ -910,30 +927,50 @@ fn run(arguments: &[String], share: &mut Option<shard::State>) -> Result<drive::
     // A break of code that only the other system builds is applied above, as
     // on every system, and left to a run there.
     let every_chosen = share.is_some().then(|| chosen.clone());
-    let (mut chosen, elsewhere): (Vec<Break>, Vec<Break>) =
+    let (chosen, elsewhere): (Vec<Break>, Vec<Break>) =
         chosen.into_iter().partition(Break::runs_here);
     if let Some(said) = left_elsewhere(&elsewhere) {
+        println!("{said}");
+    }
+    // A break whose needs this machine does not meet is not judged here.
+    let mut probes = needs::Probes::from_environment()?;
+    let (mut chosen, not_judged) = set_apart_needs(chosen, &mut probes);
+    if let Some(said) = not_judged_here(&not_judged) {
         println!("{said}");
     }
     // A share takes its part of the breaks run here, and writes what it
     // chose before it runs anything.
     if let (Some(share), Some(every_chosen)) = (share.as_mut(), every_chosen) {
-        match take_share(share, &every_chosen, &elsewhere, &chosen, &mut |line| {
-            println!("{line}");
-        })? {
+        match take_share(
+            share,
+            &every_chosen,
+            &elsewhere,
+            &not_judged,
+            &chosen,
+            &mut |line| {
+                println!("{line}");
+            },
+        )? {
             Some(mine) => chosen = mine,
             None => return Ok(done),
         }
     }
-    if let Some(refusal) = nothing_run_here(&chosen, &elsewhere) {
+    if let Some(refusal) = nothing_run_here(&chosen, &not_judged, &elsewhere) {
         return Err(refusal);
     }
     if chosen.is_empty() {
+        if !not_judged.is_empty() {
+            println!("{}", not_judged_at_the_end(not_judged.len()));
+        }
         return Ok(done);
     }
     let mut say = |line: &str| println!("{line}");
     if request.mode == Mode::Report {
-        return drive::report_only(&root, &scratch, &chosen, &mut say);
+        let finished = drive::report_only(&root, &scratch, &chosen, not_judged.len(), &mut say);
+        if !not_judged.is_empty() && finished.is_ok() {
+            println!("{}", not_judged_at_the_end(not_judged.len()));
+        }
+        return finished;
     }
     crate::checks::require_nextest()?;
     let started = Instant::now();
@@ -963,6 +1000,13 @@ fn run(arguments: &[String], share: &mut Option<shard::State>) -> Result<drive::
         compile_check: compile_check(request.compile_check, request.by_relevance.is_some()),
         pause: None,
         flaky,
+        // Under `--budget` each class has a report of its own, and the
+        // breaks not judged here are said once, at the end.
+        not_judged: if request.by_relevance.is_some() {
+            0
+        } else {
+            not_judged.len()
+        },
     };
     let out_of_time = || budget.is_some_and(|budget| budget::spent(started.elapsed(), budget));
     let finished = if request.by_relevance.is_some() {
@@ -1010,7 +1054,71 @@ fn run(arguments: &[String], share: &mut Option<shard::State>) -> Result<drive::
     if !elsewhere.is_empty() && finished.is_ok() {
         println!("{}", left_elsewhere_at_the_end(elsewhere.len()));
     }
+    if !not_judged.is_empty() && finished.is_ok() {
+        println!("{}", not_judged_at_the_end(not_judged.len()));
+    }
     finished
+}
+
+/// A chosen break whose needs this machine does not meet, and what it
+/// lacks: `needs landlock>=6 (the kernel has Landlock ABI 4)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NotJudged {
+    pub(crate) one: Break,
+    pub(crate) why: String,
+}
+
+/// `chosen` set apart: the breaks this machine can judge, and those whose
+/// needs it does not meet. A probe runs only for a need a break has.
+pub(crate) fn set_apart_needs(
+    chosen: Vec<Break>,
+    probes: &mut needs::Probes,
+) -> (Vec<Break>, Vec<NotJudged>) {
+    let mut here = Vec::new();
+    let mut not_judged = Vec::new();
+    for one in chosen {
+        let unmet = probes.unmet(&one.needs);
+        if unmet.is_empty() {
+            here.push(one);
+        } else {
+            not_judged.push(NotJudged {
+                why: needs::said(&unmet),
+                one,
+            });
+        }
+    }
+    (here, not_judged)
+}
+
+/// What to say of the breaks this machine cannot judge, each with what it
+/// lacks and where it can be judged. `None` when there are none.
+pub(crate) fn not_judged_here(not_judged: &[NotJudged]) -> Option<String> {
+    if not_judged.is_empty() {
+        return None;
+    }
+    let mut said = format!(
+        "{} break(s) are not judged here: this machine does not have what they need. They are \
+         neither a pass nor a failure of this run:\n",
+        not_judged.len()
+    );
+    for each in not_judged {
+        said.push_str(&format!(
+            "  {}  ({})  not judged here: {}\n    Judge it {}.\n",
+            each.one.id,
+            each.one.place(),
+            each.why,
+            needs::where_to_judge(&each.one.id, &each.one.needs)
+        ));
+    }
+    Some(said)
+}
+
+/// The last line of a run that ended with `count` breaks not judged here.
+pub(crate) fn not_judged_at_the_end(count: usize) -> String {
+    format!(
+        "\n{count} break(s) were not judged here, as listed above: this machine does not have \
+         what they need. They are neither a pass nor a failure of this run."
+    )
 }
 
 /// What a run that ended says of the `count` breaks it left to the other
@@ -1024,16 +1132,18 @@ pub(crate) fn left_elsewhere_at_the_end(count: usize) -> String {
 
 /// A share's part of `here`, the chosen breaks this system runs, with its
 /// choice written down first; `every_chosen` is every break the run chose
-/// and `elsewhere` those of the other system's code. None when the share
-/// has no break and others do: it has nothing to run, and ends.
+/// and `elsewhere` those of the other system's code, `not_judged` those
+/// whose needs this machine does not meet. None when the share has no
+/// break and others do: it has nothing to run, and ends.
 fn take_share(
     share: &mut shard::State,
     every_chosen: &[Break],
     elsewhere: &[Break],
+    not_judged: &[NotJudged],
     here: &[Break],
     say: &mut dyn FnMut(&str),
 ) -> Result<Option<Vec<Break>>> {
-    let mine = share.choose(every_chosen, elsewhere, here)?;
+    let mine = share.choose(every_chosen, elsewhere, not_judged, here)?;
     say(&format!(
         "Share {} of {}: {} of the {} break(s) run on this system.",
         share.shard.index,
@@ -1091,9 +1201,14 @@ fn shown_arguments(arguments: &[String]) -> String {
 
 /// The refusal of a run whose every chosen break is of code only the other
 /// system builds: it would run nothing, and an exit of 0 would read as every
-/// break caught. `None` when a break is run here, or none was chosen.
-fn nothing_run_here(chosen: &[Break], elsewhere: &[Break]) -> Option<String> {
-    (chosen.is_empty() && !elsewhere.is_empty()).then(|| {
+/// break caught. `None` when a break is run here, or none was chosen, or a
+/// break is not judged here, which the run's last line says.
+fn nothing_run_here(
+    chosen: &[Break],
+    not_judged: &[NotJudged],
+    elsewhere: &[Break],
+) -> Option<String> {
+    (chosen.is_empty() && not_judged.is_empty() && !elsewhere.is_empty()).then(|| {
         format!(
             "every break chosen ({}) is of code only the other system builds, so none was run \
              here: run them there, as said above. This is not a pass.",
@@ -2662,6 +2777,7 @@ replace: 5
                 occurrence: Some(2),
                 packages: strings(&["demo", "other"]),
                 tests: strings(&["tests::a", "demo::it tests::b*"]),
+                needs: None,
             }
         );
         assert_eq!(request.mode, Mode::Run);
@@ -2739,12 +2855,12 @@ replace: 5
         assert_eq!(super::left_elsewhere(&[]), None);
 
         // A run of nothing but such breaks is refused: it ran nothing.
-        let refused = super::nothing_run_here(&[], &all).unwrap();
+        let refused = super::nothing_run_here(&[], &[], &all).unwrap();
         assert!(refused.contains("none was run here"), "{refused}");
         assert!(refused.contains("This is not a pass"), "{refused}");
         let here = breaks("loop", "[break] b\nrule: r\nfile: f\nfind: x\nreplace: y\n");
-        assert_eq!(super::nothing_run_here(&here, &all), None);
-        assert_eq!(super::nothing_run_here(&[], &[]), None);
+        assert_eq!(super::nothing_run_here(&here, &[], &all), None);
+        assert_eq!(super::nothing_run_here(&[], &[], &[]), None);
     }
 
     #[test]
@@ -3140,5 +3256,31 @@ replace: overloaded;
             assert_eq!(request.changed.as_deref(), Some("HEAD~3"));
         }
         assert_eq!(Request::parse(&[]).unwrap().changed, None);
+    }
+
+    #[test]
+    fn a_one_off_break_takes_what_it_needs() {
+        let request = Request::parse(&strings(&[
+            "--break",
+            "crates/a/src/lib.rs",
+            "--find",
+            "x",
+            "--replace",
+            "y",
+            "--needs",
+            "landlock>=6",
+        ]))
+        .unwrap();
+        assert_eq!(request.one_off.needs.as_deref(), Some("landlock>=6"));
+        let error = Request::parse(&strings(&["--needs", "btrfs"])).unwrap_err();
+        assert!(
+            error.contains("`--needs` are for use with `--break FILE`"),
+            "{error}"
+        );
+        assert!(
+            Request::parse(&strings(&["--needs"]))
+                .unwrap_err()
+                .contains("needs a value")
+        );
     }
 }

@@ -71,6 +71,9 @@ find: if abi >= ABI::V6 {
 replace: if abi > ABI::V9 {
 # The backends are built only with cineris-core beside it.
 packages: cineris-sandbox, cineris-core
+# The signal scope is Landlock 6's: on an older kernel (ubuntu-22.04 has 4)
+# the code this breaks never runs.
+needs: landlock>=6
 caught-by:
     cineris-sandbox::it confined::sys_a_signal_to_a_process_outside_the_sandbox_is_refused
 

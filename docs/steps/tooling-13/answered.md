@@ -16,4 +16,5 @@ This step is not a numbered step of the build plan. CI verification sets the pac
 - **Part C, reading runs without a local machine** ([parts/c-reading-runs.md](parts/c-reading-runs.md)): merged.
 - **Part D, what `try` checks before it sends a run** ([parts/d-try-checks.md](parts/d-try-checks.md)): built and reviewed; its pull request is next.
 - **Part E, a scratch test on the runners** ([parts/e-scratch-on-runners.md](parts/e-scratch-on-runners.md)): built; its review and pull request are next.
-- **Then, as time allows:** needs a break or a test cannot meet here, what `size` measured, and the scratch branch and worktree commands.
+- **Part F, what a break needs** ([parts/f-needs.md](parts/f-needs.md)): its first half (A), `needs:` and the probes, built; its review and pull request are next. Counting the system tests that skip at run time (B) is a later pull request.
+- **Then, as time allows:** what a test cannot meet here (part F's second half), what `size` measured, and the scratch branch and worktree commands.

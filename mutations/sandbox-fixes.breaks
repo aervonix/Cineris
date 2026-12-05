@@ -37,6 +37,9 @@ in: split
 find: if closed.iter().any(|tree| path.starts_with(tree)) {
 replace: if closed.iter().any(|tree| path == tree.as_path()) {
 packages: cineris-sandbox, cineris-core
+# Its bind test needs a mount namespace: an unprivileged user's, or root's
+# through sudo on a CI runner (ubuntu-24.04's AppArmor holds the first back).
+needs: user-namespaces | sudo-on-runner
 caught-by:
     cineris-sandbox confine::reach::tests::a_terminals_file_system_mounted_elsewhere_is_left_out_at_any_depth
     cineris-sandbox::it confined::sys_a_bind_of_dev_elsewhere_is_left_out
@@ -48,6 +51,9 @@ in: closed
 find: || (Some(mount.device.as_str()) == dev && mount.point != Path::new(DEV))
 replace: || (Some(mount.device.as_str()) == dev && mount.point == Path::new(DEV))
 packages: cineris-sandbox, cineris-core
+# Its bind test needs a mount namespace: an unprivileged user's, or root's
+# through sudo on a CI runner (ubuntu-24.04's AppArmor holds the first back).
+needs: user-namespaces | sudo-on-runner
 caught-by:
     cineris-sandbox confine::reach::tests::the_closed_trees_are_each_devpts_and_each_other_mount_of_devs_file_system
     cineris-sandbox::it confined::sys_a_bind_of_dev_elsewhere_is_left_out
@@ -59,6 +65,9 @@ in: landlock
 find: let closed = reach::closed(&reach::mounts(&table)?);
 replace: let closed: Vec<std::path::PathBuf> = { let _ = reach::mounts(&table)?; Vec::new() };
 packages: cineris-sandbox, cineris-core
+# Its bind test needs a mount namespace: an unprivileged user's, or root's
+# through sudo on a CI runner (ubuntu-24.04's AppArmor holds the first back).
+needs: user-namespaces | sudo-on-runner
 caught-by:
     cineris-sandbox::it confined::sys_a_bind_of_dev_elsewhere_is_left_out
 

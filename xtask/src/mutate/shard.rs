@@ -24,8 +24,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use super::NotJudged;
 use super::drive::{self, Finished, KeptLines};
 use super::list::{Break, Expect, Os};
+use super::needs;
 use crate::Result;
 
 /// The file a share's record is kept in, in the run's scratch directory.
@@ -104,6 +106,8 @@ pub(crate) struct Plan {
     note: Option<String>,
     /// The chosen breaks of code only the other system builds.
     elsewhere: Vec<Break>,
+    /// The chosen breaks whose needs the share's machine does not meet.
+    not_judged: Vec<NotJudged>,
     /// This share's breaks.
     mine: Vec<Break>,
     /// The code the share ran, as its results are keyed.
@@ -163,11 +167,13 @@ impl State {
 
     /// Takes this share of `here` (the chosen breaks this system runs),
     /// writes what it chose, and returns its breaks. `chosen` is every break
-    /// chosen, `elsewhere` those of the other system's code.
+    /// chosen, `elsewhere` those of the other system's code, `not_judged`
+    /// those whose needs this machine does not meet.
     pub(crate) fn choose(
         &mut self,
         chosen: &[Break],
         elsewhere: &[Break],
+        not_judged: &[NotJudged],
         here: &[Break],
     ) -> Result<Vec<Break>> {
         let mine = share(here, self.shard)?;
@@ -175,6 +181,7 @@ impl State {
             chosen: chosen.iter().map(|one| one.id.clone()).collect(),
             note: self.note.take(),
             elsewhere: elsewhere.to_vec(),
+            not_judged: not_judged.to_vec(),
             mine: mine.clone(),
             code: drive::code_of(&self.root)?,
             nothing: None,
@@ -186,7 +193,7 @@ impl State {
     /// Writes that the run chose no break, with what the share said of it
     /// (`said`), which the gathering says in its place.
     pub(crate) fn nothing(&mut self, said: &str) -> Result<()> {
-        self.choose(&[], &[], &[])?;
+        self.choose(&[], &[], &[], &[])?;
         if let Some(plan) = self.plan.as_mut() {
             plan.nothing = Some(said.to_owned());
         }
@@ -238,6 +245,15 @@ impl State {
                 "chosen": plan.chosen,
                 "note": plan.note,
                 "elsewhere": plan.elsewhere.iter().map(summary).collect::<Vec<_>>(),
+                "not_judged": plan
+                    .not_judged
+                    .iter()
+                    .map(|each| {
+                        let mut kept = summary(&each.one);
+                        kept["why"] = json!(each.why);
+                        kept
+                    })
+                    .collect::<Vec<_>>(),
                 "mine": plan.mine.iter().map(summary).collect::<Vec<_>>(),
                 "code": format!("{:016x}", plan.code),
                 "nothing": plan.nothing,
@@ -269,6 +285,7 @@ fn summary(one: &Break) -> Value {
         "caught_by": one.caught_by,
         "survives": one.expect == Expect::Survives,
         "os": one.os.map(Os::word),
+        "needs": (!one.needs.is_empty()).then(|| needs::words(&one.needs)),
     })
 }
 
@@ -286,6 +303,11 @@ fn from_summary(value: &Value) -> Result<Break> {
         Some("linux") => Some(Os::Linux),
         Some("windows") => Some(Os::Windows),
         Some(other) => return Err(format!("a break in a share's record is for `{other}`")),
+    };
+    let needs = match value.get("needs").and_then(Value::as_str) {
+        None => Vec::new(),
+        Some(text) => needs::parse(text)
+            .map_err(|why| format!("a break in a share's record needs `{text}`: {why}"))?,
     };
     Ok(Break {
         id: text("id")?,
@@ -311,6 +333,7 @@ fn from_summary(value: &Value) -> Result<Break> {
             Expect::Caught
         },
         os,
+        needs,
         ..unknown(String::new())
     })
 }
@@ -332,6 +355,7 @@ fn unknown(id: String) -> Break {
         caught_by: Vec::new(),
         expect: Expect::Caught,
         os: None,
+        needs: Vec::new(),
     }
 }
 
@@ -350,6 +374,7 @@ struct ReadPlan {
     chosen: Vec<String>,
     note: Option<String>,
     elsewhere: Vec<Break>,
+    not_judged: Vec<NotJudged>,
     mine: Vec<Break>,
     code: String,
     nothing: Option<String>,
@@ -396,6 +421,22 @@ fn read_record(path: &Path) -> Result<Record> {
                 .collect(),
             note: plan.get("note").and_then(Value::as_str).map(str::to_owned),
             elsewhere: breaks(plan, "elsewhere")?,
+            not_judged: plan
+                .get("not_judged")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|each| {
+                    Ok(NotJudged {
+                        one: from_summary(each)?,
+                        why: each
+                            .get("why")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?,
             mine: breaks(plan, "mine")?,
             code: plan
                 .get("code")
@@ -628,6 +669,19 @@ pub(crate) fn gather(directory: &Path, of: usize, say: &mut dyn FnMut(&str)) -> 
                 plans[0].0
             ));
         }
+        let ids = |plan: &ReadPlan| -> Vec<String> {
+            plan.not_judged
+                .iter()
+                .map(|each| each.one.id.clone())
+                .collect()
+        };
+        if ids(plan) != ids(first) {
+            problems.push(format!(
+                "share {index} could not judge other breaks than share {}: the shares ran on \
+                 machines that differ in what the breaks need",
+                plans[0].0
+            ));
+        }
         if plan.chosen != first.chosen {
             problems.push(format!(
                 "share {index} chose other breaks than share {}: the shares were not given one \
@@ -644,7 +698,12 @@ pub(crate) fn gather(directory: &Path, of: usize, say: &mut dyn FnMut(&str)) -> 
             whose.entry(one.id.as_str()).or_default().push(*index);
         }
     }
-    let elsewhere: Vec<&str> = first.elsewhere.iter().map(|one| one.id.as_str()).collect();
+    let elsewhere: Vec<&str> = first
+        .elsewhere
+        .iter()
+        .map(|one| one.id.as_str())
+        .chain(first.not_judged.iter().map(|each| each.one.id.as_str()))
+        .collect();
     let mut entries: Vec<(Break, KeptLines)> = Vec::new();
     for id in &first.chosen {
         if elsewhere.contains(&id.as_str()) {
@@ -698,15 +757,19 @@ pub(crate) fn gather(directory: &Path, of: usize, say: &mut dyn FnMut(&str)) -> 
     if let Some(said) = super::left_elsewhere(&elsewhere_breaks) {
         say(&said);
     }
+    let not_judged = first.not_judged.clone();
+    if let Some(said) = super::not_judged_here(&not_judged) {
+        say(&said);
+    }
     if entries.is_empty() {
-        if elsewhere_breaks.is_empty() {
+        if elsewhere_breaks.is_empty() && not_judged.is_empty() {
             say(first
                 .nothing
                 .as_deref()
                 .unwrap_or("Nothing to run: no break was chosen."));
         }
     } else {
-        let finished = drive::gathered(&entries, say);
+        let finished = drive::gathered(&entries, not_judged.len(), say);
         let all_ended_complete = records.len() == of
             && records.values().all(|record| {
                 record
@@ -729,11 +792,17 @@ pub(crate) fn gather(directory: &Path, of: usize, say: &mut dyn FnMut(&str)) -> 
         if !elsewhere_breaks.is_empty() {
             say(&super::left_elsewhere_at_the_end(elsewhere_breaks.len()));
         }
+        if !not_judged.is_empty() {
+            say(&super::not_judged_at_the_end(not_judged.len()));
+        }
         return Ok(finished);
     }
     if problems.is_empty() {
-        if let Some(refusal) = super::nothing_run_here(&[], &elsewhere_breaks) {
+        if let Some(refusal) = super::nothing_run_here(&[], &not_judged, &elsewhere_breaks) {
             return Err(refusal);
+        }
+        if !not_judged.is_empty() {
+            say(&super::not_judged_at_the_end(not_judged.len()));
         }
         return Ok(Finished::Complete { flagged: 0 });
     }

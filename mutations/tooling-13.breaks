@@ -232,8 +232,8 @@ caught-by:
 rule: A share writes down every break the run chose, those of the other system's code with them, so that the gathering names them.
 file: xtask/src/mutate/mod.rs
 in: take_share
-find: share.choose(every_chosen, elsewhere, here)
-replace: share.choose(here, &[], here)
+find: share.choose(every_chosen, elsewhere, not_judged, here)
+replace: share.choose(here, &[], not_judged, here)
 caught-by:
     mutate::drive::tests::a_run_cut_into_shares_and_gathered_says_and_ends_as_the_run_whole_does
 
@@ -1521,3 +1521,160 @@ find: "github.event.inputs"]
 replace: "no-such"]
 caught-by:
     rules::workflows::tests::a_workflow_that_reads_a_scratch_test_is_dispatched_by_hand_and_holds_no_more
+
+# Part F: what a break needs.
+
+[break] needs-landlock-not-compared
+rule: A kernel's Landlock ABI meets `landlock>=N` only when it is N or newer.
+file: xtask/src/mutate/needs.rs
+in: Probes::answer
+find: Ok(abi) if *abi >= wanted => Answer::Met,
+replace: Ok(_) => Answer::Met,
+caught-by:
+    mutate::needs::tests::the_override_answers_in_the_probes_place_and_a_wrong_one_is_refused
+    mutate::drive::tests::a_break_whose_needs_are_not_met_is_not_judged_counted_apart_and_fails_nothing
+
+[break] needs-repeated-taken
+rule: A need given twice in one break is an error.
+file: xtask/src/mutate/needs.rs
+find: if seen.contains(&kind) {
+replace: if false && seen.contains(&kind) {
+caught-by:
+    mutate::needs::tests::a_needs_value_is_read_with_its_alternatives_and_refuses_what_it_does_not_know
+    mutate::list::tests::a_break_says_what_it_needs_and_an_unknown_or_repeated_need_is_refused
+
+[break] needs-alternative-not-enough
+rule: Any one of an entry's alternatives meets it.
+file: xtask/src/mutate/needs.rs
+in: Probes::unmet
+find: Answer::Met => { whys.clear(); break; }
+replace: Answer::Met => {}
+caught-by:
+    mutate::needs::tests::the_override_answers_in_the_probes_place_and_a_wrong_one_is_refused
+    mutate::drive::tests::a_break_whose_needs_are_not_met_is_not_judged_counted_apart_and_fails_nothing
+
+[break] needs-override-unknown-probe-taken
+rule: An override that names no probe is refused, not ignored.
+file: xtask/src/mutate/needs.rs
+in: Probes::with_override
+find: if !matches!(
+replace: if false && !matches!(
+caught-by:
+    mutate::needs::tests::the_override_answers_in_the_probes_place_and_a_wrong_one_is_refused
+
+[break] needs-landlock-zero-read-as-a-version
+rule: An answer of the kernel that is not a version above 0 is never read as one.
+file: xtask/src/mutate/needs.rs
+in: read_landlock_answer
+find: if answer > 0 {
+replace: if answer >= 0 {
+caught-by:
+    mutate::needs::tests::the_kernels_landlock_answer_is_read_and_a_failure_is_never_a_version
+
+[break] needs-landlock-errno-unread
+rule: Landlock turned off (EOPNOTSUPP) is said as such.
+file: xtask/src/mutate/needs.rs
+in: read_landlock_answer
+in-string: turned off
+replace: missing
+caught-by:
+    mutate::needs::tests::the_kernels_landlock_answer_is_read_and_a_failure_is_never_a_version
+
+[break] needs-apparmor-switch-unread
+rule: AppArmor's switch that holds unprivileged user namespaces back makes the need unmet.
+file: xtask/src/mutate/needs.rs
+in: held_back
+find: if apparmor == Some("1") {
+replace: if apparmor == Some("2") {
+caught-by:
+    mutate::needs::tests::the_switches_that_hold_user_namespaces_back_are_read
+
+[break] needs-runner-has-any-need
+rule: A break is sent to a runner that has every one of its needs.
+file: xtask/src/mutate/needs.rs
+in: where_to_judge
+find: .all(|entry| entry.0.iter().any(|need| runner_has(os, *need)))
+replace: .any(|entry| entry.0.iter().any(|need| runner_has(os, *need)))
+caught-by:
+    mutate::needs::tests::a_break_not_judged_here_is_sent_to_a_runner_that_has_its_needs
+
+[break] needs-unmet-run-anyway
+rule: A break whose needs are not met is not run.
+file: xtask/src/mutate/mod.rs
+in: set_apart_needs
+find: if unmet.is_empty() {
+replace: if unmet.len() < 2 {
+caught-by:
+    mutate::drive::tests::a_break_whose_needs_are_not_met_is_not_judged_counted_apart_and_fails_nothing
+
+[break] needs-not-counted-in-the-report
+rule: The report's line counts the breaks not judged here among the breaks.
+file: xtask/src/mutate/drive.rs
+in: report
+find: breaks.len() + not_judged
+replace: breaks.len()
+caught-by:
+    mutate::drive::tests::a_break_whose_needs_are_not_met_is_not_judged_counted_apart_and_fails_nothing
+
+[break] needs-gathering-says-no-last-line
+rule: A gathering whose shares left breaks not judged says so last, as the run whole does.
+file: xtask/src/mutate/shard.rs
+in: gather
+find: if !not_judged.is_empty() { say(&super::not_judged_at_the_end(not_judged.len())); } return Ok(finished);
+replace: return Ok(finished);
+caught-by:
+    mutate::drive::tests::a_break_whose_needs_are_not_met_is_not_judged_counted_apart_and_fails_nothing
+
+[break] needs-gathering-runs-the-unjudged
+rule: A gathering leaves the breaks its shares could not judge out of what it judges.
+file: xtask/src/mutate/shard.rs
+in: gather
+find: .chain(first.not_judged.iter().map(|each| each.one.id.as_str()))
+replace:
+caught-by:
+    mutate::drive::tests::a_break_whose_needs_are_not_met_is_not_judged_counted_apart_and_fails_nothing
+
+[break] needs-shares-that-differ-unseen
+rule: Shares whose machines differ in what the breaks need are named.
+file: xtask/src/mutate/shard.rs
+in: gather
+find: if ids(plan) != ids(first) {
+replace: if ids(plan) != ids(first) && false {
+caught-by:
+    mutate::drive::tests::a_break_whose_needs_are_not_met_is_not_judged_counted_apart_and_fails_nothing
+
+[break] needs-record-drops-why
+rule: A share's record keeps why each break was not judged, for its gathering to say.
+file: xtask/src/mutate/shard.rs
+in: State::write
+find: kept["why"] = json!(each.why);
+replace: kept["why"] = json!("");
+caught-by:
+    mutate::drive::tests::a_break_whose_needs_are_not_met_is_not_judged_counted_apart_and_fails_nothing
+
+[break] needs-list-error-dropped
+rule: A `needs:` that cannot be read is an error with the break and its line.
+file: xtask/src/mutate/list.rs
+in: parse
+find: error(line, format!("break `{}`: {why}", draft.name));
+replace: let _ = (line, why);
+caught-by:
+    mutate::list::tests::a_break_says_what_it_needs_and_an_unknown_or_repeated_need_is_refused
+
+[break] needs-one-off-ignored
+rule: A one-off break keeps the needs `--needs` gives it.
+file: xtask/src/mutate/list.rs
+in: OneOff::to_break
+find: needs, }; let mut hash
+replace: needs: { let _ = needs; Vec::new() }, }; let mut hash
+caught-by:
+    mutate::list::tests::a_break_says_what_it_needs_and_an_unknown_or_repeated_need_is_refused
+
+[break] needs-option-unread
+rule: `--needs` is read into the one-off break.
+file: xtask/src/mutate/mod.rs
+in: Request::parse
+find: "--needs" => one.needs = Some(value),
+replace: "--needs" => {}
+caught-by:
+    mutate::tests::a_one_off_break_takes_what_it_needs
