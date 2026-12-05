@@ -1,0 +1,247 @@
+# The thirteenth tooling step, part c: `ci-times` reads a final run's A/B,
+# pairs an A/B's rounds, puts the crates the diff touches first, and reads
+# the pull requests' binary sizes from their size jobs' logs.
+
+# A final run's A/B: the job that holds one is read, the others passed over.
+
+[break] ab-reads-a-job-with-no-ab
+rule: A job of a `try` run that holds no A/B reports (a final run's size and tests) is passed over with a note, not read as an A/B.
+file: xtask/src/records.rs
+in: read_abs
+find: if !holds_ab(files) {
+replace: if false {
+caught-by:
+    records::tests::a_final_runs_ab_is_read_from_the_job_that_holds_one_and_the_others_are_passed_over
+
+[break] ab-no-job-holds-one-is-no-error
+rule: A run none of whose jobs holds an A/B is refused, naming the jobs it looked at.
+file: xtask/src/records.rs
+in: read_abs
+find: if seen.is_empty() {
+replace: if seen.is_empty() && artifacts.is_empty() {
+caught-by:
+    records::tests::a_final_runs_ab_is_read_from_the_job_that_holds_one_and_the_others_are_passed_over
+
+[break] ab-second-of-one-os-read
+rule: A second job with an A/B of an OS already read is passed over, and the first is the one read.
+file: xtask/src/records.rs
+in: read_abs
+find: seen.iter().find(|(read_os, _)| read_os == os)
+replace: seen.iter().find(|(read_os, _)| read_os != os)
+caught-by:
+    records::tests::a_final_runs_ab_is_read_from_the_job_that_holds_one_and_the_others_are_passed_over
+
+[break] ab-broke-rounds-are-no-ab
+rule: An artifact whose rounds all broke holds an A/B all the same, and is noted as one, not passed over.
+file: xtask/src/records.rs
+in: holds_ab
+find: runs::ab_report_name(name).is_some() || runs::ab_broke_name(name).is_some()
+replace: runs::ab_report_name(name).is_some()
+caught-by:
+    records::tests::a_final_runs_ab_is_read_from_the_job_that_holds_one_and_the_others_are_passed_over
+
+[break] ab-written-without-its-pairs
+rule: `--write` writes each OS's paired tables below its tier table, as they are printed.
+file: xtask/src/records.rs
+in: ab_sections
+find: ab_body(run, against, one, touched)
+replace: ab_section(run, against, one)
+caught-by:
+    records::tests::an_abs_sections_are_one_for_each_os_or_one_named_with_a_part_for_each
+
+[break] compare-url-takes-a-range
+rule: Only a commit's name goes into the compare's URL: no `..`, no query, no space.
+file: xtask/src/records.rs
+in: commit_like
+find: && !text.contains("..")
+replace: && !text.is_empty()
+caught-by:
+    records::tests::only_a_commits_name_goes_into_the_compares_url
+
+# Paired medians, round by round.
+
+[break] paired-change-is-of-medians-apart
+rule: A row's change is the median of each round's difference, head − base, not the difference of the two sides' medians.
+file: xtask/src/records/paired.rs
+in: Row::change
+find: median(self.rounds.iter().map(|(base, head)| head - base).collect())
+replace: self.medians().1 - self.medians().0
+caught-by:
+    records::paired::tests::a_change_is_the_median_of_each_rounds_pair_and_each_side_has_its_own_median
+
+[break] paired-tiers-not-above-the-start
+rule: Each round's tier time is above the start both sides are held to.
+file: xtask/src/records/paired.rs
+in: tier_rows
+find: tiers::total(base, *tier, one.start).above_start
+replace: tiers::total(base, *tier, 0.0).above_start
+caught-by:
+    records::paired::tests::each_tier_and_each_crate_is_paired_round_by_round_above_one_start
+    records::paired::tests::the_tables_put_the_crates_the_diff_touches_first_and_leave_out_quiet_rows
+
+[break] paired-cell-sides-swapped
+rule: A round's cell is base / head, in that order.
+file: xtask/src/records/paired.rs
+in: table
+find: " {old:.1} / {new:.1} |"
+replace: " {new:.1} / {old:.1} |"
+caught-by:
+    records::paired::tests::the_tables_put_the_crates_the_diff_touches_first_and_leave_out_quiet_rows
+
+[break] paired-touched-not-first
+rule: The crates the diff touches come first, under their own heading, and the rest after.
+file: xtask/src/records/paired.rs
+in: tables
+find: .partition(|((name, _), _)| crates.contains(name))
+replace: .partition(|((name, _), _)| !crates.contains(name))
+caught-by:
+    records::paired::tests::the_tables_put_the_crates_the_diff_touches_first_and_leave_out_quiet_rows
+    records::paired::tests::a_row_under_the_floor_in_every_round_is_left_out_unless_its_crate_is_touched
+
+[break] paired-quiet-rows-kept
+rule: A row of a crate the diff does not touch that is under 0.05 s in every round on both sides is left out, and counted.
+file: xtask/src/records/paired.rs
+in: tables
+find: partition(|(_, row)| !row.below(FLOOR))
+replace: partition(|(_, row)| !row.below(0.0))
+caught-by:
+    records::paired::tests::a_row_under_the_floor_in_every_round_is_left_out_unless_its_crate_is_touched
+
+# The crates the diff touches.
+
+[break] checkout-base-not-read
+rule: The base is the ref of the job's checkout into `ab-base`.
+file: xtask/src/records/paired.rs
+in: checkouts_of
+find: Some("ab-base") => base = base.take().or(reference),
+replace: Some("ab-base") => {}
+caught-by:
+    records::paired::tests::the_jobs_log_names_the_base_it_checked_out_and_a_head_only_when_one_was_given
+
+[break] checkout-head-given-ignored
+rule: A run given a commit checked it out as its head, and that commit is the head compared.
+file: xtask/src/records/paired.rs
+in: checkouts_of
+find: None => head = head.take().or(reference),
+replace: None => {}
+caught-by:
+    records::paired::tests::the_jobs_log_names_the_base_it_checked_out_and_a_head_only_when_one_was_given
+
+[break] crate-of-file-shallowest
+rule: A file is of the crate of the deepest folder that holds it.
+file: xtask/src/records/paired.rs
+in: crate_of_file
+find: .max_by_key(|(_, folder)| folder.len())
+replace: .min_by_key(|(_, folder)| folder.len())
+caught-by:
+    records::paired::tests::a_file_is_of_the_crate_whose_folder_holds_it_the_deepest_one_first
+
+[break] crate-of-file-by-prefix
+rule: A folder holds a file only up to a `/`: `xtaskish/a.rs` is not `xtask`'s.
+file: xtask/src/records/paired.rs
+in: crate_of_file
+find: .is_some_and(|rest| rest.starts_with('/'))
+replace: .is_some()
+caught-by:
+    records::paired::tests::a_file_is_of_the_crate_whose_folder_holds_it_the_deepest_one_first
+
+[break] compare-renamed-files-old-path-lost
+rule: A renamed file touches the crate it left as well as the one it went to.
+file: xtask/src/records/paired.rs
+in: compared_files
+find: for key in ["filename", "previous_filename"] {
+replace: for key in ["filename"] {
+caught-by:
+    records::paired::tests::the_compare_lists_each_file_a_renamed_ones_old_path_and_what_a_reader_must_know
+
+[break] compare-behind-unsaid
+rule: A head not built on the base is said, with the merge base the files are counted from.
+file: xtask/src/records/paired.rs
+in: compared_files
+find: if behind > 0 {
+replace: if false {
+caught-by:
+    records::paired::tests::the_compare_lists_each_file_a_renamed_ones_old_path_and_what_a_reader_must_know
+
+# The pull requests' binary sizes.
+
+[break] sizes-not-built-read-as-a-log
+rule: A size job whose build step was skipped is "not built: the binary did not change", told without its log.
+file: xtask/src/runs/sizes.rs
+in: before_log
+find: (_, Some("skipped")) => Some(State::NotBuilt),
+replace: (_, Some("skipped")) => None,
+caught-by:
+    runs::sizes::tests::a_size_job_is_measured_not_built_not_run_yet_or_missing_with_why
+
+[break] sizes-running-job-read
+rule: A size job not ended is "not run yet", with its state, and its log is not read.
+file: xtask/src/runs/sizes.rs
+in: before_log
+find: if job.status != "completed" {
+replace: if job.status == "queued" {
+caught-by:
+    runs::sizes::tests::a_size_job_is_measured_not_built_not_run_yet_or_missing_with_why
+
+[break] sizes-skipped-matrix-not-run-yet
+rule: A size job skipped before its matrix was made will not run, and says so, rather than "not run yet".
+file: xtask/src/runs/sizes.rs
+in: before_log
+find: return Some(if skipped {
+replace: return Some(if false && skipped {
+caught-by:
+    runs::sizes::tests::a_size_job_is_measured_not_built_not_run_yet_or_missing_with_why
+
+[break] sizes-no-budget-is-a-size
+rule: A `binary` line with no budget (not the shipped build) is no size of the pull request's.
+file: xtask/src/runs/sizes.rs
+in: binary_line
+find: .split_once("budget ")?
+replace: .split_once("budget ").unwrap_or(("", "0"))
+caught-by:
+    runs::sizes::tests::a_size_jobs_log_gives_the_size_the_budget_and_mains_change
+
+[break] sizes-over-budget-unmarked
+rule: A size over its budget is marked so in the table.
+file: xtask/src/runs/sizes.rs
+in: table
+find: let over = if mebibytes > size.budget {
+replace: let over = if mebibytes > size.budget * 2.0 {
+caught-by:
+    runs::sizes::tests::the_table_has_a_row_an_os_with_the_size_the_change_and_the_budget_or_why_not
+
+[break] sizes-oldest-run
+rule: A pull request's run is its head's newest CI run.
+file: xtask/src/runs/sizes.rs
+in: latest_run
+find: .max()
+replace: .min()
+caught-by:
+    runs::sizes::tests::a_pull_requests_run_is_its_heads_newest
+
+[break] sizes-takes-one-number
+rule: `--sizes` takes every number after it up to the next option.
+file: xtask/src/runs.rs
+in: TimesRequest::parse
+find: .filter(|word| !word.starts_with('-'))
+replace: .filter(|word| word.is_empty())
+caught-by:
+    runs::try_artifact_tests::ci_times_reads_its_sections_and_refuses_what_it_could_not_place
+
+[break] sizes-with-against
+rule: `--sizes` takes pull requests' numbers alone: `--against` with it is refused.
+file: xtask/src/runs.rs
+in: TimesRequest::parse
+find: || request.against.is_some())
+replace: || false)
+caught-by:
+    runs::try_artifact_tests::ci_times_reads_its_sections_and_refuses_what_it_could_not_place
+
+[break] sizes-written-empty
+rule: `--sizes --write` writes the table as its section.
+file: xtask/src/records.rs
+in: sizes_times
+find: body: table.to_owned()
+replace: body: String::new()
+caught-by:
+    records::tests::the_sizes_table_is_written_as_a_section_of_its_own
