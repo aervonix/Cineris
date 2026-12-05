@@ -1,0 +1,9 @@
+On a loaded Windows runner a terminal's reply that comes after the replies stop being held is typed into attach's input box, so `/mcp` typed after it opens no command menu and an attach test fails now and then.
+
+- Area: cineris-tui
+- Owner: step 32
+- Flaky: `cineris-cli::system tui::sys_attach_signs_a_trust_yes_a_held_tools_allow_and_an_always_allow_here`
+
+| Item | Who | When |
+|---|---|---|
+| **What was seen.** The test failed in two `try` final runs of the fourth small fixes, once on `main`'s side (47542427161, at 5126af6, the A/B's base in round 5) and once on a branch that changes nothing it runs (47548764104, the head in round 1, and its output in round 4 of a repeat that then passed), each time "waited 30s for the command menu". The screen shows the input box holding `[?0u/mcp`: the reply to the keyboard protocol's query (`ESC [ ? 0 u`) lost its ESC and was typed as text, before the test's `/mcp`. The runs were A/B rounds, not squeezed: tier 3's tests run side by side on the runner. **Why:** while the replies to the start's queries are due, a lone ESC is held for them, but only until `REPLIES_DUE`, 3 s after the queries (`crates/cineris-term/src/terminal.rs`); a reply that comes later, through a pseudo-console that gives it a key at a time, is the Escape key and typed text. That is the gap [a-late-reply-typed-into-the-key.md](a-late-reply-typed-into-the-key.md) leaves open at the first run's key; here it is at attach's input box. The same hold may be why a password typed under load shows late ([a-password-typed-under-load-shows-late-on-windows.md](a-password-typed-under-load-shows-late-on-windows.md)). **To settle:** with the late reply's item: a reply that comes after the hold is still read as the reply (it has a form no person types), or the input is not taken before the replies have come; then this test passes `stress -p cineris-cli --count 30 --cores 2 --load 6 attach` on Windows and the line above goes. | step 32 | step 32 |
