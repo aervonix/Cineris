@@ -702,7 +702,28 @@ impl ToAdd {
     pub fn main(&self) -> &str {
         &self.manifest.main
     }
+
+    /// Takes over `earlier`'s evaluation when it was of this very snapshot
+    /// (the same hash), so that a version read again, as `ext add` reads it
+    /// once the approvals are open, is not evaluated twice; otherwise
+    /// nothing is taken and this one is evaluated as any is.
+    #[cfg(feature = "scripts")]
+    pub fn evaluated_as(&mut self, earlier: ToAdd) {
+        if earlier.hash == self.hash && earlier.evaluated && self.entry.is_none() {
+            self.tools = earlier.tools;
+            self.commands = earlier.commands;
+            self.evaluated = true;
+            self.entry = earlier.entry;
+        }
+    }
 }
+
+/// The code of [`Core::add_extension`]'s refusal of a version whose
+/// approved version, which it replaces, was not shown: the approvals were
+/// locked when it was read, so no diff against it was. `cineris ext add`
+/// opens them with the key, reads the extension again with its diff, and
+/// asks once more.
+pub const APPROVED_VERSION_NOT_SHOWN: &str = "approved_version_not_shown";
 
 /// What [`Core::add_extension`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1474,8 +1495,9 @@ impl Core {
     ///
     /// When `key` may not sign (`Core::signing_key_refusal`: no key is set
     /// up, it does not open the key file, or the approvals are open with
-    /// another; nothing is evaluated, written or pinned then), its
-    /// evaluation fails (nothing is written or pinned then), its folder
+    /// another; nothing is evaluated, written or pinned then), the version
+    /// it replaces was not shown ([`Core::approved_version_shown`]; nor
+    /// then), its evaluation fails (nothing is written or pinned then), its folder
     /// cannot be written, or the pin cannot be kept (the pins changed while
     /// the person was asked among the reasons: add it again).
     #[cfg(feature = "scripts")]
@@ -1497,6 +1519,7 @@ impl Core {
                 ),
             ));
         }
+        self.approved_version_shown(&to_add, key)?;
         if to_add.entry.is_none() {
             self.evaluate_extension(&mut to_add).await?;
         }
@@ -1586,6 +1609,55 @@ impl Core {
             left_aside,
             summary,
         })
+    }
+
+    /// Whether the version of `to_add`'s name that the person's pins
+    /// approve, read with `key` (never the approvals the core has open, if
+    /// any), is the one it was read with: its earlier pin, or none. One
+    /// read while the approvals were locked found no pin that counts, so a
+    /// change of an approved version was shown with no diff; the password
+    /// is the yes, so it is refused before anything is evaluated, written
+    /// or pinned, with [`APPROVED_VERSION_NOT_SHOWN`], for the change to be
+    /// shown against that version and asked again (step 29's design,
+    /// section 5, and the third pull request's full review: a locked change
+    /// is not signed without its diff). A pin at the snapshot's own hash
+    /// replaces nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`APPROVED_VERSION_NOT_SHOWN`] as above; and when the pins cannot be
+    /// read.
+    #[cfg(feature = "scripts")]
+    pub fn approved_version_shown(&self, to_add: &ToAdd, key: &PersonKey) -> Result<(), OpError> {
+        let code = in_code(&to_add.name).into_owned();
+        let verifier = key.verifier();
+        let pins = self.pin_store()?.pins(Some(&verifier)).map_err(|failure| {
+            error(
+                ErrorKind::Internal,
+                "extension_not_added",
+                format!(
+                    "The extension `{code}` was not added, and nothing was written or pinned: \
+                     the pins could not be read: {failure}"
+                ),
+            )
+        })?;
+        let approved = pins
+            .get(&TrustResourceKind::Extension, &to_add.name)
+            .map(|pin| pin.hash)
+            .filter(|hash| *hash != to_add.hash);
+        let seen = to_add.pinned_before.as_ref().map(|(hash, _)| *hash);
+        match approved {
+            Some(hash) if Some(hash) != seen => Err(error(
+                ErrorKind::Usage,
+                APPROVED_VERSION_NOT_SHOWN,
+                format!(
+                    "The extension `{code}` was not added, and nothing was written or pinned: \
+                     it replaces the version you approved at {hash}, which was not shown, so \
+                     its changes against that version were not shown either."
+                ),
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// The gates the user's extension `name` holds, which turning it off

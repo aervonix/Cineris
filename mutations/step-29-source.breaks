@@ -154,3 +154,39 @@ find: for file in crate::review::in_order(&after, to_add.main()) {
 replace: for file in crate::review::in_order(&[], to_add.main()) {
 caught-by:
     cineris-cli::bin/cineris ext::tests::ext_add_shows_the_diff_against_the_approved_copy
+
+[break] a-locked-add-signs-a-change-unshown
+rule: An `ext add` of a change whose approved version was not shown against it, read while the approvals were locked, is refused at the key before anything is evaluated, written or pinned.
+file: crates/cineris-core/src/ext/manage.rs
+find: self.approved_version_shown(&to_add, key)?;
+replace: let _ = &to_add;
+caught-by:
+    cineris-core::it extensions_approving::a_locked_ext_add_of_a_change_is_refused_until_shown_against_the_approved_version
+
+[break] the-unshown-version-is-read-with-the-cores-key
+rule: The version approved is read with the key the password made, never only with the approvals the core has open.
+file: crates/cineris-core/src/ext/manage.rs
+in: approved_version_shown
+find: .pins(Some(&verifier))
+replace: .pins(self.verifier().as_ref())
+packages: cineris-core, cineris-cli
+caught-by:
+    cineris-core::it extensions_approving::a_locked_ext_add_of_a_change_is_refused_until_shown_against_the_approved_version
+    cineris-cli::bin/cineris ext::tests::a_locked_ext_add_of_a_change_is_read_again_against_the_approved_version
+
+[break] ext-add-does-not-ask-again
+rule: On the refusal of a change not shown against its approved version, `ext add` reads it again with the approvals open and asks once more.
+file: crates/cineris-cli/src/ext.rs
+find: refused.code == cineris_core::APPROVED_VERSION_NOT_SHOWN
+replace: refused.code.is_empty()
+caught-by:
+    cineris-cli::bin/cineris ext::tests::a_locked_ext_add_of_a_change_is_read_again_against_the_approved_version
+
+[break] a-version-read-again-is-evaluated-again
+rule: A version read again holding the same snapshot keeps its evaluation, so that its script is not evaluated twice.
+file: crates/cineris-core/src/ext/manage.rs
+find: if earlier.hash == self.hash && earlier.evaluated
+replace: if earlier.hash != self.hash && earlier.evaluated
+packages: cineris-core, cineris-cli
+caught-by:
+    cineris-cli::bin/cineris ext::tests::a_locked_ext_add_of_a_change_is_read_again_against_the_approved_version
