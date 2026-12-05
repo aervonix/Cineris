@@ -346,11 +346,8 @@ pub(crate) fn ext(command: ExtCommand, name: &'static str) -> Done {
                     .map_err(fail)?;
                 out(&to_add_text(&to_add));
                 out(&diff_text(&to_add));
-                if to_add.pinned && to_add.unchanged {
-                    out(&format!(
-                        "It is approved as it is already, at `{}`: nothing to do.\n",
-                        to_add.destination
-                    ));
+                if let Some(said) = nothing_to_do(&to_add) {
+                    out(&said);
                     return Ok(exit::COMPLETED);
                 }
                 // The password is the yes: the pin is signed with the key it
@@ -389,6 +386,15 @@ pub(crate) fn ext(command: ExtCommand, name: &'static str) -> Done {
                             .block_on(core.evaluate_extension(&mut to_add))
                             .map_err(fail)?;
                     }
+                    // Read again, it may be approved as it is already (the
+                    // folder changed meanwhile to the version approved):
+                    // nothing is asked then (the independent review of the
+                    // fourth pull request).
+                    if let Some(said) = nothing_to_do(&to_add) {
+                        out(&to_add_text(&to_add));
+                        out(&said);
+                        return Ok(exit::COMPLETED);
+                    }
                     out(&format!("\n{SHOWN_AGAIN}\n\n"));
                     out(&to_add_text(&to_add));
                     out(&diff_text(&to_add));
@@ -412,6 +418,18 @@ pub(crate) fn ext(command: ExtCommand, name: &'static str) -> Done {
 pub(crate) const SHOWN_AGAIN: &str = "Your approvals are open now, and this changes a version you \
      approved, which was not known before your password: here is the change again, against \
      that version. Type your password once more to approve it.";
+
+/// What `ext add` says when what it read is pinned already and its folder
+/// holds it: nothing is asked or done.
+#[cfg(feature = "scripts")]
+fn nothing_to_do(to_add: &ToAdd) -> Option<String> {
+    (to_add.pinned && to_add.unchanged).then(|| {
+        format!(
+            "It is approved as it is already, at `{}`: nothing to do.\n",
+            to_add.destination
+        )
+    })
+}
 
 /// Whether `ext add` reads the extension again and asks once more on
 /// `refused`: a change of an approved version that was not shown against it

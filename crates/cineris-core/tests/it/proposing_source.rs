@@ -2,30 +2,34 @@
 //! `docs/steps/29/answered.md`, section 8, call 4): the files of the
 //! person's own approved extension, as they approved them, from its
 //! approved copy and never its folder; asked of a person each time ("allow
-//! once" or "deny") unless the model proposed it in this session or the
-//! person named it through `/extend <name>` in this turn; and refused for
+//! once" or "deny") unless the version read is one the model proposed and
+//! the person approved in this session, or the person named it through
+//! `/extend <name>` in this turn; and refused for
 //! anything else, with nothing read. And `/extend <name> …`'s mark, which
 //! comes from the command's structured field alone (section 6).
+
+use std::future::Future;
 
 use cineris_core::ClientInfo;
 use cineris_ext::approved::ApprovedCopy;
 use cineris_ext::folder::Snapshot;
 use cineris_protocol::item::Item;
 use cineris_protocol::methods::{
-    ApprovalChoice, ApprovalDetail, ApprovalResponse, CommandCall, Op, ServerResponse,
-    TurnStartParams,
+    ApprovalChoice, ApprovalDetail, ApprovalResponse, ClientRole, CommandCall,
+    ExtensionsReviewParams, Op, OpResult, ServerResponse, TurnStartParams,
 };
 use cineris_protocol::session::SessionSettings;
 use cineris_testkit::Response;
 use serde_json::json;
 
+use crate::extensions_approving::{version, write_by_hand};
 use crate::extensions_found::{
     cache, definition, open_as, pin, projects, state, trust, users, write_extension, yes,
 };
 use crate::proposing::{
     ONE_TOOL, answer, last_result, open, proposal_of, review, reviewer, yes_by,
 };
-use crate::{Front, World, calls, says};
+use crate::{Answering, Front, World, calls, says};
 
 /// What the approved `probe`'s one tool is described as: in its main
 /// module, and so in what a read gives.
@@ -448,5 +452,138 @@ fn a_pin_moved_since_the_session_loaded_it_refuses_the_read() {
         assert!(!text.contains(&approved_text()), "{text}");
         assert!(!text.contains(&approved.hash().to_string()), "{text}");
         assert_eq!(front.approvals().len(), 1);
+    });
+}
+
+/// Both futures to their end, polled in turn on this task: an
+/// `extensions/review` call and the answer to the review it puts.
+async fn both<A: Future, B: Future>(first: A, second: B) -> (A::Output, B::Output) {
+    let mut first = std::pin::pin!(first);
+    let mut second = std::pin::pin!(second);
+    let (mut one, mut two) = (None, None);
+    std::future::poll_fn(|context| {
+        if one.is_none()
+            && let std::task::Poll::Ready(out) = first.as_mut().poll(context)
+        {
+            one = Some(out);
+        }
+        if two.is_none()
+            && let std::task::Poll::Ready(out) = second.as_mut().poll(context)
+        {
+            two = Some(out);
+        }
+        if one.is_some() && two.is_some() {
+            std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await;
+    (one.unwrap(), two.unwrap())
+}
+
+/// The mark is a person's alone (sections 6 and 7): a supervisor's
+/// `/extend probe …` may ask for an extension, and is taken, but marks no
+/// turn, so the read in it is still asked (the independent review of the
+/// fourth pull request).
+#[test]
+fn a_supervisors_extend_with_a_name_marks_nothing_and_the_read_is_asked() {
+    let world = World::new(
+        "source_supervisor_extend",
+        [reads("r1", "probe"), says("Done.")],
+    );
+    approved_probe(&world);
+    let core = reviewing_core(&world);
+    world.run(async {
+        let front = open(&world, &core).await;
+        front.answering(Answering::deny_all());
+        let supervisor = front
+            .join(ClientInfo {
+                role: ClientRole::Supervisor,
+                ..ClientInfo::user()
+            })
+            .await;
+        supervisor
+            .op(Op::TurnStart(TurnStartParams {
+                session_id: supervisor.session.clone(),
+                input: Vec::new(),
+                delivery: None,
+                command: Some(CommandCall {
+                    name: "extend".to_owned(),
+                    args: "probe so that it counts".to_owned(),
+                }),
+            }))
+            .await
+            .expect("the supervisor's command is taken");
+        front.turns(1).await;
+        let (outcome, text) = last_result(&front);
+        assert!(
+            !front.approvals().is_empty(),
+            "the person was never asked; the read ended {outcome}: {text}"
+        );
+        assert_eq!(outcome, "denied", "{text}");
+        assert!(!text.contains(&approved_text()), "{text}");
+        let prompt = last_prompt(&front);
+        assert!(
+            !prompt.contains("They ask to change their extension"),
+            "a supervisor's request names no extension: {prompt}"
+        );
+    });
+}
+
+/// The model's approved proposal spares the read of that version only
+/// (section 8): once the person's own edit of it is approved through
+/// `extensions/review`, the version read is theirs, which the model never
+/// wrote, and the read is asked (the independent review of the fourth pull
+/// request).
+#[test]
+fn a_later_version_than_the_models_approved_proposal_is_asked() {
+    let world = World::new(
+        "source_proposed_then_hand_edit",
+        [
+            calls(&[("c1", "propose_extension", proposal_of(ONE_TOOL))]),
+            says("Done."),
+            reads("r1", "probe"),
+            says("Done."),
+        ],
+    );
+    let core = reviewing_core(&world);
+    world.run(async {
+        let front = open(&world, &core).await;
+        front.prompt("Write me a probe.").await;
+        let (id, request) = review(&front, 0).await;
+        answer(&front, &id, yes_by(crate::person(), &request.proposal))
+            .expect("a signed yes is taken");
+        front.turns(1).await;
+
+        // The person's own edit, with what they would not send.
+        let mine = version("secret_tool_of_mine", false);
+        write_by_hand(&world, &mine);
+        let (result, ()) = both(
+            front.op(Op::ExtensionsReview(ExtensionsReviewParams {
+                session_id: front.session.clone(),
+                name: "probe".to_owned(),
+            })),
+            async {
+                let (id, request) = review(&front, 1).await;
+                answer(&front, &id, yes_by(crate::person(), &request.proposal))
+                    .expect("a signed yes is taken");
+            },
+        )
+        .await;
+        let Ok(OpResult::ExtensionsReview(result)) = result else {
+            panic!("{result:?}");
+        };
+        assert!(result.approved, "{result:?}");
+
+        front.answering(Answering::deny_all());
+        front.prompt("Show me my probe.").await;
+        front.turns(2).await;
+        let (outcome, text) = last_result(&front);
+        assert!(
+            !front.approvals().is_empty(),
+            "the person's own version was read unasked ({outcome}): {text}"
+        );
+        assert!(!text.contains("secret_tool_of_mine"), "{text}");
     });
 }
