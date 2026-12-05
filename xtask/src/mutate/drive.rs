@@ -2011,6 +2011,7 @@ fn report(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::collections::BTreeMap;
     use std::ffi::OsStr;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -2018,8 +2019,8 @@ pub(crate) mod tests {
     use super::super::list::{self, Break};
     use super::super::tests::breaks;
     use super::{
-        CargoRunner, Finished, Options, Outcome, Runner, Tested, TestsBase, Verdict, drive,
-        report_only,
+        BASELINE_REPORT, CargoRunner, Finished, KeptLines, Options, Outcome, Results, Runner,
+        Tested, TestsBase, Verdict, drive, gathered, report_only,
     };
     use crate::Result;
     use crate::junit::TestCase;
