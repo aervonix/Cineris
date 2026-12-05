@@ -94,7 +94,7 @@ The same test, the same machine, otherwise idle, 2026-12-05, beside `main` at `0
 | With the messages shared (the step) | 38.2, 46.6 to 46.9 | 38.5 (43.3), 45.6 to 47.1 | 9.3 to 9.4 s |
 | The step, no reasoning | 32.8, 37.7 | 33.2 (36.2), 37.3 | 7.3 s |
 
-The inline presenter is within its 40 MB, by 1.8 MB, and the peaks are 18 MB lower than `main`'s. Of the 5.4 MB the reasoning still holds over the run without it, 3.3 MB is the text itself, once, and at most 1.6 MB the interface's. The tree with no reasoning is lower than `main`'s too (32.8 against 34.5), since a request no longer copies the conversation.
+The inline presenter is within its 40 MB, by 1.8 MB, held after the turns as the budget is held; its peak is still over 40, as `main`'s was without reasoning, and 18 MB lower than `main`'s with it. Of the 5.4 MB the reasoning still holds over the run without it, 3.3 MB is the text itself, once, and at most 1.6 MB the interface's. The tree with no reasoning is lower than `main`'s too (32.8 against 34.5), since a request no longer copies the conversation.
 
 **Building a request** (`cineris-llm`'s `anthropic/measure.rs`, a release build, medians of 15, three or four runs of each tree):
 
@@ -129,7 +129,8 @@ An independent review read the frame and the secret check as soon as they were b
 | No test held that a turn does not copy the list, since the test rigs' scripted provider keeps every request | The same test, with a client that keeps each request only while its stream lives |
 | The image loader's early return had no test and no break | `the_messages_are_copied_only_to_load_an_image_into_them` and its break |
 | No break for the block's leading white space, the escaper's control characters or its quotes | Three breaks, caught |
-| A neutral reasoning part copied its text | It shares it (`redact.rs`, `neutral_part`) |
+| A neutral reasoning part copied its text, and then its block, which a clone copies only to drop it | It shares the text and copies nothing (`ReasoningPart::text_only`, used by `redact.rs`'s `neutral_part`) |
+| The budget page's step 25 timings read as the step's, and "within budget" could be read as covering the peak | The timings are dated and named; the page says the budget is held by what is held after the turns, and that the inline peak, 46.6 to 46.9 MB, is still over 40 |
 
 ## Left open
 

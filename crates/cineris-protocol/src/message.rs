@@ -300,6 +300,17 @@ impl ReasoningPart {
         self
     }
 
+    /// A part of the same text and no block, sharing the text: what
+    /// [`without_raw`](Self::without_raw) makes of a clone, without
+    /// copying the block only to drop it.
+    #[must_use]
+    pub fn text_only(&self) -> Self {
+        Self {
+            text: Arc::clone(&self.text),
+            raw: None,
+        }
+    }
+
     /// The bytes the part holds on the heap: its text's, which its clones
     /// share, and its block's. For the tests that count what a session
     /// holds.
