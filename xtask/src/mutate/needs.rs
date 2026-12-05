@@ -76,6 +76,9 @@ use std::process::{Command, Stdio};
 
 use crate::Result;
 
+#[cfg(test)]
+mod skips;
+
 /// The variable that gives probes' answers in their place.
 pub(crate) const OVERRIDE: &str = "CINERIS_NEEDS_OVERRIDE";
 
@@ -909,61 +912,6 @@ mod tests {
         // A folder not made yet is asked of through the one above it.
         let here = std::env::temp_dir();
         assert_eq!(nearest_there(&here.join("not-made-yet/deeper")), here);
-    }
-
-    /// The tests that return at once where the sandbox does not enforce
-    /// (below Landlock 3), named as a `caught-by` entry ends: every test of
-    /// `cineris-sandbox`'s `confined` module that a break may name, and the
-    /// bare child's test through its launcher.
-    const SKIP_BELOW_LANDLOCK_3: [&str; 2] = [
-        "confined::sys_",
-        "launched::sys_a_bare_child_through_its_launcher_reads_only_what_it_needs_to_start",
-    ];
-
-    #[test]
-    fn every_break_of_the_lists_that_a_confined_test_catches_needs_what_the_test_needs() {
-        let all = super::super::list::load_all(&crate::workspace::root()).unwrap();
-        let names = |one: &super::super::list::Break, part: &str| {
-            one.caught_by.iter().any(|entry| entry.contains(part))
-        };
-        let has = |one: &super::super::list::Break, wanted: &dyn Fn(Need) -> bool| {
-            one.needs
-                .iter()
-                .any(|entry| entry.0.len() == 1 && wanted(entry.0[0]))
-        };
-        let mut confined = 0;
-        for one in &all {
-            if SKIP_BELOW_LANDLOCK_3.iter().any(|part| names(one, part)) {
-                confined += 1;
-                assert!(
-                    has(one, &|need| matches!(need, Need::Landlock(abi) if abi >= 3)),
-                    "{} ({}) is caught by a test that skips below Landlock 3, and does not \
-                     need `landlock>=3`",
-                    one.id,
-                    one.place()
-                );
-            }
-            if names(one, "confined::sys_a_new_user_namespace_is_refused") {
-                assert!(
-                    has(one, &|need| need == Need::UserNamespaces),
-                    "{} needs `user-namespaces`",
-                    one.id
-                );
-            }
-            if names(one, "confined::sys_a_bind_of_dev_elsewhere_is_left_out") {
-                assert!(
-                    one.needs
-                        .iter()
-                        .any(|entry| entry.0.contains(&Need::MountNamespaces)
-                            && entry.0.contains(&Need::SudoOnRunner)),
-                    "{} needs `mount-namespaces | sudo-on-runner`",
-                    one.id
-                );
-            }
-        }
-        // The lists had 91 such breaks when this was written: far fewer is
-        // a test that no longer finds them.
-        assert!(confined >= 80, "{confined} breaks of the confined tests");
     }
 
     #[test]

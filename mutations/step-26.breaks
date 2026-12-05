@@ -280,6 +280,7 @@ file: crates/cineris-core/src/checkpoints.rs
 in: RecordingShell::run_by
 find: self.policy.stop_turn(cx.turn, note.clone());
 replace: let _ = &note;
+needs: landlock>=3
 caught-by:
     cineris-core::it verify::sys_a_check_that_changes_a_protected_path_stops_the_turn_and_undo_puts_it_back
 

@@ -1688,15 +1688,6 @@ replace: (needs, 0) if false => Some(format!(
 caught-by:
     mutate::drive::tests::a_break_whose_needs_are_not_met_is_not_judged_counted_apart_and_fails_nothing
 
-[break] needs-confined-test-list-unread
-rule: Every break a confined test catches is held to need Landlock 3 (review round 1, finding 1).
-file: xtask/src/mutate/needs.rs
-in: tests::SKIP_BELOW_LANDLOCK_3
-in-string: confined::sys_
-replace: confined::not_a_test_
-caught-by:
-    mutate::needs::tests::every_break_of_the_lists_that_a_confined_test_catches_needs_what_the_test_needs
-
 [break] needs-user-namespace-asks-for-a-mount
 rule: `user-namespaces` asks `unshare --user true`, as the test of a user namespace does, and no more (review round 1, finding 1).
 file: xtask/src/mutate/needs.rs
@@ -1741,3 +1732,59 @@ find: one.runs_here() && probes.unmet(&one.needs).is_empty()
 replace: one.runs_here()
 caught-by:
     mutate::tests::a_budget_orders_the_breaks_and_counts_only_those_run_here
+
+[break] needs-a-missing-landlock-passes
+rule: A break that names a test that returns early below a Landlock ABI needs that ABI (review round 2, finding 2).
+file: xtask/src/mutate/needs/skips.rs
+in: said_against_skips
+find: (Some(abi), []) => wrong.push(format!(
+replace: (Some(abi), []) => drop(format!(
+caught-by:
+    mutate::needs::skips::tests::a_break_that_needs_more_or_less_than_its_tests_is_refused
+
+[break] needs-another-landlock-passes
+rule: A break needs exactly the highest Landlock ABI a test it names returns early without, no other (review round 2, finding 2).
+file: xtask/src/mutate/needs/skips.rs
+in: said_against_skips
+find: (Some(abi), _) => wrong.push(format!(
+replace: (Some(abi), _) => drop(format!(
+caught-by:
+    mutate::needs::skips::tests::a_break_that_needs_more_or_less_than_its_tests_is_refused
+
+[break] needs-an-unwanted-landlock-passes
+rule: A break that names no test that returns early without Landlock does not need it (review round 2, finding 2).
+file: xtask/src/mutate/needs/skips.rs
+in: said_against_skips
+find: (None, _) => wrong.push(
+replace: (None, _) => drop(
+caught-by:
+    mutate::needs::skips::tests::a_break_that_needs_more_or_less_than_its_tests_is_refused
+
+[break] needs-a-missing-namespace-passes
+rule: A break that names a test that returns early without a namespace needs it (review round 2, finding 2).
+file: xtask/src/mutate/needs/skips.rs
+in: said_against_skips
+find: skips.contains(&skip) && !says
+replace: false && !says
+caught-by:
+    mutate::needs::skips::tests::a_break_that_needs_more_or_less_than_its_tests_is_refused
+
+[break] needs-an-unwanted-namespace-passes
+rule: A break that names no test that returns early without a namespace does not need it (review round 2, finding 2).
+file: xtask/src/mutate/needs/skips.rs
+in: said_against_skips
+find: !skips.contains(&skip) && mentions
+replace: false && mentions
+caught-by:
+    mutate::needs::skips::tests::a_break_that_needs_more_or_less_than_its_tests_is_refused
+
+[break] needs-enforcing-here-not-read
+rule: The core's tests that return early on `enforcing_here()` are read as returning early below Landlock 3 (review round 2, finding 2).
+file: xtask/src/mutate/needs/skips.rs
+in: LANDLOCK_CALLS
+in-string: enforcing_here
+replace: enforcing_there
+caught-by:
+    mutate::needs::skips::tests::a_test_that_returns_early_is_read_from_its_source_with_its_module
+    mutate::needs::skips::tests::every_break_needs_exactly_what_the_tests_it_names_return_early_without
+    mutate::needs::skips::tests::a_break_that_needs_more_or_less_than_its_tests_is_refused
