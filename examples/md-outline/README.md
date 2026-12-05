@@ -33,6 +33,8 @@ match = "md-outline/*"
 action = "allow"
 ```
 
+An `allow` rule you add to your own configuration file applies once you approve the file with your approvals' password: the next session asks, or run `cineris config approve` at a terminal.
+
 ## Try it
 
 Ask for the outline of a document: "Outline `guide.md`, then read me the part about installing." The model is given the tool's result as JSON, under a line that says it comes from the extension:
