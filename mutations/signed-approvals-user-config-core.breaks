@@ -191,6 +191,16 @@ replace: resources: Vec::new(),
 caught-by:
     cineris-core::it user_config::a_listing_that_changed_since_it_was_shown_is_given_back_to_ask_again
 
+[break] the-question-leaves-other-profiles-out
+rule: The question lists what each profile the file defines widens, the ones the session does not run included: a yes signs them all.
+file: crates/cineris-core/src/user_config.rs
+packages: cineris-core
+in: listing
+find: .filter(|name| loaded.profile.as_deref() != Some(name.as_str()))
+replace: .filter(|_| false)
+caught-by:
+    cineris-core::it user_config::the_question_lists_another_profiles_widening
+
 [break] the-tui-is-pinned
 rule: The interface's own settings are free in the user's file; its key bindings stay pinned.
 file: crates/cineris-config/src/user_pin.rs
