@@ -145,3 +145,54 @@ replace: Arc::new(self.history.messages().to_vec())
 packages: cineris-agent
 caught-by:
     cineris-agent context::tests::a_request_shares_the_context_messages_and_keeps_what_it_was_given
+    cineris-agent::it context::a_turn_adds_to_the_context_messages_without_copying_them
+
+[break] a-failed-response-is-added-to-a-copy
+rule: A response that failed after it showed something is added to the history's own list, not to a copy: the stream that holds the request is dropped first.
+file: crates/cineris-agent/src/turn.rs
+in: Session::respond
+find: drop(stream);
+replace: let _ = &stream;
+packages: cineris-agent
+caught-by:
+    cineris-agent::it context::a_turn_adds_to_the_context_messages_without_copying_them
+
+[break] the-image-loader-always-copies-the-messages
+rule: The image loader copies a request's messages only when it has an image to load into them.
+file: crates/cineris-llm/src/image.rs
+in: inline_images
+find: if !any {
+replace: if !any && any {
+packages: cineris-llm
+caught-by:
+    cineris-llm image::tests::the_messages_are_copied_only_to_load_an_image_into_them
+
+[break] a-block-is-sent-with-its-leading-white-space
+rule: A stored block is sent without the white space before it, as before the step.
+file: crates/cineris-protocol/src/message.rs
+in: ReasoningPart::write_raw_object
+find: out.drain(start..start + raw.lead);
+replace: let _ = start;
+packages: cineris-protocol
+caught-by:
+    cineris-protocol tests::a_reasoning_block_is_sent_trimmed_and_only_when_it_is_an_object
+
+[break] the-escaper-misses-a-control-character
+rule: The shared escaper escapes every control character, wherever in a word of eight bytes it is.
+file: crates/cineris-protocol/src/message.rs
+in: next_to_escape
+find: let control = word.wrapping_sub(ONES * 0x20) & !word & HIGHS != 0;
+replace: let control = false;
+packages: cineris-protocol
+caught-by:
+    cineris-protocol tests::the_shared_escaper_writes_the_bytes_every_body_has_been_written_in
+
+[break] the-escaper-misses-a-quote
+rule: The shared escaper escapes every quote, wherever in a word of eight bytes it is.
+file: crates/cineris-protocol/src/message.rs
+in: next_to_escape
+find: let quote = may_have_zero(word ^ (ONES * u64::from(b'"')));
+replace: let quote = false;
+packages: cineris-protocol
+caught-by:
+    cineris-protocol tests::the_shared_escaper_writes_the_bytes_every_body_has_been_written_in

@@ -1758,6 +1758,96 @@ fn an_epoch_read_without_variants_keeps_those_in_force_when_it_was_resumed() {
     );
 }
 
+/// A client that keeps a request as the real one does, for as long as its
+/// response's stream lives, and no longer: it notes where each request's
+/// list of messages is, and hands the scripted provider (which keeps every
+/// request it is given) a copy of the list in its place.
+struct Unkept {
+    inner: ScriptedProvider,
+    lists: std::sync::Mutex<Vec<usize>>,
+}
+
+impl ModelClient for Unkept {
+    fn stream(&self, request: ModelRequest, cancel: CancelToken) -> ModelStream {
+        let list = Arc::as_ptr(&request.messages);
+        self.lists.lock().unwrap().push(list as usize);
+        let mut copy = request.clone();
+        copy.messages = Arc::new(request.messages.to_vec());
+        let mut inner = self.inner.stream(copy, cancel);
+        ModelStream::generate(move |out| async move {
+            // Held until the stream is dropped, as the real client holds it.
+            let _held = request;
+            while let Some(event) = inner.next().await {
+                out.emit(event).await;
+            }
+        })
+    }
+
+    fn stable_prefix(&self, request: &ModelRequest) -> Option<Vec<u8>> {
+        self.inner.stable_prefix(request)
+    }
+}
+
+/// Since the reasoning-once step a request is given the context's own list
+/// of messages, and the loop drops the request before it adds what came of
+/// it: so the list is never copied in a session whose client keeps no
+/// request. Every request of three turns, a round of tools and a response
+/// that failed after it had shown text among them, is given the same list,
+/// changed where it is. (A copy is made while the request that holds the
+/// list is alive, so it would be at another place.)
+#[test]
+fn a_turn_adds_to_the_context_messages_without_copying_them() {
+    let world = World::new(
+        "unkept",
+        [
+            calls(&[("c1", "read", json!({"path": "a"}))]),
+            says("Read it."),
+            Response::new()
+                .text("Half")
+                .error(crate::transitions::refused()),
+            says("Again."),
+        ],
+    );
+    let unkept = Arc::new(Unkept {
+        inner: world.provider.clone(),
+        lists: std::sync::Mutex::new(Vec::new()),
+    });
+    let mut setup = Setup::new(&world);
+    setup.model = RoleModel::new(
+        Arc::clone(&unkept) as Arc<dyn ModelClient>,
+        fixtures::model(),
+    );
+    let rig = setup.start(&world);
+    world.run(async {
+        for (prompt, turns) in [("go", 1), ("more", 2), ("last", 3)] {
+            rig.prompt(prompt);
+            rig.events.turns(turns).await;
+        }
+    });
+    let requests = world.provider.requests();
+    assert_eq!(requests.len(), 4);
+    assert!(
+        requests[2].messages.iter().all(|message| message
+            .parts
+            .iter()
+            .all(|part| !matches!(part, Part::Text(text) if text.text == "Half"))),
+        "the third request is before the failed answer"
+    );
+    assert!(
+        requests[3].messages.iter().any(|message| message
+            .parts
+            .iter()
+            .any(|part| matches!(part, Part::Text(text) if text.text == "Half"))),
+        "what the failed answer showed is in the history"
+    );
+    let lists = unkept.lists.lock().unwrap().clone();
+    assert_eq!(lists.len(), 4);
+    assert!(
+        lists.iter().all(|list| *list == lists[0]),
+        "the list was copied in a turn: {lists:?}"
+    );
+}
+
 /// A client whose stable prefix is not the beginning of the one before
 /// it: the loop's debug-build check must stop the turn.
 struct Shifting {

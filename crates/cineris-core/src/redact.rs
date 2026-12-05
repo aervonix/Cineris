@@ -186,8 +186,9 @@ pub(crate) fn neutral_part(part: &Part) -> Option<Part> {
             Some(Part::ToolCall(call))
         }
         // With no payload and nothing to show there is nothing.
-        Part::Reasoning(reasoning) => (!reasoning.text().is_empty())
-            .then(|| Part::Reasoning(ReasoningPart::new(reasoning.text(), None))),
+        Part::Reasoning(reasoning) => {
+            (!reasoning.text().is_empty()).then(|| Part::Reasoning(reasoning.clone().without_raw()))
+        }
         Part::ProviderBlock(_) => None,
         other => Some(other.clone()),
     }
