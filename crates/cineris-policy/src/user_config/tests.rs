@@ -303,7 +303,12 @@ fn a_store_that_is_not_the_persons_is_overwritten_by_a_yes() {
     // The person's own, at the last: full, and nothing is written.
     put(
         &store,
-        &file_text(1, last, CONTENT, Some(&person.sign(&user_config_statement(last, CONTENT)))),
+        &file_text(
+            1,
+            last,
+            CONTENT,
+            Some(&person.sign(&user_config_statement(last, CONTENT))),
+        ),
     );
     assert!(matches!(
         store.propose(WIDER, &person.verifier()),

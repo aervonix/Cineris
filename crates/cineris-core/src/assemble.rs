@@ -720,15 +720,13 @@ pub(crate) fn user_config_question(
             failure.render(&inner.options.env),
         ))
     })?;
-    crate::user_config::look(inner, &place.load, place.state.as_ref(), &loaded).map_err(
-        |failure| {
-            Box::new(ErrorData::new(
-                ErrorKind::Config,
-                APPROVAL_UNREADABLE,
-                crate::user_config::said(&failure),
-            ))
-        },
-    )
+    crate::user_config::look(inner, &place.load, place.state.as_ref(), &loaded).map_err(|failure| {
+        Box::new(ErrorData::new(
+            ErrorKind::Config,
+            APPROVAL_UNREADABLE,
+            crate::user_config::said(&failure),
+        ))
+    })
 }
 
 /// The code of the error of [`user_config_question`] whose store of the
