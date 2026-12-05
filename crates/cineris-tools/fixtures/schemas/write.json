@@ -1,0 +1,1 @@
+{"additionalProperties":false,"properties":{"content":{"description":"The full new content of the file.","type":"string"},"path":{"description":"The file: relative to the workspace, absolute, or starting with ~.","minLength":1,"type":"string"}},"required":["path","content"],"type":"object"}

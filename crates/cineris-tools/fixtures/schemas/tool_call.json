@@ -1,0 +1,1 @@
+{"additionalProperties":false,"properties":{"arguments":{"description":"The tool's arguments. An empty object for a tool that takes none.","type":"object"},"tool":{"description":"The tool's full name, as tool_search gave it.","minLength":1,"type":"string"}},"required":["tool"],"type":"object"}
