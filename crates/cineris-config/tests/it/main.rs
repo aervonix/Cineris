@@ -35,6 +35,7 @@ mod provenance;
 mod reloading;
 mod state;
 mod trust;
+mod user_pin;
 mod waits;
 mod workspace;
 

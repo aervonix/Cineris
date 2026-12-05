@@ -33,6 +33,7 @@ use crate::managed::{self, Verdict};
 use crate::mcp::ProjectMcpFile;
 use crate::merge::{self, LayerView, Merger, Source};
 use crate::schema::{self, Effect, EnvText, Lookup, Meta, Setting, Settings};
+use crate::user_pin::{UserGate, UserPin, UserPinState};
 use crate::validate::{self, Checked};
 
 /// A configuration file larger than this is refused. A real one is a few
@@ -126,6 +127,14 @@ pub struct LoadOptions {
     /// Whether an unknown key is an error: `--strict-config`, and
     /// `cineris config check`.
     pub strict: bool,
+    /// How the user's own file is judged: against the verified pin, against
+    /// the defaults where there is none, or as it is
+    /// (`docs/architecture/08-configuration.md`, "What your own file may
+    /// do"). The caller's answer, as `trust` is: this crate does not read
+    /// the signed store. [`LoadOptions::new`] gives
+    /// [`UserPinState::FileAsIs`], today's behaviour, until a later part of
+    /// the same pull request makes every caller choose.
+    pub user_pin: UserPinState,
 }
 
 impl LoadOptions {
@@ -140,6 +149,7 @@ impl LoadOptions {
             profile: None,
             overrides: Vec::new(),
             strict: false,
+            user_pin: UserPinState::FileAsIs,
         }
     }
 
@@ -414,6 +424,14 @@ pub struct Loaded {
     /// The project's `.mcp.json` as it was read with the layers, for a
     /// merge again without reading it (since step 30).
     pub(crate) mcp_json: Option<std::sync::Arc<McpJsonRead>>,
+    /// The user's file's pinned part as it stands now: what a yes would
+    /// sign (`crate::user_pin`). Empty when there is no user's file.
+    pub user_pin: UserPin,
+    /// The user's hooks that decide (`tool.before` or `prompt.submit`, not
+    /// `observe`) and that the pin lacks: not in `settings.hooks`, and what
+    /// each gates waits for the person (since the signed approvals step).
+    /// Empty when the file is taken as it is.
+    pub user_gates_waiting: Vec<UserGate>,
     values: toml::Table,
     origins: BTreeMap<KeyPath, Origin>,
     entry_origins: BTreeMap<KeyPath, Vec<Origin>>,
@@ -436,6 +454,8 @@ impl fmt::Debug for Loaded {
             .field("project_hooks", &self.project_hooks)
             .field("project_hooks_locked", &self.project_hooks_locked)
             .field("project_mcp_servers", &self.project_mcp_servers)
+            .field("user_pin", &self.user_pin)
+            .field("user_gates_waiting", &self.user_gates_waiting)
             .field(
                 "values",
                 &schema::redact(&KeyPath::root(), &Value::Table(self.values.clone())),
@@ -537,8 +557,24 @@ pub(crate) fn merge_layers(
     };
 
     let locks = read_locks(layers, &mut diagnostics);
-    let mut merger = Merger::new(options.trust == ProjectTrust::Trusted, locks);
+    let mut merger = Merger::new(
+        options.trust == ProjectTrust::Trusted,
+        locks,
+        options.user_pin.clone(),
+    );
+    // With a verified pin and no user's file, the file is judged as empty:
+    // what the pin holds stays in force, as it does for a file that
+    // dropped it.
+    let no_file = Document::default();
+    let user_file = options.dirs.user_config.clone().unwrap_or_default();
+    let missing_user =
+        merger.pin_has_file() && !layers.iter().any(|layer| layer.kind == LayerKind::User);
+    let mut user_done = !missing_user;
     for layer in layers {
+        if !user_done && layer.kind > LayerKind::User {
+            user_done = true;
+            merger.apply(&user_source(&user_file, &no_file), &no_file.table);
+        }
         merger.apply(
             &Source {
                 layer: layer.kind,
@@ -550,8 +586,16 @@ pub(crate) fn merge_layers(
             &layer.document.table,
         );
     }
+    if !user_done {
+        merger.apply(&user_source(&user_file, &no_file), &no_file.table);
+    }
 
     let profile = apply_profile(options, layers, &mut merger, &mut diagnostics);
+    let user_pin = layers
+        .iter()
+        .find(|layer| layer.kind == LayerKind::User)
+        .map(|layer| UserPin::of(&layer.document.table))
+        .unwrap_or_default();
     let mut project_profiles: Vec<String> = layers
         .iter()
         .filter(|layer| matches!(layer.kind, LayerKind::Project | LayerKind::ProjectLocal))
@@ -633,12 +677,26 @@ pub(crate) fn merge_layers(
         project_hooks_locked,
         project_mcp_servers,
         mcp_json,
+        user_pin,
+        user_gates_waiting: merger.user_gates,
         values: merger.values,
         origins: merger.origins,
         entry_origins: merger.entry_origins,
         layers: merger.layers,
         locks: merger.locks,
     })
+}
+
+/// The source of the user's file where there is none, judged against the
+/// pin as an empty file.
+fn user_source<'a>(file: &'a Path, document: &'a Document) -> Source<'a> {
+    Source {
+        layer: LayerKind::User,
+        authority: LayerKind::User,
+        file: Some((file, document)),
+        prefix: KeyPath::root(),
+        detail: None,
+    }
 }
 
 /// The project's hooks, read apart from every other layer (since step 28):
@@ -1183,7 +1241,29 @@ fn apply_profile(
     }
     let place = KeyPath::new(["profiles", name.as_str()]);
     let mut defined = false;
+    // A profile the verified pin has and the user's file no longer
+    // defines is judged as empty, so that what the pin holds of it stays
+    // in force; it is still defined.
+    let no_file = Document::default();
+    let user_file = options.dirs.user_config.clone().unwrap_or_default();
+    let user_defines = layers.iter().any(|layer| {
+        layer.kind == LayerKind::User && merge::get(&layer.document.table, &place).is_some()
+    });
+    let mut pinned_only = merger.pin_has_profile(&name) && !user_defines;
     for layer in layers {
+        if pinned_only && layer.kind > LayerKind::User {
+            pinned_only = false;
+            defined = true;
+            merger.apply(
+                &Source {
+                    prefix: place.clone(),
+                    layer: LayerKind::Profile,
+                    detail: Some(name.clone()),
+                    ..user_source(&user_file, &no_file)
+                },
+                &no_file.table,
+            );
+        }
         let Some(Value::Table(table)) = merge::get(&layer.document.table, &place) else {
             continue;
         };
@@ -1197,6 +1277,18 @@ fn apply_profile(
                 detail: Some(name.clone()),
             },
             table,
+        );
+    }
+    if pinned_only {
+        defined = true;
+        merger.apply(
+            &Source {
+                prefix: place.clone(),
+                layer: LayerKind::Profile,
+                detail: Some(name.clone()),
+                ..user_source(&user_file, &no_file)
+            },
+            &no_file.table,
         );
     }
     // With no workspace the project's files are not read, and one of them
@@ -1672,6 +1764,10 @@ impl Loaded {
             project_hooks_locked: self.project_hooks_locked.clone(),
             // A project's servers are read live (13-mcp): the newer ones.
             project_mcp_servers: newer.project_mcp_servers.clone(),
+            // The file as it stands is the newer one; the gates are hooks,
+            // read when a session opens, as the project's are.
+            user_pin: newer.user_pin.clone(),
+            user_gates_waiting: self.user_gates_waiting.clone(),
             mcp_json: newer.mcp_json.clone(),
             values,
             origins,
