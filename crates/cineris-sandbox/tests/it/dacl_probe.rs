@@ -514,7 +514,7 @@ fn wait(process: &OwnedHandle, limit: Duration) -> String {
     if unsafe { T::GetExitCodeProcess(process.as_raw_handle(), &raw mut code) } == 0 {
         return format!("no exit code {}", error());
     }
-    format!("exit {code}")
+    format!("exit {code} ({code:#x})")
 }
 
 /// What `OpenProcess` gets of `pid` for each right.
@@ -1727,6 +1727,60 @@ fn start_of(id: u32) -> String {
     said
 }
 
+/// The privileges a token holds, by LUID.
+fn privileges_of(token: F::HANDLE) -> String {
+    match token_information(token, S::TokenPrivileges) {
+        Ok(buffer) => {
+            let privileges = buffer.as_ptr().cast::<S::TOKEN_PRIVILEGES>();
+            let count = unsafe { (*privileges).PrivilegeCount } as usize;
+            let first =
+                unsafe { (&raw const (*privileges).Privileges).cast::<S::LUID_AND_ATTRIBUTES>() };
+            (0..count)
+                .map(|at| {
+                    let privilege = unsafe { *first.add(at) };
+                    format!("{}:{:#x}", privilege.Luid.LowPart, privilege.Attributes)
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        }
+        Err(error) => format!("unreadable {error}"),
+    }
+}
+
+/// Says the window station's and desktop's lists, then grants the user
+/// every right on both, so that a process of a token without the
+/// Administrators group can start its user32 (a runner's station may grant
+/// only the Administrators group and SYSTEM).
+fn grant_station(user: &str, notes: &mut String) {
+    for (name, all, is_station) in [
+        ("WinSta0", 0x000F_037F_u32, true),
+        ("Default", 0x000F_01FF, false),
+    ] {
+        let access = READ_CONTROL | 0x0004_0000;
+        let handle = unsafe {
+            if is_station {
+                D::OpenWindowStationW(wide(name).as_ptr(), 0, access)
+            } else {
+                D::OpenDesktopW(wide(name).as_ptr(), 0, 0, access)
+            }
+        };
+        if handle.is_null() {
+            let _ = writeln!(notes, "test.{name}: unopened {}", error());
+            continue;
+        }
+        let before = object_text(handle, S::DACL_SECURITY_INFORMATION);
+        let _ = writeln!(notes, "test.{name}.before: {before}");
+        let after = format!("{before}(A;;{all:#x};;;{user})");
+        let set = descriptor_from(&after).and_then(|descriptor| {
+            checked(unsafe {
+                S::SetKernelObjectSecurity(handle, S::DACL_SECURITY_INFORMATION, descriptor)
+            })
+        });
+        let _ = writeln!(notes, "test.{name}.grant_user: {set:?}");
+        unsafe { F::CloseHandle(handle) };
+    }
+}
+
 /// The token a probe runs its roles under: `restricted` (no privileges,
 /// the Administrators group for denying only, nothing else changed),
 /// `medium` (the same at medium integrity, with an ordinary user's owner,
@@ -1734,11 +1788,7 @@ fn start_of(id: u32) -> String {
 fn probe_token(kind: &str, notes: &mut String) -> Option<OwnedHandle> {
     let mut own: F::HANDLE = ptr::null_mut();
     checked(unsafe {
-        T::OpenProcessToken(
-            T::GetCurrentProcess(),
-            S::TOKEN_DUPLICATE | S::TOKEN_QUERY | S::TOKEN_ASSIGN_PRIMARY | READ_CONTROL,
-            &raw mut own,
-        )
+        T::OpenProcessToken(T::GetCurrentProcess(), S::TOKEN_ALL_ACCESS, &raw mut own)
     })
     .unwrap();
     let own = unsafe { OwnedHandle::from_raw_handle(own) };
@@ -1771,15 +1821,44 @@ fn probe_token(kind: &str, notes: &mut String) -> Option<OwnedHandle> {
         Sid: administrators.as_mut_ptr().cast(),
         Attributes: 0,
     };
+    // `restricted`: every privilege gone, as `DISABLE_MAX_PRIVILEGE` does;
+    // `medium`: every privilege but `SeChangeNotifyPrivilege` (LUID 23),
+    // which an ordinary user holds.
+    let deleted: Vec<S::LUID_AND_ATTRIBUTES> =
+        match token_information(own.as_raw_handle(), S::TokenPrivileges) {
+            Ok(buffer) => {
+                let privileges = buffer.as_ptr().cast::<S::TOKEN_PRIVILEGES>();
+                let count = unsafe { (*privileges).PrivilegeCount } as usize;
+                let first = unsafe {
+                    (&raw const (*privileges).Privileges).cast::<S::LUID_AND_ATTRIBUTES>()
+                };
+                (0..count)
+                    .map(|at| unsafe { *first.add(at) })
+                    .filter(|privilege| {
+                        privilege.Luid.LowPart != 23 || privilege.Luid.HighPart != 0
+                    })
+                    .collect()
+            }
+            Err(error) => panic!("privileges unreadable {error}"),
+        };
     let mut made: F::HANDLE = ptr::null_mut();
+    let restricted = kind == "restricted";
     checked(unsafe {
         S::CreateRestrictedToken(
             own.as_raw_handle(),
-            S::DISABLE_MAX_PRIVILEGE,
+            if restricted {
+                S::DISABLE_MAX_PRIVILEGE
+            } else {
+                0
+            },
             1,
             &raw const disabled,
-            0,
-            ptr::null(),
+            if restricted { 0 } else { deleted.len() as u32 },
+            if restricted {
+                ptr::null()
+            } else {
+                deleted.as_ptr()
+            },
             0,
             ptr::null(),
             &raw mut made,
@@ -1788,6 +1867,7 @@ fn probe_token(kind: &str, notes: &mut String) -> Option<OwnedHandle> {
     .unwrap();
     let made = unsafe { OwnedHandle::from_raw_handle(made) };
     let token = made.as_raw_handle();
+    let _ = writeln!(notes, "probe.privileges: {}", privileges_of(token));
     if kind == "medium" {
         let user = user_of(token);
         let logon = logon_of(token);
@@ -1874,6 +1954,9 @@ fn probe(kind: &str, roles: &[(&str, &str)]) {
         if made == 0 { error() } else { "ok".to_owned() }
     );
     let token = probe_token(kind, &mut out);
+    if token.is_some() {
+        grant_station(&user, &mut out);
+    }
     let exe = own_exe();
     for (role, mode) in roles {
         let report = dir.join(format!("{role}-{mode}.txt"));
