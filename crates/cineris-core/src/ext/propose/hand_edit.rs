@@ -51,7 +51,9 @@ impl ProposeTool {
     /// Puts the review of the user's extension `name` to the person, as it
     /// is now in its folder, in the session `session`, whose extensions
     /// stand as `listed` judges them now, and acts on their answer. Waits
-    /// for the answer.
+    /// for the answer. `settle` says when a yes settles the session: at once
+    /// only while no turn runs, since this review belongs to no turn and an
+    /// extension's tool may be running under one.
     ///
     /// # Errors
     ///
@@ -62,6 +64,7 @@ impl ProposeTool {
         session: &SessionId,
         name: &str,
         listed: &[ExtensionListed],
+        settle: crate::ext::approving::Settle,
     ) -> Result<ExtensionsReviewResult, String> {
         // 1. What refuses it before anything is read.
         if self.parts.policy.reviewers().is_empty() {
@@ -148,6 +151,7 @@ impl ProposeTool {
                 session: session.clone(),
                 turn: None,
                 changed_outside: true,
+                settle,
                 cancel: &cancel,
                 person: &person,
                 pins_file: &pins_file,
@@ -311,6 +315,12 @@ fn approved_said(code: &str, approved: &Approved) -> String {
         )
     }];
     match &approved.loaded {
+        // Approved while a turn ran: nothing is reloaded under it.
+        Err(_) if approved.at_next_turn => said.push(
+            "A turn was running, so it is loaded at the start of the session's next turn, and \
+             stays held until then, its gates failing."
+                .to_owned(),
+        ),
         Ok(loaded) => {
             said.push("It is loaded in this session.".to_owned());
             if !loaded.tools.is_empty() {

@@ -257,7 +257,7 @@ A proposal of the name of a user's extension that does not stand approved (a hel
 
 **Hot-reload, once a change is approved** (by a proposal in this session; or by any session or `ext add`, which this session sees at its next turn's start):
 
-- **The finding settles again,** the same `settle` a turn's start runs after a change, under the same lock. A proposal's yes runs it at once, inside the call, so that what is loaded is exactly what the next turn's start would load. No second way of loading exists to drift from the first.
+- **The finding settles again,** the same `settle` a turn's start runs after a change, under the same lock. A proposal's yes runs it at once, inside the call, so that what is loaded is exactly what the next turn's start would load. No second way of loading exists to drift from the first. A hand edit's yes (`extensions/review`, which belongs to no turn) commits at once as a proposal's does: the copy, the cache's entry, the pin and the folder. It settles the session at once only when no turn runs, holding turn starts off meanwhile, since a proposal's call is exclusive and a hand edit's review is not: an extension's tool may be running under a turn. While a turn runs, the next turn's start settles it, finding the pins changed, and until then the extension stays held, its gates failing, with no gap. The person is told which (the review of the fourth pull request).
 - **The old version is withdrawn** and the new one loaded:
   - its tools leave the registry and the new ones enter it (a source replaced whole);
   - its text is withdrawn from section 7 by a notice before the next request, and the new text waits for the next epoch (07, the epoch rule);

@@ -528,6 +528,20 @@ impl Clients {
         self.put(session, asked, request, false, None, true, None)
     }
 
+    /// Puts a request only a person answers, as
+    /// [`ask_people`](Self::ask_people), that ends when the `asked` have all
+    /// gone, as [`ask_once`](Self::ask_once)'s does, and with the session:
+    /// a hand edit's review (step 29), which no turn's end withdraws.
+    #[cfg(feature = "scripts")]
+    pub(crate) fn ask_people_once(
+        &self,
+        session: &SessionId,
+        asked: &[u64],
+        request: impl Fn(&RequestId) -> ServerRequest,
+    ) -> (RequestId, oneshot::Receiver<Answer>) {
+        self.put(session, asked, request, true, None, true, None)
+    }
+
     /// Puts a request to `asked` that ends when they have all gone (see
     /// [`Open::ends_with_askers`]): its answer's receiver is then told
     /// there is none.

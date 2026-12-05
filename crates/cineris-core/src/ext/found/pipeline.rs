@@ -509,6 +509,20 @@ impl Shared {
         let code = in_code(&name).into_owned();
         let hash = approval.snapshot.hash();
         let entry = approval.entry.clone();
+        // A hand edit's yes (step 29, the review of the fourth pull
+        // request): the session is settled at once only when no turn runs,
+        // with turn starts held off until it is, taken before the lock a
+        // turn's start settles under, in a turn start's order. While a turn
+        // runs, an extension's tool may be running: nothing is reloaded
+        // under it, and the next turn's start, which finds the pins changed,
+        // settles it.
+        let (settle_now, _idle) = match &approval.settle {
+            crate::ext::approving::Settle::Now => (true, None),
+            crate::ext::approving::Settle::WhenIdle(idle) => {
+                let guard = idle.idle().await;
+                (guard.is_some(), guard)
+            }
+        };
         let (approved, kept) = {
             let mut slot = self.held.lock().await;
             let Some(held) = slot.as_mut() else {
@@ -537,6 +551,25 @@ impl Shared {
             })??;
             // At once, inside the call: the same settle a turn's start runs
             // after a change, and no other way of loading.
+            if !settle_now {
+                let loaded = match &written.folder {
+                    Err(why) => Err(format!(
+                        "It is approved, and its folder is not as you approved it: {why}. So it \
+                         is not loaded, and its gates hold, failing, until it is approved again \
+                         (or added with `cineris ext add`)."
+                    )),
+                    Ok(_) => Err("A turn is running: it is loaded at the next turn's start, \
+                                  and stays held until then."
+                        .to_owned()),
+                };
+                return Ok(Approved {
+                    destination: written.destination,
+                    written: written.folder.is_ok(),
+                    loaded,
+                    at_next_turn: written.folder.is_ok(),
+                    left_aside: written.folder.ok().flatten(),
+                });
+            }
             let settled = held.settle(None).await;
             let loaded = match (&written.folder, &settled) {
                 (Err(why), _) => Err(format!(
@@ -557,6 +590,7 @@ impl Shared {
                     written: written.folder.is_ok(),
                     loaded,
                     left_aside: written.folder.ok().flatten(),
+                    at_next_turn: false,
                 },
                 kept,
             )
