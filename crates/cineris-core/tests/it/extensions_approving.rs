@@ -38,7 +38,7 @@ const GATE: &str = "cineris.on('tool.before', { tools: ['list'] }, () => \
 
 /// A version of the extension `probe`, held in memory as a proposal is:
 /// a tool `tool` that gives its arguments back, and, `gated`, [`GATE`].
-fn version(tool: &str, gated: bool) -> Snapshot {
+pub(crate) fn version(tool: &str, gated: bool) -> Snapshot {
     version_with(tool, gated, None)
 }
 
@@ -78,7 +78,7 @@ fn version_with(tool: &str, gated: bool, prompt: Option<&str>) -> Snapshot {
 }
 
 /// Writes `snapshot` as the user's `probe`, as an editor would.
-fn write_by_hand(world: &World, snapshot: &Snapshot) {
+pub(crate) fn write_by_hand(world: &World, snapshot: &Snapshot) {
     let folder = users(world);
     let _ = std::fs::remove_dir_all(&folder);
     for path in snapshot.paths() {
@@ -107,7 +107,7 @@ fn definition(snapshot: &Snapshot) -> Definition {
     }
 }
 
-fn pins(world: &World) -> PinStore {
+pub(crate) fn pins(world: &World) -> PinStore {
     PinStore::new(state(world).pins_file(), clock(world))
 }
 
@@ -134,7 +134,7 @@ fn proposed_by(world: &World, snapshot: &Snapshot, signer: &Person) -> Proposed 
     }
 }
 
-fn proposed(world: &World, snapshot: &Snapshot) -> Proposed {
+pub(crate) fn proposed(world: &World, snapshot: &Snapshot) -> Proposed {
     proposed_by(world, snapshot, crate::person())
 }
 
@@ -155,7 +155,7 @@ fn on_disk(world: &World) -> Option<ContentHash> {
 }
 
 /// What a loaded approval put in the session: its tools' full names.
-fn tools_loaded(outcome: &Outcome) -> Vec<String> {
+pub(crate) fn tools_loaded(outcome: &Outcome) -> Vec<String> {
     match outcome {
         Outcome::Approved {
             loaded: Ok((tools, ..)),

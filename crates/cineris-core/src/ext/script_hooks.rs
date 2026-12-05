@@ -298,7 +298,8 @@ pub(crate) fn way_out(
     let remove = format!("`cineris ext remove {name}`");
     match (source, stand) {
         (Source::User, Stand::Unapproved { .. }) => format!(
-            "approve it again as it is now, fixed first if it needs it ({add}), or turn it off \
+            "review it and approve it again as it is now, fixed first if it needs it (with \
+             `/extensions` in the application, or {add} at a terminal), or turn it off \
              ({disable}, which sets {table} in your configuration, from the next session)"
         ),
         (

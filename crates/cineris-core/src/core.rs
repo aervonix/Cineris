@@ -545,11 +545,12 @@ pub(crate) struct Live {
         )
     )]
     pub(crate) approve: Arc<crate::ext::approving::SessionApprove>,
-    /// The session's review put while the person's approvals were locked:
-    /// `Some` exactly where the session declares `propose_extension`
-    /// (step 29).
+    /// The session's `propose_extension` (step 29): its slot holds the
+    /// review put while the person's approvals were locked, and it puts a
+    /// hand edit's review (`extensions/review`). `Some` exactly where the
+    /// session declares the tool.
     #[cfg(feature = "scripts")]
-    pub(crate) reviews: Option<Arc<crate::ext::propose::ReviewSlot>>,
+    pub(crate) reviews: Option<Arc<crate::ext::propose::ProposeTool>>,
     /// One turn's start at a time: the looks at its start and the prompt's
     /// handing to the loop are one step (step 28).
     pub(crate) turn_start: tokio::sync::Mutex<()>,
@@ -898,11 +899,11 @@ impl Core {
         let Some(live) = lock(&self.inner.sessions).get(session).cloned() else {
             return Err("the session the review is of is not open".to_owned());
         };
-        let Some(slot) = &live.reviews else {
+        let Some(tool) = &live.reviews else {
             return Err("the session the review is of does not propose extensions".to_owned());
         };
         let clients = Arc::clone(&self.inner.clients);
-        slot.propose(hash, &verifier, |proposal| {
+        tool.slot().propose(hash, &verifier, |proposal| {
             clients.give_review_proposal(session, hash, proposal)
         })
     }
@@ -922,7 +923,7 @@ impl Core {
         };
         live.reviews
             .as_ref()
-            .is_some_and(|slot| slot.ask_again(hash))
+            .is_some_and(|tool| tool.slot().ask_again(hash))
     }
 
     /// Connects a front end.
@@ -2646,6 +2647,9 @@ impl Core {
                 .await?;
                 Ok(OpResult::ExtensionsStatus(status))
             }
+            Op::ExtensionsReview(params) => Ok(OpResult::ExtensionsReview(
+                self.review_hand_edit(client, params).await?,
+            )),
             Op::Shutdown(_) => {
                 self.may_drive(client)?;
                 self.shutdown().await;
@@ -2664,6 +2668,58 @@ impl Core {
                 code::ROLE_NOT_ALLOWED,
                 "Only a `user` client may ask the providers' usage endpoints.",
             )),
+        }
+    }
+
+    /// `extensions/review` (step 29): a hand edit's review, which only a
+    /// `user` client may ask for, put through the session's
+    /// `propose_extension` (`ext::propose::hand_edit`).
+    async fn review_hand_edit(
+        &self,
+        client: ClientId,
+        params: cineris_protocol::methods::ExtensionsReviewParams,
+    ) -> Result<cineris_protocol::methods::ExtensionsReviewResult, OpError> {
+        if !matches!(
+            self.inner.clients.info(client).map(|info| info.role),
+            Some(ClientRole::User)
+        ) {
+            return Err(error(
+                ErrorKind::Usage,
+                code::ROLE_NOT_ALLOWED,
+                "Only a `user` client may ask for an extension's review: it is the person's own \
+                 to ask for.",
+            ));
+        }
+        let live = self.open_for(client, &params.session_id)?;
+        let refused = |why: String| error(ErrorKind::Usage, code::REVIEW_REFUSED, why);
+        #[cfg(not(feature = "scripts"))]
+        {
+            let _ = live;
+            Err(refused(
+                "This build of Cineris has no script engine, so no extension can be checked or \
+                 loaded in it: use a build that has one."
+                    .to_owned(),
+            ))
+        }
+        #[cfg(feature = "scripts")]
+        {
+            let Some(tool) = live.reviews.clone() else {
+                return Err(refused(
+                    "This session does not review extensions: none of its front ends can sign \
+                     one, or it runs without a person."
+                        .to_owned(),
+                ));
+            };
+            // Judged now, from the same stores a session reads, as
+            // `extensions/status` judges them.
+            let view = live.extensions.view().await;
+            let core = self.clone();
+            let (listed, _) =
+                Self::blocking(move || Ok(crate::ext::manage::listed_now(&core, view.as_ref())))
+                    .await?;
+            tool.review_hand_edit(&params.session_id, &params.name, &listed)
+                .await
+                .map_err(refused)
         }
     }
 

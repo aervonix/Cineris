@@ -50,6 +50,9 @@ pub(crate) enum Picker {
     Theme(Vec<ThemeChoice>),
     /// `/rewind`: the earlier prompts, newest first (since step 25).
     Rewind(Vec<super::rewind::Point>),
+    /// `/extensions`: the user's extensions the session holds, each offered
+    /// for review as it is now (step 29).
+    Review(Vec<String>),
 }
 
 /// What `config/get` is asked for.
@@ -373,13 +376,15 @@ impl App {
     }
 
     /// `/extensions`: each extension of the session, how it stands, and
-    /// what could not be read; read-only (step 29). Reviewing one held is
-    /// not offered here.
+    /// what could not be read (step 29); then, where the session holds any
+    /// of the user's own (changed since it was approved, never approved, or
+    /// not judged while the approvals are locked), a picker that offers to
+    /// review each as it is now (`extensions/review`).
     pub(super) fn extensions_listed(
         &mut self,
         status: &cineris_protocol::methods::ExtensionsStatusResult,
     ) {
-        use cineris_protocol::methods::ExtensionSource;
+        use cineris_protocol::methods::{ExtensionSource, ExtensionStanding};
         if status.extensions.is_empty() && status.problems.is_empty() {
             self.say("This session has no extension.");
             return;
@@ -412,6 +417,53 @@ impl App {
             title: "Extensions:".to_owned(),
             lines,
         });
+        // The way back from a hand edit (step 29's design, section 5): a
+        // project's extension is reviewed through the project's trust.
+        let held: Vec<String> = status
+            .extensions
+            .iter()
+            .filter(|extension| extension.source == Some(ExtensionSource::User))
+            .filter(|extension| {
+                matches!(
+                    extension.standing,
+                    Some(
+                        ExtensionStanding::Changed
+                            | ExtensionStanding::NotApproved
+                            | ExtensionStanding::Unjudged
+                    )
+                )
+            })
+            .map(|extension| extension.name.clone())
+            .collect();
+        if held.is_empty() {
+            return;
+        }
+        let rows = held
+            .iter()
+            .map(|name| Row::new(name.clone(), "review its files as they are now, to approve"))
+            .collect();
+        self.open_picker(
+            "review",
+            Picker::Review(held),
+            Menu::picker("review", rows, 0, None),
+        );
+    }
+
+    /// Asks the core to put the review of the user's extension `name`, held
+    /// in this session, as its files are now (`extensions/review`): the
+    /// review comes as any review does, and what came of it is said when
+    /// the person has answered it.
+    fn review_held(&mut self, name: String) {
+        let Some(session) = self.needs_session("review an extension of") else {
+            return;
+        };
+        let ticket = self.link.send(Op::ExtensionsReview(
+            cineris_protocol::methods::ExtensionsReviewParams {
+                session_id: session,
+                name,
+            },
+        ));
+        self.pending.insert(ticket, Pending::ExtensionReview);
     }
 
     /// `/profile`: with a name, the session loaded with that profile; with
@@ -853,6 +905,12 @@ impl App {
                 self.switch_to(summary.session_id.clone());
             }
             Picker::Permissions(_) => {}
+            Picker::Review(names) => {
+                let Some(name) = names.get(index).cloned() else {
+                    return;
+                };
+                self.review_held(name);
+            }
             Picker::Rewind(points) => {
                 if let Some(point) = points.get(index).cloned() {
                     self.rewind_to(point);

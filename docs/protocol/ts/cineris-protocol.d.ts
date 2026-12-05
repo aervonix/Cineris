@@ -20,6 +20,8 @@ export interface ClientMethods {
   "config/get": { params: ConfigGetParams; result: ConfigGetResult };
   /** Re-reads the configuration files, judges the project's trust again, and applies what changed to the open sessions. */
   "config/reload": { params: ConfigReloadParams; result: ConfigReloadResult };
+  /** Puts a review of a user's extension whose files changed outside a proposal to the person, and answers with their answer (since step 29). Only a `user` client. */
+  "extensions/review": { params: ExtensionsReviewParams; result: ExtensionsReviewResult };
   /** The state of the extensions. */
   "extensions/status": { params: ExtensionsStatusParams; result: ExtensionsStatusResult };
   /** The handshake. It must be the first request on a connection. */
@@ -775,6 +777,8 @@ export type ExpiryKind = "never" | "at" | "end_of_task" | "end_of_session";
 export interface ExtensionReviewRequest {
   /** For a change of an extension the person approved: the version their pins approve now, counted with the session's key. Absent when the user's pins approve nothing of this name. */
   approved?: ReviewApproved | null;
+  /** A review of files changed outside a proposal (since step 29's fourth pull request): put by `extensions/review`, for an extension of the user's whose folder no longer hashes to its pin, or that was never pinned, rather than for a proposal of the model's. A front end says so at the review's head: the files were changed by the person, or by a program, the model's commands included where nothing confines them. Such a review has no `turn_id` and no tests. Absent, or false, for a proposal's review. */
+  changed_outside?: boolean;
   /** The folder a yes writes the files to, as the person is shown paths: under `~` with `/` between names where it is in the home directory, and elsewhere as the system writes it (`\` on Windows). */
   destination: string;
   /** The proposal's files, whole, by path. */
@@ -816,6 +820,26 @@ export type ExtensionSource = "user" | "project" | (string & {});
 
 /** How an extension stands against its approval (since step 28; `docs/architecture/12-extensions.md`, the table of how a found extension stands). */
 export type ExtensionStanding = "approved" | "changed" | "not_approved" | "turned_off" | "unjudged" | "not_used" | "project_not_trusted" | "gone" | "left_out" | (string & {});
+
+/** `extensions/review` (since step 29): the person asks to review a user's extension of the session whose files changed outside a proposal (its folder's hash is not its pin's), or that was never approved, so that it can be approved as it is now. Only a `user` client may call it. The core reads the folder once, checks it, and puts `extension/review` to the session's `user` clients that declared `reviews`, marked `changed_outside`; it answers once that review is answered. */
+export interface ExtensionsReviewParams {
+  /** The extension's name: one of the user's own that the session holds. */
+  name: string;
+  /** The session, which the client has open. */
+  session_id: SessionId;
+}
+
+/** The result of `extensions/review`: the person's answer to the review it put, or why nothing was approved after it was put. A review that could not be put at all is refused with an error instead. */
+export interface ExtensionsReviewResult {
+  /** Whether the person approved it, signed: pinned, its folder as they were shown it, and the session settled with it. */
+  approved?: boolean;
+  /** With `rejected`: the person's note, if they gave one. */
+  note?: string | null;
+  /** Without `approved`: whether the person rejected it. Neither: nothing was approved, for the reason `said` gives (nobody answered, their front end could not complete the review, the pins could not be kept). */
+  rejected?: boolean;
+  /** What happened, in the core's words, for the front end to show. */
+  said: string;
+}
 
 /** `extensions/status` */
 export interface ExtensionsStatusParams {

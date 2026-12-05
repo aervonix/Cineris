@@ -323,7 +323,7 @@ caught-by:
 [break] the-turns-end-leaves-a-review-being-worded
 rule: A review still being worded when every request closes is never shown.
 file: crates/cineris-tui/src/app/state.rs
-find: self.review_withdrawn(None);
+find: self.turn_reviews_withdrawn();
 replace:
 caught-by:
     cineris-tui app::state::review::tests::a_review_worded_after_its_turn_ended_is_not_shown

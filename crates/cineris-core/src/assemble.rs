@@ -331,11 +331,12 @@ pub(crate) struct Assembled {
     /// finding starts.
     #[cfg(feature = "scripts")]
     pub(crate) approve: Arc<crate::ext::approving::SessionApprove>,
-    /// The session's review put while the person's approvals were locked
-    /// (step 29): `Some` exactly where the session declares
-    /// `propose_extension`.
+    /// The session's `propose_extension` (step 29), whose slot holds the
+    /// review put while the person's approvals were locked, and which puts
+    /// a hand edit's review (`extensions/review`): `Some` exactly where the
+    /// session declares the tool.
     #[cfg(feature = "scripts")]
-    pub(crate) reviews: Option<Arc<crate::ext::propose::ReviewSlot>>,
+    pub(crate) reviews: Option<Arc<crate::ext::propose::ProposeTool>>,
 }
 
 /// The root of the workspace at `path`, as a session opened there would
@@ -3907,11 +3908,10 @@ pub(crate) fn assemble(
     // headless run's. Its definition is fixed text; whether a client of the
     // session can sign is asked at each call.
     #[cfg(feature = "scripts")]
-    let mut reviews: Option<Arc<crate::ext::propose::ReviewSlot>> = None;
+    let mut reviews: Option<Arc<crate::ext::propose::ProposeTool>> = None;
     #[cfg(feature = "scripts")]
     if options.reviews {
         let slot = Arc::new(crate::ext::propose::ReviewSlot::default());
-        reviews = Some(Arc::clone(&slot));
         // The session's own approval, or a test's recorder where one was
         // given (`Core::approve_with`).
         let session_approves = Arc::clone(&approve) as Arc<dyn crate::ext::approving::Approve>;
@@ -3924,7 +3924,7 @@ pub(crate) fn assemble(
             .unwrap_or(session_approves);
         #[cfg(not(feature = "test-hooks"))]
         let to_approve = session_approves;
-        toolbox.insert(Arc::new(crate::ext::propose::ProposeTool::new(
+        let tool = Arc::new(crate::ext::propose::ProposeTool::new(
             crate::ext::propose::ProposeParts {
                 core: Arc::downgrade(inner),
                 policy: Arc::clone(&policy),
@@ -3945,7 +3945,9 @@ pub(crate) fn assemble(
                 scripts: Arc::clone(&script_hooks),
             },
             to_approve,
-        )));
+        ));
+        reviews = Some(Arc::clone(&tool));
+        toolbox.insert(tool);
     }
     // The session's shell, which the project's checks run through too.
     let mut checks_shell: Option<Arc<RecordingShell>> = None;

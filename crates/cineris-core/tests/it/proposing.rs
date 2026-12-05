@@ -95,7 +95,7 @@ pub(crate) async fn open(world: &World, core: &Core) -> Front {
         .expect("the session starts")
 }
 
-fn reviews_in(seen: &[Outgoing]) -> Vec<(RequestId, ExtensionReviewRequest)> {
+pub(crate) fn reviews_in(seen: &[Outgoing]) -> Vec<(RequestId, ExtensionReviewRequest)> {
     seen.iter()
         .filter_map(|outgoing| match outgoing {
             Outgoing::Request {
@@ -125,7 +125,7 @@ pub(crate) fn yes_by(
 }
 
 /// A yes signed by `signer` over `proposal`.
-fn signed_yes(
+pub(crate) fn signed_yes(
     signer: &cineris_policy::test_support::Person,
     proposal: &ApprovalProposal,
 ) -> ExtensionReviewResponse {

@@ -185,7 +185,7 @@ caught-by:
 [break] a-review-marked-again-is-rejected
 rule: The failed answer to a review marked to be put again puts it again, and no rejection is recorded.
 file: crates/cineris-core/src/ext/propose.rs
-in: ProposeTool::propose
+in: ProposeTool::ask
 find: if again {
 replace: if false {
 caught-by:
@@ -195,7 +195,7 @@ caught-by:
 [break] the-mark-outlives-its-review
 rule: The mark to put a review again is for the one answer it was made for: the review put again is marked by nothing.
 file: crates/cineris-core/src/ext/propose.rs
-in: ProposeTool::propose
+in: ProposeTool::ask
 find: again: false
 replace: again: true
 caught-by:
@@ -225,7 +225,7 @@ caught-by:
 [break] a-failed-answer-is-the-persons-no
 rule: A failed answer (`failed`) is never the person's no: unmarked, it ends the call with the front end's words, and nothing is recorded as rejected.
 file: crates/cineris-core/src/ext/propose.rs
-in: ProposeTool::propose
+in: ProposeTool::ask
 find: if let Some(failed) = &answer.failed {
 replace: if let Some(failed) = answer.failed.as_ref().filter(|_| false) {
 caught-by:
@@ -234,7 +234,7 @@ caught-by:
 [break] a-plain-no-is-put-again-when-marked
 rule: A plain no is the person's even when the front end marked the review to be put again: the mark is taken and ignored.
 file: crates/cineris-core/src/ext/propose.rs
-in: ProposeTool::propose
+in: ProposeTool::ask
 find: if let Some(failed) = &answer.failed {
 replace: if again && answer.failed.is_none() { continue; } if let Some(failed) = &answer.failed {
 caught-by:
@@ -252,7 +252,7 @@ caught-by:
 [break] a-re-ask-is-counted-as-a-yes
 rule: The last refusal of a call that was put again as many times as it may be says how many times it was put, and why each could not be kept, a re-ask as a re-ask.
 file: crates/cineris-core/src/ext/propose.rs
-in: ProposeTool::propose
+in: ProposeTool::ask
 in-string: their interface put it to them again
 replace: their pins changed under their yes
 caught-by:
