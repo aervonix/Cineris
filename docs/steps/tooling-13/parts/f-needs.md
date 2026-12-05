@@ -38,6 +38,10 @@ Item 6 of the step, its first half (A): a break says what the machine must have 
 - **Round 2's breaks:** the six under `# Part F` that break each direction of the check and the reading of `enforcing_here()` were each caught by the tests they name, on the reference machine ("6 break(s): 6 did what the list expects, 0 flagged."); round 1's `needs-confined-test-list-unread` went with the list it broke.
 - **`xtask`'s tests:** 1,049 after round 2, every one passed; `mutate --check` finds every one of the 6,039 breaks in `mutations/` applies.
 - **What a probe costs** was not timed: each is one short child process, run once in a run and only for a need a chosen break has; a run whose breaks need nothing runs none.
+- **On the runners** (2026-12-05, at 061d6abe; `try --command "mutate step-26/signals-not-scoped sandbox-fixes/the-mount-table-not-read"`):
+  - `ubuntu-22.04` (Landlock 4), run 47520947338: `signals-not-scoped` was not built or run: "not judged here: needs landlock>=6 (the kernel has Landlock ABI 4)", with the command to judge it on `ubuntu-24.04`; the bind test caught `the-mount-table-not-read`; "2 break(s): 1 did what the list expects, 0 flagged, 1 not judged here.", and the job passed. Before this part, that runner reported `signals-not-scoped` NOT CAUGHT, a hole in the tests that was the kernel (`docs/steps/sandbox-fixes/answered.md`).
+  - `ubuntu-24.04` (Landlock 8, AppArmor's restriction, `sudo`), run 47520956810: both were judged and caught, the bind test taking root through `sudo`; "2 break(s): 2 did what the list expects, 0 flagged."
+  - **What it spares:** on a machine that cannot judge a break, the break's build and run (77.6 s for `signals-not-scoped` on the 24.04 runner) and the time a reader spends on a NOT CAUGHT that is not a hole.
 
 ## The review
 
