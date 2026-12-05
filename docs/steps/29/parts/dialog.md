@@ -40,7 +40,14 @@ The design is the step's ([../answered.md](../answered.md), sections 3, 4 and 6,
     - A call for which no thread can be made is answered as a failure, a show's and a signing's, each said.
     - Thirteen breaks more; with the two of `failed`, 34 in all, each caught.
   - **At a terminal:** two `sys_` tests in `crates/cineris-cli/tests/system/review.rs` run the real binary in a pseudo-terminal, keys sent with `send_key`. The scripted model proposes a one-tool extension; the review opens in the viewer and is read to its end; then either `y` and the password, after which the extension is written to the user's folder as shown and the turn goes on, or `e` with a note, after which nothing is written and the note reaches the model. They found a fault from the signed approvals: with a key set up and no password asked at the open, what a person typed at the first frame was thrown away with what was typed while the program started, and the tests' request never reached the input box in 13 of 20 runs on a hosted Linux runner. It is fixed in a pull request of its own, ahead of this one ([the third small fixes](../../small-fixes-3/parts/type-ahead.md)); with it, both tests passed 20 times of 20 on each system.
-  - **A cost over its budget (rule 11).** Making a review's rows for a width costs 35 to 62 ms at the proposal's cap, once: on the frame where the review first appears, and on the first frame after a resize. Every frame after a key, signing included, is well inside the 2 ms of [the budgets](../../../performance-budgets.md), so the key-to-frame budget holds, but such a frame is a visible pause. **Recommendation:** make the rows for the current width on the review's own thread, in the call that words it, so that the first frame finds them made, and rebuild them on a thread after a resize. A proposal of a few KiB, the usual size, makes its rows in well under a millisecond.
+  - **A cost that was over its budget (rule 11), and is now off the frame.** Making a review's rows for a width costs 35 to 62 ms at the proposal's cap. As first built, it was paid once on the interface's thread: on the frame where the review first appeared, and on the first frame after a resize. Every frame after a key, signing included, was well inside the 2 ms of [the budgets](../../../performance-budgets.md), so the key-to-frame budget held, but such a frame was a visible pause. As the maintainers settled, the rows are now made on the review's own thread:
+    - the call that words the review makes them for the width at the time, so that the first frame finds them made;
+    - a frame at another width, or after the look changed, asks one call for them, and no other while it is out, however often the width changes;
+    - rows made with a look that has changed since are not kept;
+    - until they come, the dialog and the viewer say the review is being laid out, approving is not offered, and what the viewer shows does not count as read;
+    - a failure to make them ends the review as the program's failure, never the person's no.
+
+    Three tests in `app::state::review::tests` hold this, and no rows are made on the interface's thread in any of them. `perf_a_reviews_frames_at_the_cap`, ignored, times the frames at the cap in a release build and holds each to one frame at 60 a second, and the keys' frames to 2 ms at the 99th percentile. Nine breaks take the place of the one that held the rows to one making per width: 42 in all.
 - **In the program.** `cineris-cli`'s `review` module implements the application's `Reviews`, from what `cineris-core` reads of a review's files (`Core::review_read`, in `ext/review.rs`, since the program sees neither the extension engine nor the policy).
   - **One check, before anything else, in both `shown` and `sign`:** the files the review names, hashed as the registry hashes them, against the hash it names; where it carries a proposal, that the proposal is exactly one pin of the person's own, of the extension's name, at that hash, with the registration shown, and exactly what the person's pins' store proposes now for that one approval, worked out afresh with their open key (`Core::pins_now`): no other pin, held list or revision; and, for a change, that the files it is diffed against hash to the approved version it names, and that this is the version the pins approve. A review carrying a proposal is shown only with the approvals open, as the core that put it had them. `sign` checks again once the key is open, and signs only the statement the checked proposal gives.
   - **What else a yes changes** is worked out from the pins as they stand with the person's open key against the proposal's next file, never from the request's `summary` nor from the store's summary lines: each entry the held list gains (a pin of a set that does not count with the key, moved there), in the store's words; each held entry it loses other than this extension's own; and each pin of the signed set that goes. A held entry kept as it is is no change, since a yes approves nothing of it: it is said apart, as a plain line ("1 other entry stays held, as it is"), in the section and not above the password. The changes are shown in a section before the files and above the password.
@@ -56,9 +63,11 @@ The design is the step's ([../answered.md](../answered.md), sections 3, 4 and 6,
 - **Taken in this part:** the tool's argument schema, 10.8 KiB of code as `json!` built it, is JSON text read with `serde_json::from_str`, which the binary has already. A unit test holds the value read to the one `json!` wrote (`the_schema_is_the_text_read`).
 - **Left open:** the built-in tools build their schemas with `json!` too, about 40 KiB on Linux ([../../../outstanding/the-built-in-tools-schemas-are-built-with-code.md](../../../outstanding/the-built-in-tools-schemas-are-built-with-code.md)).
 
-## Where this part stands (2026-12-04)
+## Where this part stands (2026-12-05)
 
-Paused at the maintainers' request, with the pull request not opened yet.
+Paused at the maintainers' request on 2026-12-04, with the pull request not opened yet. Resumed on 2026-12-05 and paused again the same day, as the maintainers asked, before anything ran.
+
+- **Written since, not yet compiled or tested:** the review's rows made on its own thread, with its tests, its frame-time test at the cap and its breaks (above, "A cost that was over its budget"). The first run, the breaks' and the frame-time measurement come next.
 
 - **Built, reviewed and fixed:**
   - the dialog, `/extend`, `/extensions` and the review's signing, with the unlock before a locked review;
@@ -68,8 +77,9 @@ Paused at the maintainers' request, with the pull request not opened yet.
   - this part on top of the second part, rebased onto `main` after it: `cargo xtask check`, every break's `caught-by`, the core's dependents (1229) and `cineris-tui` (889);
   - stressed on both systems before that rebase: the TUI 300 times, the core's proposing tests 300, the program's review tests 50, and the terminal tests 20.
 - **Still to do before it opens:**
-  1. the stress again at this head;
-  2. `cargo xtask ci`;
-  3. the final sizes on both systems, with the Windows tiers against `main`;
-  4. the step's size estimate raised;
-  5. "Measured" above filled in, with what is untested on Windows.
+  1. the rows' change built and tested, its breaks run and the frame-time test measured on both systems;
+  2. the stress again at this head;
+  3. `cargo xtask ci`;
+  4. the final sizes on both systems, with the Windows tiers against `main`;
+  5. the step's size estimate raised;
+  6. "Measured" above filled in, with what is untested on Windows.
