@@ -183,3 +183,17 @@ The other crates:
 2 row(s) under 0.05 s in every round on both sides are left out.
 
 <!-- end of what cargo xtask ci-times wrote, section "Third pull request: the user's own file, Windows A/B" -->
+
+## Third pull request: the user's own file, its budgets
+
+Each against `main` on one hosted runner, at the pull request's head (2026-12-05). Repeat with `cargo xtask startup`, `cargo xtask perf -p cineris-cli perf_start_to_first_frame_under_both_names` and `cargo xtask size --check --against-main`, or their `try` forms with `-f against=main`.
+
+| Budget | Linux | Windows |
+|---|---|---|
+| Start-up, headless `cineris -p` to its request (`dist`, 5 rounds of 30) | 12.80 ms against 12.70 (+0.8%, within noise); `cin -p` 12.93 against 12.69 (+1.9%, apart) | 18.38 ms against 18.34 (+0.2%, within noise); `cin -p` 17.44 against 16.95 (within noise) |
+| `cineris --version` | 1.27 ms against 1.27 | 4.92 ms against 4.90 |
+| First frame (`release`, 3 rounds) | `cineris` 3.42 ms against 3.29, `cin` 3.43 against 3.30 (+0.13 ms) | `cineris` 16.03 ms against 15.51, `cin` 15.92 against 15.60 (within noise) |
+| Size | +200.1 KiB (`cineris_config` +34.5, std +33.5, `cineris` +31.4), within budget | 23.47 MiB of 25 MiB, +254.5 KiB |
+| Tiers (Windows A/B above, median of 5) | | unit +0.2 s, integration +5.6 s (55.5 s, budget 40 s; accepted, [the-cores-judgment-tests-need-a-rig-in-tier-1](../../outstanding/the-cores-judgment-tests-need-a-rig-in-tier-1.md)), system −0.6 s |
+
+Runs: start-up 47530257891 (Windows) and 47530260219 (Linux), first frame 47533852135 and 47533855034, size 47530239755 (Linux) and 47535812703 (Windows), the A/B 47530239755.
