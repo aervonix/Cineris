@@ -20,6 +20,7 @@
 //! | [`approvals`] | Approvals for a session and for a project, and the project's stored file. |
 //! | [`signed`] | Approvals signed with a key only the person's password makes: the statements signed, the signatures, the person's key and the key file (the signed approvals step). |
 //! | [`trust`] | Project trust, pinned to the hash of each definition the user saw; and the user's own pins, in a file of their own (`pins.toml`, since step 28). |
+//! | [`user_config`] | The user's own configuration, pinned whole and signed (`user-config.toml`, the signed approvals' third pull request); its content is `cineris-config`'s canonical text. |
 //! | [`engine`] | [`Engine`]: one decision for one planned tool call. |
 //! | `test_support` | With the `test-support` feature, for tests only: `TestParts`, an engine's parts with sane defaults. |
 //!
@@ -65,6 +66,7 @@ mod store_lock;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 pub mod trust;
+pub mod user_config;
 
 pub use approvals::{
     ApprovalChange, ApprovalError, ApprovalStore, LiveKey, SessionApprovals, StoredProposal,
@@ -81,4 +83,7 @@ pub use rules::{Protected, RuleContext, RuleError, RuleSet, RuleSource, SourcedR
 pub use trust::{
     Approved, Checked, Definition, PinChange, PinError, PinProposal, PinStore, ProjectRules,
     ProjectTrust, Standing, TrustChange, TrustError, TrustProposal, TrustStore, UserPin, UserPins,
+};
+pub use user_config::{
+    ApprovedConfig, NoPin, UncheckedConfig, UserConfigError, UserConfigProposal, UserConfigStore,
 };
