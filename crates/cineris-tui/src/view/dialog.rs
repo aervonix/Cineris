@@ -918,14 +918,25 @@ pub struct ReviewView<'a> {
 
 /// A review's rows at one width: its question and the lines under it
 /// ([`review_head`]), a few made at each drawing, and its sections
-/// ([`review_sections`]), made once for the width. A proposal at its cap
-/// is thousands of rows, which no frame makes again.
+/// ([`review_sections`]), made once for the width, off the interface's
+/// thread. A proposal at its cap is thousands of rows, which no frame
+/// makes.
 #[derive(Debug, Clone, Default)]
 pub struct ReviewRows {
     /// The question and the lines under it.
     pub head: Vec<Line>,
-    /// The sections' rows.
+    /// The sections' rows, or, until they are made for the width, the line
+    /// that says they are being made ([`review_laying_out`]).
     pub sections: std::sync::Arc<Vec<Line>>,
+    /// Whether `sections` are the sections' rows for the width.
+    pub made: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread made a review's sections: the tests hold
+    /// the interface's thread to none.
+    pub(crate) static SECTIONS_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The review of a self-written extension (step 29), `width` columns wide
@@ -957,8 +968,8 @@ pub fn review(rows: &ReviewRows, view: &ReviewView<'_>, width: usize, look: &Loo
     let sections = rows.sections.as_slice();
     let mut lines = rows.head.clone();
     let room = view.detail_rows.max(2);
-    let clipped = sections.len() > room;
-    let detail_rows = if clipped {
+    let cut = sections.len() > room;
+    let detail_rows = if cut {
         let hidden = sections.len() - (room - 1);
         lines.extend_from_slice(&sections[..room - 1]);
         let said = indented(
@@ -987,7 +998,8 @@ pub fn review(rows: &ReviewRows, view: &ReviewView<'_>, width: usize, look: &Loo
     lines.extend(answer_lines);
     Drawn {
         lines,
-        clipped,
+        // Sections not yet made for the width have not been seen at it.
+        clipped: cut || !rows.made,
         question: rows.head.len(),
         detail: detail_rows,
         answer_rows,
@@ -1044,6 +1056,8 @@ pub fn review_sections(
     look: &Look,
 ) -> std::sync::Arc<Vec<Line>> {
     use crate::app::reviews::ShownKind;
+    #[cfg(test)]
+    SECTIONS_MADE.with(|made| made.set(made.get() + 1));
     let theme = &look.theme;
     let warning = theme.style(Token::Warning);
     let prose = look.prose_width.min(width);
@@ -1086,6 +1100,25 @@ pub fn review_sections(
         detail.pop();
     }
     std::sync::Arc::new(detail)
+}
+
+/// What [`review`] shows in place of the sections until they are made for
+/// `width`, on a thread of their own (a proposal at its cap takes tens of
+/// milliseconds): one line that says so.
+#[must_use]
+pub fn review_laying_out(width: usize, look: &Look) -> Vec<Line> {
+    let prose = look.prose_width.min(width);
+    let mut lines = vec![Line::new()];
+    lines.extend(indented(
+        &format!(
+            "Laying the review out at this width{}",
+            look.glyphs.ellipsis
+        ),
+        look.theme.style(Token::Muted),
+        2,
+        prose,
+    ));
+    lines
 }
 
 /// A file's or a diff's lines, each under its number: a line too long for

@@ -369,6 +369,9 @@ pub struct App {
     link: Box<dyn Link>,
     settings: Settings,
     look: Look,
+    /// How many times the look changed: rows a thread made with an older
+    /// one are not kept (step 29's review).
+    looks: u64,
     input: Input,
     transcript: Transcript,
     mapper: Mapper,
@@ -627,6 +630,7 @@ impl App {
             link,
             settings: start.settings,
             look,
+            looks: 0,
             input,
             transcript,
             mapper: Mapper::new(highlighter),
@@ -769,6 +773,7 @@ impl App {
     /// the rows the viewer and the full-screen view made with the old one
     /// are dropped (since step 25).
     pub(super) fn look_changed(&mut self) {
+        self.looks = self.looks.wrapping_add(1);
         if let Some(viewer) = self.viewer.as_mut() {
             viewer.forget_rows();
         }
@@ -2914,6 +2919,9 @@ impl App {
         // A `/` menu that has just opened asks for the custom commands again
         // (since step 28).
         self.ask_commands_for_menu();
+        // A review's rows for the width, asked of a thread: the frame draws
+        // a line that says they are being made until they come (step 29).
+        self.ask_review_rows(width);
         // An export's writer that has answered.
         self.take_export();
         // What the first run's worker answered, and what follows (step 25).
