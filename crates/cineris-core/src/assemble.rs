@@ -2641,7 +2641,7 @@ fn find_shell(
     let asks = matches!(shell.kind(), ShellKind::Bash | ShellKind::Pwsh);
     let cache = StateDir::from_dirs(&inner.user().dirs)
         .map(|state| (state.root().join(shell_cache::FILE), state));
-    let stamp = shell_cache::Stamp::of(shell.program());
+    let stamp = shell_cache::Stamp::of(shell.program(), inner.options.clock.now());
     match (asks, cache, stamp) {
         (true, Some((file, state)), Some(stamp)) => match shell_cache::lookup(&file, &stamp) {
             Some(version) => shell = shell.with_version(version),

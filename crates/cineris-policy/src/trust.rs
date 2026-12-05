@@ -175,6 +175,12 @@ pub use pins::{
     BEFORE_THE_PINS_ARE_WRITTEN, PinChange, PinError, PinProposal, PinStore, UserPin, UserPins,
 };
 
+/// A point of the store's (`cineris_base::hook`): a change has read the
+/// file and changed it, under the lock, and is about to write it. A test
+/// holds it to bring a second writer in between a read and its write.
+pub const BEFORE_THE_TRUST_IS_WRITTEN: &str =
+    "trust: the file is read and changed, and is about to be written";
+
 /// The version of the file's format this build writes: the first that
 /// signs.
 const VERSION: u32 = 3;
@@ -1491,6 +1497,7 @@ impl TrustStore {
         let mut file = self.read()?;
         let (answer, changed) = change(&mut file)?;
         if changed {
+            cineris_base::hook::point(BEFORE_THE_TRUST_IS_WRITTEN);
             self.write(&file)?;
         }
         Ok(answer)
@@ -1977,6 +1984,58 @@ mod tests {
         refused(store.revoke(&key).map(drop));
         assert!(store.project(&key, Some(&mine)).unwrap().is_trusted());
         assert_eq!(store.list(Some(&mine)).unwrap().len(), 1);
+    }
+
+    /// Two sessions that change the store at once never lose each other's
+    /// change: the lock is held from the read to the write, as the pins'
+    /// store holds its own (the pins' test of a writer that comes between
+    /// another's read and write). The test chooses the order. The first
+    /// writer has read the file under the lock and is stopped before its
+    /// write (`BEFORE_THE_TRUST_IS_WRITTEN`), and the second comes then. The
+    /// lock is held, so the second waits for it, and reads the file only
+    /// once the first has written it: both refusals are kept. Where nothing
+    /// held the lock, the second would read the file the first read: the
+    /// test waits until it too is stopped before its write, and whichever
+    /// then writes last writes back a file without the other's refusal,
+    /// every time. No wait is on a clock, and none is for a thread in the
+    /// system's lock, where a test cannot see it.
+    #[test]
+    fn a_writer_between_anothers_read_and_write_waits_and_both_changes_are_kept() {
+        use cineris_base::FakeClock;
+
+        use crate::store_lock::tests::{Scratch, is_held};
+
+        let scratch = Scratch::new();
+        let file = scratch.0.join("trust.toml");
+        let clock: SharedClock =
+            std::sync::Arc::new(FakeClock::starting_at("2026-11-13T10:00:00Z").unwrap());
+        let hold = cineris_testkit::Hold::new(BEFORE_THE_TRUST_IS_WRITTEN);
+        // A store of its own for each, as each session has.
+        let writer = |name: &'static str| {
+            let store = TrustStore::new(&file, SharedClock::clone(&clock));
+            std::thread::spawn(move || store.refuse(&ProjectKey::new(name), "~/x"))
+        };
+        let first = writer("first");
+        hold.reach();
+        // The first has read the file, and has not written it.
+        let kept_out = is_held(&file);
+        let second = writer("second");
+        if !kept_out {
+            // Nothing keeps the second out: it reads what the first read.
+            hold.reach_times(2);
+        }
+        hold.release();
+        first.join().unwrap().unwrap();
+        second.join().unwrap().unwrap();
+        assert_eq!(hold.timed_out(), 0, "a writer was let go by the bound");
+        let mut refused: Vec<String> = TrustStore::new(&file, clock)
+            .refused()
+            .unwrap()
+            .into_iter()
+            .map(|(key, _)| key.as_str().to_owned())
+            .collect();
+        refused.sort_unstable();
+        assert_eq!(refused, ["first", "second"], "a change was lost");
     }
 
     #[test]

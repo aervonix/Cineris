@@ -1352,6 +1352,12 @@ mod enabled {
             assert_eq!(hold.timed_out(), 0, "the release let it go, not the bound");
         }
 
+        /// One goes and the others stay, whatever order the threads wake
+        /// in. The test reads the hold's own record, never a time: both
+        /// threads are counted as stopped before the permit is given, and
+        /// once one has left, the permit it went on is spent. Where it was
+        /// not spent, the other would go too, but only when its thread next
+        /// ran, which a look at how many are stopped could come before.
         #[test]
         fn one_thread_is_let_go_and_the_others_stay() {
             const AT: &str = "hook tests: one at a time";
@@ -1362,6 +1368,12 @@ mod enabled {
             hold.let_one_go();
             // One goes and one stays, whichever it was.
             assert!(hold.wait_stopped(1, LIMIT));
+            assert_eq!(
+                lock(&hold.shared.state).permits,
+                0,
+                "the one that went took the permit, and none is left for the other"
+            );
+            assert_eq!(hold.stopped(), 1);
             assert_eq!(hold.timed_out(), 0);
             hold.let_one_go();
             hold.release();

@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use cineris_base::Zone;
+use cineris_base::{UtcTime, Zone, is_unsettled};
 use cineris_config::{Loaded, StateDir};
 use cineris_llm::openai_chat::account::{self, AccountUsage};
 use cineris_llm::{HttpRequest, Transport};
@@ -132,6 +132,16 @@ fn kept(cache: Option<AggregatesCache>, path: &Path, now: Option<FileState>) -> 
 /// file, and not saved by it.
 fn to_keep(found: &Found, saved: bool) -> bool {
     !saved && matches!(found, Found::Read)
+}
+
+/// The file's state, when it can tell a later file from the one read: not
+/// when the file was modified within two seconds of `now`, when the report
+/// began (`cineris_base::is_unsettled`). Then a rewrite of the same size in
+/// place, in the same step of the file system's clock, would leave the
+/// state as it was: nothing is kept under it, and the next report reads
+/// the file again.
+fn settled(state: Option<FileState>, now: UtcTime) -> Option<FileState> {
+    state.filter(|state| !is_unsettled(state.modified, now))
 }
 
 /// Where a usage report has read the aggregates from the file and not yet
@@ -254,7 +264,9 @@ pub(crate) async fn report(
                     ));
                 }
                 // Kept for the next report, with the file's state before it
-                // was read: a report that saved them keeps nothing.
+                // was read: a report that saved them keeps nothing, nor one
+                // whose file's state cannot tell a later file from it.
+                let before = settled(before, now);
                 *cache = match before {
                     Some(state) if to_keep(aggregates.found(), saved) => Some(AggregatesCache {
                         path,
@@ -840,6 +852,31 @@ mod tests {
             "a report that saved keeps nothing"
         );
         assert!(!to_keep(&Found::Missing, false), "nothing read whole");
+    }
+
+    /// Aggregates read from a file modified within two seconds of when the
+    /// report began are not kept: a rewrite of it in place, at its length
+    /// and in the same step of the file system's clock, would leave its
+    /// state as it was. Two seconds apart, they are. The times are given:
+    /// nothing waits.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a test that writes the file whose state it takes"
+    )]
+    fn aggregates_read_from_a_file_written_a_moment_before_are_not_kept() {
+        let scratch =
+            cineris_testkit::scratch::Scratch::outside("cineris-core-unit", "aggregates_unsettled");
+        let path = scratch.path().join("aggregates.json");
+        std::fs::write(&path, b"{}").unwrap();
+        let mut state = FileState::of(&path).unwrap();
+        state.modified = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000));
+        let at = |secs: i64| UtcTime::from_unix(secs, 0).unwrap();
+        let kept = |now: UtcTime| settled(Some(state), now);
+        assert_eq!(kept(at(1_000_001)), None, "written a second before");
+        assert_eq!(kept(at(999_999)), None, "by a clock a second behind");
+        assert_eq!(kept(at(1_000_002)), Some(state), "two seconds before");
+        assert_eq!(settled(None, at(1_000_002)), None);
     }
 
     /// A file saved again in its place, at the same length, is another

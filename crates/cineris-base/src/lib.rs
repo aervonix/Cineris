@@ -112,5 +112,5 @@ pub use visible::{
     acts_unseen, in_code, one_line, selectors_escaped, unescape, visible, visible_keeping,
     visible_keeping_after, visible_to_the_model,
 };
-pub use watch::{FileStamp, TimedStamp, WatchList};
+pub use watch::{FileStamp, TimedStamp, UNSETTLED_WINDOW, WatchList, is_unsettled};
 pub use zone::{LocalDate, Zone};

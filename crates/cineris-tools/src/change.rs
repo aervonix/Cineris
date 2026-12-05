@@ -18,7 +18,11 @@
 //! 5. The tool works out the new content. A call that fails here has
 //!    touched nothing.
 //! 6. **The file is looked at once more**, just before the write: if it is
-//!    no longer what was opened, the call stops.
+//!    no longer what was opened, the call stops. A file that was modified
+//!    within two seconds of when it was opened is unsettled
+//!    (`cineris_base::is_unsettled`): a write of the same size in the same
+//!    step of the clock would leave its stamp as it was, so its content is
+//!    read again and compared.
 //! 7. **The checkpoint is given the bytes that were read.** If they cannot
 //!    be kept, the file is not changed.
 //! 8. **The write is atomic** and follows no link: a reader sees the old
@@ -49,7 +53,7 @@ use std::time::SystemTime;
 
 use cineris_base::{
     AtomicWriteError, AtomicWriteOptions, CancelToken, ContentHash, FileMode, OpenError,
-    PathResolver, ResolvedPath, write_atomic,
+    PathResolver, ResolvedPath, UtcTime, write_atomic,
 };
 
 use crate::checkpoint::Editing;
@@ -116,6 +120,10 @@ pub(crate) struct Existing {
     pub(crate) bytes: Vec<u8>,
     pub(crate) hash: ContentHash,
     stamp: Stamp,
+    /// Whether it had been modified more than two seconds from when it was
+    /// opened: only then does an equal stamp before the write show that it
+    /// is the same file, unchanged.
+    settled: bool,
     /// Its mode, asked of the handle it was read through: kept with its
     /// content for undo (since the step 25 fixes).
     mode: Option<FileMode>,
@@ -187,12 +195,13 @@ impl Target {
 
     /// Opens and reads what is at the target (step 2).
     pub(crate) fn find(&self, env: &Env) -> Result<Found, ToolResult> {
-        self.find_within(env.editing.limit)
+        self.find_within(env.editing.limit, Some(env.editing.clock.now()))
     }
 
     /// Opens and reads what is at the target, refusing a file over `limit`
-    /// bytes.
-    fn find_within(&self, limit: u64) -> Result<Found, ToolResult> {
+    /// bytes. `opened` is the moment, by the session's clock, for a change
+    /// that may write the file; a look that writes nothing gives none.
+    fn find_within(&self, limit: u64, opened: Option<UtcTime>) -> Result<Found, ToolResult> {
         let shown = &self.shown;
         let refuse = |why: String| Err(ToolResult::error(why));
         let (file, metadata) = match cineris_base::open_regular(&self.fs_path) {
@@ -241,6 +250,8 @@ impl Target {
         Ok(Found::File(Existing {
             hash: ContentHash::of(&bytes),
             stamp: Stamp::of(&metadata),
+            settled: opened
+                .is_none_or(|opened| !cineris_base::is_unsettled(metadata.modified().ok(), opened)),
             mode,
             bytes,
         }))
@@ -448,12 +459,27 @@ impl Target {
         match (found, now) {
             (Found::Missing, Err(error)) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             (Found::File(existing), Ok(now))
-                if now.is_file() && Stamp::of(&now) == existing.stamp =>
+                if now.is_file()
+                    && Stamp::of(&now) == existing.stamp
+                    && (existing.settled || self.holds(&existing.bytes)) =>
             {
                 Ok(())
             }
             _ => Err(changed()),
         }
+    }
+
+    /// Whether the target holds `bytes` now, read again: for a file whose
+    /// stamp cannot tell (it was unsettled when it was opened). One that
+    /// cannot be read again does not.
+    fn holds(&self, bytes: &[u8]) -> bool {
+        let Ok((file, _)) = cineris_base::open_regular(&self.fs_path) else {
+            return false;
+        };
+        let mut now = Vec::with_capacity(bytes.len());
+        file.take(bytes.len() as u64 + 1)
+            .read_to_end(&mut now)
+            .is_ok_and(|_| now == bytes)
     }
 
     /// Why a write did not happen, for the model. The file is as it was.
@@ -547,7 +573,7 @@ pub(crate) fn preview(
                 .to_owned(),
         );
     }
-    let found = match target.find_within(limit) {
+    let found = match target.find_within(limit, None) {
         Ok(found) => found,
         Err(refused) => return cannot(refused.text()),
     };
@@ -724,6 +750,61 @@ mod tests {
         }
     }
 
+    /// Step 6 for a file modified a moment before it was opened. A stamp is
+    /// the time and the size (on Unix the file too), so another program's
+    /// write of the same size, in place and in the same step of the file
+    /// system's clock, leaves it as it was. Its content is read again and
+    /// compared before the write: changed, the call stops; as it was read,
+    /// the change goes through. The times are set, and the clock is the
+    /// test's: nothing waits.
+    #[test]
+    fn an_unsettled_file_rewritten_at_its_size_is_not_replaced() {
+        let bench = Bench::new("unsettled");
+        let now = bench.env.editing.clock.now();
+        let opened_at = std::time::SystemTime::UNIX_EPOCH
+            + std::time::Duration::new(u64::try_from(now.unix_secs()).unwrap(), now.subsec_nanos());
+        let date = |name: &str| {
+            std::fs::File::options()
+                .write(true)
+                .open(bench.dir.join(name))
+                .and_then(|file| file.set_modified(opened_at))
+                .unwrap();
+        };
+        let target = bench.seen("notes.txt", b"as it was read\n");
+        date("notes.txt");
+        let found = target
+            .find(&bench.env)
+            .unwrap_or_else(|_| panic!("it opens"));
+        // Another program rewrites it in place, at its size, and its time
+        // is as it was.
+        std::fs::write(bench.dir.join("notes.txt"), b"as it was READ\n").unwrap();
+        date("notes.txt");
+        let refused = refusal(target.commit(&bench.env, &found, b"the tool's version\n"));
+        assert!(
+            refused.text().contains("changed on disk"),
+            "{}",
+            refused.text()
+        );
+        assert_eq!(
+            bench.read("notes.txt").as_deref(),
+            Some(&b"as it was READ\n"[..])
+        );
+
+        // Unsettled and not changed since: the change is made.
+        let target = bench.seen("same.txt", b"as it was read\n");
+        date("same.txt");
+        let found = target
+            .find(&bench.env)
+            .unwrap_or_else(|_| panic!("it opens"));
+        target
+            .commit(&bench.env, &found, b"the tool's version\n")
+            .unwrap_or_else(|refused| panic!("{}", refused.text()));
+        assert_eq!(
+            bench.read("same.txt").as_deref(),
+            Some(&b"the tool's version\n"[..])
+        );
+    }
+
     /// Step 6, for a file that was to be created: one that has appeared
     /// since is not overwritten.
     #[test]
@@ -809,6 +890,7 @@ mod tests {
                 modified: None,
                 identity: None,
             },
+            settled: true,
             mode: None,
         };
         let refused = target
