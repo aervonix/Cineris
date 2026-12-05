@@ -31,6 +31,7 @@ Each part's design note was read by an independent reviewer before anything was 
 | B4 (i), **the owner's** | The first open after the upgrade | Built as recommended: one question, for every widening at once. A user with no approvals set up keeps the file's narrowings and providers, and loses its widenings until they set up approvals. The design note gives the texts in full, and states plainly what this means for such a user. |
 | B4 (ii), **the owner's** | A headless run with no terminal | Built as recommended: no pin, so no widening of the user's file is used. The choice is one point in `cineris-cli`'s headless start, in a commit of its own, so that the owner's other answer (the file as it is) is one revert. |
 | — | Settled in the last round of review | `context.instruction_names` stays free, since an instruction file is read only where the agent could read it unasked. `tui.*` is free. `keys.*` is pinned, since `keys.dialog` binds the answers to an approval. `mcp.servers.*` is free, since a server has its own pin. A key reset strips this store's signature, as it strips the others'. |
+| — | Settled while building | `compat.*` is protective, `false` its narrow side, so that the first run's choice not to read another tool's files applies with no approvals set up. A pinned key set to the value in force waits for nothing. |
 
 ## C: the anchor (built in the fourth pull request)
 

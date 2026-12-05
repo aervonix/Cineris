@@ -24,7 +24,7 @@ The owner chose to pin the file whole, before step 29. A first design pinned a l
 
 **Every key of the schema has a class for the user's own file, declared beside its class for a project's.** The same classes apply in each profile the file defines.
 - **Free:** what is shown, spent or waited for, and a named list. These apply as written.
-- **Protective:** the permission rules, the level, the verification mode, the sandbox's switches, its `protect` list, `shell.env_remove`, the hooks and an extension's `enabled`. These take the narrower of the file and the person's signed version, element by element. A rule is its `effect`, `match` and `action` together. A dropped `deny`, `ask`, `protect` or `env_remove` entry stays in force from the signed version, and so does a dropped hook.
+- **Protective:** the permission rules, the level, the verification mode, the sandbox's switches, its `protect` list, `shell.env_remove`, the hooks, an extension's `enabled` and the switches that read another tool's files (`compat.*`, off their narrow side). These take the narrower of the file and the person's signed version, element by element. A rule is its `effect`, `match` and `action` together. A dropped `deny`, `ask`, `protect` or `env_remove` entry stays in force from the signed version, and so does a dropped hook.
 - **Pinned:** every other key, a key the schema does not know included. These apply only as signed.
 
 **The signed version** is a store of its own (`user-config.toml`, its own unit in the signed statement). It is read again at every look and signed whole at the person's yes, with the key of decision 0043. It is signed by:
