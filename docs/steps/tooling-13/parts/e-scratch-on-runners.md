@@ -14,7 +14,7 @@ Item 5 of the step. One sentence a line.
 - `perf-ab --scratch FILE -p CRATE` (one crate, no names) syncs a copy of each tree under that tree's `target/perf-ab-scratch/tree`, with its build beside it, puts the file in each with `scratch-test`'s own code, builds both and runs the file's ignored tests in turn, and makes each copy like its tree again afterwards, pass or fail.
 - A run of a scratch file's ignored tests fetches the corpus of real code first, and the workflow's corpus step runs for `scratch-test` as it does for `perf`.
 - A dry run and a dispatch refuse a scratch test's crate that is not the workspace's.
-- `cargo xtask rules` holds any workflow that declares a `scratch` input, or reads it in any form, to an allow-list: `workflow_dispatch` its only trigger; no expression naming a secret; the token only in `try.yml`'s one expression for a `size` command, word for word; each expression on one line; and no permission that writes, in any job.
+- `cargo xtask rules` holds any workflow that declares a `scratch` input, or may read it in any form, to an allow-list: `workflow_dispatch` its only trigger; no expression naming a secret, no `secrets:` key, no called workflow; the token only in `try.yml`'s one expression for a `size` command, word for word; `persist-credentials: false` on every checkout; each expression on one line; no escape in a double-quoted value outside a script; and no permission that writes, in any job.
 
 ## Measured
 
@@ -36,3 +36,10 @@ An independent reviewer read the whole diff, in two rounds. Every finding is fix
 7. A name Windows keeps for a device (`nul`, `con`, `com1`) was taken. It is refused now.
 8. Any `name: write` line, an input's description included, was read as a permission. Writes are now read with the permissions' own block rule.
 
+**Round 2:**
+1. YAML reads a double-quoted value's escapes before GitHub reads its expression, so `"${{ secr\x65ts.K }}"`, `"${{ github.tok\x65n }}"` and `"${{ inputs.scr\x61tch }}"` (which switched the rule off) passed. Now such a value outside a script is refused, and holds the workflow to the rule.
+2. `secrets: inherit` on a job that calls another workflow passed, and the called workflow, started by `workflow_call`, is not held to the rule. Now a `secrets:` key and a call of a `.github/workflows/` file are refused.
+3. A filter (`join(github.*, ',')`, `join(inputs.*, '')`) handed over the token or the input unnamed, and a declared `scratch:` key with a comment or quotes was not seen. Now any `.*`, any context handed over whole (`github`, `inputs`, `env`, `steps`, the event and its inputs) and any `toJSON` is held, and the key is read with its quotes and comment taken off.
+4. A checkout without `persist-credentials: false` keeps the token where the code it runs reads it. Now each `actions/checkout` must say it.
+5. A whole-line comment was read as code, so a comment naming secrets or the token in `try.yml` was refused. Now a comment outside a script is left out; a script's lines are still read whole, since GitHub puts an expression's value in a script's comment too.
+6. One check had no break; now every check has its own break, caught by a case that only it refuses.

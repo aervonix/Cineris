@@ -618,26 +618,166 @@ fn expressions(line: &str) -> (Vec<String>, bool) {
     (found, false)
 }
 
+/// A workflow's lines as the `scratch` rule reads them: each with its number,
+/// and whether it is inside a block scalar (`run: |`, `key: >-`), whose
+/// text YAML takes as it is (no escape, no comment) and in which GitHub
+/// still puts each expression's value. A whole-line comment outside one is
+/// left out: GitHub reads no expression there.
+fn scratch_lines(text: &str) -> Vec<(usize, &str, bool)> {
+    let mut lines = Vec::new();
+    // The indent of the key whose block scalar the lines are in.
+    let mut block: Option<usize> = None;
+    for (index, line) in text.lines().enumerate() {
+        let indent = line.len() - line.trim_start().len();
+        if block.is_some_and(|key| line.trim().is_empty() || indent > key) {
+            lines.push((index + 1, line, true));
+            continue;
+        }
+        block = None;
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('#') || trimmed.is_empty() {
+            continue;
+        }
+        let item = trimmed.strip_prefix("- ").map_or(trimmed, str::trim_start);
+        if let Some((_, value)) = item.split_once(':') {
+            let value = value.split(" #").next().unwrap_or_default().trim();
+            if value.starts_with('|') || value.starts_with('>') {
+                block = Some(indent + (trimmed.len() - item.len()));
+            }
+        }
+        lines.push((index + 1, line, false));
+    }
+    lines
+}
+
+/// Whether a line outside a block scalar holds a double-quoted scalar (a key
+/// or a value that begins with `"`, or a flow collection with one) with a
+/// backslash in it: YAML reads its escapes (`\x65` is `e`) before GitHub
+/// reads an expression, so the line may say what its text does not. A plain
+/// or single-quoted scalar reads no escape, whatever quotes are inside it.
+fn escapes_in_double_quotes(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    let item = trimmed.strip_prefix("- ").map_or(trimmed, str::trim_start);
+    let value = item
+        .split_once(": ")
+        .map_or("", |(_, value)| value.trim_start());
+    let double = |scalar: &str| scalar.starts_with('"') && scalar.contains('\\');
+    let flow = |scalar: &str| {
+        scalar.starts_with(['{', '[']) && scalar.contains('"') && scalar.contains('\\')
+    };
+    double(item) || double(value) || flow(item) || flow(value)
+}
+
+/// Whether `expression` (lowercased, without spaces) hands over the context
+/// `name` whole: named bare (`toJSON(github)`, `join(inputs, '')`), indexed
+/// (`github['token']`) or filtered (`github.*`), where a field read by its
+/// name (`github.token`, `inputs.scratch`) is not.
+fn whole_context(expression: &str, name: &str) -> bool {
+    expression.match_indices(name).any(|(at, _)| {
+        let before = expression[..at].chars().next_back();
+        let word_start = !before.is_some_and(|character| {
+            character.is_ascii_alphanumeric() || "_.-".contains(character)
+        });
+        let mut after = expression[at + name.len()..].chars();
+        let whole = match after.next() {
+            Some('.') => after.next() == Some('*'),
+            Some(character) => !(character.is_ascii_alphanumeric() || "_-".contains(character)),
+            None => true,
+        };
+        word_start && whole
+    })
+}
+
+/// Whether a line outside a block scalar is a key that names a `scratch`
+/// input: `scratch:`, quoted or not, with or without a comment or a value.
+fn declares_scratch(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    let item = trimmed.strip_prefix("- ").unwrap_or(trimmed);
+    item.split_once(':').is_some_and(|(key, _)| {
+        key.trim()
+            .trim_matches(['"', '\''])
+            .eq_ignore_ascii_case("scratch")
+    })
+}
+
 /// Whether a workflow reads, or may read, the `scratch` input: it declares an
-/// input of that name, or an expression names it in any case or form
+/// input of that name; an expression names it in any case or form
 /// (`inputs.scratch`, `inputs[ 'SCRATCH' ]`, `github.event.inputs.scratch`),
-/// indexes `inputs`, or hands over the inputs whole (`toJSON(inputs)`,
-/// `toJSON(github)`).
+/// or hands over `inputs`, `github`, `github.event` or its `inputs` whole
+/// (`toJSON(inputs)`, `inputs[…]`), or a filter of anything (`.*`); or
+/// a line's double-quoted value has an escape, which may hide any of these.
 pub(crate) fn reads_scratch(text: &str) -> bool {
-    text.lines().any(|line| {
-        let compact: String = line
-            .chars()
-            .filter(|character| !character.is_whitespace())
-            .collect::<String>()
-            .to_ascii_lowercase();
-        compact == "scratch:"
+    scratch_lines(text).into_iter().any(|(_, line, in_block)| {
+        !in_block && (declares_scratch(line) || escapes_in_double_quotes(line))
             || expressions(line).0.iter().any(|expression| {
                 expression.contains("scratch")
-                    || expression.contains("inputs[")
-                    || expression.contains("tojson(inputs")
-                    || expression.contains("tojson(github")
+                    || expression.contains(".*")
+                    || ["inputs", "github", "github.event", "github.event.inputs"]
+                        .iter()
+                        .any(|context| whole_context(expression, context))
             })
     })
+}
+
+/// Whether an expression may give the token: it names it, or hands over a
+/// context that holds it or may (`github`, `env`, `steps`) whole, or a
+/// filter of anything (`.*`).
+fn may_give_the_token(expression: &str) -> bool {
+    expression.contains("token")
+        || expression.contains(".*")
+        || expression.contains("tojson(")
+        || ["github", "env", "steps"]
+            .iter()
+            .any(|context| whole_context(expression, context))
+}
+
+/// Whether a `uses:` line names `actions/checkout`, and the step it is in
+/// says `persist-credentials: false` (a checkout keeps the token in the
+/// repository's configuration otherwise, where the code it runs reads it).
+fn checkout_keeps_the_token(lines: &[(usize, &str, bool)], at: usize) -> bool {
+    let (_, line, _) = lines[at];
+    let trimmed = line.trim_start();
+    let item = trimmed.strip_prefix("- ").unwrap_or(trimmed);
+    let Some(value) = item.strip_prefix("uses:") else {
+        return false;
+    };
+    let value = value.split(" #").next().unwrap_or_default().trim();
+    if !value
+        .trim_matches(['"', '\''])
+        .starts_with("actions/checkout@")
+    {
+        return false;
+    }
+    // The step begins at its `- `: this line, or the nearest line above with
+    // less indent that begins one; it goes on while the lines are deeper.
+    let indent = |line: &str| line.len() - line.trim_start().len();
+    let first = if trimmed.starts_with("- ") {
+        at
+    } else {
+        lines[..at]
+            .iter()
+            .rposition(|(_, above, _)| {
+                above.trim_start().starts_with("- ") && indent(above) < indent(line)
+            })
+            .unwrap_or(at)
+    };
+    let dash = indent(lines[first].1);
+    !lines[first..]
+        .iter()
+        .enumerate()
+        .take_while(|(offset, (_, below, in_block))| {
+            *offset == 0 || *in_block || indent(below) > dash
+        })
+        .any(|(_, (_, other, in_block))| {
+            !in_block
+                && other.split(" #").next().is_some_and(|other| {
+                    other
+                        .trim()
+                        .trim_start_matches("- ")
+                        .replace(['"', '\''], "")
+                        == "persist-credentials: false"
+                })
+        })
 }
 
 /// Whether the workflow is started by `workflow_dispatch` alone: its `on:`
@@ -701,8 +841,48 @@ fn scratch_input(file: &str, text: &str) -> Vec<Violation> {
              `workflow_call` or other trigger",
         ));
     }
-    for (index, line) in text.lines().enumerate() {
-        let number = Some(index + 1);
+    let lines = scratch_lines(text);
+    for (at, &(number, line, in_block)) in lines.iter().enumerate() {
+        let number = Some(number);
+        if !in_block {
+            if escapes_in_double_quotes(line) {
+                violations.push(scratch_refusal(
+                    file,
+                    number,
+                    "writes no backslash in a double-quoted value outside a script: YAML reads \
+                     its escapes before GitHub reads an expression, so the line would not say \
+                     what it does. Quote it with single quotes, or leave it unquoted",
+                ));
+            }
+            let trimmed = line.trim_start();
+            let item = trimmed.strip_prefix("- ").unwrap_or(trimmed);
+            let (key, value) = item.split_once(':').unwrap_or((item, ""));
+            let key = key.trim().trim_matches(['"', '\'']);
+            let value = value.split(" #").next().unwrap_or_default().trim();
+            if key == "secrets" {
+                violations.push(scratch_refusal(
+                    file,
+                    number,
+                    "passes no secret to a called workflow (`secrets:`, `secrets: inherit`)",
+                ));
+            }
+            if key == "uses" && value.contains(".github/workflows/") {
+                violations.push(scratch_refusal(
+                    file,
+                    number,
+                    "calls no other workflow (`uses:` of a `.github/workflows/` file), which this \
+                     rule does not read",
+                ));
+            }
+            if checkout_keeps_the_token(&lines, at) {
+                violations.push(scratch_refusal(
+                    file,
+                    number,
+                    "checks out with `persist-credentials: false` in each `actions/checkout` \
+                     step, so that the token is not kept where the code it runs reads it",
+                ));
+            }
+        }
         let (found, open) = expressions(line);
         if open {
             violations.push(scratch_refusal(
@@ -715,18 +895,14 @@ fn scratch_input(file: &str, text: &str) -> Vec<Violation> {
             if expression.contains("secrets") {
                 violations.push(scratch_refusal(file, number, "reads no secret"));
             }
-            let token = expression.contains("token")
-                || expression.contains("github[")
-                || expression.contains("tojson(github")
-                || expression.contains("tojson(steps")
-                || expression.contains("tojson(env");
-            if token && expression != SCRATCH_TOKEN {
+            if may_give_the_token(expression) && expression != SCRATCH_TOKEN {
                 violations.push(scratch_refusal(
                     file,
                     number,
                     &format!(
-                        "gives the token (`github.token`, the `github` context whole) only as \
-                         `${{{{ {SCRATCH_TOKEN} }}}}`, to a `size` command alone"
+                        "gives the token (`github.token`, the `github`, `env` or `steps` \
+                         context whole, a filter `.*`) only as `${{{{ {SCRATCH_TOKEN} }}}}`, to \
+                         a `size` command alone"
                     ),
                 ));
             }
@@ -1347,7 +1523,12 @@ mod tests {
             ("      - run: echo ${{ inputs['command'] }}\n", 12),
             ("      - run: echo ${{ github.ref_name }}\n", 12),
         ] {
-            let found = messages(".github/workflows/try.yml", &dispatched(script));
+            // The `scratch` rule's own refusals of a workflow that may read
+            // the input whole are its test's.
+            let found: Vec<String> = messages(".github/workflows/try.yml", &dispatched(script))
+                .into_iter()
+                .filter(|message| !message.contains("reads the `scratch` input"))
+                .collect();
             assert_eq!(found.len(), 1, "{script}: {found:?}");
             assert!(
                 found[0].starts_with(&format!(
@@ -1585,6 +1766,8 @@ mod tests {
             "${{ github.event.inputs.scratch }}",
             "${{ inputs[format('scr{0}', 'atch')] }}",
             "${{ toJSON(github.event) }}",
+            "${{ join(github.event.inputs, '') }}",
+            "${{ toJSON(github) }}",
         ] {
             let text =
                 scratch_workflow("  pull_request:\n", "").replace("${{ inputs.scratch }}", reading);
@@ -1607,6 +1790,142 @@ mod tests {
         let both =
             scratch_workflow("", "").replace("on:\n", "on: [workflow_dispatch, pull_request]\n");
         assert_eq!(scratch_refusals(&both).len(), 1, "{both}");
+        // Round 2: what YAML reads before GitHub does, a called workflow,
+        // a filter, a checkout that keeps the token.
+        for (what, text) in [
+            (
+                "an escape hides a secret",
+                scratch_workflow(DISPATCH, "          KEY: \"${{ secr\\x65ts.K }}\"\n"),
+            ),
+            (
+                "an escape hides the token",
+                scratch_workflow(DISPATCH, "          T: \"${{ github.tok\\x65n }}\"\n"),
+            ),
+            (
+                "an escape hides the reading",
+                scratch_workflow("  pull_request:\n", "")
+                    .replace("${{ inputs.scratch }}", "\"${{ inputs.scr\\x61tch }}\""),
+            ),
+            (
+                "secrets: inherit",
+                format!(
+                    "{}  call:\n    uses: ./.github/workflows/other.yml\n    with:\n      code: x\n",
+                    scratch_workflow(DISPATCH, "")
+                ),
+            ),
+            (
+                "a filter reads the input",
+                scratch_workflow(
+                    "  workflow_dispatch:\n    inputs:\n      other:\n        default: \"\"\n  workflow_call:\n",
+                    "",
+                )
+                .replace("${{ inputs.scratch }}", "${{ join(inputs.*, '') }}"),
+            ),
+            (
+                "a declared input with a comment",
+                scratch_workflow(
+                    "  workflow_dispatch:\n    inputs:\n      \"scratch\": # the file\n        default: \"\"\n  workflow_call:\n",
+                    "",
+                )
+                .replace("${{ inputs.scratch }}", "\"\""),
+            ),
+            (
+                "the inputs whole",
+                scratch_workflow("  pull_request:\n", "")
+                    .replace("${{ inputs.scratch }}", "${{ join(inputs, '') }}"),
+            ),
+            (
+                "a filter of github",
+                scratch_workflow(DISPATCH, "          T: ${{ join(github.*, ',') }}\n"),
+            ),
+            (
+                "a filter of a step's outputs",
+                scratch_workflow(DISPATCH, "          T: ${{ join(steps.a.outputs.*, ',') }}\n"),
+            ),
+            (
+                "a context handed over as JSON",
+                scratch_workflow(DISPATCH, "          T: ${{ toJSON(job) }}\n"),
+            ),
+            (
+                "github whole",
+                scratch_workflow(DISPATCH, "          T: ${{ format('{0}', github) }}\n"),
+            ),
+            (
+                "a checkout that keeps the token",
+                scratch_workflow(DISPATCH, "").replace(
+                    "    steps:\n",
+                    "    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n",
+                ),
+            ),
+            (
+                "a checkout that keeps it, `with:` of another key",
+                scratch_workflow(DISPATCH, "").replace(
+                    "    steps:\n",
+                    "    steps:\n      - name: Check out\n        uses: \"actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\"\n        with:\n          fetch-depth: 0\n      - run: |\n          persist-credentials: false\n",
+                ),
+            ),
+        ] {
+            assert!(!scratch_refusals(&text).is_empty(), "{what}: {text}");
+        }
+        let inherit = format!(
+            "{}  call:\n    secrets: inherit\n",
+            scratch_workflow(DISPATCH, "")
+        );
+        assert!(
+            scratch_refusals(&inherit)
+                .iter()
+                .any(|each| each.contains("`secrets: inherit`")),
+            "{inherit}"
+        );
+        // A checkout that keeps no token, before or after `uses:`, passes.
+        for step in [
+            "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\n        with:\n          persist-credentials: false\n",
+            "      - name: Check out\n        with:\n          persist-credentials: false\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n",
+        ] {
+            let text = scratch_workflow(DISPATCH, "")
+                .replace("    steps:\n", &format!("    steps:\n{step}"));
+            assert_eq!(scratch_refusals(&text), Vec::<String>::new(), "{text}");
+        }
+        // A comment is no code, outside a script; inside one GitHub reads
+        // it, and so does the rule.
+        let commented = scratch_workflow(DISPATCH, "").replace(
+            "permissions:\n  contents",
+            "# This workflow reads no secrets., nor ${{ github.token }}.\npermissions:\n  contents",
+        );
+        assert_eq!(scratch_refusals(&commented), Vec::<String>::new());
+        let scripted = scratch_workflow(DISPATCH, "").replace(
+            "        run: cargo xtask try\n",
+            "        run: |\n          # ${{ secrets.K }}\n          printf \"a\\x41\"\n",
+        );
+        let found = scratch_refusals(&scripted);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("reads no secret"), "{found:?}");
+        // The other workflows, which use `toJSON(needs)`, secrets, and
+        // quotes and backslashes in plain and single-quoted scripts, read
+        // no scratch input.
+        for (name, text) in [
+            ("ci", include_str!("../../../.github/workflows/ci.yml")),
+            ("main", include_str!("../../../.github/workflows/main.yml")),
+            (
+                "nightly",
+                include_str!("../../../.github/workflows/nightly.yml"),
+            ),
+        ] {
+            assert!(!super::reads_scratch(text), "{name}");
+        }
+        assert!(!super::escapes_in_double_quotes(
+            "        run: '& \"$env:RUNNER_TEMP\\x\"'"
+        ));
+        assert!(super::escapes_in_double_quotes("  T: \"\\x41\""));
+        assert!(super::escapes_in_double_quotes("  - \"k\\x41\": v"));
+        assert!(super::escapes_in_double_quotes("  T: {a: \"\\x41\"}"));
+        // A field read by its name is no context handed over whole.
+        assert!(!super::whole_context("github.event.number", "github"));
+        assert!(!super::whole_context("steps.a.outputs.b", "steps"));
+        assert!(!super::whole_context("env.github_x", "github"));
+        assert!(!super::whole_context("matrix.env", "env"));
+        assert!(super::whole_context("join(github.*,',')", "github"));
+        assert!(super::whole_context("tojson(env)", "env"));
         // A permission that writes, even the report job's; a value `write`
         // that is no permission is not one.
         let found = scratch_refusals(
