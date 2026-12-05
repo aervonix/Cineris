@@ -1,0 +1,28 @@
+# Signed approvals: the sweep of the signed stores for a failure the
+# model's code can cause that reads wider than a verified, empty store. It
+# found none that widens; it found that a change over a project's entry, or
+# over the user's pins, that another program wrote at the last revision a
+# store holds was not refused: a project's revision overflowed (a panic
+# where overflow is checked, a wrap to 0 where it is not), and the pins'
+# stayed where it was, signing a second set at it.
+
+[break] a-projects-next-revision-is-not-bounded
+rule: A change over a project's entry at the last revision a store holds is refused, and the file left as it is: never a revision that overflows or passes what TOML holds.
+file: crates/cineris-policy/src/trust.rs
+packages: cineris-policy
+in: next_revision
+find: .filter(|next| *next <= MAX_REVISION)
+replace: .or(Some(0))
+caught-by:
+    cineris-policy trust::tests::a_change_over_an_entry_at_the_last_revision_is_refused_and_writes_nothing
+    cineris-policy trust::pins::tests::a_change_over_a_set_at_the_last_revision_is_refused_and_writes_nothing
+
+[break] the-pins-next-revision-stays-where-it-was
+rule: A change over the user's pins at the last revision a store holds is refused, and the file left as it is: a set is never signed at the revision of one before it.
+file: crates/cineris-policy/src/trust/pins.rs
+packages: cineris-policy
+in: propose
+find: super::next_revision(file.revision)
+replace: Some(file.revision.saturating_add(1))
+caught-by:
+    cineris-policy trust::pins::tests::a_change_over_a_set_at_the_last_revision_is_refused_and_writes_nothing
