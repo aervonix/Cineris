@@ -960,6 +960,54 @@ fn sys_a_cmd_shim_is_started_and_never_runs_a_program_from_the_workspace() {
     assert!(!marker.exists(), "a program the workspace holds was run");
 }
 
+/// A server behind a `.cmd` shim in a folder whose name holds parentheses,
+/// as `C:\Program Files (x86)\nodejs\npx.cmd` is, starts (the review of
+/// step 30, finding 6). One in a folder whose name holds `&`, `%` or `!`
+/// is refused, naming the script's path and the character, and nothing of
+/// it runs.
+#[cfg(windows)]
+#[test]
+fn sys_a_cmd_shim_under_a_folder_with_parentheses_starts_and_one_with_an_operator_is_refused() {
+    let place = Place::new("shim_folders");
+    let marker = place.scratch.join("outside").join("shim-ran");
+    let shim_in = |folder: &str| {
+        let shim = place.scratch.dir(folder).join("folder-mcp.cmd");
+        std::fs::write(
+            &shim,
+            format!(
+                "@echo off\r\necho ran> \"{}\"\r\necho cin-mcp: ready\r\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        shim.display().to_string()
+    };
+    let spawner = place.spawner(true);
+    for (folder, name) in [
+        ("tools & co", "an ampersand"),
+        ("tools 100%", "a percent sign"),
+        ("tools!", "an exclamation mark"),
+    ] {
+        let refused = spawner
+            .spawn(&local(shim_in(folder), Vec::new(), Vec::new()))
+            .unwrap_err();
+        assert!(
+            matches!(&refused, SpawnError::Refused(why)
+                if why.contains("the script's path") && why.contains(name)),
+            "`{folder}`: {refused:?}"
+        );
+        assert!(!marker.exists(), "`{folder}`: the refused shim ran");
+    }
+    let mut pipes = spawner
+        .spawn(&local(shim_in("tools (x86)"), Vec::new(), Vec::new()))
+        .expect("a shim under `tools (x86)` starts");
+    runtime().block_on(async {
+        assert_eq!(said(&mut pipes.output).await.as_deref(), Some("ready"));
+    });
+    drop(pipes);
+    assert!(marker.exists(), "the shim under `tools (x86)` did not run");
+}
+
 /// The environment a test's server is given beside the base: a provider's
 /// key, a configured provider's and one of the harness's own, each a value
 /// no server may see.

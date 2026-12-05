@@ -1092,3 +1092,74 @@ mod confined {
         assert!(last.contains("x.yml"), "{last}");
     }
 }
+
+/// A hook command that is a `.cmd` in a folder whose name holds
+/// parentheses (`tools (x86)`, as `C:\Program Files (x86)\nodejs` is),
+/// named by its path, starts and answers (the review of step 30, finding
+/// 6). One in a folder whose name holds `&`, `%` or `!` fails, refused,
+/// naming the script's path and the character, and nothing of it runs.
+#[cfg(windows)]
+#[test]
+fn sys_a_hook_script_under_a_folder_with_parentheses_runs_and_one_with_an_operator_is_refused() {
+    let world = World::new("hook_shim_folders", []);
+    let marker = world.dir.join("shim-ran");
+    let shim_in = |folder: &str| {
+        let dir = world.dir.join(folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        let shim = dir.join("gate.cmd");
+        std::fs::write(
+            &shim,
+            format!(
+                "@echo off\r\nmore >nul\r\necho ran> \"{}\"\r\n\
+                 echo {{\"decision\":\"deny\",\"reason\":\"from the shim\"}}\r\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        vec![shim.display().to_string()]
+    };
+    let refused = [
+        ("amp", "tools & co", "an ampersand"),
+        ("pct", "tools 100%", "a percent sign"),
+        ("bang", "tools!", "an exclamation mark"),
+    ];
+    let mut entries: Vec<String> = refused
+        .iter()
+        .map(|(hook, folder, _)| entry(hook, "tool.before", &shim_in(folder), "tools = [\"edit\"]"))
+        .collect();
+    entries.push(entry(
+        "x86",
+        "tool.before",
+        &shim_in("tools (x86)"),
+        "tools = [\"edit\"]",
+    ));
+    world.user_config(&entries.concat());
+    let core = world.core();
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        for (hook, folder, name) in refused {
+            let ran = core
+                .run_hook_command(&front.session, hook, for_edit(&[]))
+                .await
+                .unwrap();
+            let HookOutcome::Failed(why) = &ran else {
+                panic!("`{folder}`: {ran:?}");
+            };
+            assert!(
+                why.contains("the script's path") && why.contains(name),
+                "`{folder}`: {why}"
+            );
+            assert!(!marker.exists(), "`{folder}`: the refused hook ran");
+        }
+        let ran = core
+            .run_hook_command(&front.session, "x86", for_edit(&[]))
+            .await
+            .unwrap();
+        let HookOutcome::Answered(answer) = &ran else {
+            panic!("the hook under `tools (x86)`: {ran:?}");
+        };
+        assert_eq!(answer["reason"], "from the shim", "{answer}");
+        assert!(marker.exists(), "the hook under `tools (x86)` did not run");
+        front.close().await;
+    });
+}
