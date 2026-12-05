@@ -117,10 +117,43 @@ The whole list was run on the runners at the close, shared out among eight runne
 
 They are in [../answered.md](../answered.md), "The close's runs", and the pull request's CI in [../ci.md](../ci.md).
 
+## Windows' tier 2 brought down
+
+The maintainers asked for the step's share of Windows' tier 2 to be cut by folding its refusal tests: one core and world built, several refusals checked in turn, each keeping its own assertion and its own breaks. Each of the step's integration tests costs about 0.07 s on a Windows runner, most of it its process, its world and its core, so a test folded away saves about that.
+
+**What was folded.** Refusals were folded only where their setup is the same world and core (approvals open or locked alike); each is checked in a session of its own where its client or level differs, and a refusal that changes the state is checked last. A few tests of the same world whose checks do not interfere went with them.
+
+| The test now | The tests it holds |
+|---|---|
+| `proposing::what_refuses_it_before_any_check_with_the_approvals_open` | `with_no_client_that_can_sign_it_is_refused_before_any_check`, `at_read_only_it_is_refused_before_any_check`, `a_name_differing_only_in_case_from_a_users_extension_is_refused` |
+| `proposing::before_the_core_proposes_a_locked_review_refuses_a_yes_and_others_proposals` | `a_yes_before_the_core_proposes_is_refused`, `propose_review_is_refused_while_locked_for_another_hash_or_session` |
+| `proposing::the_answers_a_review_refuses_leave_it_open` | `only_a_user_client_that_declared_reviews_is_put_a_review`, `a_yes_not_signed_over_the_proposal_asked_leaves_the_review_open` |
+| `proposing_source::what_refuses_a_read_unasked_with_nothing_read` | `an_unknown_or_held_extension_is_refused_unasked` (two worlds), `with_no_person_to_ask_it_is_refused`, `a_copy_that_does_not_hash_is_refused` |
+| `proposing_source::a_read_denied_gives_nothing_and_once_allowed_gives_the_approved_files` | `a_read_is_asked_and_once_allowed_gives_the_approved_files`, `a_read_denied_gives_nothing` |
+| `hand_edits::a_review_not_for_a_held_extension_of_the_users_is_refused` | itself (its unknown name, the one standing approved and the one with no front end that can sign, on one world in place of two), `a_client_not_the_users_is_refused`, `a_folder_never_approved_is_reviewed_and_loaded` (the approval the "stands approved" refusal follows) |
+| `hand_edits::a_second_review_while_one_is_open_is_refused_and_a_rejection_leaves_it_held` | `a_second_review_while_one_is_open_is_refused`, `a_rejection_leaves_it_held` |
+| `extensions_approving::a_locked_ext_add_of_a_change_is_refused_until_shown_against_the_approved_version` | itself, and `ext_add_keeps_the_approved_copy_of_what_it_pinned` (the copy its first `ext add` keeps) |
+
+Not folded, for a setup of their own: `proposing::while_the_approvals_are_locked_it_is_refused_before_any_check` (a locked core that cannot open them), `proposing::a_deny_rule_on_it_refuses_it` (a core with a rule), `proposing::a_name_another_holds_is_refused_and_a_users_own_is_a_change` (a project's folder in another case would be met by the check of the user's first), `proposing_source::a_projects_extension_is_refused_unasked` (a trusted project), `proposing_source::a_pin_moved_since_the_session_loaded_it_refuses_the_read` (it moves a pin), and `hand_edits::while_locked_with_nothing_to_open_them_it_is_refused` (a locked core).
+
+**The count.** The four files' 69 tests are 58: `proposing` 29 to 25, `proposing_source` 12 to 9, `hand_edits` 12 to 9, `extensions_approving` 16 to 15. No test moved to tier 1: every one of the step's integration tests in `cineris-core::it` builds a world and a core.
+
+**The breaks.** The 25 breaks whose `caught-by` named a folded test, or names a test that now holds more, name the test that holds it. All 25 were run on the runners, on Linux and on Windows, shared out among four runners each (`try` 47527679790): each was caught. The changed tests passed `stress -p cineris-core --count 100` on both systems (`try` 47527646490).
+
+**The measurement**, `cineris-core`'s tests alone, both trees on one runner, against `main` (the median of five rounds):
+
+| | Run, and the runner's start of a process | Tier 2, the PR | Tier 2, `main` | Change | `cineris-core::it`'s integration tests |
+|---|---|---|---|---|---|
+| Before the fold | `try` 47525712939, 9 ms | 35.2 s | 30.3 s | +4.8 s | 507 against 435 |
+| After it | `try` 47527632199, 9 to 10 ms | 35.1 s | 31.2 s | +3.9 s | 496 against 435 |
+
+The step's share of `cineris-core`'s tier 2 went from +4.84 s to +3.89 s, about a fifth of it. The whole tier, from `try --final` 47527699913 (6 ms a process start): 50.0 s against 45.5 s, +4.5 s, of which `cineris-core` +3.84 s (before the fold, `try --final` 47519649104 at 8 ms: +4.2 s, of which `cineris-core` +4.28 s). The whole tier's change moves by more than the fold between runners; `cineris-core`'s share is the one to compare. In that run one round of `main`'s side failed `examples::sys_the_examples_run_as_their_readmes_say` in `cineris-cli`, in the pseudo-terminal, which the branch's side passed every round: `main`'s, not the fold's.
+
 ## A conflict with a budget
 
 **Windows' tier 2 is a conflict (rule 11).**
-- **The measurement:** the step's three open pull requests together add +4.2 s to it, against `main` on one runner (64.2 s against 60.0 s, at 8 ms a process start). All of it is `cineris-core`'s integration tests of proposing, approving, hand edits and the `source` read. Each costs about 0.1 s on Windows, mostly the core and the world a test builds.
+- **The measurement:** the step's three open pull requests together add +4.2 s to it, against `main` on one runner (64.2 s against 60.0 s, at 8 ms a process start). All of it is `cineris-core`'s integration tests of proposing, approving, hand edits and the `source` read. Each costs about 0.07 s on Windows, mostly the process, the core and the world a test builds.
+- **After the fold** ("Windows' tier 2 brought down", above): `cineris-core`'s share is +3.9 s in place of +4.8 s, both trees on one runner; the whole tier's, from `try --final` 47527699913, +4.5 s at 6 ms a process start.
 - **`main` is over already:** its tier 2 is at 150% of its budget on that runner, the line where CI fails ([the-windows-integration-tier-is-over-its-budget-on-main](../../../outstanding/the-windows-integration-tier-is-over-its-budget-on-main.md)). The step adds about a tenth of the budget to it.
 
-**The recommendation:** merge each of the step's pull requests as the maintainers settled for the second: by hand, when tier 2 is the only job that fails. The tier is brought back under its budget through the item for `main`'s, which owns the whole tier. If the maintainers want the step's share down before that, the refusal tests are the place to fold: each builds a core for one refusal (`hand_edits`, `proposing`, `proposing_source`). How much that would save has not been measured.
+**The recommendation:** merge each of the step's pull requests as the maintainers settled for the second: by hand, when tier 2 is the only job that fails. The tier is brought back under its budget through the item for `main`'s, which owns the whole tier. The refusal tests are folded (above), which took about a second off the step's share. What is left is about 0.07 s for each of some 60 tests that each build a world for a flow of their own: cutting much more would mean folding tests whose setups differ, which the fold's rules keep apart.
