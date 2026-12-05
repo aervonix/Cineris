@@ -408,7 +408,7 @@ Also agreed: `propose_extension` is refused at `read-only`, and is not declared 
 
 ## Settled while building
 
-Settled by the maintainers on 2026-12-04, each as recommended:
+Settled by the maintainers on 2026-12-04 (calls 10 to 13) and 2026-12-05 (call 14), each as recommended:
 
 | # | Call | Answered |
 |---|---|---|
