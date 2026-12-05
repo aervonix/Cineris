@@ -571,7 +571,9 @@ fn parts(proposal: &ApprovalProposal) -> (&[ProposedPin], &[ProposedPin]) {
     match proposal {
         ApprovalProposal::Project { pins, held, .. }
         | ApprovalProposal::UserPins { pins, held, .. } => (pins, held),
-        ApprovalProposal::StoredApprovals { .. } | ApprovalProposal::Knowledge { .. } => (&[], &[]),
+        ApprovalProposal::StoredApprovals { .. }
+        | ApprovalProposal::Knowledge { .. }
+        | ApprovalProposal::UserConfig { .. } => (&[], &[]),
     }
 }
 
@@ -822,6 +824,15 @@ pub(crate) fn summary_of(proposal: &ApprovalProposal, added: &[Rule]) -> Vec<Str
                 cineris_base::visible(key.as_str()),
                 accepted.len(),
                 decisions.len()
+            ));
+            return lines;
+        }
+        // `attach` does not sign the user's configuration (its yes is
+        // refused before anything is shown, `known`): said, not listed.
+        ApprovalProposal::UserConfig { revision, .. } => {
+            lines.push(format!(
+                "Your own configuration, as revision {revision} of its approval: `cineris \
+                 attach` does not sign it. Answer in your own terminal."
             ));
             return lines;
         }

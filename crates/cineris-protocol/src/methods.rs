@@ -1765,6 +1765,18 @@ pub enum ApprovalProposal {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         decisions: Vec<ProposedDecision>,
     },
+    /// The user's own configuration file, pinned whole (since the third
+    /// pull request of the signed approvals): what of it may widen what
+    /// runs without asking, in the canonical text `cineris-config` makes of
+    /// it (`user-config.toml` in the state directory). The bytes signed are
+    /// the revision, then that text, exactly as given: a front end shows
+    /// what it reads in the content and signs nothing it has not read.
+    UserConfig {
+        /// The revision after the change.
+        revision: u64,
+        /// The pinned content, in its canonical text.
+        content: String,
+    },
 }
 
 /// One accepted entry of [`ApprovalProposal::Knowledge`]: its id and
