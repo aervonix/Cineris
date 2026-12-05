@@ -897,7 +897,9 @@ mod tests {
                 temporary,
                 tree
             ),
-            [PathBuf::from("/fast/tests")]
+            // Made absolute as the system makes it (`D:\\fast\\tests` on
+            // Windows).
+            [std::path::absolute("/fast/tests").unwrap()]
         );
         for unset in [None, Some(OsStr::new(""))] {
             assert_eq!(
