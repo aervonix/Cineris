@@ -103,7 +103,7 @@ Without one, every break.
                  more than once, each. Without one any failing test catches
                  the break.
   --needs NEEDS  What the machine must have to judge the break, as a list's
-                 `needs:` (`landlock>=6`, `user-namespaces | sudo-on-runner`).
+                 `needs:` (`landlock>=6`, `mount-namespaces | sudo-on-runner`).
   --flagged      Run again only the breaks the last run left without a verdict
                  for this code: COULD NOT BE JUDGED (a stall included) and
                  DOES NOT COMPILE. Says which it chose and why; with none it
@@ -185,7 +185,8 @@ a pass nor a failure: `gh workflow run try --ref BRANCH -f os=windows -f
 command=\"mutate NAME\"` runs it on a hosted Windows runner.
 
 A break whose `needs:` this machine does not meet (`user-namespaces`,
-`landlock>=N`, `btrfs`, `windows-admin`, `sudo-on-runner`) is not built or run.
+`mount-namespaces`, `landlock>=N`, `btrfs`, `windows-admin`, `sudo-on-runner`)
+is not built or run.
 It is reported as not judged here, with the need and why it is not met, and
 where it can be judged; the report counts it apart, the run's last line says
 how many there were, and it is neither a pass nor a failure.
@@ -879,10 +880,13 @@ fn run(arguments: &[String], share: &mut Option<shard::State>) -> Result<drive::
         }
         chosen = picked.into_iter().map(|(one, _)| one).collect();
     }
+    // Each need is probed once, here or below, and only for a break that
+    // has it.
+    let mut probes = needs::Probes::from_environment()?;
     // `--budget`: the most relevant first, stable within a class.
     let class_of = |one: &Break| classes.get(&one.id).copied().unwrap_or(budget::Class::Rest);
     if let Some(time) = &request.by_relevance {
-        let (ordered, said) = budget_order(chosen, class_of, time);
+        let (ordered, said) = budget_order(chosen, class_of, time, &mut probes);
         println!("{said}");
         chosen = ordered;
     }
@@ -933,7 +937,6 @@ fn run(arguments: &[String], share: &mut Option<shard::State>) -> Result<drive::
         println!("{said}");
     }
     // A break whose needs this machine does not meet is not judged here.
-    let mut probes = needs::Probes::from_environment()?;
     let (mut chosen, not_judged) = set_apart_needs(chosen, &mut probes);
     if let Some(said) = not_judged_here(&not_judged) {
         println!("{said}");
@@ -1165,17 +1168,20 @@ fn take_share(
 
 /// `--budget`'s order of `chosen` (`class_of` gives a break's class), and the
 /// line that says it. The classes are counted over the breaks run on this
-/// system alone, as the run counts them: a break of the other system's code
-/// is left to a run there, and said so, and is not in what the budget runs.
+/// machine alone, as the run counts them: a break of the other system's
+/// code is left to a run there, and one whose needs `probes` says are not
+/// met here is not judged here; each is said so, and is not in what the
+/// budget runs.
 fn budget_order(
     chosen: Vec<Break>,
     class_of: impl Fn(&Break) -> budget::Class,
     time: &str,
+    probes: &mut needs::Probes,
 ) -> (Vec<Break>, String) {
     let ordered = budget::ordered(chosen, class_of);
     let here: Vec<(Break, budget::Class)> = ordered
         .iter()
-        .filter(|(one, _)| one.runs_here())
+        .filter(|(one, _)| one.runs_here() && probes.unmet(&one.needs).is_empty())
         .cloned()
         .collect();
     let said = budget::order_text(&here, time);
@@ -2681,16 +2687,29 @@ replace: 5
         let text = "[break] all\nrule: r\nfile: src/lib.rs\nfind: a\nreplace: b\n\n\
                     [break] win\nrule: r\nfile: src/lib.rs\nfind: a\nreplace: b\nos: windows\n\n\
                     [break] lin\nrule: r\nfile: src/lib.rs\nfind: a\nreplace: b\nos: linux\n\n\
-                    [break] near\nrule: r\nfile: src/lib.rs\nfind: a\nreplace: b\n";
+                    [break] near\nrule: r\nfile: src/lib.rs\nfind: a\nreplace: b\n\n\
+                    [break] kernel\nrule: r\nfile: src/lib.rs\nfind: a\nreplace: b\n\
+                    needs: landlock>=6\n";
         let chosen = breaks("demo", text);
         let class_of = |one: &Break| match one.id.as_str() {
-            "demo/near" => Class::Touched,
+            "demo/near" | "demo/kernel" => Class::Touched,
             _ => Class::Rest,
         };
-        let (ordered, said) = super::budget_order(chosen, class_of, "30m");
+        let mut probes = super::needs::Probes::with_override("landlock=4").unwrap();
+        let (ordered, said) = super::budget_order(chosen, class_of, "30m", &mut probes);
         let ids: Vec<&str> = ordered.iter().map(|one| one.id.as_str()).collect();
-        assert_eq!(ids, ["demo/near", "demo/all", "demo/win", "demo/lin"]);
-        // Of the four, one is the other system's, and not counted.
+        assert_eq!(
+            ids,
+            [
+                "demo/near",
+                "demo/kernel",
+                "demo/all",
+                "demo/win",
+                "demo/lin"
+            ]
+        );
+        // Of the five, one is the other system's and one is not judged on
+        // this machine, and neither is counted.
         assert!(
             said.starts_with("--budget 30m: 3 break(s), run in this order: 1 touched"),
             "{said}"

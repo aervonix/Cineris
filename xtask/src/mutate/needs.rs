@@ -12,11 +12,19 @@
 //!
 //! # The needs
 //!
-//! - `user-namespaces`: an unprivileged user can make a user namespace and
-//!   a mount namespace in it. Probed by running `unshare -Urm true` in a
-//!   child process (never in xtask's own), after reading the switches that
-//!   hold such namespaces back: `kernel.apparmor_restrict_unprivileged_userns`
-//!   (Ubuntu 24.04's AppArmor), `kernel.unprivileged_userns_clone` and
+//! - `user-namespaces`: an unprivileged user can make a user namespace.
+//!   Probed as the sandbox's test of it decides to run
+//!   (`confined::sys_a_new_user_namespace_is_refused`): `unshare --user true`
+//!   in a child process, never in xtask's own. No switch of the kernel is
+//!   read first: Ubuntu's `unshare` has an AppArmor profile of its own, so
+//!   what the program does is the answer. Linux only.
+//! - `mount-namespaces`: an unprivileged user can make a user namespace with
+//!   a mount namespace in it, as the sandbox's bind test does
+//!   (`confined::sys_a_bind_of_dev_elsewhere_is_left_out`): `unshare -Urm
+//!   true`, in a child process. Where it fails, the switches that hold such
+//!   namespaces back are read to say why:
+//!   `kernel.apparmor_restrict_unprivileged_userns` (Ubuntu 24.04's
+//!   AppArmor), `kernel.unprivileged_userns_clone` and
 //!   `user.max_user_namespaces`. Linux only.
 //! - `landlock>=N`: the kernel's Landlock ABI is N or newer. Read as the
 //!   sandbox reads it: the `landlock_create_ruleset` system call (444 on
@@ -29,18 +37,26 @@
 //!   (no `python3`, an exit that is not 0, an answer that cannot be read, a
 //!   negative answer) is never read as met: `EOPNOTSUPP` is Landlock turned
 //!   off, `ENOSYS` a kernel without it. Linux only.
-//! - `btrfs`: the file system of the temporary directory, or of the tree, is
-//!   btrfs (`stat -f -c %T`). Linux only.
+//! - `btrfs`: the file system the tests write their scratch folders on is
+//!   btrfs (`stat -f -c %T`): the folder `CINERIS_TEST_TMPDIR` names, alone,
+//!   when it is set, as `mutate` passes it on to the tests; otherwise
+//!   `mutate`'s own scratch directory, where the jobs' build directories and
+//!   their tests' folders are, the temporary directory and the tree. A
+//!   folder not made yet is asked of through the nearest one that is. Linux
+//!   only.
 //! - `windows-admin`: the process is elevated (`net session` exits 0).
 //!   Windows only.
 //! - `sudo-on-runner`: where the tests take root to make a namespace
 //!   (`GITHUB_ACTIONS` is `true`, or `CINERIS_TEST_ROOT_NAMESPACE` is `1`,
-//!   as the sandbox's tests read them) and `sudo -n true` succeeds: root is
-//!   to be had without a password.
+//!   as the sandbox's tests read them), `sudo -n true` succeeds and
+//!   `setpriv --version` runs, as the bind test asks of both before it takes
+//!   root. `sudo -n` can succeed on credentials cached for a while and fail
+//!   when the test asks later: the test then skips, and the break is NOT
+//!   CAUGHT by a skip the probe could not see.
 //!
 //! A `needs:` value is the needs separated by commas, all of which must be
 //! met. One of them may be alternatives separated by `|`, any of which
-//! meets it: `user-namespaces | sudo-on-runner` is a mount namespace made
+//! meets it: `mount-namespaces | sudo-on-runner` is a mount namespace made
 //! either way.
 //!
 //! Each probe runs at most once in a run, and only when a chosen break needs
@@ -55,6 +71,7 @@
 //! same text through [`Probes::with_override`], and run no probe.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::Result;
@@ -66,6 +83,7 @@ pub(crate) const OVERRIDE: &str = "CINERIS_NEEDS_OVERRIDE";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Need {
     UserNamespaces,
+    MountNamespaces,
     /// The kernel's Landlock ABI is this or newer.
     Landlock(u32),
     Btrfs,
@@ -74,14 +92,15 @@ pub(crate) enum Need {
 }
 
 /// The words a list writes, for an error. `landlock>=N` stands for every N.
-pub(crate) const WORDS: &str =
-    "`user-namespaces`, `landlock>=N` (N a number), `btrfs`, `windows-admin`, `sudo-on-runner`";
+pub(crate) const WORDS: &str = "`user-namespaces`, `mount-namespaces`, `landlock>=N` (N a number), \
+                                 `btrfs`, `windows-admin`, `sudo-on-runner`";
 
 impl Need {
     /// Reads one word of a `needs:` value.
     pub(crate) fn parse(word: &str) -> Option<Self> {
         match word {
             "user-namespaces" => Some(Self::UserNamespaces),
+            "mount-namespaces" => Some(Self::MountNamespaces),
             "btrfs" => Some(Self::Btrfs),
             "windows-admin" => Some(Self::WindowsAdmin),
             "sudo-on-runner" => Some(Self::SudoOnRunner),
@@ -103,6 +122,7 @@ impl Need {
     pub(crate) fn word(self) -> String {
         match self {
             Self::UserNamespaces => "user-namespaces".to_owned(),
+            Self::MountNamespaces => "mount-namespaces".to_owned(),
             Self::Landlock(abi) => format!("landlock>={abi}"),
             Self::Btrfs => "btrfs".to_owned(),
             Self::WindowsAdmin => "windows-admin".to_owned(),
@@ -237,10 +257,14 @@ impl Probes {
             }
             if !matches!(
                 key,
-                "user-namespaces" | "btrfs" | "windows-admin" | "sudo-on-runner"
+                "user-namespaces"
+                    | "mount-namespaces"
+                    | "btrfs"
+                    | "windows-admin"
+                    | "sudo-on-runner"
             ) {
                 return Err(format!(
-                    "`{key}` is not a probe: say `landlock`, `user-namespaces`, `btrfs`, \
+                    "`{key}` is not a probe: say `landlock`, `user-namespaces`, `mount-namespaces`, `btrfs`, \
                      `windows-admin` or `sudo-on-runner`"
                 ));
             }
@@ -320,10 +344,12 @@ pub(crate) fn said(unmet: &[(String, String)]) -> String {
 }
 
 /// A hosted runner of the `try` workflow, by its `os` input, and what it
-/// has, as measured: `ubuntu-24.04` (Linux 7.0, Landlock 8, AppArmor holds
-/// unprivileged user namespaces back, `sudo` with no password);
-/// `ubuntu-22.04` (Linux 6.8, Landlock 4, user namespaces allowed); the
-/// Windows runner, whose user is an administrator.
+/// has, as measured (`docs/steps/sandbox-fixes/answered.md`): `ubuntu-24.04`
+/// (Linux 7.0, Landlock 8; a user namespace may be made, as the sandbox's
+/// tests assert on CI, but AppArmor holds a mount namespace in it back;
+/// `sudo` with no password, and `setpriv`); `ubuntu-22.04` (Linux 6.8,
+/// Landlock 4, user and mount namespaces allowed, `sudo` with no password);
+/// the Windows runner, whose user is an administrator.
 const RUNNERS: [(&str, &str); 3] = [
     ("linux", "ubuntu-24.04"),
     ("linux-22.04", "ubuntu-22.04"),
@@ -335,8 +361,8 @@ fn runner_has(os: &str, need: Need) -> bool {
     match (os, need) {
         ("linux", Need::Landlock(abi)) => abi <= 8,
         ("linux-22.04", Need::Landlock(abi)) => abi <= 4,
-        ("linux-22.04", Need::UserNamespaces)
-        | ("linux" | "linux-22.04", Need::SudoOnRunner)
+        ("linux-22.04", Need::MountNamespaces)
+        | ("linux" | "linux-22.04", Need::UserNamespaces | Need::SudoOnRunner)
         | ("windows", Need::WindowsAdmin) => true,
         _ => false,
     }
@@ -365,16 +391,21 @@ pub(crate) fn where_to_judge(id: &str, needs: &[AnyOf]) -> String {
 /// The probe of every need but Landlock's, run.
 fn probe(need: Need) -> Answer {
     match need {
-        Need::UserNamespaces => user_namespaces(),
-        Need::Btrfs => btrfs(),
+        Need::UserNamespaces => user_namespaces(&mut run),
+        Need::MountNamespaces => mount_namespaces(&mut run),
+        Need::Btrfs => btrfs(&mut run),
         Need::WindowsAdmin => windows_admin(),
-        Need::SudoOnRunner => sudo_on_runner(),
+        Need::SudoOnRunner => sudo_on_runner(|name| std::env::var(name).ok(), &mut run),
         Need::Landlock(_) => Answer::NotMet("asked of the wrong probe".to_owned()),
     }
 }
 
+/// What a command printed and how it ended (whether it succeeded, its
+/// output and its error output), or why it could not be run.
+type Ran = std::result::Result<(bool, String, String), String>;
+
 /// What a command printed and how it ended, or why it could not be run.
-fn run(program: &str, arguments: &[&str]) -> std::result::Result<(bool, String, String), String> {
+fn run(program: &str, arguments: &[&str]) -> Ran {
     let output = Command::new(program)
         .args(arguments)
         .stdin(Stdio::null())
@@ -457,30 +488,48 @@ pub(crate) fn read_landlock_answer(text: &str) -> std::result::Result<u32, Strin
     })
 }
 
-/// Whether an unprivileged user may make a user namespace with a mount
-/// namespace in it.
-fn user_namespaces() -> Answer {
+/// Whether an unprivileged user may make a user namespace: whether
+/// `unshare --user true` succeeds, as the sandbox's test of it asks before
+/// it runs (`run` runs a command).
+pub(crate) fn user_namespaces(run: &mut dyn FnMut(&str, &[&str]) -> Ran) -> Answer {
     if !cfg!(target_os = "linux") {
         return Answer::NotMet("user namespaces are Linux's".to_owned());
     }
+    match run("unshare", &["--user", "true"]) {
+        Ok((true, _, _)) => Answer::Met,
+        Ok((false, _, err)) => Answer::NotMet(format!(
+            "`unshare --user true` failed: {}",
+            first_line(&err)
+        )),
+        Err(why) => Answer::NotMet(format!("cannot try one: {why}")),
+    }
+}
+
+/// Whether an unprivileged user may make a user namespace with a mount
+/// namespace in it: whether `unshare -Urm true` succeeds, as the sandbox's
+/// bind test asks. Where it does not, the kernel's switches say why, when
+/// one of them is the reason.
+pub(crate) fn mount_namespaces(run: &mut dyn FnMut(&str, &[&str]) -> Ran) -> Answer {
+    if !cfg!(target_os = "linux") {
+        return Answer::NotMet("mount namespaces are Linux's".to_owned());
+    }
+    let failed = match run("unshare", &["-Urm", "true"]) {
+        Ok((true, _, _)) => return Answer::Met,
+        Ok((false, _, err)) => format!("`unshare -Urm true` failed: {}", first_line(&err)),
+        Err(why) => return Answer::NotMet(format!("cannot try one: {why}")),
+    };
     let read = |path: &str| {
         std::fs::read_to_string(path)
             .ok()
             .map(|text| text.trim().to_owned())
     };
-    if let Some(why) = held_back(
+    match held_back(
         read("/proc/sys/kernel/apparmor_restrict_unprivileged_userns").as_deref(),
         read("/proc/sys/kernel/unprivileged_userns_clone").as_deref(),
         read("/proc/sys/user/max_user_namespaces").as_deref(),
     ) {
-        return Answer::NotMet(why);
-    }
-    match run("unshare", &["-Urm", "true"]) {
-        Ok((true, _, _)) => Answer::Met,
-        Ok((false, _, err)) => {
-            Answer::NotMet(format!("`unshare -Urm true` failed: {}", first_line(&err)))
-        }
-        Err(why) => Answer::NotMet(format!("cannot try one: {why}")),
+        Some(why) => Answer::NotMet(format!("{failed}; {why}")),
+        None => Answer::NotMet(failed),
     }
 }
 
@@ -507,16 +556,56 @@ pub(crate) fn held_back(
     None
 }
 
-/// Whether the temporary directory or the tree is on btrfs.
-fn btrfs() -> Answer {
+/// The folders whose file system decides `btrfs`: the one the tests'
+/// `CINERIS_TEST_TMPDIR` names, alone, when it is set (not empty), as
+/// `mutate` passes it on to them; otherwise `scratch` (`mutate`'s scratch
+/// directory, where the jobs' build directories, and in them their tests'
+/// folders, are, when it is known), the temporary directory and the tree.
+pub(crate) fn btrfs_places(
+    tests_base: Option<&std::ffi::OsStr>,
+    scratch: Option<&Path>,
+    temporary: &Path,
+    tree: &Path,
+) -> Vec<PathBuf> {
+    if let Some(base) = tests_base.filter(|base| !base.is_empty()) {
+        return vec![std::path::absolute(base).unwrap_or_else(|_| PathBuf::from(base))];
+    }
+    scratch
+        .into_iter()
+        .chain([temporary, tree])
+        .map(Path::to_path_buf)
+        .collect()
+}
+
+/// `place`, or the nearest folder above it that is there: what a file
+/// system is asked of for a folder not made yet.
+fn nearest_there(place: &Path) -> PathBuf {
+    place
+        .ancestors()
+        .find(|folder| folder.exists())
+        .unwrap_or(place)
+        .to_path_buf()
+}
+
+/// Whether the tests write their scratch folders on btrfs
+/// ([`btrfs_places`]).
+fn btrfs(run: &mut dyn FnMut(&str, &[&str]) -> Ran) -> Answer {
     if !cfg!(target_os = "linux") {
         return Answer::NotMet("btrfs is probed on Linux only".to_owned());
     }
-    let temporary = std::env::temp_dir();
     let tree = crate::workspace::root();
+    let scratch = crate::workspace::metadata(&tree)
+        .ok()
+        .map(|metadata| metadata.target_directory.join("mutate"));
+    let places = btrfs_places(
+        std::env::var_os("CINERIS_TEST_TMPDIR").as_deref(),
+        scratch.as_deref(),
+        &std::env::temp_dir(),
+        &tree,
+    );
     let mut found = Vec::new();
-    for place in [&temporary, &tree] {
-        let shown = place.display().to_string();
+    for place in places {
+        let shown = nearest_there(&place).display().to_string();
         match run("stat", &["-f", "-c", "%T", &shown]) {
             Ok((true, out, _)) if is_btrfs(&out) => return Answer::Met,
             Ok((true, out, _)) => found.push(format!("{shown} is on {}", out.trim())),
@@ -546,9 +635,14 @@ fn windows_admin() -> Answer {
     }
 }
 
-/// Whether this is a CI runner where `sudo` asks for no password.
-fn sudo_on_runner() -> Answer {
-    let is = |name: &str, wanted: &str| std::env::var(name).is_ok_and(|value| value == wanted);
+/// Whether the tests take root here to make a namespace, as the bind test
+/// does: where `variable` says so, `sudo` asks for no password, and
+/// `setpriv` is there (`run` runs a command).
+pub(crate) fn sudo_on_runner(
+    variable: impl Fn(&str) -> Option<String>,
+    run: &mut dyn FnMut(&str, &[&str]) -> Ran,
+) -> Answer {
+    let is = |name: &str, wanted: &str| variable(name).is_some_and(|value| value == wanted);
     if !is("GITHUB_ACTIONS", "true") && !is("CINERIS_TEST_ROOT_NAMESPACE", "1") {
         return Answer::NotMet(
             "the tests take no root here (`GITHUB_ACTIONS` is not `true`, and \
@@ -557,9 +651,16 @@ fn sudo_on_runner() -> Answer {
         );
     }
     match run("sudo", &["-n", "true"]) {
+        Ok((true, _, _)) => {}
+        Ok((false, _, err)) => {
+            return Answer::NotMet(format!("`sudo -n true` failed: {}", first_line(&err)));
+        }
+        Err(why) => return Answer::NotMet(why),
+    }
+    match run("setpriv", &["--version"]) {
         Ok((true, _, _)) => Answer::Met,
         Ok((false, _, err)) => {
-            Answer::NotMet(format!("`sudo -n true` failed: {}", first_line(&err)))
+            Answer::NotMet(format!("`setpriv --version` failed: {}", first_line(&err)))
         }
         Err(why) => Answer::NotMet(why),
     }
@@ -696,14 +797,186 @@ mod tests {
         assert!(!is_btrfs("ext2/ext3\n"));
     }
 
+    /// A runner of commands that answers from `answers` (a command's words
+    /// and whether it succeeds; a command not there is not installed).
+    fn answering(answers: &[(&str, bool)]) -> impl FnMut(&str, &[&str]) -> Ran {
+        let answers: Vec<(String, bool)> = answers
+            .iter()
+            .map(|(words, ok)| ((*words).to_owned(), *ok))
+            .collect();
+        move |program: &str, arguments: &[&str]| {
+            let words = std::iter::once(program)
+                .chain(arguments.iter().copied())
+                .collect::<Vec<_>>()
+                .join(" ");
+            match answers.iter().find(|(said, _)| *said == words) {
+                Some((_, ok)) => Ok((*ok, String::new(), "refused\n".to_owned())),
+                None => Err(format!("`{program}` is not installed")),
+            }
+        }
+    }
+
+    #[test]
+    fn each_namespace_need_asks_what_its_test_asks() {
+        if cfg!(target_os = "linux") {
+            // A user namespace is `unshare --user true`, and nothing else.
+            let mut run = answering(&[("unshare --user true", true)]);
+            assert_eq!(user_namespaces(&mut run), Answer::Met);
+            let mut run = answering(&[("unshare --user true", false), ("unshare -Urm true", true)]);
+            assert!(
+                matches!(user_namespaces(&mut run), Answer::NotMet(why) if why.contains("`unshare --user true` failed"))
+            );
+            // A mount namespace is `unshare -Urm true`.
+            let mut run = answering(&[("unshare -Urm true", true)]);
+            assert_eq!(mount_namespaces(&mut run), Answer::Met);
+            let mut run = answering(&[("unshare --user true", true), ("unshare -Urm true", false)]);
+            assert!(
+                matches!(mount_namespaces(&mut run), Answer::NotMet(why) if why.contains("`unshare -Urm true` failed"))
+            );
+            let mut run = answering(&[]);
+            assert!(
+                matches!(mount_namespaces(&mut run), Answer::NotMet(why) if why.contains("not installed"))
+            );
+        } else {
+            let mut run = answering(&[("unshare --user true", true), ("unshare -Urm true", true)]);
+            assert!(matches!(user_namespaces(&mut run), Answer::NotMet(_)));
+            assert!(matches!(mount_namespaces(&mut run), Answer::NotMet(_)));
+        }
+    }
+
+    #[test]
+    fn root_on_a_runner_needs_the_variable_sudo_and_setpriv() {
+        let on_runner = |name: &str| (name == "GITHUB_ACTIONS").then(|| "true".to_owned());
+        let asked_for =
+            |name: &str| (name == "CINERIS_TEST_ROOT_NAMESPACE").then(|| "1".to_owned());
+        let all = [("sudo -n true", true), ("setpriv --version", true)];
+        let mut run = answering(&all);
+        assert_eq!(sudo_on_runner(on_runner, &mut run), Answer::Met);
+        assert_eq!(sudo_on_runner(asked_for, &mut run), Answer::Met);
+        // Neither variable: root is not the tests' here, whatever sudo says.
+        assert!(
+            matches!(sudo_on_runner(|_| None, &mut run), Answer::NotMet(why) if why.contains("GITHUB_ACTIONS"))
+        );
+        assert!(matches!(
+            sudo_on_runner(
+                |name: &str| (name == "GITHUB_ACTIONS").then(|| "1".to_owned()),
+                &mut run
+            ),
+            Answer::NotMet(_)
+        ));
+        let mut run = answering(&[("sudo -n true", false), ("setpriv --version", true)]);
+        assert!(
+            matches!(sudo_on_runner(on_runner, &mut run), Answer::NotMet(why) if why.contains("`sudo -n true` failed"))
+        );
+        // No setpriv: the test cannot give its user back, and skips.
+        let mut run = answering(&[("sudo -n true", true)]);
+        assert!(
+            matches!(sudo_on_runner(on_runner, &mut run), Answer::NotMet(why) if why.contains("`setpriv` is not installed"))
+        );
+        let mut run = answering(&[("sudo -n true", true), ("setpriv --version", false)]);
+        assert!(
+            matches!(sudo_on_runner(on_runner, &mut run), Answer::NotMet(why) if why.contains("`setpriv --version` failed"))
+        );
+    }
+
+    #[test]
+    fn btrfs_is_asked_of_the_tests_folder_alone_when_it_is_given() {
+        use std::ffi::OsStr;
+        let (scratch, temporary, tree) = (
+            Path::new("/work/target/mutate"),
+            Path::new("/tmp"),
+            Path::new("/work"),
+        );
+        assert_eq!(
+            btrfs_places(
+                Some(OsStr::new("/fast/tests")),
+                Some(scratch),
+                temporary,
+                tree
+            ),
+            [PathBuf::from("/fast/tests")]
+        );
+        for unset in [None, Some(OsStr::new(""))] {
+            assert_eq!(
+                btrfs_places(unset, Some(scratch), temporary, tree),
+                [scratch, temporary, tree].map(Path::to_path_buf)
+            );
+        }
+        assert_eq!(
+            btrfs_places(None, None, temporary, tree),
+            [temporary, tree].map(Path::to_path_buf)
+        );
+        // A folder not made yet is asked of through the one above it.
+        let here = std::env::temp_dir();
+        assert_eq!(nearest_there(&here.join("not-made-yet/deeper")), here);
+    }
+
+    /// The tests that return at once where the sandbox does not enforce
+    /// (below Landlock 3), named as a `caught-by` entry ends: every test of
+    /// `cineris-sandbox`'s `confined` module that a break may name, and the
+    /// bare child's test through its launcher.
+    const SKIP_BELOW_LANDLOCK_3: [&str; 2] = [
+        "confined::sys_",
+        "launched::sys_a_bare_child_through_its_launcher_reads_only_what_it_needs_to_start",
+    ];
+
+    #[test]
+    fn every_break_of_the_lists_that_a_confined_test_catches_needs_what_the_test_needs() {
+        let all = super::super::list::load_all(&crate::workspace::root()).unwrap();
+        let names = |one: &super::super::list::Break, part: &str| {
+            one.caught_by.iter().any(|entry| entry.contains(part))
+        };
+        let has = |one: &super::super::list::Break, wanted: &dyn Fn(Need) -> bool| {
+            one.needs
+                .iter()
+                .any(|entry| entry.0.len() == 1 && wanted(entry.0[0]))
+        };
+        let mut confined = 0;
+        for one in &all {
+            if SKIP_BELOW_LANDLOCK_3.iter().any(|part| names(one, part)) {
+                confined += 1;
+                assert!(
+                    has(one, &|need| matches!(need, Need::Landlock(abi) if abi >= 3)),
+                    "{} ({}) is caught by a test that skips below Landlock 3, and does not \
+                     need `landlock>=3`",
+                    one.id,
+                    one.place()
+                );
+            }
+            if names(one, "confined::sys_a_new_user_namespace_is_refused") {
+                assert!(
+                    has(one, &|need| need == Need::UserNamespaces),
+                    "{} needs `user-namespaces`",
+                    one.id
+                );
+            }
+            if names(one, "confined::sys_a_bind_of_dev_elsewhere_is_left_out") {
+                assert!(
+                    one.needs
+                        .iter()
+                        .any(|entry| entry.0.contains(&Need::MountNamespaces)
+                            && entry.0.contains(&Need::SudoOnRunner)),
+                    "{} needs `mount-namespaces | sudo-on-runner`",
+                    one.id
+                );
+            }
+        }
+        // The lists had 91 such breaks when this was written: far fewer is
+        // a test that no longer finds them.
+        assert!(confined >= 80, "{confined} breaks of the confined tests");
+    }
+
     #[test]
     fn a_break_not_judged_here_is_sent_to_a_runner_that_has_its_needs() {
         let at = |text: &str| where_to_judge("step-26/x", &parse(text).unwrap());
         assert!(at("landlock>=6").contains("-f os=linux -f command=\"mutate step-26/x\""));
-        assert!(at("user-namespaces").contains("-f os=linux-22.04 "));
-        assert!(at("user-namespaces | sudo-on-runner").contains("-f os=linux "));
+        assert!(at("mount-namespaces").contains("-f os=linux-22.04 "));
+        assert!(at("user-namespaces").contains("-f os=linux "));
+        assert!(at("landlock>=3, user-namespaces").contains("-f os=linux "));
+        assert!(at("landlock>=3, mount-namespaces | sudo-on-runner").contains("-f os=linux "));
+        assert!(at("landlock>=6, mount-namespaces").contains("no hosted runner"));
         assert!(at("windows-admin").contains("-f os=windows "));
-        assert!(at("landlock>=6, user-namespaces").contains("no hosted runner"));
+        assert!(at("landlock>=6, user-namespaces").contains("-f os=linux "));
         assert!(at("btrfs").contains("no hosted runner"));
         assert!(at("landlock>=9").contains("no hosted runner"));
     }

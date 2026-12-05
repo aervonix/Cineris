@@ -70,6 +70,7 @@ in: RecordingShell::run_by
 find: result = result.stopping_turn(note);
 occurrence: 1
 replace: let _ = &note;
+needs: landlock>=3
 caught-by:
     cineris-core::it sandbox::sys_a_protected_path_a_command_changes_is_put_back_and_stops_the_turn
     cineris-core::it adversary::sys_an_adversarial_command_reaches_only_what_it_may
@@ -80,6 +81,7 @@ file: crates/cineris-core/src/checkpoints.rs
 in: RecordingShell::continuity
 find: .stopping_turn(note)
 replace: .with_payload(Json::String(note))
+needs: landlock>=3
 caught-by:
     cineris-core::it sandbox::sys_a_change_between_two_commands_is_found_and_stops_the_turn
 

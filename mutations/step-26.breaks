@@ -14,6 +14,7 @@ find: .chain(policy.write.iter().map(|root| (root, handled)));
 replace: .chain(policy.write.iter().map(|root| (root, handled))).chain(std::iter::once((&all[0], handled)));
 # The backends are built only with cineris-core beside it.
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_the_workspace_and_the_temporary_directory_are_writable_and_nothing_else
 
@@ -25,6 +26,7 @@ find: refused.insert(libc::SYS_socket, socket_rules(policy.network)?);
 replace: let _ = socket_rules;
 # The backends are built only with cineris-core beside it.
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_with_the_network_off_no_socket_reaches_anything
 
@@ -36,6 +38,9 @@ find: filter::apply(policy, std::process::id()).map_err(|error| format!("seccomp
 replace: let _ = policy.network;
 # The backends are built only with cineris-core beside it.
 packages: cineris-sandbox, cineris-core
+# Its user-namespace test skips where `unshare --user true` fails outside
+# the sandbox.
+needs: landlock>=3, user-namespaces
 caught-by:
     cineris-sandbox::it confined::sys_with_the_network_off_no_socket_reaches_anything
     cineris-sandbox::it confined::sys_a_new_user_namespace_is_refused
@@ -48,6 +53,7 @@ find: confine(&policy).map_err(Failure::sandbox)?;
 replace: let _ = confine(&policy);
 # The backends are built only with cineris-core beside it.
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_landlock_that_cannot_be_applied_runs_nothing
     cineris-sandbox::it confined::sys_a_seccomp_filter_that_does_not_load_runs_nothing
@@ -60,6 +66,7 @@ find: landlock(policy).map_err(|error| format!("Landlock: {error}"))?;
 replace: let _ = landlock(policy);
 # The backends are built only with cineris-core beside it.
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_landlock_that_cannot_be_applied_runs_nothing
 
@@ -85,6 +92,9 @@ find: libc::SYS_unshare
 replace: libc::SYS_getpid
 # The backends are built only with cineris-core beside it.
 packages: cineris-sandbox, cineris-core
+# Its user-namespace test skips where `unshare --user true` fails outside
+# the sandbox.
+needs: landlock>=3, user-namespaces
 caught-by:
     cineris-sandbox::it confined::sys_a_new_user_namespace_is_refused
 
@@ -135,6 +145,7 @@ file: crates/cineris-core/src/sandbox.rs
 in: SessionSandbox::set_level
 find: let confine = self.made_with.is_some() && *level != Level::Unrestricted;
 replace: let confine = self.made_with.is_some();
+needs: landlock>=3
 caught-by:
     cineris-core::it sandbox::sys_at_unrestricted_a_command_is_not_confined
 
@@ -144,6 +155,7 @@ file: crates/cineris-core/src/sandbox.rs
 in: SessionSandbox::launcher
 find: if !self.confines() {
 replace: if true {
+needs: landlock>=3
 caught-by:
     cineris-core::it sandbox::sys_commands_are_confined_where_the_sandbox_enforces
 
@@ -154,6 +166,7 @@ in: become_command
 find: command.env("TMPDIR", temp);
 replace: let _ = temp;
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_the_workspace_and_the_temporary_directory_are_writable_and_nothing_else
     cineris-core::it sandbox::sys_commands_are_confined_where_the_sandbox_enforces
@@ -164,6 +177,7 @@ file: crates/cineris-core/src/core.rs
 in: Core::end
 find: sandbox.remove_temp();
 replace: let _ = &sandbox;
+needs: landlock>=3
 caught-by:
     cineris-core::it sandbox::sys_commands_are_confined_where_the_sandbox_enforces
 
@@ -229,6 +243,7 @@ in: Engine::judge_unconfined
 find: if self.sandbox != SandboxState::Enforcing {
 replace: if true {
 packages: cineris-policy, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-policy::it levels::leaving_the_sandbox_is_asked_every_time_below_unrestricted
     cineris-core::it sandbox::sys_a_command_leaves_the_sandbox_only_once_the_user_allows_it
@@ -240,6 +255,7 @@ in: ShellTool::plan
 find: plan = plan.with_effect(Effect::Unconfined);
 replace: plan = plan.with_concurrency(Concurrency::Exclusive);
 packages: cineris-tools, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-core::it sandbox::sys_a_command_leaves_the_sandbox_only_once_the_user_allows_it
 
@@ -249,6 +265,7 @@ file: crates/cineris-core/src/checkpoints.rs
 in: RecordingShell::run_by
 find: let looks = confined && self.sandbox.protected().is_some();
 replace: let looks = false && confined && self.sandbox.protected().is_some();
+needs: landlock>=3
 caught-by:
     cineris-core::it sandbox::sys_a_protected_path_a_command_changes_is_put_back_and_stops_the_turn
 
@@ -272,6 +289,7 @@ file: crates/cineris-core/src/policy.rs
 in: Policy::decide
 find: if let Some(reason) = self.stopped(call) {
 replace: if let Some(reason) = self.stopped(call).filter(|_| false) {
+needs: landlock>=3
 caught-by:
     cineris-core::it sandbox::sys_a_call_ready_when_a_command_stops_the_turn_is_decided_again_as_the_stop
     cineris-core::it commands::a_command_runs_nothing_where_its_prompt_would_be_refused_and_its_stop_is_the_sessions
@@ -282,6 +300,7 @@ file: crates/cineris-core/src/sandbox.rs
 in: protected_note
 find: } else if stopped_after {
 replace: } else if stopped_after && false {
+needs: landlock>=3
 caught-by:
     cineris-core::it sandbox::sys_past_its_bound_the_look_at_protected_paths_warns_and_does_not_stop
 
@@ -294,6 +313,7 @@ in: apply
 find: each_form(&[libc::SYS_setsid], arch)
 replace: each_form(&[], arch)
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_the_calls_that_would_undo_or_get_round_the_sandbox_are_refused
 
@@ -304,6 +324,7 @@ in: apply
 find: each_form(&[libc::SYS_clone3], arch)
 replace: each_form(&[], arch)
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_the_calls_that_would_undo_or_get_round_the_sandbox_are_refused
 
@@ -314,6 +335,7 @@ in: main
 find: libc::SYS_io_uring_setup
 replace: libc::SYS_vhangup
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_the_calls_that_would_undo_or_get_round_the_sandbox_are_refused
 
@@ -324,6 +346,7 @@ in: socket_rules
 find: number(libc::NETLINK_ROUTE)?
 replace: number(libc::NETLINK_USERSOCK)?
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_with_the_network_off_no_socket_reaches_anything
 
@@ -335,6 +358,7 @@ find: netlink_not_route
 occurrence: 3
 replace: when(vec![condition(0, Dword, Eq, 9999)?])?
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_with_the_network_off_no_socket_reaches_anything
 
@@ -381,6 +405,7 @@ file: crates/cineris-core/src/checkpoints.rs
 in: StopsWithTurn::run
 find: && let Some(reason) = self.policy.stopped_turn(cx.turn)
 replace: && let Some(reason) = self.policy.stopped_turn(cx.turn).filter(|_| false)
+needs: landlock>=3
 caught-by:
     cineris-core::it sandbox::sys_a_call_started_beside_a_command_that_stops_the_turn_is_refused_when_it_runs
 
@@ -399,6 +424,7 @@ file: crates/cineris-core/src/core.rs
 in: Core::put_engine
 find: live.sandbox.set_level(&level);
 replace: let _ = &level;
+needs: landlock>=3
 caught-by:
     cineris-core::it sandbox::sys_a_change_of_level_takes_the_sandbox_with_it
 
@@ -429,6 +455,7 @@ in: apply
 find: each_form(&[libc::SYS_setsid], arch)
 replace: each_form(&[libc::SYS_setsid, libc::SYS_setpgid], arch)
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_the_calls_that_would_undo_or_get_round_the_sandbox_are_refused
 
@@ -439,6 +466,7 @@ in: main
 find: refused.insert(libc::SYS_socket, socket_rules(policy.network)?);
 replace: if matches!(policy.network, Network::Off) { refused.insert(libc::SYS_socket, socket_rules(policy.network)?); }
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_with_the_network_off_no_socket_reaches_anything
 
@@ -467,6 +495,7 @@ file: crates/cineris-core/src/sandbox.rs
 in: Found::stops_the_turn
 find: || (self.stopped.1 && !self.stopped.0)
 replace: || false
+needs: landlock>=3
 caught-by:
     cineris-core::it sandbox::sys_a_command_that_makes_the_look_stop_short_stops_the_turn
 

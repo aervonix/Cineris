@@ -970,8 +970,8 @@ expect: survives
         let error = parse("mutations/x.breaks", &list("needs: root\n")).unwrap_err();
         assert!(
             error.contains(
-                "`user-namespaces`, `landlock>=N` (N a number), `btrfs`, `windows-admin`, \
-                 `sudo-on-runner`"
+                "`user-namespaces`, `mount-namespaces`, `landlock>=N` (N a number), `btrfs`, \
+                 `windows-admin`, `sudo-on-runner`"
             ),
             "{error}"
         );

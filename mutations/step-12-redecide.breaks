@@ -246,6 +246,7 @@ in: EnginePolicy::stop_turn
 find: self.in_force.stop();
 replace:
 os: linux
+needs: landlock>=3
 caught-by:
     cineris-core::it sandbox::sys_a_call_ready_when_a_command_stops_the_turn_is_decided_again_as_the_stop
 

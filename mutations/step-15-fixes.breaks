@@ -336,6 +336,7 @@ rule: Each notice of a change from outside at a session's close has an id of its
 file: crates/cineris-core/src/core.rs
 find: let id = disk.session.next_item_id();
 replace: let id = cineris_protocol::ids::ItemId::new("outside-change");
+needs: landlock>=3
 caught-by:
     cineris-core::it sandbox::sys_two_closes_that_find_changes_from_outside_and_a_compaction_read_back_as_built
 

@@ -15,6 +15,7 @@ find: if !holds(dev) && !closed.iter().any(|tree| holds(tree)) {
 replace: if path == Path::new("/") || (!holds(dev) && !closed.iter().any(|tree| holds(tree))) {
 # The backends are built only with cineris-core beside it.
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox confine::reach::tests::the_root_is_split_around_dev_and_its_links_are_left_to_where_they_lead
     cineris-sandbox::it confined::sys_no_terminal_can_be_opened_from_inside_the_sandbox
@@ -26,6 +27,7 @@ in: split
 find: if !is_terminal(path, terminal) {
 replace: if !is_terminal(path, terminal) || path.starts_with(dev) {
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox confine::reach::tests::a_root_inside_dev_is_granted_unless_it_is_a_terminal
     cineris-sandbox::it confined::sys_no_terminal_can_be_opened_from_inside_the_sandbox
@@ -39,7 +41,7 @@ replace: if closed.iter().any(|tree| path == tree.as_path()) {
 packages: cineris-sandbox, cineris-core
 # Its bind test needs a mount namespace: an unprivileged user's, or root's
 # through sudo on a CI runner (ubuntu-24.04's AppArmor holds the first back).
-needs: user-namespaces | sudo-on-runner
+needs: landlock>=3, mount-namespaces | sudo-on-runner
 caught-by:
     cineris-sandbox confine::reach::tests::a_terminals_file_system_mounted_elsewhere_is_left_out_at_any_depth
     cineris-sandbox::it confined::sys_a_bind_of_dev_elsewhere_is_left_out
@@ -53,7 +55,7 @@ replace: || (Some(mount.device.as_str()) == dev && mount.point == Path::new(DEV)
 packages: cineris-sandbox, cineris-core
 # Its bind test needs a mount namespace: an unprivileged user's, or root's
 # through sudo on a CI runner (ubuntu-24.04's AppArmor holds the first back).
-needs: user-namespaces | sudo-on-runner
+needs: landlock>=3, mount-namespaces | sudo-on-runner
 caught-by:
     cineris-sandbox confine::reach::tests::the_closed_trees_are_each_devpts_and_each_other_mount_of_devs_file_system
     cineris-sandbox::it confined::sys_a_bind_of_dev_elsewhere_is_left_out
@@ -67,7 +69,7 @@ replace: let closed: Vec<std::path::PathBuf> = { let _ = reach::mounts(&table)?;
 packages: cineris-sandbox, cineris-core
 # Its bind test needs a mount namespace: an unprivileged user's, or root's
 # through sudo on a CI runner (ubuntu-24.04's AppArmor holds the first back).
-needs: user-namespaces | sudo-on-runner
+needs: landlock>=3, mount-namespaces | sudo-on-runner
 caught-by:
     cineris-sandbox::it confined::sys_a_bind_of_dev_elsewhere_is_left_out
 
@@ -78,6 +80,7 @@ in: BUILD_DEVICES
 find: "urandom"
 replace: "urandom-not"
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_the_devices_a_build_needs_are_there
 
@@ -88,6 +91,7 @@ in: apply
 find: programs.push(ceiling(arch, enosys)?);
 replace: let _ = ceiling;
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_the_newer_attribute_calls_and_every_call_above_the_ceiling_are_refused
 
@@ -108,6 +112,7 @@ in: main
 find: SYS_SETXATTRAT
 replace: libc::SYS_vhangup
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox confine::filter::tests::the_newer_calls_that_change_a_file_outside_are_below_the_ceiling_and_refused
     cineris-sandbox::it confined::sys_the_newer_attribute_calls_and_every_call_above_the_ceiling_are_refused
@@ -119,6 +124,7 @@ in: main
 find: if policy.sysv_ipc == SysvIpc::Refused {
 replace: if policy.sysv_ipc == SysvIpc::Allowed {
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox confine::filter::tests::system_v_ipc_is_refused_unless_the_policy_allows_it
     cineris-sandbox::it confined::sys_system_v_ipc_is_refused_unless_the_policy_allows_it
@@ -130,6 +136,7 @@ in: main
 find: when(process_rule)?
 replace: when(vec![condition(0, Dword, Eq, 9999)?])?
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_another_processs_scheduling_and_limits_cannot_be_changed
 
@@ -140,6 +147,7 @@ in: main
 find: when(vec![condition(0, Dword, Eq, user)?])?
 replace: when(vec![condition(0, Dword, Eq, user + 9999)?])?
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_another_processs_scheduling_and_limits_cannot_be_changed
 
@@ -150,6 +158,7 @@ in: main
 find: refused.insert(libc::SYS_prlimit64, vec![when(prlimit)?]);
 replace: let _ = prlimit;
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_another_processs_scheduling_and_limits_cannot_be_changed
 
@@ -160,6 +169,7 @@ in: main
 find: number(libc::F_SETLEASE)?
 replace: number(libc::F_SETLEASE)? + 9999
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_a_lease_and_the_file_attribute_requests_are_refused
 
@@ -170,6 +180,7 @@ in: main
 find: requests.extend(FILE_ATTRIBUTE_IOCTLS.iter().map(|request| u64::from(*request)));
 replace: let _ = FILE_ATTRIBUTE_IOCTLS;
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_a_lease_and_the_file_attribute_requests_are_refused
 
@@ -251,6 +262,7 @@ in: apply
 find: programs.push(ceiling(arch, enosys)?);
 replace: programs.push(ceiling(arch, eperm)?);
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_the_newer_attribute_calls_and_every_call_above_the_ceiling_are_refused
 
@@ -261,6 +273,7 @@ in: main
 find: refused.insert(libc::SYS_prlimit64, vec![when(prlimit)?]);
 replace: refused.insert(libc::SYS_prlimit64, vec![when(prlimit)?]); refused.insert(libc::SYS_sched_setaffinity, vec![when(not_self(0)?)?]);
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_another_processs_scheduling_and_limits_cannot_be_changed
 
@@ -281,5 +294,6 @@ in: main
 find: libc::SYS_sched_setattr
 replace: libc::SYS_sched_getattr
 packages: cineris-sandbox, cineris-core
+needs: landlock>=3
 caught-by:
     cineris-sandbox::it confined::sys_another_processs_scheduling_and_limits_cannot_be_changed
