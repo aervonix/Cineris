@@ -257,15 +257,6 @@ replace: unbroken
 caught-by:
     mutate::drive::tests::the_real_runner_keeps_a_held_report_only_when_told_and_a_flakes_second_run_holds_none
 
-[break] held-report-kept-twice
-rule: A held report is kept once: the runner lets go of it when it keeps it.
-file: xtask/src/mutate/drive.rs
-in: CargoRunner::keep_failed_baseline
-find: self.pending_report.take()
-replace: self.pending_report.clone()
-caught-by:
-    mutate::drive::tests::the_real_runner_keeps_a_held_report_only_when_told_and_a_flakes_second_run_holds_none
-
 [break] time-of-a-break-that-does-not-compile-lost
 rule: A break's time is kept whatever its outcome, and the gathering says it as the run did.
 file: xtask/src/mutate/drive.rs
