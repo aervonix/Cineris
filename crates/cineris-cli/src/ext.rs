@@ -401,9 +401,10 @@ fn asks_again(refused: &OpError) -> bool {
 }
 
 /// `earlier`, read again from `source` with the approvals opened with
-/// `key`, which goes here, before the password is asked again, so that the version their pins approve is found and the change
-/// is diffed against it; `earlier`'s evaluation is kept when the folder
-/// still holds the same snapshot.
+/// `key`, which goes here, before the password is asked again, so that
+/// the version their pins approve is found and the change is diffed
+/// against it; `earlier`'s evaluation is kept when the folder still holds
+/// the same snapshot.
 #[cfg(feature = "scripts")]
 fn read_again(
     core: &cineris_core::Core,

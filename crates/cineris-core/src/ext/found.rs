@@ -22,7 +22,7 @@
 //! | Found | Its pin | In the session |
 //! |---|---|---|
 //! | The user's | in `pins.toml`, with its hash | loaded |
-//! | The user's | in `pins.toml`, with another hash, or none | not loaded; the session says so, with `cineris ext add <folder>` |
+//! | The user's | in `pins.toml`, with another hash, or none | not loaded; the session says so, with `/extensions` in the application or `cineris ext add <folder>` |
 //! | The user's, with `pins.toml` unreadable | any | not loaded; the session says the store is why |
 //! | The user's, `[extensions.<name>] enabled = false` | any | not loaded, and nothing is said or asked |
 //! | The project's | in the project's entry of `trust.toml`, with its hash, or for the session by a yes the store could not keep | loaded |
