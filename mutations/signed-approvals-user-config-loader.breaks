@@ -218,13 +218,22 @@ caught-by:
     cineris-config::it user_pin::with_no_pin_the_defaults_are_approved
 
 [break] with-no-pin-a-providers-destination-is-the-default
-rule: With no verified pin, where a provider's key is read and sent (`providers.*` but its waits, `credentials.store`, `[http]`) is the file's.
+rule: With no verified pin and nobody to approve, where a provider's key is read and sent (`providers.*` but its waits, `credentials.store`, `[http]`) is the file's.
 file: crates/cineris-config/src/merge.rs
 in: Merger::admit_users
-find: UserClass::Pinned if !verified && user_pin::kept_without_pin(key) => return true
-replace: UserClass::Pinned if false => return true
+find: UserClass::Pinned if judging.providers_as_is && user_pin::kept_without_pin(key)
+replace: UserClass::Pinned if false
 caught-by:
     cineris-config::it user_pin::with_no_pin_the_defaults_are_approved
+
+[break] with-someone-to-approve-a-providers-destination-is-the-files
+rule: With no verified pin and the approvals open, where a provider's key is sent is judged against the defaults: it waits for the yes.
+file: crates/cineris-config/src/merge.rs
+in: Merger::judging_for
+find: providers_as_is: self.user_pin == UserPinState::NoPin,
+replace: providers_as_is: self.user_pin != UserPinState::FileAsIs,
+caught-by:
+    cineris-config::it user_pin::awaiting_a_yes_a_providers_destination_waits
 
 [break] a-lock-is-overwritten-by-the-pin
 rule: A key the managed file locks is not restored from the pin: the lock wins.

@@ -64,6 +64,9 @@ struct Judging {
     /// For a profile, the pin's file table: what a protective key the
     /// profile's pin does not set falls back to.
     fallback: Option<toml::Table>,
+    /// Whether where a provider's key is sent is the file's as it is: no
+    /// verified pin, and nobody to approve (`UserPinState::NoPin`).
+    providers_as_is: bool,
     /// The keys whose file value was held: the pin's goes in their place.
     held: Vec<KeyPath>,
     /// The hooks held: the pin lacks them, or has them otherwise.
@@ -147,7 +150,7 @@ impl Merger {
         };
         let (scope, fallback) = match &self.user_pin {
             UserPinState::FileAsIs => return None,
-            UserPinState::NoPin => (None, None),
+            UserPinState::NoPin | UserPinState::AwaitingYes => (None, None),
             UserPinState::Verified(pin) => match &profile {
                 Some(name) => (
                     Some(pin.profile(name).cloned().unwrap_or_default()),
@@ -159,6 +162,7 @@ impl Merger {
         let mut judging = Judging {
             scope,
             fallback,
+            providers_as_is: self.user_pin == UserPinState::NoPin,
             held: Vec::new(),
             held_hooks: Vec::new(),
         };
@@ -214,10 +218,11 @@ impl Merger {
         let Some(judging) = self.judging.as_ref() else {
             return true;
         };
-        let verified = judging.scope.is_some();
         match user_pin::user_class(key) {
             UserClass::Free => return true,
-            UserClass::Pinned if !verified && user_pin::kept_without_pin(key) => return true,
+            UserClass::Pinned if judging.providers_as_is && user_pin::kept_without_pin(key) => {
+                return true;
+            }
             UserClass::Protective | UserClass::Pinned => {}
         }
         if let [first, name, ..] = key.parts()
