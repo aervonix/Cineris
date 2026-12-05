@@ -40,7 +40,7 @@ A narrowing applies with no password.
 
 **The permission engine checks again.** A user `allow` rule that is not in the signed version is set aside, whatever the loader gave the engine.
 
-**Where there is no signed version** (no approvals set up, or a headless run with no terminal), the built-in defaults stand for it. The one exception: the providers, the credential store, `[http]` and the model catalog's entries (`[models.*]`) are used as the file has them, so that such a run still reaches its model. A catalog entry names no host, header or key variable; it only picks among the providers read.
+**Where there is no signed version,** the built-in defaults stand for it. The one exception holds only **where nobody can approve in the run**: no approvals set up, or the approvals not open (a headless run with no terminal, Esc at the password, `serve --stdio`). There the providers, the credential store, `[http]` and the model catalog's entries (`[models.*]`) are used as the file has them, so that such a run still reaches its model. A catalog entry names no host, header or key variable; it only picks among the providers read. **Where the person's key opened the approvals** and the store gives no verified version (missing, unsigned, another key's, unreadable), there is no exception: those keys are judged against the defaults as every other is, wait, are listed in the question, and a yes applies them (the review of the third pull request, finding 1; the maintainers, 2026-12-05). A store the model's code deleted or spoiled therefore sends no key anywhere new.
 
 **The order of the work changes.** The third pull request pins the user's file. The administrator's anchor of decision 0043 moves to a fourth, after it, since the two together would pass the size set for one pull request. Step 29's pull requests wait for the third, not the fourth.
 
@@ -54,7 +54,7 @@ A narrowing applies with no password.
 ## What is given up
 
 - **A user with no approvals set up** loses every widening in their file until they set them up: a wider level, `allow` rules, a hook, another shell program.
-- **A headless run with no terminal** reads the file's providers and catalog entries as they are. A command with the user's rights can point a provider at a host of its own, and the key goes there.
+- **A run with nobody to approve** (a headless run with no terminal, Esc at the password, `serve --stdio`, or no approvals set up) reads the file's providers and catalog entries as they are. A command with the user's rights can point a provider at a host of its own, and the key goes there. Esc and the headless run are the residual for a person who has set up approvals.
 - **`attach` does not sign the file** in the third pull request, and an item says so.
 - **A rollback** of the store to an older signed version, as for every store of decision 0043.
 

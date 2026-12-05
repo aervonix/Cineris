@@ -130,6 +130,27 @@ replace: let _ = &mut file;
 caught-by:
     cineris-policy user_config::tests::a_reset_strips_the_signature_and_keeps_the_content
 
+[break] with-the-approvals-open-a-missing-pin-lets-the-providers-through
+rule: With the approvals open and no verified pin, someone could approve: the file is judged against the defaults whole, where a provider's key is sent included.
+file: crates/cineris-core/src/user_config.rs
+packages: cineris-core
+in: pin_state_with
+find: (Some(_), _) => UserPinState::AwaitingYes,
+replace: (Some(_), _) => UserPinState::NoPin,
+caught-by:
+    cineris-core::it user_config::with_the_approvals_open_a_store_that_does_not_check_holds_a_providers_destination
+    cineris-core::it user_config::the_first_yes_lists_every_pinned_value_it_signs
+
+[break] the-listing-before-the-password-lets-the-providers-through
+rule: Before the password, with approvals set up and no approval kept, the listing judges the file as the key will: where a provider's key is sent waits.
+file: crates/cineris-core/src/user_config.rs
+packages: cineris-core
+in: unchecked_pin
+find: let none = if set_up {
+replace: let none = if !set_up {
+caught-by:
+    cineris-core::it user_config::the_listing_before_the_password_is_the_one_after_it
+
 [break] the-tui-is-pinned
 rule: The interface's own settings are free in the user's file; its key bindings stay pinned.
 file: crates/cineris-config/src/user_pin.rs
