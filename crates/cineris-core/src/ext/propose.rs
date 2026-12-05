@@ -113,6 +113,17 @@ you to fix. Once approved, its tools are called through `tool_call` as `name/too
 change one of the person's own extensions, `action: \"source\"` with its `name` alone gives its \
 files as they approved them; they may be asked first.";
 
+/// A JSON reading error's words without where in the text it was: what
+/// reading the same value from a JSON value would have said.
+fn without_place(error: &serde_json::Error) -> String {
+    let text = error.to_string();
+    let place = format!(" at line {} column {}", error.line(), error.column());
+    match text.strip_suffix(&place) {
+        Some(words) => words.to_owned(),
+        None => text,
+    }
+}
+
 /// The proposal its arguments give, read strictly: a field it does not
 /// know is refused, as its schema says.
 fn read_arguments(args: &Json) -> Result<Call, ToolError> {
@@ -186,12 +197,18 @@ fn read_arguments(args: &Json) -> Result<Call, ToolError> {
     }
     let tests = match object.get("tests") {
         None | Some(Json::Null) => Vec::new(),
-        Some(tests) => serde_json::from_value::<Vec<Test>>(tests.clone()).map_err(|error| {
-            invalid(&format!(
-                "`tests` is not a list of tests: {}",
-                shown_to_the_model(&error.to_string())
-            ))
-        })?,
+        // Read from its JSON text as the checks' child reads its input, so
+        // that the binary has one reader of tests, not a second one from a
+        // JSON value (about 15 KiB). The error is said without the place in
+        // that text, which the model never wrote.
+        Some(tests) => {
+            serde_json::from_slice::<Vec<Test>>(tests.to_string().as_bytes()).map_err(|error| {
+                invalid(&format!(
+                    "`tests` is not a list of tests: {}",
+                    shown_to_the_model(&without_place(&error))
+                ))
+            })?
+        }
     };
     Ok(Call::Propose(Proposal { name, files, tests }))
 }
@@ -1738,6 +1755,30 @@ mod tests {
         let over = of_size(MAX_ARGUMENT_BYTES - overhead + 1);
         let refused = read_arguments(&over).unwrap_err().to_string();
         assert!(refused.contains("at most 512 KiB"), "{refused}");
+    }
+
+    /// Tests that are not tests are refused with the reader's words alone,
+    /// the same words a reading of the JSON value gives: no line or column
+    /// of a text the model never wrote.
+    #[test]
+    fn tests_that_are_not_tests_are_refused_without_a_place() {
+        for tests in [
+            json!([{ "target": { "tool": "t" } }]),
+            json!([{ "target": { "tool": "t" }, "input": {}, "unknown": 1 }]),
+            json!("not a list"),
+        ] {
+            let refused = read_arguments(&json!({ "name": "p", "files": [], "tests": tests }))
+                .unwrap_err()
+                .to_string();
+            let from_value = serde_json::from_value::<Vec<cineris_ext::checks::Test>>(tests)
+                .unwrap_err()
+                .to_string();
+            assert!(!refused.contains(" at line "), "{refused}");
+            assert!(
+                refused.contains(&cineris_ext::checks::shown_to_the_model(&from_value)),
+                "{refused}\n{from_value}"
+            );
+        }
     }
 
     /// A field the schema does not have, an action other than `propose`
