@@ -49,6 +49,9 @@ pub(crate) fn standing(command: &Command) -> Standing {
             ConfigCommand::Show { .. } | ConfigCommand::Check { .. } | ConfigCommand::Defaults => {
                 Standing::Safe
             }
+            // Signs the user's own file with the person's password (the
+            // signed approvals' third pull request).
+            ConfigCommand::Approve => approves("config approve"),
         },
         Command::Permissions(permissions) => match permissions {
             PermissionsCommand::List => Standing::Safe,

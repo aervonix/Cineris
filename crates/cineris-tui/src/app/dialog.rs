@@ -882,6 +882,16 @@ impl Dialog {
                 }
                 answers
             }
+            // The user's own file is approved yes, signed, or not now:
+            // never and keep are no answers to it.
+            Asks::Trust { request } if dialog::of_user_config(request) => {
+                let mut answers = Vec::new();
+                if !clipped {
+                    answers.push(act(Action::AllowOnce, "Approve them"));
+                }
+                answers.push(act(Action::Deny, "Not now"));
+                answers
+            }
             Asks::Trust { request } => {
                 let mut answers = Vec::new();
                 if !clipped {

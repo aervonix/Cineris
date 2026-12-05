@@ -549,6 +549,21 @@ pub fn probing(test: &str, connect: &str) -> Option<(World, CoreThread)> {
     let key = set_up_person(&world, &core);
     core.on(async move { adding.add_extension(to_add, &key).await })
         .expect("the probe extension is approved");
+    // The user's own file, with its hook and its mode, approved as `cineris
+    // config approve` approves it (the signed approvals' third pull
+    // request): a hook the pin lacks does not run.
+    let waiting = core
+        .core
+        .user_config_waiting(&world.workspace)
+        .expect("what waits is listed");
+    let approved = core
+        .core
+        .approve_user_config(&world.workspace, waiting.as_ref(), &[], &person_key())
+        .expect("the user's file is approved");
+    assert!(
+        matches!(approved, cineris_core::UserConfigApproved::Approved { .. }),
+        "{approved:?}"
+    );
     Some((world, core))
 }
 

@@ -352,6 +352,38 @@ impl Machine {
         .unwrap();
     }
 
+    /// Approves the user's configuration file as it is now, as `cineris
+    /// config approve` at a terminal approves it, in the test's own process
+    /// (the signed approvals' third pull request): the person's approvals
+    /// set up ([`person`](Self::person)), and the file signed with the key
+    /// [`PASSWORD`](crate::approvals::PASSWORD) makes, so that what it widens
+    /// is in force wherever the approvals are open (the application, or a
+    /// run at a terminal, once the password is typed). A run with no
+    /// terminal opens none, and the file is judged against the defaults
+    /// there: such a test gives what it needs on its command line.
+    pub fn approve_user_config(&self) {
+        self.person();
+        let core = self.core_here();
+        let waiting = core
+            .user_config_waiting(&self.workspace)
+            .expect("what waits is listed");
+        if waiting.is_none() {
+            return;
+        }
+        let approved = core
+            .approve_user_config(
+                &self.workspace,
+                waiting.as_ref(),
+                &[],
+                &crate::approvals::person_key(),
+            )
+            .expect("the file is approved");
+        assert!(
+            matches!(approved, cineris_core::UserConfigApproved::Approved { .. }),
+            "{approved:?}"
+        );
+    }
+
     /// Writes the user's configuration file as it is given.
     pub fn raw_user_config(&self, content: &str) {
         fs::write(self.dirs().user_config.unwrap(), content).unwrap();

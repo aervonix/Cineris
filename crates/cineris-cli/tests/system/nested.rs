@@ -21,8 +21,8 @@ struct Nested {
 /// by the script under the session's command: since the review of step 28
 /// (finding 1), `project`'s changes, `auth login` and `logout`, and `stats
 /// reset` among them, and since the signed approvals step `approvals setup`
-/// and `reset`.
-fn approving(folder: &Path) -> [Vec<String>; 25] {
+/// and `reset`, and since its third pull request `config approve`.
+fn approving(folder: &Path) -> [Vec<String>; 26] {
     let folder = folder.to_string_lossy().into_owned();
     let words = |line: &[&str]| -> Vec<String> { line.iter().map(|w| (*w).to_owned()).collect() };
     [
@@ -62,6 +62,9 @@ fn approving(folder: &Path) -> [Vec<String>; 25] {
         // step): guard B refuses setting it, or a new one.
         words(&["approvals", "setup"]),
         words(&["approvals", "reset"]),
+        // The user's own file, signed (the signed approvals' third pull
+        // request).
+        words(&["config", "approve"]),
     ]
 }
 
@@ -98,10 +101,7 @@ impl Nested {
     /// third), then one with a variable that moves the stores, then each
     /// approving subcommand.
     fn run() -> Self {
-        let machine = Machine::with_config(
-            "sys_cineris_under_a_sessions_command",
-            "[permissions]\nmode = \"unrestricted\"\n",
-        );
+        let machine = Machine::with_config("sys_cineris_under_a_sessions_command", "");
         let folder = machine.home.join("src").join("tracker");
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(
@@ -169,8 +169,8 @@ impl Nested {
             "shell",
             &serde_json::json!({"command": command, "timeout_ms": 60_000}),
         );
-        // The nested run's: a write, which `read-only` refuses where its
-        // configuration's `unrestricted` would let it, then its answer;
+        // The nested run's: a write, which `read-only` refuses, then its
+        // answer;
         // then the outer run's last.
         machine.reply_tool(
             "toolu_2",
@@ -179,7 +179,14 @@ impl Nested {
         );
         machine.reply_text("Nested.");
         machine.reply_text("Done.");
-        let run = machine.run(&["-p", "nest", "--output", "json"]);
+        let run = machine.run(&[
+            "-p",
+            "nest",
+            "--output",
+            "json",
+            "--permission-mode",
+            "unrestricted",
+        ]);
         Self {
             machine,
             folder,
@@ -350,6 +357,7 @@ fn an_approving_subcommand_refuses_under_a_sessions_command(world: &Nested) {
         "`cineris stats reset` was refused",
         "`cineris approvals setup` was refused",
         "`cineris approvals reset` was refused",
+        "`cineris config approve` was refused",
     ] {
         assert!(said.contains(what), "{what}: {said}\n{}", shown(&world.run));
     }
