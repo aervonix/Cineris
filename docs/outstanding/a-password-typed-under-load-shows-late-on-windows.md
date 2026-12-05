@@ -1,0 +1,8 @@
+On a loaded Windows runner the first character of a password typed at the approvals' prompt shows about 2.8 s after it is sent, where an unloaded one shows the whole password within milliseconds.
+
+- Area: cineris-tui
+- Owner: step 33 (performance)
+
+| Item | Who | When |
+|---|---|---|
+| **What was seen.** The fourth small fixes timed every piece of a terminal's output in `cineris-cli`'s approvals tests on a hosted Windows runner squeezed onto two cores beside six busy loops (`stress --cores 2 --load 6`, `try` run 47543949438; the record is [steps/small-fixes-4/parts/pty-flakes.md](../steps/small-fixes-4/parts/pty-flakes.md)). Under the squeeze the password's first character showed about 2.8 s after the test sent it, then one character about every 100 ms; without it the whole password showed within milliseconds. Each run at a terminal cost about 3 s more for it, and nothing without the squeeze. The pseudo-console itself is about 120 times slower under the squeeze (a frame or a line every 150 to 600 ms), so part of it may be ConPTY's input. **The suspicion:** the decoder's hold while the terminal's replies to the start's queries are due (`REPLIES_DUE`, 3 s, `crates/cineris-term/src/terminal.rs`): a key that may begin a reply is held until what follows says whether it is one, and 2.8 s is near the hold's 3 s. If the replies come late on a loaded machine, a person's first keys wait for them. **To settle:** time, inside the product under the test hooks, when each key is read, decoded and drawn while the replies are due, on a loaded runner; then either shorten what a person's key waits for or say why it must wait. | step 33 | step 33 |

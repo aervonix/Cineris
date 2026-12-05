@@ -36,4 +36,4 @@ An independent review compared the old tests with the new line by line: every as
 
 - The trust test's slowest repeat is still 44 s of its 60 under the squeeze: two runs at a terminal of about 20 s each. A third answer added to it would bring the failures back.
 - The first-frame bound fails under the squeeze in any test that judges it; the tests named above that keep it are not in the `approv` filter, and were not run squeezed.
-- The 2.8 s before the password's first character shows under the squeeze, above.
+- The 2.8 s before the password's first character shows under the squeeze, above: an open item of its own, [a-password-typed-under-load-shows-late-on-windows.md](../../../outstanding/a-password-typed-under-load-shows-late-on-windows.md), for step 33.
