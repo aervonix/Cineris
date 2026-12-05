@@ -91,3 +91,13 @@ find: cineris_core::UserFileWithoutPin::Defaults => NO_TERMINAL
 replace: cineris_core::UserFileWithoutPin::Defaults => NO_TERMINAL_AS_IS
 caught-by:
     cineris-cli::bin/cineris approvals::tests::a_headless_runs_password_opens_the_approvals_or_goes_on_without_them
+
+[break] a-run-at-a-terminal-is-not-asked-for-a-waiting-file
+rule: A front end at a terminal, the application and a headless run alike, asks for the password when the user's own file waits and a key is set up, whether or not any store carries a signature.
+file: crates/cineris-cli/src/approvals.rs
+packages: cineris-cli
+in: asks_at_start
+find: matches!(core.approval_key(), Ok(Some(_)))
+replace: false && matches!(core.approval_key(), Ok(Some(_)))
+caught-by:
+    cineris-cli::bin/cineris approvals::tests::a_run_at_a_terminal_asks_when_the_users_file_waits_and_a_key_is_set_up
