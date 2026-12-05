@@ -289,28 +289,12 @@ struct CoreApprovals {
 }
 
 impl app::Approvals for CoreApprovals {
+    // What a headless run at a terminal asks by too: where the user's own
+    // file waits and a key is set up, the password is asked, so that the
+    // question about the file can be put when the session opens.
     fn to_use(&self) -> bool {
-        if self.core.approvals_open() {
-            return false;
-        }
         let project = self.core.project(&self.workspace).ok();
-        if self
-            .core
-            .approvals_held(project.as_ref())
-            .is_ok_and(|held| held.to_use())
-        {
-            return true;
-        }
-        // What the user's own file widens waits for a yes, and a key to
-        // sign it with is set up (the signed approvals' third pull
-        // request): the password is asked, so that the question about the
-        // file can be put when the session opens. The first open after the
-        // upgrade asks it so, once.
-        matches!(self.core.approval_key(), Ok(Some(_)))
-            && self
-                .core
-                .user_config_waiting(&self.workspace)
-                .is_ok_and(|waiting| waiting.is_some())
+        crate::approvals::asks_at_start(&self.core, project.as_ref(), &self.workspace)
     }
 
     fn state(&self) -> app::ApprovalsState {
