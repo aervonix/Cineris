@@ -82,4 +82,12 @@ The other two choices were not taken: a longer limit of the test's own would hav
 
 Five `try` runs of `test -p cineris-tools console` on Windows, each dispatched on its own so that each is a fresh runner and node's first start there is cold:
 
-RESULTS_TABLE
+| Run | Result | The test's time |
+|---|---|---|
+| 47491208657 | passed | 3.82 s |
+| 47491211180 | passed | 4.35 s |
+| 47491213549 | passed | 3.65 s |
+| 47491215985 | passed | 4.32 s |
+| 47491218245 | passed | 8.35 s |
+
+All five passed, at commit 6c799a78d. The test's time is the whole test as nextest reports it, so it includes the warm-up: node's cold first start is still paid, but outside the call's 30 s limit. Five runs cannot show that the old failure rate (about 2 in 14) is gone; what the remedy removes is the cause the probes measured, the cold start inside the timed call.
