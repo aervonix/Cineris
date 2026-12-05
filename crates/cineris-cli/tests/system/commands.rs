@@ -596,26 +596,16 @@ fn sys_project_writes_lists_accepts_and_turns_off_entries() {
 /// started the binary for each kind (the extensions'
 /// `sys_permissions_trust_approves_a_projects_extensions_on_a_signed_yes`,
 /// the servers' `sys_permissions_trust_approves_a_projects_mcp_server_on_a_signed_yes`).
+///
+/// What a no does once they are approved is
+/// `sys_permissions_trust_shows_what_it_approved_again_unchecked`: the
+/// three answers at a terminal in one test took 52 to 60 s of its 60 on a
+/// Windows runner squeezed onto two cores beside six busy loops, each
+/// through ConPTY nearly 20 s (small fixes IV).
 #[test]
 fn sys_permissions_trust_approves_a_projects_extensions_and_mcp_servers_on_a_signed_yes() {
     use crate::approvals::PASSWORD;
-    let mut machine = Machine::new("sys_trust_extensions");
-    machine.quick_dialogs();
-    machine.person();
-    let folder = machine.workspace.join(".cineris/extensions/probe");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(
-        folder.join("extension.toml"),
-        "api = 1\nname = \"probe\"\nversion = \"1\"\ndescription = \"A test extension\"\nmain = \
-         \"main.js\"\n[capabilities]\nexec = [\"gh\"]\n",
-    )
-    .unwrap();
-    std::fs::write(folder.join("main.js"), "// nothing yet\n").unwrap();
-    std::fs::write(
-        machine.workspace.join(".cineris").join("config.toml"),
-        "[mcp.servers.docs]\ncommand = \"docs-mcp\"\nargs = [\"--root\", \".\"]\n",
-    )
-    .unwrap();
+    let machine = with_an_extension_and_a_server("sys_trust_extensions");
     let trust_file = machine.dirs().state.unwrap().join("trust.toml");
     let pinned = || std::fs::read_to_string(&trust_file).unwrap_or_default();
 
@@ -724,11 +714,43 @@ fn sys_permissions_trust_approves_a_projects_extensions_and_mcp_servers_on_a_sig
         file.contains("kind = \"mcp_server\"") && file.contains("name = \"docs\""),
         "{file}"
     );
-    // Asked again, it is shown again: a subcommand's core checks no
-    // signature before the password is typed, so what the entry approves is
-    // not seen as approved until then, and what the store names is said to
-    // be unchecked (the full review of the signed approvals). A no keeps
-    // its pin.
+
+    // The test kit's trust (`Machine::trusted`), which the tests that need
+    // a trusted project start from, writes what the command's no and yes
+    // wrote: the same entry, revision, pins and signature, the server's pin
+    // with the extension's.
+    machine.run(&["permissions", "forget"]).expect_code(0);
+    assert!(!pinned().contains("[[project]]"), "{}", pinned());
+    machine.trusted(false);
+    assert_eq!(signed_entry(&pinned()), trusted_by_its_no);
+    machine.trusted(true);
+    assert_eq!(signed_entry(&pinned()), approved_by_its_yes);
+}
+
+/// `permissions trust` asked again once a project's extensions and MCP
+/// servers are approved shows them again: a subcommand's core checks no
+/// signature before the password is typed, so what the entry approves is
+/// not seen as approved until then, and what the store names is said to be
+/// unchecked (the full review of the signed approvals). A no keeps the
+/// pins. The approval is the test kit's trust, which writes what the
+/// command's no and then its yes write
+/// (`sys_permissions_trust_approves_a_projects_extensions_and_mcp_servers_on_a_signed_yes`
+/// holds the two to the same file); this was that test's last answer until
+/// small fixes IV.
+#[test]
+fn sys_permissions_trust_shows_what_it_approved_again_unchecked() {
+    use crate::approvals::PASSWORD;
+    let machine = with_an_extension_and_a_server("sys_trust_again");
+    let trust_file = machine.dirs().state.unwrap().join("trust.toml");
+    let pinned = || std::fs::read_to_string(&trust_file).unwrap_or_default();
+    machine.trusted(false);
+    machine.trusted(true);
+    let approved = signed_entry(&pinned());
+    assert!(
+        approved.contains("kind = \"extension\"") && approved.contains("kind = \"mcp_server\""),
+        "{approved}"
+    );
+
     let again = machine.signing(&["permissions", "trust"], &["n"], PASSWORD);
     again.expect_code(0);
     assert!(again.screen.contains("Its extensions"), "{}", again.screen);
@@ -746,17 +768,33 @@ fn sys_permissions_trust_approves_a_projects_extensions_and_mcp_servers_on_a_sig
         file.contains("kind = \"extension\"") && file.contains("name = \"probe\""),
         "{file}"
     );
+    assert!(
+        file.contains("kind = \"mcp_server\"") && file.contains("name = \"docs\""),
+        "{file}"
+    );
+}
 
-    // The test kit's trust (`Machine::trusted`), which the tests that need
-    // a trusted project start from, writes what the command's no and yes
-    // wrote: the same entry, revision, pins and signature, the server's pin
-    // with the extension's.
-    machine.run(&["permissions", "forget"]).expect_code(0);
-    assert!(!pinned().contains("[[project]]"), "{}", pinned());
-    machine.trusted(false);
-    assert_eq!(signed_entry(&pinned()), trusted_by_its_no);
-    machine.trusted(true);
-    assert_eq!(signed_entry(&pinned()), approved_by_its_yes);
+/// A machine whose person has approvals set up, in a project with an
+/// extension, `probe`, that may run `gh`, and an MCP server, `docs`.
+fn with_an_extension_and_a_server(name: &str) -> Machine {
+    let mut machine = Machine::new(name);
+    machine.quick_dialogs();
+    machine.person();
+    let folder = machine.workspace.join(".cineris/extensions/probe");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("extension.toml"),
+        "api = 1\nname = \"probe\"\nversion = \"1\"\ndescription = \"A test extension\"\nmain = \
+         \"main.js\"\n[capabilities]\nexec = [\"gh\"]\n",
+    )
+    .unwrap();
+    std::fs::write(folder.join("main.js"), "// nothing yet\n").unwrap();
+    std::fs::write(
+        machine.workspace.join(".cineris").join("config.toml"),
+        "[mcp.servers.docs]\ncommand = \"docs-mcp\"\nargs = [\"--root\", \".\"]\n",
+    )
+    .unwrap();
+    machine
 }
 
 /// The trust store's file, `text`, as its signature covers it: every line

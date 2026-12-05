@@ -9,7 +9,7 @@ file: crates/cineris-cli/src/commands.rs
 in-string: The trust store names it at this hash
 replace: Approved before at this hash
 caught-by:
-    cineris-cli::system commands::sys_permissions_trust_approves_a_projects_extensions_and_mcp_servers_on_a_signed_yes
+    cineris-cli::system commands::sys_permissions_trust_shows_what_it_approved_again_unchecked
 
 [break] the-list-says-your-signature
 rule: `permissions list` says an unchecked entry carries a signature, not the person's signature.
@@ -50,7 +50,7 @@ find: None if prompt.interrupted() => Err(NotSigned::Interrupted)
 replace: None if false => Err(NotSigned::Interrupted)
 caught-by:
     cineris-cli::bin/cineris approvals::tests::a_headless_runs_password_opens_the_approvals_or_goes_on_without_them
-    cineris-cli::system approvals::sys_a_headless_run_with_no_terminal_asks_nothing_and_says_why
+    cineris-cli::system approvals::sys_a_headless_runs_approvals_password_answered_with_esc_or_ctrl_c
 
 [break] the-prompt-does-not-tell-ctrl-c-from-esc
 rule: The terminal's password prompt tells `Ctrl+C` from `Esc`, so that a headless run can end on the first.
@@ -61,7 +61,7 @@ replace: interrupted = false;
 packages: cineris-tui,cineris-cli
 caught-by:
     cineris-tui secret::password::tests::at_a_terminal_esc_and_ctrl_c_give_nothing
-    cineris-cli::system approvals::sys_a_headless_run_with_no_terminal_asks_nothing_and_says_why
+    cineris-cli::system approvals::sys_a_headless_runs_approvals_password_answered_with_esc_or_ctrl_c
 
 # ------------------------------------------------ the debugger's check
 

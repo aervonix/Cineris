@@ -210,6 +210,35 @@ fn path(path: &std::path::Path) -> String {
 
 /// Waits for the first frame, and checks it came in time.
 fn first_frame(session: &mut Session, phases: &Phases) {
+    let took = first_frame_drawn(session, phases);
+    assert!(
+        took < FIRST_FRAME,
+        "the first frame took {took:?}, more than {FIRST_FRAME:?}"
+    );
+    // The session opens after it: its header follows.
+    phases.mark("the session opens");
+    session.wait_for(LIMIT, "the session's header", |t| t.shows(HEADER));
+}
+
+/// As [`first_frame`], for a test whose subject is not the start: how long
+/// the first frame took is not judged. The bound is a measure of the start
+/// on a runner that is not loaded, which `first_frame`'s other callers keep
+/// (`attach`'s in `sys_attach_runs_a_turn_on_the_server_and_its_session_outlives_it`
+/// and `sys_attach_ends_when_the_server_goes`). A test of what an approval
+/// does with a key is not the place to measure it: squeezed onto two cores
+/// beside six busy loops (`stress --cores 2 --load 6`), `attach`'s first
+/// frame passed the bound by 4 to 50 ms on a Windows runner, which failed
+/// the approvals' tests for nothing they test (try runs 47521984528 and
+/// 47541018771, small fixes IV).
+fn first_frame_untimed(session: &mut Session, phases: &Phases) {
+    first_frame_drawn(session, phases);
+    phases.mark("the session opens");
+    session.wait_for(LIMIT, "the session's header", |t| t.shows(HEADER));
+}
+
+/// Waits for the first frame, and returns how long after the shell's start
+/// of the binary it came.
+fn first_frame_drawn(session: &mut Session, phases: &Phases) -> Duration {
     phases.mark("the binary starts");
     // The full screen takes the alternate screen at once: the shell's line
     // may come in the same read, under it, or (through ConPTY, which paints
@@ -223,14 +252,7 @@ fn first_frame(session: &mut Session, phases: &Phases) {
     let drawn = session.wait_for(LIMIT, "the first frame", |t| {
         READY.iter().any(|ready| t.shows(ready))
     });
-    let took = drawn - starting;
-    assert!(
-        took < FIRST_FRAME,
-        "the first frame took {took:?}, more than {FIRST_FRAME:?}"
-    );
-    // The session opens after it: its header follows.
-    phases.mark("the session opens");
-    session.wait_for(LIMIT, "the session's header", |t| t.shows(HEADER));
+    drawn - starting
 }
 
 /// Quits with `Ctrl+D` on the empty prompt, and checks that the terminal's
@@ -725,6 +747,16 @@ fn sys_a_projects_first_limit_is_listed_and_in_force_once_trusted() {
 /// and the dialog takes the input box's place a moment after the first
 /// frame ([`docs/conpty.md`](../../../../docs/conpty.md)).
 fn first_frame_before_trust(session: &mut Session, phases: &Phases) {
+    let took = drawn_before_trust(session, phases);
+    assert!(
+        took < FIRST_FRAME,
+        "the first frame took {took:?}, more than {FIRST_FRAME:?}"
+    );
+}
+
+/// As [`first_frame_before_trust`], how long it took not judged, for the
+/// reason [`first_frame_untimed`] gives.
+fn drawn_before_trust(session: &mut Session, phases: &Phases) -> Duration {
     phases.mark("the binary starts");
     let starting = session.wait_for(LIMIT, "the shell to start the binary", |t| {
         t.shows(STARTING)
@@ -732,11 +764,7 @@ fn first_frame_before_trust(session: &mut Session, phases: &Phases) {
     let drawn = session.wait_for(LIMIT, "the first frame", |t| {
         READY.iter().any(|ready| t.shows(ready)) || t.shows("Trust this project?")
     });
-    let took = drawn - starting;
-    assert!(
-        took < FIRST_FRAME,
-        "the first frame took {took:?}, more than {FIRST_FRAME:?}"
-    );
+    drawn - starting
 }
 
 /// The owner's test of "never for this project" (2026-11-15): a never
@@ -2301,7 +2329,7 @@ fn sys_typing_through_an_approval_over_attach_does_not_answer_it() {
     machine.reply_text("Noted.");
     let server = machine.socket_server("approval");
     let mut session = machine.tui(&["attach", "--socket", &server.socket, "note the feature"]);
-    first_frame(&mut session, &phases);
+    first_frame_untimed(&mut session, &phases);
 
     phases.mark("the dialog");
     session.wait_for(LIMIT, "the dialog", |t| shows_ever(t, "notes.md"));
@@ -2556,7 +2584,7 @@ fn sys_a_server_with_no_terminal_runs_without_approvals_and_attach_asks_no_passw
 
     // 3. `attach`.
     let mut session = machine.tui(&["attach", "--socket", &server.socket]);
-    first_frame_before_trust(&mut session, &phases);
+    drawn_before_trust(&mut session, &phases);
     trust_asked(&mut session);
     session.answer_dialog(LIMIT, TRUST_ANSWERS, b"y", |t| {
         shows_ever(t, "approvals are not open")
