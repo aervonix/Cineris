@@ -171,6 +171,26 @@ replace: if false {
 caught-by:
     cineris-core::it user_config::a_reset_sets_aside_a_store_it_cannot_read
 
+[break] the-listing-before-the-password-takes-an-unsigned-approval
+rule: Before the password, only an approval that carries a signature is taken as the pin; an unsigned one is listed against, as the key will list it.
+file: crates/cineris-core/src/user_config.rs
+packages: cineris-core
+in: unchecked_pin
+find: Ok(Some(unchecked)) if unchecked.signed =>
+replace: Ok(Some(unchecked)) if true =>
+caught-by:
+    cineris-core::it user_config::the_listing_before_the_password_takes_only_a_signed_approval
+
+[break] a-listing-that-changed-is-given-back-empty
+rule: When the listing with the key differs from what was shown, it is given back as the key lists it, to be asked about once more.
+file: crates/cineris-core/src/user_config.rs
+packages: cineris-core
+in: approve_user_config
+find: resources: question.resources.clone(),
+replace: resources: Vec::new(),
+caught-by:
+    cineris-core::it user_config::a_listing_that_changed_since_it_was_shown_is_given_back_to_ask_again
+
 [break] the-tui-is-pinned
 rule: The interface's own settings are free in the user's file; its key bindings stay pinned.
 file: crates/cineris-config/src/user_pin.rs
