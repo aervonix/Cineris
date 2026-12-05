@@ -21,9 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cineris_base::{ContentHash, PathOptions, PathResolver, Secret};
-use cineris_config::{
-    CredentialStatus, LoadOptions, Loaded, ProjectTrust as ConfigTrust, StateDir, Withheld,
-};
+use cineris_config::{CredentialStatus, Loaded, ProjectTrust as ConfigTrust, StateDir, Withheld};
 use cineris_policy::signed::PersonKey;
 use cineris_policy::{ApprovalStore, Definition, TrustChange, TrustError, TrustStore};
 use cineris_protocol::lease::Rule;
@@ -346,7 +344,7 @@ impl Core {
     pub fn default_model(&self, provider: &str) -> Option<String> {
         self.inner
             .providers
-            .catalog
+            .catalog_now()
             .models()
             .iter()
             .find(|entry| entry.default && entry.info.provider.as_str() == provider)
@@ -360,10 +358,8 @@ impl Core {
     /// pull request).
     #[must_use]
     pub fn model_shared(&self, model: &str) -> bool {
-        let mut providers = self
-            .inner
-            .providers
-            .catalog
+        let catalog = self.inner.providers.catalog_now();
+        let mut providers = catalog
             .models()
             .iter()
             .filter(|entry| entry.info.id.as_str() == model)
@@ -1106,7 +1102,24 @@ impl Core {
         } else {
             ConfigTrust::Untrusted
         };
-        self.load_with(project, trust, strict)
+        self.load_with(project, trust, strict, false)
+    }
+
+    /// [`configuration`](Self::configuration), with the user's own file
+    /// judged, while the person's approvals are not open, against the
+    /// approval its store holds read with no key (the signed approvals'
+    /// third pull request): what a session opened with the approvals would
+    /// apply, for a command that says what applies without asking for the
+    /// password. It approves nothing.
+    pub(crate) fn configuration_shown(&self, project: &Project) -> Result<Loaded, OpError> {
+        let trusted =
+            self.inner.options.trust_project || self.project_trust(project)?.rules_trusted();
+        let trust = if trusted {
+            ConfigTrust::Trusted
+        } else {
+            ConfigTrust::Untrusted
+        };
+        self.load_with(project, trust, false, true)
     }
 
     pub(crate) fn resolver(&self, directory: &Path) -> Result<PathResolver, OpError> {
@@ -1164,19 +1177,25 @@ impl Core {
     }
 
     pub(crate) fn load(&self, project: &Project, trust: ConfigTrust) -> Result<Loaded, OpError> {
-        self.load_with(project, trust, false)
+        self.load_with(project, trust, false, false)
     }
 
+    /// A load of `project`'s configuration; `keyless`: the user's own file
+    /// judged as [`configuration_shown`](Self::configuration_shown) says.
     fn load_with(
         &self,
         project: &Project,
         trust: ConfigTrust,
         strict: bool,
+        keyless: bool,
     ) -> Result<Loaded, OpError> {
         let options = &self.inner.options;
-        let mut load = LoadOptions::new(options.env.clone());
-        if let Some(dirs) = &options.dirs {
-            load.dirs = dirs.clone();
+        let mut load = crate::user_config::options(&self.inner, &options.env);
+        if keyless && self.inner.person.verifier().is_none() {
+            load.user_pin = crate::user_config::unchecked_pin(
+                &self.inner,
+                cineris_config::StateDir::from_dirs(&load.dirs).as_ref(),
+            );
         }
         load.workspace = Some(project.root.clone());
         load.profile.clone_from(&options.profile);
@@ -1213,10 +1232,7 @@ impl Core {
         trust: ConfigTrust,
     ) -> Result<Loaded, OpError> {
         let options = &self.inner.options;
-        let mut load = LoadOptions::new(options.env.clone());
-        if let Some(dirs) = &options.dirs {
-            load.dirs = dirs.clone();
-        }
+        let mut load = crate::user_config::options(&self.inner, &options.env);
         load.workspace = Some(project.root.clone());
         load.profile = Some(profile.to_owned());
         load.overrides.clone_from(&options.overrides);

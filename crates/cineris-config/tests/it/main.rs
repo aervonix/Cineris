@@ -35,6 +35,7 @@ mod provenance;
 mod reloading;
 mod state;
 mod trust;
+mod user_pin;
 mod waits;
 mod workspace;
 
@@ -111,7 +112,7 @@ impl Machine {
                 "CINERIS_CONFIG",
                 home.join("cineris").join("config.toml").to_str().unwrap(),
             );
-        let mut options = LoadOptions::new(env);
+        let mut options = LoadOptions::new(env, cineris_config::UserPinState::FileAsIs);
         options.dirs.managed_config = Some(home.join("managed").join("config.toml"));
         options.workspace = Some(home.join("work").join("app"));
         fs::create_dir_all(options.workspace.as_ref().unwrap()).unwrap();

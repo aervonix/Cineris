@@ -233,6 +233,19 @@ fn first_frame(session: &mut Session, phases: &Phases) {
     session.wait_for(LIMIT, "the session's header", |t| t.shows(HEADER));
 }
 
+/// The approvals' password at the session's start, typed, and then the
+/// session's header: for a machine whose user's file was approved
+/// ([`Machine::approve_user_config`]), whose session has approvals to use.
+fn unlocked_at_the_start(session: &mut Session, phases: &Phases) {
+    phases.mark("the approvals' password");
+    session.wait_for(LIMIT, "the approvals' password", |t| {
+        t.shows("to use this session's approvals")
+    });
+    super::approvals::type_password(session, super::approvals::PASSWORD);
+    phases.mark("the session opens");
+    session.wait_for(LIMIT, "the session's header", |t| t.shows(HEADER));
+}
+
 /// Quits with `Ctrl+D` on the empty prompt, and checks that the terminal's
 /// modes are as they were.
 pub(crate) fn quit(session: &mut Session, phases: &Phases) {
@@ -510,10 +523,9 @@ fn sys_an_approval_is_asked_in_a_dialog_and_answered_with_a_key() {
 #[test]
 fn sys_a_turn_is_interrupted_mid_stream_and_mid_tool() {
     let phases = Phases::new("sys_a_turn_is_interrupted_mid_stream_and_mid_tool");
-    // The shell the binary picks itself, where every other test of this
-    // binary has Windows PowerShell: this one keeps the product's own pick
-    // covered, from a key to a command it stops.
-    let machine = Machine::with_product_shell("tui_interrupt");
+    // The shell the binary picks itself, as every test of this binary has
+    // it: covered from a key to a command it stops.
+    let machine = Machine::new("tui_interrupt");
     // Mid-stream: part of an answer, then nothing until the client hangs up.
     let closed = Gate::new();
     machine.server.push(
@@ -649,6 +661,17 @@ fn trust_it(session: &mut Session) {
     super::approvals::type_password(session, super::approvals::PASSWORD);
 }
 
+/// The start of a session of [`Machine::person`], whose approval of the
+/// user's own file is an approval to use: the password asked before the
+/// session opens, and typed. The trust question comes after it.
+fn opened_before_trust(session: &mut Session, phases: &Phases) {
+    phases.mark("the binary starts");
+    session.wait_for(LIMIT, "the approvals' password", |t| {
+        t.shows("to use this session's approvals")
+    });
+    super::approvals::type_password(session, super::approvals::PASSWORD);
+}
+
 /// A project whose file sets a model is asked about it when its session
 /// opens; after `Trust it`, signed with the person's password, the session
 /// runs on the project's model.
@@ -661,7 +684,7 @@ fn sys_a_project_is_trusted_from_its_dialog_and_its_model_is_used() {
     machine.person();
     machine.project_config("[model]\nmain = \"claude-opus-5-5\"\n");
     let mut session = machine.tui(&[]);
-    first_frame_before_trust(&mut session, &phases);
+    opened_before_trust(&mut session, &phases);
 
     phases.mark("the trust question");
     trust_asked(&mut session);
@@ -698,7 +721,7 @@ fn sys_a_projects_first_limit_is_listed_and_in_force_once_trusted() {
     machine.project_config("[limits.turn]\ntime = \"0s\"\n");
     machine.reply_text("Not sent.");
     let mut session = machine.tui(&[]);
-    first_frame_before_trust(&mut session, &phases);
+    opened_before_trust(&mut session, &phases);
 
     phases.mark("the trust question");
     trust_asked(&mut session);
@@ -760,7 +783,7 @@ fn sys_a_never_survives_a_restart_and_permissions_trust_clears_it() {
     };
 
     let mut session = machine.tui(&[]);
-    first_frame_before_trust(&mut session, &phases);
+    opened_before_trust(&mut session, &phases);
     phases.mark("never");
     trust_asked(&mut session);
     session.answer_dialog(LIMIT, TRUST_ANSWERS, b"x", |t| shows_ever(t, MODEL));
@@ -769,7 +792,7 @@ fn sys_a_never_survives_a_restart_and_permissions_trust_clears_it() {
 
     phases.mark("a restart");
     let mut session = machine.tui(&[]);
-    first_frame(&mut session, &phases);
+    opened_before_trust(&mut session, &phases);
     header_with(&mut session, MODEL);
     wait_shows(&mut session, "You said never to trust this project");
     assert!(
@@ -2138,8 +2161,15 @@ fn sys_a_look_and_a_binding_changed_in_the_file_reach_the_next_key() {
     let phases = Phases::new("sys_a_look_and_a_binding_changed_in_the_file_reach_the_next_key");
     let machine = Machine::new("tui_hot_reload");
     machine.reply_text("Sent with the new key.");
+    // The approvals set up and open, so that a binding approved while the
+    // application runs is in force at its next look (the signed approvals'
+    // third pull request: key bindings are pinned in the user's own file).
+    // A pinned key of no effect here, so that there is an approval to
+    // sign, and approvals to use when the application starts.
+    machine.user_config("usage.refresh = [\"anthropic\"]\n");
+    machine.approve_user_config();
     let mut session = machine.tui(&[]);
-    first_frame(&mut session, &phases);
+    unlocked_at_the_start(&mut session, &phases);
     // The glyphs at the start, and the input box's border as the other
     // set draws it: the header card drawn at the start keeps its own.
     let unicode = session.screen().shows("╭");
@@ -2152,8 +2182,11 @@ fn sys_a_look_and_a_binding_changed_in_the_file_reach_the_next_key() {
     phases.mark("the file changed");
     let glyphs = if unicode { "ascii" } else { "unicode" };
     machine.user_config(&format!(
-        "tui.glyphs = \"{glyphs}\"\nkeys.editor.submit = [\"ctrl+s\"]\n"
+        "usage.refresh = [\"anthropic\"]\ntui.glyphs = \"{glyphs}\"\nkeys.editor.submit = \
+         [\"ctrl+s\"]\n"
     ));
+    // The binding approved before the look that reads it.
+    machine.approve_user_config();
     // The first key's frame asks for the look.
     type_text(&mut session, "hello");
     session.wait_for(LIMIT, "the look read again", |t| {
@@ -2167,7 +2200,7 @@ fn sys_a_look_and_a_binding_changed_in_the_file_reach_the_next_key() {
     turn_ended(&mut session);
 
     phases.mark("the file broken");
-    machine.user_config("tui.glyphs = [\n");
+    machine.user_config("usage.refresh = [\"anthropic\"]\ntui.glyphs = [\n");
     // `/reload`, its row of the command menu taken with tab, and sent with
     // Ctrl+S.
     type_text(&mut session, "/reload");
@@ -2663,8 +2696,12 @@ fn sys_function_keys_and_the_arrows_reach_the_application() {
     let machine = Machine::new("tui_function_keys");
     let keys: Vec<String> = (1..=12).map(|n| format!("\"f{n}\"")).collect();
     machine.user_config(&format!("keys.editor.new_line = [{}]\n", keys.join(", ")));
+    // Key bindings are pinned in the user's own file (the signed approvals'
+    // third pull request): approved, and in force once the approvals open
+    // at the session's start, whose key map the application reads again.
+    machine.approve_user_config();
     let mut session = machine.tui(&[]);
-    first_frame(&mut session, &phases);
+    unlocked_at_the_start(&mut session, &phases);
 
     phases.mark("the function keys");
     for n in 1..=12 {

@@ -488,6 +488,10 @@ pub struct App {
     look_due: bool,
     /// When the last look was asked for.
     last_look: Option<Instant>,
+    /// The look and the key map were read when the approvals opened at the
+    /// start ([`Approvals::opened_look`](crate::app::Approvals::opened_look)):
+    /// the session that opens next does not ask for them again.
+    look_at_unlock: bool,
     /// The theme chosen with `/theme` for this run, which a reload keeps
     /// unless the file's own theme changed.
     theme_picked: Option<crate::app::ThemeChoice>,
@@ -683,6 +687,7 @@ impl App {
             run_config: serde_json::Map::new(),
             look_due: false,
             last_look: None,
+            look_at_unlock: false,
             theme_picked: None,
             running: None,
             turn_runs: false,
@@ -2118,7 +2123,7 @@ impl App {
             // A look's failure is the core's to say, when there is one.
             (Pending::Look, _) => {}
             (Pending::Restyle { keys, theme }, Ok(OpResult::ConfigGet(result))) => {
-                self.restyled(&result.config, keys, theme);
+                self.sections_came(&result.config, keys, theme);
             }
             (Pending::Set(_), Ok(OpResult::SessionSet(result))) => {
                 self.session = Some(result.session);
@@ -2401,6 +2406,9 @@ impl App {
         // What the panels show of a session it already holds (its plan),
         // and of its project (the entries that wait).
         self.panels_ask(stored);
+        // The key bindings as the session's configuration has them, with
+        // the pin of the user's own file (the program's start had none).
+        self.restyle_at_open();
         // The workspace's files for `@` are listed on the first `@` typed
         // (`ask_files`), not here. Its custom commands are asked for now
         // (since step 28): a held prompt that may be one waits for them.

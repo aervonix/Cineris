@@ -109,7 +109,9 @@ pub(crate) fn run(serve: Serve, name: &'static str) -> u8 {
     };
     let log = crate::headless::start_log(&serve.run, &env, name);
     let unmarked = crate::mark_sessions();
-    let mut load = LoadOptions::new(env.clone());
+    // Read before the approvals are open, so with no pin of the user's own
+    // file: the core reads it again at each session's open and look.
+    let mut load = LoadOptions::new(env.clone(), cineris_config::UserPinState::NoPin);
     load.profile.clone_from(&serve.run.common.profile);
     load.overrides = crate::headless::overrides(&serve.run);
     let loaded = match cineris_config::load(&load) {
@@ -132,6 +134,11 @@ pub(crate) fn run(serve: Serve, name: &'static str) -> u8 {
     // A socket's sessions outlive their clients, for another to open: a
     // server on standard I/O has one client, whose end is the server's.
     options.keep_sessions = serve.socket.is_some();
+    // Every client of a server is outside its process: none is sent the
+    // question about the user's own file, whose proposal carries the
+    // file's literal header values (the review of the signed approvals'
+    // third pull request, finding 5).
+    options.clients_in_process = false;
     // Only the server's own command line or configuration may let a client
     // have a session at `unrestricted`: the core refuses one otherwise, on
     // what its configuration comes to.

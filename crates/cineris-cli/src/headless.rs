@@ -38,7 +38,9 @@ use std::time::Instant;
 use cineris_base::log::{self, FileOptions, Filter, LogHandle, LogOptions};
 use cineris_base::{CancelToken, SecretFilter, SystemClock};
 use cineris_config::{Dirs, Env, Override, StateDir};
-use cineris_core::{ClientInfo, Core, CoreOptions, OpError, Outgoing, TokioTimer, parse_rule};
+use cineris_core::{
+    ClientInfo, Core, CoreOptions, OpError, Outgoing, TokioTimer, UserFileWithoutPin, parse_rule,
+};
 use cineris_protocol::event::{Event, TurnOutcome};
 use cineris_protocol::headless::{HeadlessResult, PermissionDenial};
 use cineris_protocol::lease::RuleAction;
@@ -562,7 +564,13 @@ fn approvals(core: &Core, front: &Front<'_>, asking: Option<Asking>) -> bool {
         None => (None, None),
     };
     let project = core.project(&front.plan.workspace).ok();
-    let at_start = crate::approvals::open_at_start(core, project.as_ref(), terminal);
+    let at_start = crate::approvals::open_at_start(
+        core,
+        project.as_ref(),
+        &front.plan.workspace,
+        terminal,
+        without_a_terminal(),
+    );
     if let Some(left) = left {
         let _ = left.send(());
     }
@@ -1006,6 +1014,15 @@ async fn next_or_signal(
     .await
 }
 
+/// How a headless run with no terminal judges the user's own configuration
+/// file, where nobody is there to approve it (the design note's B4 ii, the
+/// owner's call): the one place a front end chooses. `AsIs` is the file as
+/// it is, unjudged, as before the pin; `Defaults` judges it against the
+/// built-in defaults, every widening of it left out of the run.
+fn without_a_terminal() -> UserFileWithoutPin {
+    UserFileWithoutPin::Defaults
+}
+
 /// Starts the core with what the command line says.
 fn start_core(plan: &Plan) -> Result<Core, OpError> {
     let run = &plan.run;
@@ -1033,6 +1050,13 @@ fn start_core(plan: &Plan) -> Result<Core, OpError> {
     }
     options.trust_project = run.trust_project;
     options.fail_on_denial = run.fail_on_denial;
+    // The user's own configuration file where there is no verified pin of
+    // it: a run at a terminal judges it against the defaults, as every
+    // front end does; a run with no terminal, which nobody could approve
+    // anything in, as `without_a_terminal` says.
+    if !crate::approvals::at_terminal() {
+        options.user_file_without_pin = without_a_terminal();
+    }
     // A headless run's first request does not wait for the repository map
     // (the coordinator's decision in step 18): the map follows as a notice
     // at the first boundary where it is ready. `index.map_wait` sets a wait.
@@ -1302,6 +1326,15 @@ mod tests {
     use cineris_protocol::methods::{CommandInfo, CommandsListResult};
 
     use super::*;
+
+    /// A headless run with no terminal judges the user's own file against
+    /// the defaults where there is no verified pin, as every front end
+    /// does: the owner's call (B4 ii). Nothing of the file that widens runs
+    /// unapproved because nobody was there to be asked.
+    #[test]
+    fn without_a_terminal_the_file_is_judged_against_the_defaults() {
+        assert_eq!(without_a_terminal(), UserFileWithoutPin::Defaults);
+    }
 
     /// A `/name` is sent as a command when the session lists it, or when it
     /// is an extension's (`extension:command`) that neither list has: an

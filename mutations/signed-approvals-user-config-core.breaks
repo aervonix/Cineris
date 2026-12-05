@@ -1,0 +1,252 @@
+# Signed approvals, the third pull request: the pin of the user's own
+# configuration file, as the core and the permission engine use it. The pin
+# is read again at every look; what widens past it waits and is asked about,
+# a signed yes applied; the engine sets aside a user's allow rule the pin
+# lacks; a gate the pin lacks makes its tools ask and prompts wait; a reset
+# takes the pin's signature off.
+
+[break] the-engine-keeps-a-users-allow-the-pin-lacks
+rule: The engine sets aside a user's allow rule that is not among the pin's, as if the loader had been bypassed.
+file: crates/cineris-policy/src/rules.rs
+packages: cineris-policy
+in: compile
+find: .is_some_and(|approved| !approved.contains(&rule.rule))
+replace: .is_some_and(|approved| approved.is_empty())
+caught-by:
+    cineris-policy rules::tests::a_users_allow_rule_the_pin_lacks_is_set_aside
+
+[break] the-engine-is-given-no-pin
+rule: The core gives the engine the pin's allow rules, read when the engine is made.
+file: crates/cineris-core/src/assemble.rs
+packages: cineris-core
+in: engine_parts
+find: user_allows: crate::user_config::allows(&crate::user_config::pin_state(inner, state))
+replace: user_allows: None
+# A second check behind the loader's: the loader has already left out an
+# allow rule the pin lacks, so the core's tests cannot reach the engine
+# with one, and this break survives. The engine's own test reaches it with
+# the loader bypassed (`the-engine-keeps-a-users-allow-the-pin-lacks`).
+expect: survives
+
+[break] the-open-asks-nothing
+rule: A session's open asks a person who can sign about what of the user's file widens past the pin.
+file: crates/cineris-core/src/core.rs
+packages: cineris-core
+in: open
+find: self.user_config_for(client, &wanted).await?;
+replace: let _ = &wanted;
+caught-by:
+    cineris-core::it user_config::an_open_with_a_widened_file_waits_and_a_yes_applies_it
+
+[break] a-yes-is-not-committed
+rule: A signed yes to the user's file is committed to the store.
+file: crates/cineris-core/src/user_config.rs
+packages: cineris-core
+in: commit
+find: match store.commit(&question.proposal, signature, &verifier) {
+replace: match Err::<(), _>(UserConfigError::Moved { path: String::new() }) {
+caught-by:
+    cineris-core::it user_config::an_open_with_a_widened_file_waits_and_a_yes_applies_it
+    cineris-core::it user_config::a_widening_edit_at_a_look_waits_and_is_asked_about
+
+[break] the-pin-is-kept-from-the-open
+rule: The pin is read again at every look of a session, never kept from its open.
+file: crates/cineris-core/src/reload.rs
+packages: cineris-core
+in: load
+find: options.user_pin = pin.clone();
+replace: let _ = &pin;
+caught-by:
+    cineris-core::it user_config::the_store_rewritten_mid_session_is_read_again
+    cineris-core::it user_config::a_widening_edit_at_a_look_waits_and_is_asked_about
+
+[break] a-look-asks-nothing
+rule: A widening edit seen at a look is asked about.
+file: crates/cineris-core/src/reload.rs
+packages: cineris-core
+in: reload_session
+find: ask_at_look(core, live);
+replace: let _ = core;
+caught-by:
+    cineris-core::it user_config::a_widening_edit_at_a_look_waits_and_is_asked_about
+
+[break] the-user-question-takes-never
+rule: The question about the user's file is answered yes, signed, or not now: never and keep are refused.
+file: crates/cineris-core/src/clients.rs
+packages: cineris-core
+in: trust_answer_problem
+find: if users && (answer.never || answer.keep) {
+replace: if false {
+caught-by:
+    cineris-core::it user_config::a_yes_to_the_file_must_be_signed_and_neither_never_nor_keep_is_an_answer
+
+[break] a-waiting-tool-gate-does-not-ask
+rule: A user's tool.before gate the pin lacks makes each tool it names ask, as if the hook had said so.
+file: crates/cineris-core/src/ext/hook_points.rs
+packages: cineris-core
+in: Waiting::run
+find: "decision": "ask"
+replace: "decision": "allow"
+caught-by:
+    cineris-core::it user_config::an_unpinned_tool_gate_makes_its_tools_ask
+
+[break] a-waiting-prompt-gate-lets-prompts-through
+rule: A user's prompt.submit gate the pin lacks gives each prompt back once.
+file: crates/cineris-core/src/ext/hook_points.rs
+packages: cineris-core
+in: Waiting::run
+find: if given_back.as_deref() == Some(prompt.as_str()) {
+replace: if true {
+caught-by:
+    cineris-core::it user_config::an_unpinned_prompt_gate_makes_prompts_wait
+
+[break] no-gate-waits
+rule: The gates the pin lacks are put in the session's hooks.
+file: crates/cineris-core/src/ext/hook_points.rs
+packages: cineris-core
+find: on.extend(waiting(&hooks.waiting));
+replace: let _ = &hooks.waiting;
+caught-by:
+    cineris-core::it user_config::an_unpinned_tool_gate_makes_its_tools_ask
+    cineris-core::it user_config::an_unpinned_prompt_gate_makes_prompts_wait
+
+[break] a-wider-pinned-gate-adds-nothing
+rule: A pinned gate changed to cover more tools: the tools added wait.
+file: crates/cineris-config/src/user_pin.rs
+packages: cineris-config
+in: gated_beyond
+find: .filter(|tool| !pinned.tools.contains(tool))
+replace: .filter(|_| false)
+caught-by:
+    cineris-config::it user_pin::hooks_run_as_pinned
+
+[break] a-reset-keeps-the-pins-signature
+rule: A reset takes the signature off the pin of the user's own file.
+file: crates/cineris-policy/src/user_config.rs
+packages: cineris-policy
+in: strip_signature
+find: file.signature = None;
+replace: let _ = &mut file;
+caught-by:
+    cineris-policy user_config::tests::a_reset_strips_the_signature_and_keeps_the_content
+
+[break] with-the-approvals-open-a-missing-pin-lets-the-providers-through
+rule: With the approvals open and no verified pin, someone could approve: the file is judged against the defaults whole, where a provider's key is sent included.
+file: crates/cineris-core/src/user_config.rs
+packages: cineris-core
+in: pin_state_with
+find: (Some(_), _) => UserPinState::AwaitingYes,
+replace: (Some(_), _) => UserPinState::NoPin,
+caught-by:
+    cineris-core::it user_config::with_the_approvals_open_a_store_that_does_not_check_holds_a_providers_destination
+    cineris-core::it user_config::the_first_yes_lists_every_pinned_value_it_signs
+
+[break] the-listing-before-the-password-lets-the-providers-through
+rule: Before the password, with approvals set up and no approval kept, the listing judges the file as the key will: where a provider's key is sent waits.
+file: crates/cineris-core/src/user_config.rs
+packages: cineris-core
+in: unchecked_pin
+find: let none = if set_up {
+replace: let none = if !set_up {
+caught-by:
+    cineris-core::it user_config::the_listing_before_the_password_is_the_one_after_it
+
+[break] a-store-that-cannot-be-read-says-nothing-waits
+rule: A store of the user's file's approval that cannot be opened is an error that names it and says what to do, never "nothing waits".
+file: crates/cineris-core/src/user_config.rs
+packages: cineris-core
+in: look
+find: let Some(proposal) = store.propose(&loaded.user_pin.canonical(), &verifier)? else {
+replace: let Some(proposal) = store.propose(&loaded.user_pin.canonical(), &verifier).ok().flatten() else {
+caught-by:
+    cineris-core::it user_config::config_approve_over_a_store_it_cannot_read_signs_a_new_one_or_says_why
+
+[break] a-reset-leaves-an-unreadable-user-config-store
+rule: A reset moves an approval of the user's own file it cannot read aside.
+file: crates/cineris-core/src/person.rs
+packages: cineris-core
+in: reset_approvals_within
+find: if user_store.unchecked().is_err() {
+replace: if false {
+caught-by:
+    cineris-core::it user_config::a_reset_sets_aside_a_store_it_cannot_read
+
+[break] the-listing-before-the-password-takes-an-unsigned-approval
+rule: Before the password, only an approval that carries a signature is taken as the pin; an unsigned one is listed against, as the key will list it.
+file: crates/cineris-core/src/user_config.rs
+packages: cineris-core
+in: unchecked_pin
+find: Ok(Some(unchecked)) if unchecked.signed =>
+replace: Ok(Some(unchecked)) if true =>
+caught-by:
+    cineris-core::it user_config::the_listing_before_the_password_takes_only_a_signed_approval
+
+[break] a-listing-that-changed-is-given-back-empty
+rule: When the listing with the key differs from what was shown, it is given back as the key lists it, to be asked about once more.
+file: crates/cineris-core/src/user_config.rs
+packages: cineris-core
+in: approve_user_config
+find: resources: question.resources.clone()
+replace: resources: Vec::new()
+caught-by:
+    cineris-core::it user_config::a_listing_that_changed_since_it_was_shown_is_given_back_to_ask_again
+
+[break] the-question-leaves-other-profiles-out
+rule: The question lists what each profile the file defines widens, the ones the session does not run included: a yes signs them all.
+file: crates/cineris-core/src/user_config.rs
+packages: cineris-core
+in: listing
+find: .filter(|name| loaded.profile.as_deref() != Some(name.as_str()))
+replace: .filter(|_| false)
+caught-by:
+    cineris-core::it user_config::the_question_lists_another_profiles_widening
+
+[break] a-client-outside-the-process-is-sent-the-files-question-at-the-open
+rule: A client outside the core's process is never sent the question about the user's own file, whose proposal carries the file's literal header values.
+file: crates/cineris-core/src/core.rs
+packages: cineris-core
+in: user_config_for
+find: if !self.inner.options.clients_in_process
+replace: if false
+caught-by:
+    cineris-core::it user_config::a_client_outside_the_process_is_never_sent_the_files_question
+
+[break] a-client-outside-the-process-is-sent-the-files-question-at-a-look
+rule: At a look, a session of a server's is told where to approve the user's file, and no client is asked.
+file: crates/cineris-core/src/reload.rs
+packages: cineris-core
+in: ask_at_look
+find: if !core.inner.options.clients_in_process {
+replace: if false {
+caught-by:
+    cineris-core::it user_config::a_client_outside_the_process_is_never_sent_the_files_question
+
+[break] the-tui-is-pinned
+rule: The interface's own settings are free in the user's file; its key bindings stay pinned.
+file: crates/cineris-config/src/user_pin.rs
+packages: cineris-config
+find: "tui.*"
+replace: "tui.never"
+caught-by:
+    cineris-config::it user_pin::every_key_has_a_user_class
+    cineris-config::it generated::the_generated_configuration_files_are_current
+
+[break] the-question-hides-that-no-approval-verifies
+rule: Where the person's approvals are open and no approval of the user's file verifies, the question about it says so (`unverified`), so that a lost approval is not passed off as a first.
+file: crates/cineris-core/src/user_config.rs
+packages: cineris-core
+in: look
+find: unverified: matches!(options.user_pin, UserPinState::AwaitingYes)
+replace: unverified: false
+caught-by:
+    cineris-core::it user_config::with_the_approvals_open_a_store_that_does_not_check_holds_a_providers_destination
+
+[break] the-listing-hides-that-no-approval-verifies
+rule: Before the password, where a key is set up and no approval of the user's file carries a signature, the listing says so (`unverified`).
+file: crates/cineris-core/src/user_config.rs
+packages: cineris-core,cineris-cli
+in: user_config_waiting
+find: unverified: matches!(options.user_pin, UserPinState::AwaitingYes)
+replace: unverified: false
+caught-by:
+    cineris-cli::bin/cineris approvals::tests::config_approve_says_an_approval_may_be_lost_only_where_a_key_is_set_up

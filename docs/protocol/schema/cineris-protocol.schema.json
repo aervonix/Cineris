@@ -355,6 +355,32 @@
             "revision"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The user's own configuration file, pinned whole (since the third\npull request of the signed approvals): what of it may widen what\nruns without asking, in the canonical text `cineris-config` makes of\nit (`user-config.toml` in the state directory). The bytes signed are\nthe revision, then that text, exactly as given. A front end does not\nshow the content: the core lists each change that waits as a\nresource of the request (kind `user_setting`), every pinned value\nnot at its approved one or its default among them, and the front\nend signs the content the core proposed.",
+          "properties": {
+            "content": {
+              "description": "The pinned content, in its canonical text.",
+              "type": "string"
+            },
+            "revision": {
+              "description": "The revision after the change.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "unit": {
+              "const": "user_config",
+              "type": "string"
+            }
+          },
+          "required": [
+            "unit",
+            "revision",
+            "content"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -8581,7 +8607,7 @@
       "type": "object"
     },
     "TrustRequest": {
-      "description": "`trust/request`: may this project's executable resources be used?",
+      "description": "`trust/request`: may this project's executable resources be used?\n\nSince the signed approvals' third pull request it also asks about the\nperson's own configuration file, when the file widens what runs without\nasking them past what they approved: its `proposal` is then of the unit\n`user_config`, its `workspace` is the file, its resources are each of\nthe kind `user_setting`, and it is answered yes, signed, or not now\n(`trusted` false, with neither `never` nor `keep`, which are refused).\nNot now goes on as approved: the narrowings apply, and what widens\nwaits.",
       "properties": {
         "proposal": {
           "anyOf": [
@@ -8616,8 +8642,12 @@
           "description": "The project is trusted already, and the question is about what is\nnew in it: its rules changed (each resource marked `changed`), git,\nnow that it is a repository, or (since step 28) an extension new in\nit or changed since it was approved (`changed`). `never` is not an\nanswer to it; `keep` is (since the follow-ups of step 23), which of\nan extension is kept by the core for its run alone.",
           "type": "boolean"
         },
+        "unverified": {
+          "description": "No approval of the person's own configuration file verifies (since\nthe second review of the signed approvals' third pull request): its\nstore is missing, unsigned, another key's or unreadable, so the\nquestion cannot tell a first approval from one that was lost, and\nwhat a lost one kept, its `deny` rules among them, no longer\napplies. Set only on a question whose proposal is of the unit\n`user_config`. It changes the question's words only, never which\nanswers are offered.",
+          "type": "boolean"
+        },
         "workspace": {
-          "description": "The project's workspace root.",
+          "description": "The project's workspace root; for a question about the person's own\nconfiguration, that file, as a person reads it.",
           "type": "string"
         }
       },
@@ -8696,6 +8726,10 @@
         {
           "const": "settings",
           "description": "A setting of the project's that raises cost or widens access, held back until the project is trusted (since step 23)."
+        },
+        {
+          "const": "user_setting",
+          "description": "A change in the person's own configuration file that widens what runs without asking them, waiting for their signed yes: in the question about that file, whose `proposal` is of the unit `user_config` (since the signed approvals' third pull request). Its `name` is the key (a profile's as `profiles.<name>.<key>`, a hook's as `hooks.<name>`); its `detail` the value the file gives, what is in force meanwhile, and where the file sets it."
         },
         {
           "description": "A value this version of the protocol does not know. Receivers need a default branch.",

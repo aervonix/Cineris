@@ -683,8 +683,14 @@ impl App {
     fn not_signed(&mut self, id: RequestId, signing: &Signing, why: &str) {
         self.forget_reviewed(&id);
         match signing {
-            Signing::Trust(_) => {
-                self.say(&format!("The project was not trusted: {why}"));
+            Signing::Trust(request) => {
+                // The question about the user's own file is no project's
+                // (the signed approvals' third pull request).
+                if crate::view::dialog::of_user_config(request) {
+                    self.say(&format!("Your configuration file was not approved: {why}"));
+                } else {
+                    self.say(&format!("The project was not trusted: {why}"));
+                }
                 self.trust_not_now(id);
             }
             Signing::Held { choice, .. } => {
@@ -782,9 +788,16 @@ impl App {
             here.owed = here.owed.saturating_sub(1);
         }
         match answer {
-            Answer::Unlocked(Ok(())) => self.approvals_release(),
-            Answer::Unlocked(Err(Refused::NotThePassword(said))) => self.ask_unlock(Some(said)),
-            Answer::Unlocked(Err(Refused::Failed(said))) => {
+            Answer::Unlocked(Ok(()), look) => {
+                // In force before the session opens, and so before its
+                // prompt takes a key.
+                if let Some(look) = look {
+                    self.restyled_at_unlock(*look);
+                }
+                self.approvals_release();
+            }
+            Answer::Unlocked(Err(Refused::NotThePassword(said)), _) => self.ask_unlock(Some(said)),
+            Answer::Unlocked(Err(Refused::Failed(said)), _) => {
                 self.say(&format!("Your approvals were not opened: {said}"));
                 self.say(WITHOUT);
                 self.approvals_release();
@@ -933,7 +946,7 @@ impl App {
 fn guarded(approvals: &dyn Approvals, call: Call) -> Answer {
     let failed = || Refused::Failed("it failed inside the program; the log says how".to_owned());
     let fallback = match &call {
-        Call::Unlock(_) => Answer::Unlocked(Err(failed())),
+        Call::Unlock(_) => Answer::Unlocked(Err(failed()), None),
         Call::List { id, request } => Answer::Listed {
             id: id.clone(),
             request: request.clone(),
@@ -974,7 +987,16 @@ fn guarded(approvals: &dyn Approvals, call: Call) -> Answer {
 /// dropped, wiped, when it returns.
 fn run(approvals: &dyn Approvals, call: Call) -> Answer {
     match call {
-        Call::Unlock(password) => Answer::Unlocked(approvals.unlock(&password)),
+        Call::Unlock(password) => {
+            let result = approvals.unlock(&password);
+            drop(password);
+            let look = result
+                .is_ok()
+                .then(|| approvals.opened_look())
+                .flatten()
+                .map(Box::new);
+            Answer::Unlocked(result, look)
+        }
         Call::List { id, request } => {
             let result = approvals.list(&request);
             Answer::Listed {

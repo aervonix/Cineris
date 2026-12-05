@@ -122,8 +122,11 @@ pub(crate) fn run(run: Run, name: &'static str, _started: Instant) -> u8 {
     let workspace = here.root.clone();
 
     // The user's configuration: the interface's own settings come from it,
-    // and the core is given it rather than reading it again.
-    let mut load = LoadOptions::new(env.clone());
+    // and the core is given it rather than reading it again. Read before
+    // the approvals are open, so with no pin of the user's own file: the
+    // interface's settings (`tui`, `terminal`) are free; its key bindings
+    // wait for a yes. The core reads the pin again once they are open.
+    let mut load = LoadOptions::new(env.clone(), cineris_config::UserPinState::NoPin);
     load.profile.clone_from(&run.common.profile);
     load.overrides = crate::headless::overrides(&run);
     let loaded = match cineris_config::load(&load) {
@@ -286,14 +289,12 @@ struct CoreApprovals {
 }
 
 impl app::Approvals for CoreApprovals {
+    // What a headless run at a terminal asks by too: where the user's own
+    // file waits and a key is set up, the password is asked, so that the
+    // question about the file can be put when the session opens.
     fn to_use(&self) -> bool {
-        if self.core.approvals_open() {
-            return false;
-        }
         let project = self.core.project(&self.workspace).ok();
-        self.core
-            .approvals_held(project.as_ref())
-            .is_ok_and(|held| held.to_use())
+        crate::approvals::asks_at_start(&self.core, project.as_ref(), &self.workspace)
     }
 
     fn state(&self) -> app::ApprovalsState {
@@ -321,6 +322,16 @@ impl app::Approvals for CoreApprovals {
         self.core.open_approvals(&key).map_err(refused)?;
         self.fold(&key, None);
         Ok(())
+    }
+
+    // The configuration a session in this workspace has, now that the
+    // approvals are open and the user's own file is judged against the pin
+    // the person signed: its look and key map, read here, on the call's
+    // thread, so that the application has them before the session opens.
+    fn opened_look(&self) -> Option<app::Restyled> {
+        let project = self.core.project(&self.workspace).ok()?;
+        let loaded = self.core.configuration(&project, false).ok()?;
+        Some(look_of(&loaded.settings.tui, &loaded.settings.keys))
     }
 
     fn set_up(&self, password: &cineris_base::Password) -> Result<(), Refused> {
@@ -665,15 +676,21 @@ pub(crate) fn restyle(
     let tui = cineris_config::schema::read_section::<TuiSettings>(config, "tui").map_err(unread)?;
     let keys =
         cineris_config::schema::read_section::<KeySettings>(config, "keys").map_err(unread)?;
+    Ok(look_of(&tui, &keys))
+}
+
+/// The look and the key map from the `tui` and `keys` sections, as at the
+/// start, with what of them cannot be used.
+fn look_of(tui: &TuiSettings, keys: &KeySettings) -> app::Restyled {
     let mut look_notices = Vec::new();
-    let settings = tui_settings(&tui, &mut look_notices);
-    let (keymap, key_notices) = keymap(&keys);
-    Ok(app::Restyled {
+    let settings = tui_settings(tui, &mut look_notices);
+    let (keymap, key_notices) = keymap(keys);
+    app::Restyled {
         settings,
         keymap,
         look_notices,
         key_notices,
-    })
+    }
 }
 
 /// Every table of `[keys]`, by its name: each must be here, or its
@@ -1605,6 +1622,46 @@ mod tests {
             session.unlock(&password(PASSWORD)).unwrap();
             assert_eq!(session.state(), ApprovalsState::Open);
             assert!(!session.to_use());
+        }
+
+        /// The look the application is given once the person's password
+        /// opened the approvals (`opened_look`), before the session opens,
+        /// has the key bindings approved in the user's own file, which are
+        /// pinned: read with the approvals locked, as the program's start
+        /// reads, it has none of them. At a real terminal:
+        /// `sys_function_keys_and_the_arrows_reach_the_application`.
+        #[test]
+        fn the_look_read_once_the_password_opened_the_approvals_has_the_approved_bindings() {
+            use cineris_tui::keys::{Action, parse};
+            let home = Home::new("app_approvals_look");
+            let key = home.put_key();
+            let file = home.dirs.user_config.clone().unwrap();
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "[keys.editor]\nnew_line = [\"f1\"]\n").unwrap();
+            let waiting = home
+                .core
+                .user_config_waiting(&home.workspace)
+                .unwrap()
+                .expect("the binding waits");
+            let approved = home
+                .core
+                .approve_user_config(&home.workspace, Some(&waiting), &[], &key)
+                .unwrap();
+            assert!(
+                matches!(approved, cineris_core::UserConfigApproved::Approved { .. }),
+                "{approved:?}"
+            );
+            let f1 = parse("f1").unwrap();
+            let session = opening(&home, allowed);
+            let locked = session.opened_look().expect("read with them locked");
+            assert!(
+                !locked.keymap.keys_of(Action::NewLine).contains(&f1),
+                "a pinned binding applied with the approvals locked"
+            );
+            session.unlock(&password(PASSWORD)).unwrap();
+            let opened = session.opened_look().expect("read once open");
+            let new_line = opened.keymap.keys_of(Action::NewLine);
+            assert!(new_line.contains(&f1), "{new_line:?}");
         }
 
         /// While a debugger is attached, the dialog is not opened

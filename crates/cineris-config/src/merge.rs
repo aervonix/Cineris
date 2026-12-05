@@ -27,8 +27,9 @@ use toml::Value;
 
 use crate::document::Document;
 use crate::key::KeyPath;
-use crate::layer::{Diagnostic, LayerKind, Origin, Severity, Withheld};
-use crate::schema::{self, Meta, Node, Trust, TrustClass};
+use crate::layer::{Awaits, Diagnostic, LayerKind, Origin, Severity, Withheld};
+use crate::schema::{self, HookEventName, Lookup, Meta, Node, Trust, TrustClass};
+use crate::user_pin::{self, UserClass, UserGate, UserPinState};
 
 /// Where a table of settings being applied comes from.
 pub(crate) struct Source<'a> {
@@ -53,9 +54,34 @@ pub(crate) struct LayerView {
     pub(crate) values: Vec<(KeyPath, Value, Origin)>,
 }
 
+/// How the layer being applied is judged against the user's pin: a layer
+/// whose authority is the user's file, with a pin state other than the file
+/// as it is.
+struct Judging {
+    /// The pin's table for this layer: its file's, or the profile's (empty
+    /// when the pin has none). `None` with no verified pin: the defaults.
+    scope: Option<toml::Table>,
+    /// For a profile, the pin's file table: what a protective key the
+    /// profile's pin does not set falls back to.
+    fallback: Option<toml::Table>,
+    /// Whether where a provider's key is sent is the file's as it is: no
+    /// verified pin, and nobody to approve (`UserPinState::NoPin`).
+    providers_as_is: bool,
+    /// The keys whose file value was held: the pin's goes in their place.
+    held: Vec<KeyPath>,
+    /// The hooks held: the pin lacks them, or has them otherwise.
+    held_hooks: Vec<String>,
+}
+
 /// The state of a merge in progress.
 pub(crate) struct Merger {
     trusted: bool,
+    /// How the user's own file is judged (`crate::user_pin`).
+    user_pin: UserPinState,
+    /// The judgment of the layer being applied, when it is the user's.
+    judging: Option<Judging>,
+    /// The user's hooks that decide and that the pin lacks.
+    pub(crate) user_gates: Vec<UserGate>,
     /// The keys the managed file locks.
     pub(crate) locks: Vec<KeyPath>,
     defaults: toml::Table,
@@ -74,9 +100,12 @@ pub(crate) struct Merger {
 }
 
 impl Merger {
-    pub(crate) fn new(trusted: bool, locks: Vec<KeyPath>) -> Self {
+    pub(crate) fn new(trusted: bool, locks: Vec<KeyPath>, user_pin: UserPinState) -> Self {
         Self {
             trusted,
+            user_pin,
+            judging: None,
+            user_gates: Vec::new(),
             locks,
             defaults: schema::defaults(),
             values: toml::Table::new(),
@@ -90,7 +119,336 @@ impl Merger {
 
     /// Applies a table of settings on top of what is merged so far.
     pub(crate) fn apply(&mut self, source: &Source<'_>, table: &toml::Table) {
+        self.judging = self.judging_for(source, table);
         self.walk(source, schema::root(), table, &KeyPath::root());
+        if let Some(judging) = self.judging.take() {
+            self.restore(source, table, &judging);
+        }
+    }
+
+    /// Whether the verified pin has the profile `name`.
+    pub(crate) fn pin_has_profile(&self, name: &str) -> bool {
+        matches!(&self.user_pin, UserPinState::Verified(pin) if pin.profile(name).is_some())
+    }
+
+    /// Whether the verified pin pins anything at the file's top level.
+    pub(crate) fn pin_has_file(&self) -> bool {
+        matches!(&self.user_pin, UserPinState::Verified(pin) if !pin.file().is_empty())
+    }
+
+    /// The judgment of a layer of the user's own file, the profiles it
+    /// defines included, before its values are walked: its hooks are
+    /// judged whole here, and each one that decides and that the pin lacks
+    /// is listed as a gate waiting.
+    fn judging_for(&mut self, source: &Source<'_>, table: &toml::Table) -> Option<Judging> {
+        if source.authority != LayerKind::User {
+            return None;
+        }
+        let profile = match source.prefix.parts() {
+            [first, name] if first == "profiles" => Some(name.clone()),
+            _ => None,
+        };
+        let (scope, fallback) = match &self.user_pin {
+            UserPinState::FileAsIs => return None,
+            UserPinState::NoPin | UserPinState::AwaitingYes => (None, None),
+            UserPinState::Verified(pin) => match &profile {
+                Some(name) => (
+                    Some(pin.profile(name).cloned().unwrap_or_default()),
+                    Some(pin.file().clone()),
+                ),
+                None => (Some(pin.file().clone()), None),
+            },
+        };
+        let mut judging = Judging {
+            scope,
+            fallback,
+            providers_as_is: self.user_pin == UserPinState::NoPin,
+            held: Vec::new(),
+            held_hooks: Vec::new(),
+        };
+        // A hook is judged whole, after its defaults: one the pin lacks, or
+        // has otherwise, does not run as the file has it.
+        if let Some(Value::Table(hooks)) = table.get("hooks") {
+            for (name, hook) in hooks {
+                let key = KeyPath::new(["hooks", name.as_str()]);
+                if self.is_locked(&key) {
+                    continue;
+                }
+                let pinned = judging
+                    .scope
+                    .as_ref()
+                    .and_then(|scope| get(scope, &key))
+                    .cloned();
+                if pinned.as_ref() == Some(&user_pin::normal(&key, hook)) {
+                    continue;
+                }
+                judging.held_hooks.push(name.clone());
+                let origin = self.origin(source, &key, None);
+                // A gate the pin lacks waits whole; one the pin has, changed
+                // to gate more, runs as pinned and the more it gates waits
+                // (the core part settled the loader's open point 3).
+                if let Some(gate) = user_pin::gate_of(hook)
+                    && let Some(tools) =
+                        user_pin::gated_beyond(&gate, pinned.as_ref().and_then(user_pin::gate_of))
+                {
+                    self.user_gates.push(UserGate {
+                        name: name.clone(),
+                        event: gate.event.unwrap_or(HookEventName::ToolBefore),
+                        tools,
+                        origin: origin.clone(),
+                    });
+                }
+                self.hold_users(&key, hook, TrustClass::KeptApart, origin, pinned, false);
+            }
+        }
+        Some(judging)
+    }
+
+    /// Whether the user's file may set this value, judged against the pin
+    /// (`docs/architecture/08-configuration.md`, "What your own file may
+    /// do"). `entry`: the value is one entry of a joined list.
+    fn admit_users(
+        &mut self,
+        key: &KeyPath,
+        value: &Value,
+        entry: bool,
+        class: TrustClass,
+        origin: &Origin,
+    ) -> bool {
+        let Some(judging) = self.judging.as_ref() else {
+            return true;
+        };
+        match user_pin::user_class(key) {
+            UserClass::Free => return true,
+            UserClass::Pinned if judging.providers_as_is && user_pin::kept_without_pin(key) => {
+                return true;
+            }
+            UserClass::Protective | UserClass::Pinned => {}
+        }
+        if let [first, name, ..] = key.parts()
+            && first == "hooks"
+        {
+            return !judging.held_hooks.contains(name);
+        }
+        let pinned = judging.scope.as_ref().and_then(|scope| get(scope, key));
+        let (admitted, approved) = if entry {
+            let in_pin = matches!(pinned, Some(Value::Array(entries)) if entries.contains(value));
+            let narrows = match key.parts() {
+                [section, name] if section == "permissions" && name == "rules" => {
+                    matches!(
+                        value.get("action").and_then(Value::as_str),
+                        Some("deny" | "ask")
+                    )
+                }
+                [section, name] => {
+                    (section == "sandbox" && name == "protect")
+                        || (section == "shell" && name == "env_remove")
+                }
+                _ => false,
+            };
+            (narrows || in_pin, None)
+        } else if user_pin::user_class(key) == UserClass::Protective {
+            let approved = pinned
+                .or_else(|| judging.fallback.as_ref().and_then(|file| get(file, key)))
+                .cloned()
+                .or_else(|| default_of(key));
+            (
+                user_pin::narrower_or_same(key, value, approved.as_ref()),
+                approved,
+            )
+        } else {
+            // A pinned key applies at the value in force: the pin's, else,
+            // in a profile, the file's pin, else the default. One the
+            // person never signed, set to what applies anyway, changes
+            // nothing and waits for nothing.
+            let approved = pinned
+                .or_else(|| judging.fallback.as_ref().and_then(|file| get(file, key)))
+                .cloned()
+                .or_else(|| default_of(key));
+            (approved.as_ref() == Some(value), approved)
+        };
+        if !admitted {
+            if !entry && let Some(judging) = self.judging.as_mut() {
+                judging.held.push(key.clone());
+            }
+            self.hold_users(key, value, class, origin.clone(), approved, false);
+        }
+        admitted
+    }
+
+    /// Lists a value of the user's file as waiting for the person's yes.
+    fn hold_users(
+        &mut self,
+        key: &KeyPath,
+        value: &Value,
+        class: TrustClass,
+        origin: Origin,
+        approved: Option<Value>,
+        removed: bool,
+    ) {
+        self.withheld.push(Withheld {
+            key: key.clone(),
+            class,
+            value: schema::redact_for_consent(key, value),
+            origin,
+            awaits: Awaits::Yes {
+                approved: approved.map(|approved| schema::redact_for_consent(key, &approved)),
+                removed,
+            },
+        });
+    }
+
+    /// After a layer of the user's file is walked: puts the pin's value in
+    /// where the file's was held, restores what the file dropped of a
+    /// restriction or of a pinned value, and lists a key the schema does
+    /// not know that differs from the pin, which applies either way.
+    fn restore(&mut self, source: &Source<'_>, table: &toml::Table, judging: &Judging) {
+        let place = |detail: &str| Origin {
+            layer: source.layer,
+            defined_in: (source.layer != source.authority).then_some(source.authority),
+            file: None,
+            line: None,
+            detail: Some(match &source.detail {
+                Some(profile) => format!("{profile}, {detail}"),
+                None => detail.to_owned(),
+            }),
+        };
+        let dropped = Origin {
+            line: None,
+            ..self.origin(source, &KeyPath::root(), None)
+        };
+        // A key the schema does not know, in the file and not so pinned.
+        for (key, value) in user_pin::units(table) {
+            if !user_pin::is_unknown(&key) {
+                continue;
+            }
+            let pinned = judging.scope.as_ref().and_then(|scope| get(scope, &key));
+            if pinned != Some(value) {
+                let origin = self.origin(source, &key, None);
+                self.hold_users(
+                    &key,
+                    value,
+                    TrustClass::UserOnly,
+                    origin,
+                    pinned.cloned(),
+                    false,
+                );
+            }
+        }
+        let Some(scope) = &judging.scope else {
+            return;
+        };
+        for (key, pinned) in user_pin::units(scope) {
+            if self.is_locked(&key) || user_pin::user_class(&key) == UserClass::Free {
+                continue;
+            }
+            let file = get(table, &key);
+            let class = TrustClass::UserOnly;
+            if user_pin::is_unknown(&key) {
+                if file.is_none() {
+                    self.hold_users(
+                        &key,
+                        pinned,
+                        class,
+                        dropped.clone(),
+                        Some(pinned.clone()),
+                        true,
+                    );
+                }
+                continue;
+            }
+            if let [first, name] = key.parts()
+                && first == "hooks"
+            {
+                if file.is_some() && !judging.held_hooks.contains(name) {
+                    continue;
+                }
+                if file.is_none() {
+                    let origin = dropped.clone();
+                    self.hold_users(
+                        &key,
+                        pinned,
+                        TrustClass::KeptApart,
+                        origin,
+                        Some(pinned.clone()),
+                        true,
+                    );
+                }
+                let detail = if file.is_none() {
+                    user_pin::RESTORED
+                } else {
+                    user_pin::KEPT
+                };
+                if let Value::Table(fields) = pinned {
+                    for (field, value) in fields {
+                        let at = key.child(field);
+                        insert(&mut self.values, &at, value.clone());
+                        self.origins.insert(at, place(detail));
+                    }
+                }
+                continue;
+            }
+            if user_pin::is_joined(&key) {
+                let Value::Array(entries) = pinned else {
+                    continue;
+                };
+                let in_file = |entry: &Value| matches!(file, Some(Value::Array(written)) if written.contains(entry));
+                for entry in entries.iter().filter(|entry| !in_file(entry)) {
+                    // A dropped `allow` rule is a narrowing, and stays out.
+                    let is_rule = key.parts() == ["permissions", "rules"];
+                    if is_rule
+                        && !matches!(
+                            entry.get("action").and_then(Value::as_str),
+                            Some("deny" | "ask")
+                        )
+                    {
+                        continue;
+                    }
+                    push(&mut self.values, &key, entry.clone());
+                    self.entry_origins
+                        .entry(key.clone())
+                        .or_default()
+                        .push(place(user_pin::RESTORED));
+                    self.hold_users(
+                        &key,
+                        entry,
+                        class,
+                        dropped.clone(),
+                        Some(entry.clone()),
+                        true,
+                    );
+                }
+                continue;
+            }
+            let put_back = match file {
+                Some(_) => judging.held.contains(&key).then_some(user_pin::KEPT),
+                None if user_pin::user_class(&key) == UserClass::Protective => {
+                    // Dropped: what is in force without it, against the
+                    // approved value.
+                    let current = self.current(&key).cloned().or_else(|| default_of(&key));
+                    let narrower = current.as_ref().is_some_and(|current| {
+                        user_pin::narrower_or_same(&key, current, Some(pinned))
+                    });
+                    (!narrower).then_some(user_pin::RESTORED)
+                }
+                None => Some(user_pin::RESTORED),
+            };
+            let Some(detail) = put_back else {
+                continue;
+            };
+            if file.is_none() {
+                self.hold_users(
+                    &key,
+                    pinned,
+                    class,
+                    dropped.clone(),
+                    Some(pinned.clone()),
+                    true,
+                );
+            }
+            insert(&mut self.values, &key, pinned.clone());
+            self.origins.insert(key.clone(), place(detail));
+        }
     }
 
     fn walk(&mut self, source: &Source<'_>, node: &Node, table: &toml::Table, path: &KeyPath) {
@@ -172,7 +530,7 @@ impl Merger {
                     continue;
                 }
                 let class = trust.class(entry, None);
-                if self.admit(source, key, entry, trust, class, &origin) {
+                if self.admit(source, key, entry, true, trust, class, &origin) {
                     push(&mut self.values, key, entry.clone());
                     self.entry_origins
                         .entry(key.clone())
@@ -188,7 +546,7 @@ impl Merger {
             return;
         }
         let class = trust.class(value, self.current(key));
-        if self.admit(source, key, value, trust, class, &origin) {
+        if self.admit(source, key, value, false, trust, class, &origin) {
             insert(&mut self.values, key, value.clone());
             self.origins.insert(key.clone(), origin);
         }
@@ -231,16 +589,28 @@ impl Merger {
         true
     }
 
-    /// Whether the trust rules let this layer's value through.
+    /// Whether the trust rules let this layer's value through, and for the
+    /// user's own file, the pin. `entry`: one entry of a joined list.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the value and all it is judged by"
+    )]
     fn admit(
         &mut self,
         source: &Source<'_>,
         key: &KeyPath,
         value: &Value,
+        entry: bool,
         trust: Trust,
         class: TrustClass,
         origin: &Origin,
     ) -> bool {
+        // The user's own file, judged against the pin before the early
+        // return below, which lets every layer that is not a project's
+        // through.
+        if source.authority == LayerKind::User && self.judging.is_some() {
+            return self.admit_users(key, value, entry, class, origin);
+        }
         if !source.authority.is_project() {
             return true;
         }
@@ -304,6 +674,7 @@ impl Merger {
                         schema::redact(key, value)
                     },
                     origin: origin.clone(),
+                    awaits: Awaits::Trust,
                 });
                 false
             }
@@ -315,7 +686,18 @@ impl Merger {
     fn current(&self, key: &KeyPath) -> Option<&Value> {
         get(&self.values, key).or_else(|| get(&self.defaults, key))
     }
+}
 
+/// A setting's default, a named collection's entry's included
+/// (`extensions.<name>.enabled` is `true`).
+fn default_of(key: &KeyPath) -> Option<Value> {
+    match schema::lookup(key) {
+        Lookup::Setting { child, .. } => child.default.clone(),
+        _ => None,
+    }
+}
+
+impl Merger {
     fn origin(&self, source: &Source<'_>, key: &KeyPath, entry: Option<usize>) -> Origin {
         let place = source.prefix.join(key);
         Origin {

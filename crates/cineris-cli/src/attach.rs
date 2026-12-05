@@ -87,7 +87,10 @@ pub(crate) fn run(attach: Attach, name: &'static str) -> u8 {
     let workspace = here.root.clone();
     // The user's configuration, for the interface's own settings and the
     // log: the server reads its own for the sessions.
-    let loaded = match cineris_config::load(&LoadOptions::new(env.clone())) {
+    let loaded = match cineris_config::load(&LoadOptions::new(
+        env.clone(),
+        cineris_config::UserPinState::NoPin,
+    )) {
         Ok(loaded) => loaded,
         Err(failure) => {
             eprintln!("{name}: {}", crate::visible(&failure.render(&env)));

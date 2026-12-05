@@ -123,20 +123,59 @@ impl App {
             .insert(ticket, Pending::Restyle { keys, theme });
     }
 
-    /// The sections came: the look is built again, in force from the next
-    /// frame, and the key map when a binding changed (a key already read
-    /// was taken with the old one). A theme chosen with `/theme` for this
-    /// run stays unless the file's own theme changed.
-    pub(super) fn restyled(&mut self, config: &Map<String, Value>, keys: bool, theme: bool) {
+    /// When a session has opened: both sections are asked for once. The
+    /// program's own load, made before the person's approvals could be
+    /// opened, judged the user's own file with no pin (the signed
+    /// approvals' third pull request), so the key bindings, which are
+    /// pinned, were the defaults'; the session's configuration is judged
+    /// against the pin the person signed, and its bindings are put in
+    /// force now. Later changes come with the looks, as any other's.
+    ///
+    /// Read already when the approvals opened at the start
+    /// ([`restyled_at_unlock`](Self::restyled_at_unlock)), they are not
+    /// asked for again: that read judged the same pin.
+    pub(super) fn restyle_at_open(&mut self) {
+        if std::mem::take(&mut self.look_at_unlock) {
+            return;
+        }
+        self.restyle_if(&["keys.".to_owned()]);
+    }
+
+    /// The look and the key map the program read on the call's thread just
+    /// after the person's password opened the approvals at the start
+    /// ([`Approvals::opened_look`](crate::app::Approvals::opened_look)): put
+    /// in force now, before the session opens and its prompt takes a key.
+    /// Asking `config/get` at the open instead left a window in which the
+    /// header and the prompt were drawn, and a key typed in it was read
+    /// with the start's key map, which had none of the pinned bindings (a
+    /// Windows runner's `sys_function_keys_and_the_arrows_reach_the_application`).
+    pub(super) fn restyled_at_unlock(&mut self, look: Restyled) {
+        self.restyled(Ok(look), true, false);
+        self.look_at_unlock = true;
+    }
+
+    /// The sections came: the look is built from them through the
+    /// program's function ([`App::set_restyle`]), and put in force.
+    pub(super) fn sections_came(&mut self, config: &Map<String, Value>, keys: bool, theme: bool) {
         let Some(restyle) = &self.restyle else {
             return;
         };
+        let look = restyle(config);
+        self.restyled(look, keys, theme);
+    }
+
+    /// The look built again, in force from the next frame, and the key map
+    /// when a binding changed (a key already read was taken with the old
+    /// one). A theme chosen with `/theme` for this run stays unless the
+    /// file's own theme changed. A look that could not be built is said,
+    /// and the old one kept.
+    fn restyled(&mut self, look: Result<Restyled, String>, keys: bool, theme: bool) {
         let Restyled {
             mut settings,
             keymap,
             look_notices,
             key_notices,
-        } = match restyle(config) {
+        } = match look {
             Ok(restyled) => restyled,
             Err(why) => {
                 self.say(&why);

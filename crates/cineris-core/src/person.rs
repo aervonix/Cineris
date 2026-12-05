@@ -280,6 +280,15 @@ pub struct ResetReport {
     /// accepted asks again, and every entry is kept (the signed approvals'
     /// second pull request, call 3).
     pub learned: usize,
+    /// Whether the approval of the user's own configuration file carried a
+    /// signature, now taken off: what widens in the file waits for the
+    /// person's yes again (the signed approvals' third pull request).
+    pub user_config: bool,
+    /// The approval of the user's own configuration file, when it could not
+    /// be read and was moved aside: a sentence that names where it went
+    /// (under `~`). It pinned nothing, so moving it lifts nothing; the next
+    /// yes writes a new one.
+    pub user_config_set_aside: Option<String>,
     /// Each store the reset left as it was, a sentence that names its file
     /// (under `~`) and why: it could not be read (another program wrote what
     /// this version does not understand, or put a folder or a link at its
@@ -341,6 +350,9 @@ pub struct ApprovalsHeld {
     /// Whether the stored approvals of the project asked about carry a
     /// signature.
     pub project_stored_carries: bool,
+    /// Whether the approval of the user's own configuration file carries
+    /// a signature (the signed approvals' third pull request).
+    pub user_config_carries: bool,
 }
 
 /// What each project's file of stored approvals in `folder` holds, read
@@ -397,7 +409,8 @@ pub enum HeldKey {
 
 impl ApprovalsHeld {
     /// Whether a session opened in the project asked about has approvals to
-    /// use: the user's pins or the project's entry carry a signature, and a
+    /// use: the user's pins, the project's entry, or the approval of the
+    /// user's own configuration file carry a signature, and a
     /// key is set up, or its file cannot be read (the full review of the
     /// signed approvals: the person is then asked, and the unlock's refusal
     /// names the key file and the reset, rather than the session opening
@@ -411,7 +424,8 @@ impl ApprovalsHeld {
             && (self.pins_carry_signature
                 || self.project_carries
                 || self.project_stored_carries
-                || self.learned_carries)
+                || self.learned_carries
+                || self.user_config_carries)
     }
 }
 
@@ -492,7 +506,16 @@ impl Core {
             project.map(|project| &project.key),
             &self.inner.options.clock,
         );
+        let user_config_carries = cineris_policy::UserConfigStore::new(
+            state.user_config_file(),
+            Arc::clone(&self.inner.options.clock),
+        )
+        .unchecked()
+        .ok()
+        .flatten()
+        .is_some_and(|unchecked| unchecked.signed);
         Ok(ApprovalsHeld {
+            user_config_carries,
             stored_carrying,
             stored_not_carrying,
             project_stored_carries,
@@ -574,6 +597,7 @@ impl Core {
             Some(_) => Ok(()),
             None => {
                 self.inner.person.open(key.verifier());
+                crate::user_config::approvals_opened(&self.inner);
                 Ok(())
             }
         }
@@ -821,7 +845,12 @@ impl Core {
         // What stands at a lock's name and is not a file (a folder, a link)
         // would keep the reset from taking it: moved aside. A lock file
         // holds nothing; one another process holds is waited for.
-        for file in [state.pins_file(), state.trust_file(), key_file.clone()] {
+        for file in [
+            state.pins_file(),
+            state.trust_file(),
+            state.user_config_file(),
+            key_file.clone(),
+        ] {
             let lock = lock_path(&file);
             if !is_file(&lock) {
                 set_aside(&lock).map_err(|failure| KeyRefusal::Failed(shown(failure, &lock)))?;
@@ -927,6 +956,47 @@ impl Core {
                 )),
             }
         }
+        // The approval of the user's own configuration file: its signature
+        // taken off as the other stores' are, the content kept to show what
+        // was approved (the signed approvals' third pull request).
+        // One that cannot be read pins nothing, and is moved aside, as a
+        // lock is: nothing it held counted, so moving it lifts nothing, and
+        // the next yes writes a new one (the review of the third pull
+        // request, finding 3).
+        let user_config_file = state.user_config_file();
+        let user_store =
+            cineris_policy::UserConfigStore::new(&user_config_file, Arc::clone(&clock));
+        let user_config = free_within(&user_config_file, wait).and_then(|()| {
+            if user_store.unchecked().is_err() {
+                return set_aside(&user_config_file).map(|aside| {
+                    report.user_config_set_aside = aside.map(|aside| {
+                        shown(
+                            format!(
+                                "The approval of your own configuration could not be read, so it \
+                                 counted for nothing, and it was moved aside to `{}`: your next \
+                                 yes writes a new one.",
+                                aside.display()
+                            ),
+                            &aside,
+                        )
+                    });
+                    false
+                });
+            }
+            user_store
+                .strip_signature()
+                .map_err(|failure| failure.to_string())
+        });
+        match user_config {
+            Ok(stripped) => report.user_config = stripped,
+            Err(failure) => report.left.push(shown(
+                format!(
+                    "The approval of your own configuration was left as it was, and counts for \
+                     nothing under your new password: {failure}"
+                ),
+                &user_config_file,
+            )),
+        }
         let (learned, left) =
             crate::knowledge::strip_ledgers(state.root(), &self.inner.options.clock);
         report.learned = learned;
@@ -957,6 +1027,7 @@ impl Core {
         // A reset's new key replaces an open one: the old one checks
         // nothing that is left signed.
         self.inner.person.open(key.verifier());
+        crate::user_config::approvals_opened(&self.inner);
         Ok((key, report))
     }
 
@@ -970,6 +1041,7 @@ impl Core {
         // A reset's new key replaces an open one: the old one checks
         // nothing that is left signed.
         self.inner.person.open(key.verifier());
+        crate::user_config::approvals_opened(&self.inner);
         Ok(key)
     }
 }
@@ -1032,9 +1104,11 @@ fn beside(path: &Path, what: &str, rng: &mut SystemRng) -> PathBuf {
 
 /// Moves whatever stands at `path` aside (a file, read-only or not, a
 /// folder, a link, which is not followed) to a new name beside it, and gives
-/// that name; `None` when nothing stands there. Only the key file's name and
-/// the locks' are moved aside, never a store's: one that cannot be read is
-/// left as it is.
+/// that name; `None` when nothing stands there. Only the key file's name,
+/// the locks' and an unreadable approval of the user's own file are moved
+/// aside, never another store: one of those that cannot be read is left as
+/// it is, since what it pins keeps its gates. The user's file's pins
+/// nothing once unreadable, so moving it lifts nothing.
 fn set_aside(path: &Path) -> Result<Option<PathBuf>, String> {
     #[allow(
         clippy::disallowed_methods,

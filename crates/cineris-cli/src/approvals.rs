@@ -378,16 +378,39 @@ pub(crate) fn taken_for_the_password(env: &Env) -> Option<PasswordTerminal> {
     if std::fs::symlink_metadata(&key_file).is_err() {
         return None;
     }
-    let overrides = cineris_config::load(&LoadOptions::new(env.clone()))
-        .map(|loaded| crate::interactive::overrides(&loaded.settings.terminal))
-        .unwrap_or_default();
+    let overrides = cineris_config::load(&LoadOptions::new(
+        env.clone(),
+        cineris_config::UserPinState::NoPin,
+    ))
+    .map(|loaded| crate::interactive::overrides(&loaded.settings.terminal))
+    .unwrap_or_default();
     PasswordTerminal::enter_leaving_signals(overrides).ok()
 }
 
 /// What a headless run says when it has approvals to use and no terminal to
-/// ask for the password at.
+/// ask for the password at, where the user's own file is judged against
+/// the defaults there (the owner's call B4 ii, the signed approvals' third
+/// pull request).
 pub(crate) const NO_TERMINAL: &str = "no terminal to ask your approvals' password at: your \
+     extensions, this project's trust and what your own configuration widens (its allow rules, a \
+     raised level, the sandbox, the shell, its checks, its hooks, its data folder and its \
+     profile) are not used in this run, and a tool or prompt a hook of yours would decide is \
+     refused; its deny and ask rules, a lower level, its protected paths and its providers are \
+     used";
+
+/// [`NO_TERMINAL`], where the user's own file is taken as it is with no
+/// terminal (the other answer to B4 ii).
+pub(crate) const NO_TERMINAL_AS_IS: &str = "no terminal to ask your approvals' password at: your \
      extensions and this project's trust are not used in this run";
+
+/// What a headless run with no terminal says, as it judges the user's own
+/// file there (`without`, the one switch of B4 ii in `crate::headless`).
+pub(crate) fn no_terminal_said(without: cineris_core::UserFileWithoutPin) -> &'static str {
+    match without {
+        cineris_core::UserFileWithoutPin::Defaults => NO_TERMINAL,
+        cineris_core::UserFileWithoutPin::AsIs => NO_TERMINAL_AS_IS,
+    }
+}
 
 /// What a headless run says when the person went on without their
 /// approvals.
@@ -490,6 +513,32 @@ pub(crate) fn open_for_serve(
     at_start
 }
 
+/// Whether a front end at a terminal asks for the approvals' password as it
+/// starts, the application and a headless run alike, so that the two never
+/// drift: not when the approvals are open; when a store carries a signature
+/// to use ([`ApprovalsHeld::to_use`]); and when what the user's own file
+/// widens waits for a yes and a key to sign it with is set up (the signed
+/// approvals' third pull request), whether or not any store carries a
+/// signature. That last is so for a store deleted, unsigned or spoiled by
+/// the model's code: the run is asked, and the file is judged with the
+/// approvals open, not as if nobody could approve (its second review, A).
+pub(crate) fn asks_at_start(
+    core: &Core,
+    project: Option<&cineris_core::Project>,
+    workspace: &std::path::Path,
+) -> bool {
+    if core.approvals_open() {
+        return false;
+    }
+    if core.approvals_held(project).is_ok_and(|held| held.to_use()) {
+        return true;
+    }
+    matches!(core.approval_key(), Ok(Some(_)))
+        && core
+            .user_config_waiting(workspace)
+            .is_ok_and(|waiting| waiting.is_some())
+}
+
 /// How a headless run's asking for the approvals' password ended
 /// ([`open_at_start`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -515,9 +564,17 @@ pub(crate) enum AtStart {
 pub(crate) fn open_at_start(
     core: &Core,
     project: Option<&cineris_core::Project>,
+    workspace: &std::path::Path,
     terminal: Option<PasswordTerminal>,
+    without: cineris_core::UserFileWithoutPin,
 ) -> AtStart {
-    let to_use = core.approvals_held(project).is_ok_and(|held| held.to_use());
+    // With no terminal, said as before: only when a store carries a
+    // signature.
+    let to_use = if terminal.is_some() {
+        asks_at_start(core, project, workspace)
+    } else {
+        core.approvals_held(project).is_ok_and(|held| held.to_use())
+    };
     let mut terminal = match terminal {
         // Nothing to ask: what was typed while the terminal was taken is
         // thrown away as it is put back (the second review of the signed
@@ -527,7 +584,7 @@ pub(crate) fn open_at_start(
             return AtStart::GoesOn(None);
         }
         _ if !to_use => return AtStart::GoesOn(None),
-        None => return AtStart::GoesOn(Some(NO_TERMINAL.to_owned())),
+        None => return AtStart::GoesOn(Some(no_terminal_said(without).to_owned())),
         Some(terminal) => terminal,
     };
     let at_start = unlock_at_start(core, project, may_ask, &mut terminal);
@@ -718,7 +775,11 @@ fn choose(name: &str, reset: bool) -> Result<Done, Done> {
     };
     before_asking(may_ask, at_terminal(), name, what).map_err(|why| refused(&why))?;
     let env = Env::from_process();
-    let loaded = cineris_config::load(&LoadOptions::new(env.clone())).map_err(|failure| {
+    let loaded = cineris_config::load(&LoadOptions::new(
+        env.clone(),
+        cineris_config::UserPinState::NoPin,
+    ))
+    .map_err(|failure| {
         say(name, &failure.render(&env));
         exit::USAGE
     })?;
@@ -857,6 +918,9 @@ fn reset_text(key: &str, report: &cineris_core::ResetReport) -> String {
              asks again until you accept it again, and every entry is kept.\n",
             report.learned
         ));
+    }
+    if let Some(aside) = &report.user_config_set_aside {
+        text.push_str(&format!("{}\n", crate::visible(aside)));
     }
     for left in &report.left {
         text.push_str(&format!("Left as it was: {}\n", crate::visible(left)));

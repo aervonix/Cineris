@@ -61,7 +61,7 @@ fn out(text: &str) {
     crate::print_out(&crate::visible(text));
 }
 
-fn fail(name: &str, error: &OpError) -> Done {
+pub(crate) fn fail(name: &str, error: &OpError) -> Done {
     say(name, &error.message);
     match error.kind {
         ErrorKind::Usage | ErrorKind::Config => exit::USAGE,
@@ -77,14 +77,19 @@ fn fail(name: &str, error: &OpError) -> Done {
 /// the core starts (and before anything else slow), with the `[terminal]`
 /// settings of the configuration the core is given: a password typed early
 /// is not echoed (`crate::approvals::Taken`).
-fn core(name: &str, asks: bool) -> Result<(Core, Option<crate::approvals::Taken>), Done> {
+pub(crate) fn core(
+    name: &str,
+    asks: bool,
+) -> Result<(Core, Option<crate::approvals::Taken>), Done> {
     let env = Env::from_process();
-    let loaded = cineris_config::load(&cineris_config::LoadOptions::new(env.clone())).map_err(
-        |failure| {
-            say(name, &failure.render(&env));
-            exit::USAGE
-        },
-    )?;
+    let loaded = cineris_config::load(&cineris_config::LoadOptions::new(
+        env.clone(),
+        cineris_config::UserPinState::NoPin,
+    ))
+    .map_err(|failure| {
+        say(name, &failure.render(&env));
+        exit::USAGE
+    })?;
     let taken = if asks {
         crate::approvals::Taken::take(crate::interactive::overrides(&loaded.settings.terminal))
     } else {
@@ -109,7 +114,7 @@ fn core(name: &str, asks: bool) -> Result<(Core, Option<crate::approvals::Taken>
 }
 
 /// The project of the working directory, as a session's would be.
-fn project(name: &str, core: &Core) -> Result<Project, Done> {
+pub(crate) fn project(name: &str, core: &Core) -> Result<Project, Done> {
     let here = crate::workspace::Here::now().map_err(|error| {
         say(
             name,
@@ -159,9 +164,12 @@ pub(crate) fn ext(command: ExtCommand, name: &'static str) -> Done {
             ExtCommand::Disable { .. } => crate::not_under_a_session(name, "ext disable")?,
             ExtCommand::List | ExtCommand::Inspect { .. } => {}
         }
-        // `add` and `remove` may ask for the approvals' password: the
-        // terminal is taken before the core starts.
-        let asks = matches!(command, ExtCommand::Add { .. } | ExtCommand::Remove { .. });
+        // `add`, `remove` and `disable` may ask for the approvals' password:
+        // the terminal is taken before the core starts.
+        let asks = matches!(
+            command,
+            ExtCommand::Add { .. } | ExtCommand::Remove { .. } | ExtCommand::Disable { .. }
+        );
         let (core, mut taken) = core(name, asks)?;
         let project = project(name, &core)?;
         let fail = |error: OpError| fail(name, &error);
@@ -196,14 +204,31 @@ pub(crate) fn ext(command: ExtCommand, name: &'static str) -> Done {
                 // One that holds gates is turned off only on a yes naming
                 // them (the early review's M1).
                 let gates = core.extension_gates(&project, &wanted).map_err(fail)?;
-                if !gates.held.is_empty() || gates.unknown {
+                let gated = !gates.held.is_empty() || gates.unknown;
+                // Turning it off is a change of the user's own file that
+                // waits for the person's yes (the signed approvals' third
+                // pull request): with the approvals set up and a terminal,
+                // the password is the yes, and signs the file with it, what
+                // else of the file waits shown with it.
+                let set_up = matches!(core.approval_key(), Ok(Some(_)));
+                if set_up && crate::approvals::at_terminal() {
+                    return disable_signed(
+                        name,
+                        &core,
+                        &project,
+                        (&wanted, hash.as_deref()),
+                        &gates,
+                        taken.as_mut(),
+                    );
+                }
+                if gated {
                     out(&gates_text(&wanted, &gates));
                     let shown = gates.hash.map(|hash| hash.to_string());
                     let (answer, at_terminal) = asked(
                         &format!("Turn `{}` off, letting its gates go?", in_code(&wanted)),
                         hash.as_deref(),
                         shown.as_deref(),
-                        None,
+                        taken.as_mut(),
                     );
                     if answer != Answer::Yes {
                         say(
@@ -219,15 +244,23 @@ pub(crate) fn ext(command: ExtCommand, name: &'static str) -> Done {
                         return Err(exit::USAGE);
                     }
                 }
+                drop(taken);
                 let outcome = core.disable_extension(&project, &wanted).map_err(fail)?;
                 let (text, done) = disabled_text(&outcome, &wanted, name);
-                if done {
-                    out(&text);
-                    Ok(exit::COMPLETED)
-                } else {
+                if !done {
                     say(name, &text);
-                    Err(exit::USAGE)
+                    return Err(exit::USAGE);
                 }
+                out(&text);
+                // What of the user's file waits now, and where it is
+                // approved: setting up the password first, when none is.
+                let waiting = core.user_config_waiting(&project.root).ok().flatten();
+                out(&crate::user_config::waits_text(
+                    waiting.as_ref(),
+                    set_up,
+                    name,
+                ));
+                Ok(exit::COMPLETED)
             }
             ExtCommand::Remove { name: wanted, hash } => {
                 let removal = core.extension_removal(&project, &wanted).map_err(fail)?;
@@ -651,6 +684,7 @@ fn disabled_text(outcome: &DisableOutcome, wanted: &str, name: &str) -> (String,
             made,
             effect,
             in_force,
+            waits,
         } => {
             let key = format!("`{} enabled = false`", table(wanted));
             let mut text = if *written {
@@ -680,7 +714,12 @@ fn disabled_text(outcome: &DisableOutcome, wanted: &str, name: &str) -> (String,
                     other.as_str()
                 ),
             });
-            if !in_force {
+            if *waits {
+                text.push_str(
+                    "It waits for your approval of your configuration file: until you give it, \
+                     the extension stays on, and its gates hold.\n",
+                );
+            } else if !in_force {
                 text.push_str(
                     "But the configuration in force here does not turn it off: a managed file \
                      holds it on, and the managed file's word stands.\n",
@@ -778,6 +817,74 @@ fn removed_text(removal: &Removal, removed: Removed) -> String {
     // What a removal of a pin signed: nothing when there was none.
     text.push_str(&crate::approvals::signed_text(&removed.summary));
     text
+}
+
+/// `ext disable` at a terminal with the approvals set up: what its gates
+/// are, and what else of the user's own file waits, are shown; the
+/// password is the yes; the file is written, and signed as it then is,
+/// when what waits is what was shown but for the extension's own entry.
+/// A `--hash` given must be the gates' hash, as at a plain yes.
+fn disable_signed(
+    name: &str,
+    core: &Core,
+    project: &Project,
+    (wanted, hash): (&str, Option<&str>),
+    gates: &Gates,
+    taken: Option<&mut crate::approvals::Taken>,
+) -> Result<Done, Done> {
+    let fail = |error: OpError| fail(name, &error);
+    let code = in_code(wanted);
+    let not_off = format!("`{code}` was not turned off, and nothing was changed");
+    let gated = !gates.held.is_empty() || gates.unknown;
+    let shown = gates.hash.map(|hash| hash.to_string());
+    if let Some(given) = hash
+        && shown
+            .as_deref()
+            .is_none_or(|shown| !given.trim().eq_ignore_ascii_case(shown))
+    {
+        say(
+            name,
+            &not_done(Answer::HashDiffers, true, hash, shown.as_deref(), &not_off),
+        );
+        return Err(exit::USAGE);
+    }
+    if gated {
+        out(&gates_text(wanted, gates));
+    }
+    let before = core.user_config_waiting(&project.root).map_err(fail)?;
+    let mut lines = vec![format!(
+        "Turn `{code}` off{}, and approve your configuration file with it as it then is.",
+        if gated { ", letting its gates go" } else { "" }
+    )];
+    if let Some(before) = &before {
+        out(&format!(
+            "Your configuration file has other changes that wait for your yes, which this \
+             approves with it:\n{}",
+            before
+                .resources
+                .iter()
+                .map(|resource| format!("  - {}\n", resource.detail.replace('\n', " ")))
+                .collect::<String>()
+        ));
+        lines.extend(crate::user_config::signed_lines(before).into_iter().skip(1));
+    }
+    let key = crate::user_config::signed_key(
+        name,
+        core,
+        taken,
+        &lines,
+        &not_off,
+        &format!("ext disable {wanted}"),
+    )?;
+    let outcome = core.disable_extension(project, wanted).map_err(fail)?;
+    let (text, done) = disabled_text(&outcome, wanted, name);
+    if !done {
+        say(name, &text);
+        return Err(exit::USAGE);
+    }
+    out(&text);
+    let enabled = cineris_config::KeyPath::new(["extensions", wanted, "enabled"]).to_string();
+    crate::user_config::finish(name, core, &project.root, before.as_ref(), &[enabled], &key)
 }
 
 /// What `ext disable` says of the gates it would let go, before asking.

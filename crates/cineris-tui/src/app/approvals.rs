@@ -62,6 +62,8 @@ use cineris_protocol::methods::{
     ToolDefinitionDetail, TrustRequest,
 };
 
+use super::Restyled;
+
 /// A yes the person is asked to sign, as the question put it: what a
 /// program that builds the proposal on its own side
 /// ([`Approvals::builds_its_own`]) builds it from.
@@ -164,6 +166,18 @@ pub trait Approvals: Send + Sync {
     /// [`Refused::NotThePassword`] when it is not the person's password;
     /// [`Refused::Failed`] otherwise.
     fn unlock(&self, password: &Password) -> Result<(), Refused>;
+
+    /// The look and the key map as a session opened now would have them,
+    /// read on the call's own thread just after [`unlock`](Self::unlock)
+    /// opened the approvals. The application puts them in force before the
+    /// session opens, so that the bindings the person approved in their own
+    /// file (`keys.*`, which are pinned, and which the program's start read
+    /// with no pin) apply from the first key typed after the password.
+    /// `None` when the program cannot read them: the session's open asks
+    /// for them then (`config/get`), as it does by default.
+    fn opened_look(&self) -> Option<Restyled> {
+        None
+    }
 
     /// Sets up the person's key from the password they chose, and opens
     /// the approvals with it.
@@ -302,8 +316,9 @@ pub trait Approvals: Send + Sync {
 /// What a call made on its thread answered.
 #[derive(Debug)]
 pub(crate) enum Answer {
-    /// The approvals were opened, or not.
-    Unlocked(Result<(), Refused>),
+    /// The approvals were opened, or not; once opened, the look and the
+    /// key map the program read then ([`Approvals::opened_look`]).
+    Unlocked(Result<(), Refused>, Option<Box<Restyled>>),
     /// What the program built of the question `id` on its own side, to
     /// show above the password, or why it cannot be signed
     /// ([`Approvals::review`]).
@@ -478,7 +493,11 @@ impl Signing {
         let (summary, fallback) = match self {
             Self::Trust(request) => (
                 request.summary.clone(),
-                "This project's trust, as the question showed it.".to_owned(),
+                if crate::view::dialog::of_user_config(request) {
+                    "Your configuration file, as the question showed it.".to_owned()
+                } else {
+                    "This project's trust, as the question showed it.".to_owned()
+                },
             ),
             Self::Held { request, .. } => (
                 held_detail(request)

@@ -175,6 +175,12 @@ export type ApprovalProposal = {
     /** The revision after the change. */
     revision: number;
     unit: "knowledge";
+  } | {
+    /** The pinned content, in its canonical text. */
+    content: string;
+    /** The revision after the change. */
+    revision: number;
+    unit: "user_config";
   };
 
 /** `approval/request`: may this tool call run? */
@@ -2461,7 +2467,7 @@ export interface ToolTime {
   tool: string;
 }
 
-/** `trust/request`: may this project's executable resources be used? */
+/** `trust/request`: may this project's executable resources be used? Since the signed approvals' third pull request it also asks about the person's own configuration file, when the file widens what runs without asking them past what they approved: its `proposal` is then of the unit `user_config`, its `workspace` is the file, its resources are each of the kind `user_setting`, and it is answered yes, signed, or not now (`trusted` false, with neither `never` nor `keep`, which are refused). Not now goes on as approved: the narrowings apply, and what widens waits. */
 export interface TrustRequest {
   /** What a yes would write, which the person signs (since the signed approvals step): the project's whole entry as it would then be. A front end that answers yes rebuilds the bytes signed from it, asks the person for their password, and answers with the signature. A front end that reads the stores itself (`cineris attach`) builds the proposal again on its own side and signs only when the two are the same bytes, showing its own summary. The core puts no trust question without one; a yes to a question that had none would trust nothing, not even for the session. */
   proposal?: ApprovalProposal | null;
@@ -2473,7 +2479,9 @@ export interface TrustRequest {
   summary?: Array<string>;
   /** The project is trusted already, and the question is about what is new in it: its rules changed (each resource marked `changed`), git, now that it is a repository, or (since step 28) an extension new in it or changed since it was approved (`changed`). `never` is not an answer to it; `keep` is (since the follow-ups of step 23), which of an extension is kept by the core for its run alone. */
   trusted?: boolean;
-  /** The project's workspace root. */
+  /** No approval of the person's own configuration file verifies (since the second review of the signed approvals' third pull request): its store is missing, unsigned, another key's or unreadable, so the question cannot tell a first approval from one that was lost, and what a lost one kept, its `deny` rules among them, no longer applies. Set only on a question whose proposal is of the unit `user_config`. It changes the question's words only, never which answers are offered. */
+  unverified?: boolean;
+  /** The project's workspace root; for a question about the person's own configuration, that file, as a person reads it. */
   workspace: string;
 }
 
@@ -2492,7 +2500,7 @@ export interface TrustResource {
 }
 
 /** A kind of project resource that can run code or grant permissions. */
-export type TrustResourceKind = "rules" | "hook" | "extension" | "mcp_server" | "mcp_tool" | "commands" | "repository" | "settings" | (string & {});
+export type TrustResourceKind = "rules" | "hook" | "extension" | "mcp_server" | "mcp_tool" | "commands" | "repository" | "settings" | "user_setting" | (string & {});
 
 /** The answer to `trust/request`. */
 export interface TrustResponse {

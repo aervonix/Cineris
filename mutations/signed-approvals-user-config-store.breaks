@@ -1,0 +1,174 @@
+# Signed approvals, the third pull request: the store of the user's own
+# configuration's pin (`user-config.toml`), signed whole by the person over
+# the revision and the pinned content's canonical text, verified at every
+# look, proposed at the next revision and committed only with the person's
+# signature over exactly the proposal, on the file the proposal was made
+# from.
+
+[break] the-statement-leaves-the-revision-out
+rule: The pin's statement has its revision in it, so that a signature over one revision is never taken for another.
+file: crates/cineris-policy/src/signed.rs
+packages: cineris-policy
+in: user_config_statement
+find: .number(revision)
+replace: .number(0)
+caught-by:
+    cineris-policy user_config::tests::the_statement_is_golden
+    cineris-policy user_config::tests::a_signature_over_another_units_statement_is_no_pin
+
+[break] the-statement-leaves-the-content-out
+rule: The pin's statement has the pinned content in it, so that a file whose content was changed after it was signed is no pin.
+file: crates/cineris-policy/src/signed.rs
+packages: cineris-policy
+in: user_config_statement
+find: .text(content)
+replace: .text("")
+caught-by:
+    cineris-policy user_config::tests::the_statement_is_golden
+    cineris-policy user_config::tests::a_signature_over_another_units_statement_is_no_pin
+    cineris-policy user_config::tests::a_signed_pin_is_read_back_with_its_key_and_again_at_every_look
+
+[break] the-statement-is-another-units
+rule: The pin's statement is of its own unit, so that the person's signature over another store's statement with the same fields is never taken for a pin of their configuration.
+file: crates/cineris-policy/src/signed.rs
+packages: cineris-policy
+in: user_config_statement
+find: Statement::build(Unit::UserConfig)
+replace: Statement::build(Unit::UserPins)
+caught-by:
+    cineris-policy user_config::tests::the_statement_is_golden
+    cineris-policy user_config::tests::a_signature_over_another_units_statement_is_no_pin
+
+[break] a-front-end-signs-other-bytes
+rule: A front end that signs the protocol's proposal makes exactly the store's statement, so that its signature commits.
+file: crates/cineris-policy/src/signed.rs
+packages: cineris-policy
+in: statement_of
+find: user_config_statement(*revision, content)
+replace: user_config_statement(revision + 1, content)
+caught-by:
+    cineris-policy user_config::tests::a_front_end_signs_exactly_the_stores_statement
+
+[break] the-verified-read-takes-any-signature
+rule: The pin counts only when its signature is the session's key's over exactly its revision and content: another key's, another unit's, or a file changed since it was signed is no pin.
+file: crates/cineris-policy/src/user_config.rs
+packages: cineris-policy
+in: check
+find: if !verifier.verify(&file.statement(), signature) {
+replace: if false {
+caught-by:
+    cineris-policy user_config::tests::another_keys_store_is_no_pin
+    cineris-policy user_config::tests::a_signature_over_another_units_statement_is_no_pin
+    cineris-policy user_config::tests::a_signed_pin_is_read_back_with_its_key_and_again_at_every_look
+
+[break] a-newer-version-is-read
+rule: A store of a version this build does not write is not read, so that it pins nothing and says why.
+file: crates/cineris-policy/src/user_config.rs
+packages: cineris-policy
+in: parse
+find: if file.version != VERSION {
+replace: if false {
+caught-by:
+    cineris-policy user_config::tests::a_newer_version_is_no_pin
+
+[break] a-commit-takes-any-signature
+rule: A commit writes only with the person's signature over exactly the proposal, checked with the session's key: one by another key, or over another statement, writes nothing.
+file: crates/cineris-policy/src/user_config.rs
+packages: cineris-policy
+in: commit
+find: if !verifier.verify(&proposal.statement, signature) {
+replace: if false {
+caught-by:
+    cineris-policy user_config::tests::a_commit_after_the_store_changed_or_with_another_signature_writes_nothing
+
+[break] a-commit-writes-over-a-store-that-moved
+rule: A commit writes only while the file is the one the proposal was made from: one changed or deleted since writes nothing, and the person is asked again.
+file: crates/cineris-policy/src/user_config.rs
+packages: cineris-policy
+in: commit
+find: if base != proposal.base {
+replace: if false {
+caught-by:
+    cineris-policy user_config::tests::a_commit_after_the_store_changed_or_with_another_signature_writes_nothing
+
+[break] the-same-content-is-asked-again
+rule: A proposal of the content the verified pin holds already asks nobody.
+file: crates/cineris-policy/src/user_config.rs
+packages: cineris-policy
+in: propose
+find: if approved.content == content =>
+replace: if false =>
+caught-by:
+    cineris-policy user_config::tests::a_signed_pin_is_read_back_with_its_key_and_again_at_every_look
+
+[break] a-yes-over-a-store-not-theirs-restarts-the-revision
+rule: A yes over a file that is not the person's pin is past that file's revision, so that it is never the bytes of an earlier yes.
+file: crates/cineris-policy/src/user_config.rs
+packages: cineris-policy
+in: propose
+find: Err(_) => (next(file.revision)
+replace: Err(_) => (next(0)
+caught-by:
+    cineris-policy user_config::tests::an_unsigned_store_is_no_pin
+    cineris-policy user_config::tests::another_keys_store_is_no_pin
+
+[break] a-forged-store-at-the-last-revision-stops-every-yes
+rule: A store that is not the person's at the last revision a file may hold is overwritten by a yes at a fresh revision, not refused as full.
+file: crates/cineris-policy/src/user_config.rs
+packages: cineris-policy
+in: propose
+find: next(file.revision).unwrap_or(1)
+replace: next(file.revision).ok_or_else(full)?
+caught-by:
+    cineris-policy user_config::tests::a_store_that_is_not_the_persons_is_overwritten_by_a_yes
+
+[break] a-store-not-understood-stops-every-yes
+rule: A store this build does not understand is not the person's: a yes is worked out over it at a fresh revision.
+file: crates/cineris-policy/src/user_config.rs
+packages: cineris-policy
+in: propose
+find: Some((Err(_), base)) => (1, Some(base)),
+replace: Some((Err(error), _)) => return Err(error),
+caught-by:
+    cineris-policy user_config::tests::a_store_that_is_not_the_persons_is_overwritten_by_a_yes
+    cineris-policy user_config::tests::an_unreadable_or_truncated_store_is_no_pin_and_says_why
+
+[break] a-commit-refuses-a-store-not-understood
+rule: A yes worked out over a store not understood is committed over it while it is still what it was.
+file: crates/cineris-policy/src/user_config.rs
+packages: cineris-policy
+in: commit
+find: let base = self.read_raw()?.map(|(_, base)| base);
+replace: let base = self.read()?.1;
+caught-by:
+    cineris-policy user_config::tests::a_store_that_is_not_the_persons_is_overwritten_by_a_yes
+
+[break] a-yes-keeps-the-revision
+rule: Each yes is at the next revision, the first at 1.
+file: crates/cineris-policy/src/user_config.rs
+packages: cineris-policy
+in: propose
+find: .checked_add(1)
+replace: .checked_add(0)
+caught-by:
+    cineris-policy user_config::tests::a_signed_pin_is_read_back_with_its_key_and_again_at_every_look
+
+[break] the-first-yes-is-not-at-one
+rule: Each yes is at the next revision, the first at 1.
+file: crates/cineris-policy/src/user_config.rs
+packages: cineris-policy
+in: propose
+find: None => (1, None)
+replace: None => (2, None)
+caught-by:
+    cineris-policy user_config::tests::no_file_is_no_pin_and_the_first_yes_is_revision_one
+
+[break] the-store-is-written-open-to-others
+rule: The store is written owner-only on every write.
+file: crates/cineris-policy/src/user_config.rs
+packages: cineris-policy
+in: write
+find: owner_only: true
+replace: owner_only: false
+caught-by:
+    cineris-policy user_config::tests::a_signed_pin_is_read_back_with_its_key_and_again_at_every_look

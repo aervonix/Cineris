@@ -161,10 +161,21 @@ struct Open {
     /// alone, a client that opens the session later included, and no
     /// grant answers it (a call whose arguments a hook replaced, step 28).
     people_only: bool,
-    /// For a trust question: the project of the session it was asked for,
-    /// whose trust alone a yes to it signs (the review of the permission
-    /// path).
-    project: Option<ProjectKey>,
+    /// For a trust question: what it was asked about, which alone a yes to
+    /// it signs: the project of the session it was asked for (the review of
+    /// the permission path), or the person's own configuration (the signed
+    /// approvals' third pull request).
+    project: Option<Subject>,
+}
+
+/// What a trust question is about: the unit a yes to it may sign.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Subject {
+    /// The trust of this project (`ApprovalProposal::Project`).
+    Project(ProjectKey),
+    /// The person's own configuration file (`ApprovalProposal::UserConfig`):
+    /// a yes or not now, never `never` or `keep`.
+    UserConfig,
 }
 
 /// The kinds of request, by the capability a client declares to be put
@@ -250,32 +261,49 @@ fn refused(code: &str, message: impl Into<String>) -> Box<ErrorData> {
 /// a yes is taken only to a proposal of the trust of the project the
 /// question was asked for (`project`): never of another project's, nor of
 /// another unit (the user's pins), which a signature over it would otherwise
-/// approve (the review of the permission path).
+/// approve (the review of the permission path). A question about the
+/// person's own configuration takes a yes only over a proposal of it, and
+/// neither `never` nor `keep` (the signed approvals' third pull request).
 fn trust_answer_problem(
     request: &ServerRequest,
     answer: &TrustResponse,
     verifier: Option<&cineris_policy::signed::Verifier>,
-    project: Option<&ProjectKey>,
+    project: Option<&Subject>,
 ) -> Option<&'static str> {
     let trusted_project = matches!(request, ServerRequest::Trust(request) if request.trusted);
+    let users = project == Some(&Subject::UserConfig);
     if answer.trusted
         && !answer.never
         && !answer.keep
         && let ServerRequest::Trust(asked) = request
         && let Some(proposal) = &asked.proposal
     {
-        let of_the_project = matches!(
-            proposal,
-            cineris_protocol::methods::ApprovalProposal::Project { key, .. }
-                if project == Some(key)
-        );
-        if !of_the_project {
-            return Some(
+        let fits =
+            if let cineris_protocol::methods::ApprovalProposal::Project { key, .. } = proposal {
+                project == Some(&Subject::Project(key.clone()))
+            } else {
+                users
+                    && matches!(
+                        proposal,
+                        cineris_protocol::methods::ApprovalProposal::UserConfig { .. }
+                    )
+            };
+        if !fits {
+            return Some(if users {
+                "What this question proposes is not your own configuration, which it asks \
+                 about, so no yes to it is taken. The question stays open."
+            } else {
                 "What this question proposes is not the trust of the project it was asked \
-                 about, so no yes to it is taken. The question stays open.",
-            );
+                 about, so no yes to it is taken. The question stays open."
+            });
         }
         return unsigned_yes(proposal, answer.signature.as_deref(), verifier);
+    }
+    if users && (answer.never || answer.keep) {
+        return Some(
+            "A question about your own configuration is answered yes, signed, or not now: \
+             `never` and `keep` are not answers to it. The question stays open.",
+        );
     }
     match answer {
         TrustResponse {
@@ -503,7 +531,36 @@ impl Clients {
         request: impl Fn(&RequestId) -> ServerRequest,
         project: ProjectKey,
     ) -> (RequestId, oneshot::Receiver<Answer>) {
-        self.put(session, asked, request, true, None, false, Some(project))
+        self.put(
+            session,
+            asked,
+            request,
+            true,
+            None,
+            false,
+            Some(Subject::Project(project)),
+        )
+    }
+
+    /// Puts the question about the person's own configuration to `asked`,
+    /// as [`ask_trust`](Self::ask_trust) puts a project's: a yes to it is
+    /// taken only signed over what it proposes of that configuration, and
+    /// only from a person (`user` clients).
+    pub(crate) fn ask_user_config(
+        &self,
+        session: &SessionId,
+        asked: &[u64],
+        request: impl Fn(&RequestId) -> ServerRequest,
+    ) -> (RequestId, oneshot::Receiver<Answer>) {
+        self.put(
+            session,
+            asked,
+            request,
+            true,
+            None,
+            true,
+            Some(Subject::UserConfig),
+        )
     }
 
     #[expect(
@@ -519,7 +576,7 @@ impl Clients {
         ends_with_askers: bool,
         judge: Option<Judge>,
         people_only: bool,
-        project: Option<ProjectKey>,
+        project: Option<Subject>,
     ) -> (RequestId, oneshot::Receiver<Answer>) {
         let number = self.next_request.fetch_add(1, Ordering::Relaxed) + 1;
         let id = RequestId::Number(i64::try_from(number).unwrap_or(i64::MAX));
@@ -1210,6 +1267,7 @@ mod tests {
                 trusted: false,
                 proposal: Some(proposal.clone()),
                 summary: Vec::new(),
+                unverified: false,
             });
             let (id, answer) = clients.ask_trust(
                 &session,

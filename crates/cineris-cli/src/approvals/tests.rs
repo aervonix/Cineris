@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 
 use cineris_base::secret_buf::SecretBuf;
-use cineris_core::{ApprovalsHeld, HeldKey};
+use cineris_core::{ApprovalsHeld, HeldKey, UserFileWithoutPin};
 use cineris_protocol::ids::Timestamp;
 
 use super::*;
@@ -9,6 +9,7 @@ use crate::test_home::{Home, PASSWORD};
 
 fn held(key: HeldKey) -> ApprovalsHeld {
     ApprovalsHeld {
+        user_config_carries: false,
         key,
         pins: 0,
         pins_held: Vec::new(),
@@ -180,12 +181,19 @@ fn a_reset_says_each_store_it_left_as_it_was() {
         projects: 1,
         stored: 3,
         learned: 3,
+        user_config: true,
+        user_config_set_aside: Some(
+            "The approval of your own configuration could not be read, so it counted for \
+             nothing, and it was moved aside to `~/x`: your next yes writes a new one."
+                .to_owned(),
+        ),
         left: vec![
             "~/.local/state/cineris/trust.toml could not be read".to_owned(),
             "a\u{1b}[2Jb".to_owned(),
         ],
     };
     let said = reset_text("key 0123", &report);
+    assert!(said.contains("moved aside to `~/x`"), "{said}");
     assert!(
         said.contains("off 2 of your own pins, 1 projects' trust and 3 projects' stored"),
         "{said}"
@@ -206,10 +214,13 @@ fn a_reset_says_each_store_it_left_as_it_was() {
         projects: 0,
         stored: 0,
         learned: 0,
+        user_config: false,
+        user_config_set_aside: None,
         left: Vec::new(),
     };
     let said = reset_text("key 0123", &none);
     assert!(!said.contains("Left as it was"));
+    assert!(!said.contains("moved aside"), "{said}");
     assert!(!said.contains("accepted commands"), "{said}");
 }
 
@@ -501,7 +512,13 @@ fn a_headless_runs_password_opens_the_approvals_or_goes_on_without_them() {
     let home = Home::new("approvals_headless_prompt");
     let project = home.core.project(&home.workspace).unwrap();
     assert_eq!(
-        open_at_start(&home.core, Some(&project), None),
+        open_at_start(
+            &home.core,
+            Some(&project),
+            &home.workspace,
+            None,
+            UserFileWithoutPin::Defaults
+        ),
         AtStart::GoesOn(None),
         "nothing to use"
     );
@@ -511,7 +528,13 @@ fn a_headless_runs_password_opens_the_approvals_or_goes_on_without_them() {
 
     let core = home.another_core();
     assert_eq!(
-        open_at_start(&core, Some(&project), None),
+        open_at_start(
+            &core,
+            Some(&project),
+            &home.workspace,
+            None,
+            UserFileWithoutPin::Defaults
+        ),
         AtStart::GoesOn(Some(NO_TERMINAL.to_owned()))
     );
     let mut script = Script::new(&[Typed::Password(WRONG), Typed::Password(PASSWORD)]);
@@ -566,4 +589,106 @@ fn a_server_whose_stores_cannot_be_read_says_so_and_asks_nothing() {
     assert!(said.contains("could not be read"), "{said}");
     assert!(said.contains(SERVE_WITHOUT), "{said}");
     assert!(!core.approvals_open());
+}
+
+/// A headless run at a terminal asks for the password exactly when the
+/// application does ([`asks_at_start`]; the signed approvals' third pull
+/// request, its second review, A): with a key set up and no store carrying
+/// a signature (the person's approval of their own file deleted by the
+/// model's code, say), a destination in the user's file that waits is
+/// asked about, not judged as if nobody could approve. With no key set up
+/// nothing asks because of the file; with no terminal a run says nothing
+/// more than before; once the approvals are open nothing asks again.
+#[test]
+fn a_run_at_a_terminal_asks_when_the_users_file_waits_and_a_key_is_set_up() {
+    let home = Home::new("approvals_asks_for_a_waiting_file");
+    let file = home.dirs.user_config.clone().unwrap();
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &file,
+        "[providers.anthropic]\nbase_url = \"https://elsewhere.example\"\n\n\
+         [usage]\nrefresh = [\"anthropic\"]\n",
+    )
+    .unwrap();
+    assert!(
+        home.core
+            .user_config_waiting(&home.workspace)
+            .unwrap()
+            .is_some(),
+        "the file waits with no key set up too"
+    );
+    assert!(
+        !asks_at_start(&home.core, None, &home.workspace),
+        "no key set up: nobody could approve, and nothing asks"
+    );
+
+    let key = home.put_key();
+    let core = home.another_core();
+    assert!(
+        !core.approvals_held(None).unwrap().to_use(),
+        "nothing carries a signature"
+    );
+    let waiting = core.user_config_waiting(&home.workspace).unwrap();
+    assert!(
+        waiting.as_ref().is_some_and(|waiting| waiting
+            .resources
+            .iter()
+            .any(|resource| resource.detail.contains("elsewhere.example"))),
+        "the destination waits for a yes: {waiting:?}"
+    );
+    assert!(
+        asks_at_start(&core, None, &home.workspace),
+        "a key is set up and the destination waits: the password is asked"
+    );
+    assert_eq!(
+        open_at_start(
+            &core,
+            None,
+            &home.workspace,
+            None,
+            UserFileWithoutPin::Defaults
+        ),
+        AtStart::GoesOn(None),
+        "with no terminal, said as before"
+    );
+    core.open_approvals(&key).unwrap();
+    assert!(!asks_at_start(&core, None, &home.workspace), "open already");
+}
+
+/// `cineris config approve`'s heading (the second review of the signed
+/// approvals' third pull request): where a key is set up and no approval
+/// of the user's file verifies, it cannot tell a first approval from a lost
+/// one and says that one may be gone; with no key set up it keeps the
+/// first question's words.
+#[test]
+fn config_approve_says_an_approval_may_be_lost_only_where_a_key_is_set_up() {
+    let home = Home::new("approvals_lost_heading");
+    let file = home.dirs.user_config.clone().unwrap();
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "[usage]\nrefresh = [\"anthropic\"]\n").unwrap();
+    let waiting = home
+        .core
+        .user_config_waiting(&home.workspace)
+        .unwrap()
+        .expect("it waits");
+    assert!(!waiting.unverified, "no key set up");
+    let text = crate::user_config::question_text(&waiting);
+    assert!(
+        text.starts_with(cineris_tui::view::dialog::USER_CONFIG_FIRST),
+        "{text}"
+    );
+
+    home.put_key();
+    let core = home.another_core();
+    let waiting = core
+        .user_config_waiting(&home.workspace)
+        .unwrap()
+        .expect("it waits");
+    assert!(waiting.unverified, "a key is set up and nothing verifies");
+    let text = crate::user_config::question_text(&waiting);
+    assert!(
+        text.starts_with(cineris_tui::view::dialog::USER_CONFIG_UNVERIFIED)
+            && text.contains("refresh"),
+        "{text}"
+    );
 }

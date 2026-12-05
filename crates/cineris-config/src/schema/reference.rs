@@ -3,6 +3,7 @@
 //! change takes effect.
 
 use super::{KeyInfo, Kind, keys};
+use crate::user_pin::UserClass;
 
 /// The reference page as Markdown, ending with a newline. The same input
 /// always gives the same bytes.
@@ -38,6 +39,17 @@ pub fn reference_page() -> String {
          applies, a first limit where there was none applies only after the user has trusted the \
          project (a limit of nothing would stop every turn), and a higher one is ignored, with a \
          warning, trusted or not. A few keys depend on the value, and say how.\n\
+         - **From your own file.** What your own configuration file may do with the key without \
+         your yes, given with your approvals' password ([08-configuration.md](\
+         ../architecture/08-configuration.md#what-your-own-file-may-do)). *free*: it applies at \
+         once. *protective*: the narrower of the file's value and the one you approved applies, \
+         and a restriction the file dropped stays in force until you approve its removal. \
+         *pinned*: a change waits for your yes, and the approved value applies until then; with \
+         no approval, the default. *pinned, the file's with no approval*: the same where you \
+         have approved the file, or where your approvals are open; the file's value as it is \
+         where you have approved nothing and nobody can approve in the run (no approvals set \
+         up, or not open), so that such a run can reach its model. The profiles your file \
+         defines are judged by the same classes.\n\
          - **Takes effect.** When a change to the key reaches a running harness: *at once*, at \
          the *next epoch* (it shapes the prompt, the tool list or the model), or after a \
          *restart*.\n\
@@ -60,8 +72,9 @@ pub fn reference_page() -> String {
             };
             page.push_str(&format!(
                 "\n## {heading}\n\n\
-                 | Key | Type | Default | From a project | Takes effect | What it is |\n\
-                 |---|---|---|---|---|---|\n"
+                 | Key | Type | Default | From a project | From your own file | Takes effect | \
+                 What it is |\n\
+                 |---|---|---|---|---|---|---|\n"
             ));
         }
         page.push_str(&row(key));
@@ -76,18 +89,29 @@ pub fn reference_page() -> String {
          project's file cannot set anything in a section marked *user only*, and a section marked \
          *runs code* waits for trust.\n\
          \n\
-         | Section | From a project | What it will hold |\n\
-         |---|---|---|\n",
+         | Section | From a project | From your own file | What it will hold |\n\
+         |---|---|---|---|\n",
     );
     for key in keys.iter().filter(|key| key.kind.is_none()) {
         let section = key.path.trim_end_matches(".*");
         page.push_str(&format!(
-            "| `[{section}]` | {} | {} |\n",
+            "| `[{section}]` | {} | {} | {} |\n",
             key.trust.describe(),
+            user_column(key),
             cell(&key.doc)
         ));
     }
     page
+}
+
+/// What the user's own file may do with the key, as the column says it.
+fn user_column(key: &KeyInfo) -> &'static str {
+    match key.user {
+        UserClass::Free => "free",
+        UserClass::Protective => "protective",
+        UserClass::Pinned if key.kept_without_pin => "pinned, the file's with no approval",
+        UserClass::Pinned => "pinned",
+    }
 }
 
 fn row(key: &KeyInfo) -> String {
@@ -111,9 +135,10 @@ fn row(key: &KeyInfo) -> String {
         None => "not set".to_owned(),
     };
     format!(
-        "| `{}` | {kind}{range}{joined} | {default} | {} | {} | {}{enforced} |\n",
+        "| `{}` | {kind}{range}{joined} | {default} | {} | {} | {} | {}{enforced} |\n",
         key.path,
         key.trust.describe(),
+        user_column(key),
         key.effect.map(|effect| effect.as_str()).unwrap_or_default(),
         cell(&key.doc),
     )
@@ -189,7 +214,7 @@ mod tests {
         };
         assert_eq!(
             line("retry.attempts"),
-            "| `retry.attempts` | whole number, 1 to 20 | `5` | raises cost | at once | The most \
+            "| `retry.attempts` | whole number, 1 to 20 | `5` | raises cost | free | at once | The most \
              attempts for one request, the first included. From a project, after trust: each \
              attempt can be paid for. |"
         );
@@ -199,9 +224,17 @@ mod tests {
             "{rules}"
         );
         assert!(rules.ends_with("Fails closed. |"), "{rules}");
-        assert!(line("model.main").contains("| not set | raises cost | next epoch |"));
-        assert!(line("model.reasoning").contains("| preference | next epoch |"));
-        assert!(line("providers.*.base_url").contains("| user only |"));
+        assert!(line("model.main").contains("| not set | raises cost | free | next epoch |"));
+        assert!(line("model.reasoning").contains("| preference | free | next epoch |"));
+        assert!(
+            line("providers.*.base_url")
+                .contains("| user only | pinned, the file's with no approval |")
+        );
+        assert!(line("shell.program").contains("| user only | pinned |"));
+        assert!(line("permissions.mode").contains("| protective |"));
+        assert!(line("providers.*.idle_timeout").contains("| user only | free |"));
+        assert!(page.contains("| `[http]` | user only | pinned, the file's with no approval |"));
+        assert!(page.contains("| `[tools]` | user only | pinned |"));
         assert!(line("model.speed").contains("| `\"standard\"` |"));
         assert!(line("credentials.store").contains("`\"auto\"`, `\"file\"`, `\"keychain\"`"));
     }

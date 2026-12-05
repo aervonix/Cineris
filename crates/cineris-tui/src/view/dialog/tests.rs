@@ -537,6 +537,7 @@ fn every_field_of_the_trust_question_escapes_what_acts_unseen() {
                 hash: None,
             },
         ],
+        unverified: false,
     };
     let view = TrustView {
         answers: answers(),
@@ -550,6 +551,76 @@ fn every_field_of_the_trust_question_escapes_what_acts_unseen() {
         width,
         &["workspace", "detail", "rule", "(profile ci"],
     );
+}
+
+/// The question about the user's own configuration file (the signed
+/// approvals' third pull request; the design note's "What a person
+/// reads"): titled for the file, each change a row of its key, its value
+/// and what was approved, then what narrows and applies already, and the
+/// request's summary; the first question after the upgrade says what is
+/// new.
+#[test]
+fn the_users_own_file_is_asked_about_as_the_design_reads() {
+    use cineris_protocol::methods::ApprovalProposal;
+    let request = |revision: u64| TrustRequest {
+        session_id: SessionId::from("s_1"),
+        trusted: false,
+        proposal: Some(ApprovalProposal::UserConfig {
+            revision,
+            content: "[permissions]\nmode = \"unrestricted\"\n".to_owned(),
+        }),
+        summary: vec!["Signs your configuration file as it is now.".to_owned()],
+        workspace: "app".to_owned(),
+        resources: vec![TrustResource {
+            kind: TrustResourceKind::UserSetting,
+            name: "permissions.mode".to_owned(),
+            detail: "`permissions.mode = \"unrestricted\"`: approved `\"supervised\"`".to_owned(),
+            changed: true,
+            hash: None,
+        }],
+        unverified: false,
+    };
+    let view = TrustView {
+        answers: answers(),
+        answers_hidden: false,
+        detail_rows: 10,
+        unsaid: false,
+    };
+    let rows = text(&trust(&request(3), &view, 120, &look())).join("\n");
+    for words in [
+        "Approve what your configuration file widens?",
+        "Your configuration file has changes that widen",
+        "setting",
+        "permissions.mode = \"unrestricted\"",
+        "approved `\"supervised\"`",
+        "Signs your configuration file as it is now.",
+    ] {
+        assert!(rows.contains(words), "{words:?} is not drawn: {rows}");
+    }
+    assert!(!rows.contains("Trust this project"), "{rows}");
+    let first = text(&trust(&request(1), &view, 120, &look())).join("\n");
+    let opening: String = crate::view::dialog::USER_CONFIG_FIRST
+        .chars()
+        .take(40)
+        .collect();
+    assert!(first.contains(&opening), "{first}");
+    // No approval verifies though a key is set up: a lost one cannot be
+    // told from a first, and the heading says both, at any revision.
+    for revision in [1, 3] {
+        let mut lost = request(revision);
+        lost.unverified = true;
+        let rows = text(&trust(&lost, &view, 120, &look())).join("\n");
+        assert!(
+            rows.contains("No approval of your configuration file could be verified")
+                && rows.contains("that approval is gone"),
+            "{rows}"
+        );
+        assert!(!rows.contains(&opening), "{rows}");
+        assert!(
+            !rows.contains("Your configuration file has changes"),
+            "{rows}"
+        );
+    }
 }
 
 /// Each line of a resource's detail is a row of its own: an extension's
@@ -573,6 +644,7 @@ fn each_line_of_a_trust_resources_detail_begins_a_row() {
             changed: false,
             hash: None,
         }],
+        unverified: false,
     };
     let view = TrustView {
         answers: answers(),
@@ -740,6 +812,7 @@ fn a_keep_of_servers_and_hooks_is_for_this_run() {
             resources: kinds.into_iter().map(resource).collect(),
             proposal: None,
             summary: Vec::new(),
+            unverified: false,
         };
         let said = trust_answers_said(&request, true);
         assert!(
@@ -757,6 +830,7 @@ fn a_keep_of_servers_and_hooks_is_for_this_run() {
         ],
         proposal: None,
         summary: Vec::new(),
+        unverified: false,
     };
     let said = trust_answers_said(&mixed, true);
     assert!(

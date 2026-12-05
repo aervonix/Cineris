@@ -809,9 +809,10 @@ mod tests {
     }
 
     fn loaded(user: &[(&str, HookSettings)], project: Vec<ProjectHook>) -> Loaded {
-        let mut options = cineris_config::LoadOptions::new(cineris_config::Env::empty(
-            cineris_config::Platform::CURRENT,
-        ));
+        let mut options = cineris_config::LoadOptions::new(
+            cineris_config::Env::empty(cineris_config::Platform::CURRENT),
+            cineris_config::UserPinState::FileAsIs,
+        );
         // Nothing of the machine's is read: no managed file, no user's.
         options.dirs.managed_config = None;
         options.dirs.user_config = None;

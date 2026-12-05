@@ -63,6 +63,9 @@ pub enum Unit {
     Knowledge,
     /// What an approved extension registered, beside its pin.
     Registration,
+    /// The user's own configuration file, pinned whole
+    /// (`user-config.toml`; [`crate::user_config`]).
+    UserConfig,
 }
 
 impl Unit {
@@ -79,6 +82,7 @@ impl Unit {
             Self::StoredApprovals => "stored approvals",
             Self::Knowledge => "knowledge",
             Self::Registration => "registration",
+            Self::UserConfig => "user config",
         }
     }
 }
@@ -435,6 +439,18 @@ pub(crate) fn knowledge_statement(
         .finish()
 }
 
+/// The statement of the user's own configuration, pinned whole: the
+/// revision, then the pinned content's canonical text, as it is. The
+/// content is `cineris-config`'s to make canonical; here it is opaque text.
+/// The store and [`statement_of`] both make it here, so that they cannot
+/// differ.
+pub(crate) fn user_config_statement(revision: u64, content: &str) -> Statement {
+    Statement::build(Unit::UserConfig)
+        .number(revision)
+        .text(content)
+        .finish()
+}
+
 fn sort(pins: &mut [SignedPin<'_>]) {
     pins.sort_by(|a, b| (a.kind, a.name).cmp(&(b.kind, b.name)));
 }
@@ -587,6 +603,9 @@ pub fn statement_of(
                 shared.push(hash);
             }
             knowledge_statement(key.as_str(), *revision, &mut entries, &mut shared)
+        }
+        ApprovalProposal::UserConfig { revision, content } => {
+            user_config_statement(*revision, content)
         }
     })
 }

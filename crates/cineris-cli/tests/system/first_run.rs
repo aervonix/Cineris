@@ -177,7 +177,9 @@ fn sys_the_first_run_in_an_empty_home_reaches_a_working_session() {
         !raw(&session).contains(KEY),
         "the variable's value was drawn"
     );
-    // The instructions left unpicked never reached the model.
+    // The instructions left unpicked never reached the model: `compat.*`
+    // is protective in the user's own file, and `false` its narrow side,
+    // so it applies with no approvals set up.
     let requests = machine.server.requests();
     assert!(
         !requests
