@@ -230,3 +230,23 @@ replace: "tui.never"
 caught-by:
     cineris-config::it user_pin::every_key_has_a_user_class
     cineris-config::it generated::the_generated_configuration_files_are_current
+
+[break] the-question-hides-that-no-approval-verifies
+rule: Where the person's approvals are open and no approval of the user's file verifies, the question about it says so (`unverified`), so that a lost approval is not passed off as a first.
+file: crates/cineris-core/src/user_config.rs
+packages: cineris-core
+in: look
+find: unverified: matches!(options.user_pin, UserPinState::AwaitingYes)
+replace: unverified: false
+caught-by:
+    cineris-core::it user_config::with_the_approvals_open_a_store_that_does_not_check_holds_a_providers_destination
+
+[break] the-listing-hides-that-no-approval-verifies
+rule: Before the password, where a key is set up and no approval of the user's file carries a signature, the listing says so (`unverified`).
+file: crates/cineris-core/src/user_config.rs
+packages: cineris-core,cineris-cli
+in: user_config_waiting
+find: unverified: matches!(options.user_pin, UserPinState::AwaitingYes)
+replace: unverified: false
+caught-by:
+    cineris-cli::bin/cineris approvals::tests::config_approve_says_an_approval_may_be_lost_only_where_a_key_is_set_up

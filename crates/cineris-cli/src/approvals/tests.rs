@@ -654,3 +654,41 @@ fn a_run_at_a_terminal_asks_when_the_users_file_waits_and_a_key_is_set_up() {
     core.open_approvals(&key).unwrap();
     assert!(!asks_at_start(&core, None, &home.workspace), "open already");
 }
+
+/// `cineris config approve`'s heading (the second review of the signed
+/// approvals' third pull request): where a key is set up and no approval
+/// of the user's file verifies, it cannot tell a first approval from a lost
+/// one and says that one may be gone; with no key set up it keeps the
+/// first question's words.
+#[test]
+fn config_approve_says_an_approval_may_be_lost_only_where_a_key_is_set_up() {
+    let home = Home::new("approvals_lost_heading");
+    let file = home.dirs.user_config.clone().unwrap();
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "[usage]\nrefresh = [\"anthropic\"]\n").unwrap();
+    let waiting = home
+        .core
+        .user_config_waiting(&home.workspace)
+        .unwrap()
+        .expect("it waits");
+    assert!(!waiting.unverified, "no key set up");
+    let text = crate::user_config::question_text(&waiting);
+    assert!(
+        text.starts_with(cineris_tui::view::dialog::USER_CONFIG_FIRST),
+        "{text}"
+    );
+
+    home.put_key();
+    let core = home.another_core();
+    let waiting = core
+        .user_config_waiting(&home.workspace)
+        .unwrap()
+        .expect("it waits");
+    assert!(waiting.unverified, "a key is set up and nothing verifies");
+    let text = crate::user_config::question_text(&waiting);
+    assert!(
+        text.starts_with(cineris_tui::view::dialog::USER_CONFIG_UNVERIFIED)
+            && text.contains("refresh"),
+        "{text}"
+    );
+}
