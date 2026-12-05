@@ -72,6 +72,7 @@ A review of this part and the first part's fixes (2026-12-05) found the C4 core 
 - **The docs said less than the code refuses** (WSL by interop alone, four privileges, no `microk8s`, root as a residual): `security.md`, page 06 and decision 0045 now say what the code refuses.
 - **A `sudo` password typed in a shell the model's code can change** is a residual stated in `security.md`, §3, and decision 0045, and set-up's offer says it on Linux before it asks (`approvals::anchor::sudo_caution`): install the anchor from another account or a root console. Whether to refuse every Linux user who can `sudo`, as Windows refuses an administrator, is with the owner, beside C4.
 - **WSL is told by its marks too** (`WSLInterop`, `WSLInterop-late`, `/run/WSL`), and `C:\ProgramData` itself, which is not checked, is a residual ([admin-anchor-base.md](admin-anchor-base.md), "Review fixes").
+- **The breaks, merged** into `mutations/signed-approvals-admin-anchor.breaks` (51): **all 51 caught.** The 34 outside `xtask` by `cargo xtask mutate --jobs 2` on a hosted Linux runner, whose user is in `docker`, so that `read-not-asking-holds-here` bites there too (try run 47549754416). The 17 of `xtask` (the rule's 16 and the constructor break the repository's rules test catches) by hand on the reference machine, each applied and the tests its `caught-by` names run, since `mutate`'s baseline runs every `xtask` test and one fails until the owner's edit in the third pull request lands; `cargo xtask mutate signed-approvals-admin-anchor` judges them after it.
 
 ## Left open
 
