@@ -64,11 +64,12 @@ use cineris_ext::folder::Snapshot;
 use cineris_ext::manifest::Manifest;
 use cineris_policy::signed::{Signature, Verifier};
 use cineris_policy::{Approved as Pinned, Definition, PinChange, PinProposal, PinStore};
+use cineris_protocol::TurnId;
 use cineris_protocol::lease::{Level, RuleAction};
 use cineris_protocol::methods::{
     Empty, ExtensionReviewRequest, ReviewApproved, ReviewCall, ReviewCommand, ReviewFile,
     ReviewHook, ReviewRegistered, ReviewTest, ReviewThere, ReviewThereFolder,
-    ReviewThereUnreadable, ReviewTool, TrustResourceKind,
+    ReviewThereUnreadable, ReviewTool, TrustResourceKind, TurnStartResult,
 };
 use cineris_tools::{
     BoxFuture, Concurrency, ConcurrencyClass, Effect, Plan, PlanCx, RunCx, SourceKind, Tool,
@@ -79,7 +80,7 @@ use serde_json::Value as Json;
 use super::approving::{Approval, Approve, Approved, NotApproved};
 use super::found::{shown_path, with_paths_shown};
 use crate::core::Inner;
-use crate::policy::EnginePolicy;
+use crate::policy::{EnginePolicy, PersonAnswer};
 use crate::sandbox::SessionSandbox;
 
 /// The tool's name.
@@ -108,11 +109,13 @@ each test names a `target` (`{\"tool\": NAME}`, `{\"command\": NAME}` or `{\"hoo
 {\"event\": EVENT, \"place\": 0}}`), its `input`, the `answers` the simulated host gives in \
 turn (`{\"function\": \"exec\", \"result\": …}` or `{\"function\": …, \"error\": …}`), and \
 optionally `expect` (`{\"result\": …}` or `{\"error_contains\": …}`). A failure comes back to \
-you to fix. Once approved, its tools are called through `tool_call` as `name/tool`.";
+you to fix. Once approved, its tools are called through `tool_call` as `name/tool`.\n\nTo \
+change one of the person's own extensions, `action: \"source\"` with its `name` alone gives its \
+files as they approved them; they may be asked first.";
 
 /// The proposal its arguments give, read strictly: a field it does not
 /// know is refused, as its schema says.
-fn read_arguments(args: &Json) -> Result<Proposal, ToolError> {
+fn read_arguments(args: &Json) -> Result<Call, ToolError> {
     let size = serde_json::to_vec(args).map_or(usize::MAX, |bytes| bytes.len());
     if size > MAX_ARGUMENT_BYTES {
         return Err(ToolError::invalid(format!(
@@ -132,21 +135,35 @@ fn read_arguments(args: &Json) -> Result<Proposal, ToolError> {
             shown_to_the_model(unknown)
         )));
     }
-    match object.get("action") {
-        None | Some(Json::Null) => {}
-        Some(Json::String(action)) if action == "propose" => {}
+    let source = match object.get("action") {
+        None | Some(Json::Null) => false,
+        Some(Json::String(action)) if action == "propose" => false,
+        Some(Json::String(action)) if action == "source" => true,
         Some(other) => {
             return Err(invalid(&format!(
-                "`action` is `propose`, and `{}` is not",
+                "`action` is `propose` or `source`, and `{}` is neither",
                 shown_to_the_model(&other.to_string())
             )));
         }
-    }
+    };
     let name = object
         .get("name")
         .and_then(Json::as_str)
         .ok_or_else(|| invalid("`name` is the extension's name, as text"))?
         .to_owned();
+    if source {
+        // A read names the extension and nothing else: no file or test
+        // of a proposal goes with it.
+        if let Some(given) = ["files", "tests"]
+            .into_iter()
+            .find(|key| object.get(*key).is_some_and(|value| !value.is_null()))
+        {
+            return Err(invalid(&format!(
+                "`source` takes `name` alone, and `{given}` was given with it"
+            )));
+        }
+        return Ok(Call::Source { name });
+    }
     let listed = object
         .get("files")
         .and_then(Json::as_array)
@@ -176,10 +193,29 @@ fn read_arguments(args: &Json) -> Result<Proposal, ToolError> {
             ))
         })?,
     };
-    Ok(Proposal { name, files, tests })
+    Ok(Call::Propose(Proposal { name, files, tests }))
 }
 
-/// A planned call: the proposal as the arguments gave it.
+/// A planned call, as its arguments gave it.
+#[derive(Debug)]
+enum Call {
+    /// `propose`, the default: an extension for the person's review.
+    Propose(Proposal),
+    /// `source`: the files of the user's approved extension `name`, as the
+    /// person approved them (section 8).
+    Source {
+        /// The extension's name.
+        name: String,
+    },
+}
+
+/// A planned `source` read: the extension it names.
+#[derive(Debug)]
+struct SourceRead {
+    name: String,
+}
+
+/// A proposal, as the arguments gave it.
 #[derive(Debug)]
 struct Proposal {
     name: String,
@@ -221,8 +257,12 @@ pub(crate) struct ProposeParts {
     /// pins, rather than refused.
     pub(crate) unlocks: bool,
     /// The session's review put while the approvals were locked, which
-    /// `Core::propose_review` proposes the pins for.
+    /// `Core::propose_review` proposes the pins for, and the turns in which
+    /// the person named an extension through `/extend`.
     pub(crate) slot: Arc<ReviewSlot>,
+    /// The session's extensions loaded now: which of the user's stand
+    /// approved in it, which the `source` read reaches.
+    pub(crate) scripts: Arc<super::ScriptHooks>,
 }
 
 /// The session's review waiting for its answer: the mark to put it again
@@ -235,8 +275,21 @@ pub(crate) struct ProposeParts {
 /// and the file it writes), which the protocol's view of it cannot rebuild;
 /// the open question is given the view, for the answer's check. The tool
 /// runs alone, so a session has at most one review open.
+///
+/// It also keeps the session's marks of `/extend <name> …` (section 6):
+/// each turn a person's `/extend` started or steered, with the user's
+/// extension it named, which the `source` read takes as the person's
+/// leave to read in that turn without asking.
 #[derive(Default)]
-pub(crate) struct ReviewSlot(Mutex<Option<Waiting>>);
+pub(crate) struct ReviewSlot {
+    waiting: Mutex<Option<Waiting>>,
+    /// The latest [`NAMED_KEPT`] marks, oldest first.
+    named: Mutex<std::collections::VecDeque<(TurnId, String)>>,
+}
+
+/// How many turns' marks of `/extend <name>` a session keeps: a turn
+/// running and a few queued behind it.
+const NAMED_KEPT: usize = 8;
 
 /// A review waiting for its answer.
 struct Waiting {
@@ -259,18 +312,48 @@ struct Waiting {
 }
 
 impl ReviewSlot {
+    /// Hands a prompt to the loop through `start`, and marks the turn it
+    /// belongs to as one in which the person named their extension `name`
+    /// through `/extend` (section 6). The mark is made under the same lock
+    /// [`named_in`](Self::named_in) reads it by, before the lock is let go,
+    /// so that no call of that turn can look between the prompt's handing
+    /// and its mark. A prompt refused is marked nowhere.
+    pub(crate) fn naming<E>(
+        &self,
+        name: String,
+        start: impl FnOnce() -> Result<TurnStartResult, E>,
+    ) -> Result<TurnStartResult, E> {
+        let mut named = self.named.lock().unwrap_or_else(PoisonError::into_inner);
+        let started = start()?;
+        if named.len() == NAMED_KEPT {
+            named.pop_front();
+        }
+        named.push_back((started.turn_id.clone(), name));
+        Ok(started)
+    }
+
+    /// Whether the person named their extension `name` through `/extend`
+    /// in the turn `turn`.
+    pub(crate) fn named_in(&self, turn: &TurnId, name: &str) -> bool {
+        self.named
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|(marked, named)| marked == turn && named == name)
+    }
+
     fn put(&self, waiting: Waiting) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(waiting);
+        *self.waiting.lock().unwrap_or_else(PoisonError::into_inner) = Some(waiting);
     }
 
     fn clear(&self) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *self.waiting.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// Marks the review of `hash` waiting here to be put again at its
     /// answer, if that answer is a failed one: said whether it waits.
     pub(crate) fn ask_again(&self, hash: &str) -> bool {
-        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut slot = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
         match slot.as_mut().filter(|locked| locked.hash.to_hex() == hash) {
             Some(locked) => {
                 locked.again = true;
@@ -283,7 +366,7 @@ impl ReviewSlot {
     /// Whether the review of `hash` was marked to be put again, which takes
     /// the mark.
     fn take_again(&self, hash: &ContentHash) -> bool {
-        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut slot = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
         slot.as_mut()
             .filter(|locked| locked.hash == *hash)
             .is_some_and(|locked| std::mem::take(&mut locked.again))
@@ -291,7 +374,7 @@ impl ReviewSlot {
 
     /// The proposal made for the review, once there is one.
     fn proposal(&self) -> Option<PinProposal> {
-        self.0
+        self.waiting
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_ref()
@@ -312,7 +395,7 @@ impl ReviewSlot {
         verifier: &Verifier,
         give: impl FnOnce(cineris_protocol::methods::ApprovalProposal) -> bool,
     ) -> Result<cineris_protocol::methods::ApprovalProposal, String> {
-        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut slot = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(locked) = slot
             .as_mut()
             .filter(|locked| locked.locked && locked.hash.to_hex() == hash)
@@ -359,6 +442,10 @@ pub(crate) struct ProposeTool {
     /// The hashes the person rejected in this session: asked again,
     /// they are refused without asking.
     rejected: Mutex<BTreeSet<ContentHash>>,
+    /// The names of the extensions the model proposed and the person
+    /// approved in this session: a `source` read of one is not asked
+    /// (section 8).
+    proposed: Mutex<BTreeSet<String>>,
 }
 
 impl ProposeTool {
@@ -369,6 +456,7 @@ impl ProposeTool {
             parts,
             approve,
             rejected: Mutex::new(BTreeSet::new()),
+            proposed: Mutex::new(BTreeSet::new()),
         }
     }
 }
@@ -390,8 +478,8 @@ const SCHEMA: &str = r#"{
     "properties": {
         "action": {
             "type": "string",
-            "enum": ["propose"],
-            "description": "`propose`, the default."
+            "enum": ["propose", "source"],
+            "description": "`propose`, the default, or `source`."
         },
         "name": {
             "type": "string",
@@ -427,7 +515,7 @@ const SCHEMA: &str = r#"{
             }
         }
     },
-    "required": ["name", "files"],
+    "required": ["name"],
     "additionalProperties": false
 }"#;
 
@@ -443,7 +531,23 @@ impl Tool for ProposeTool {
     }
 
     fn plan(&self, args: &Json, _cx: &PlanCx) -> Result<Plan, ToolError> {
-        let proposal = read_arguments(args)?;
+        let proposal = match read_arguments(args)? {
+            Call::Propose(proposal) => proposal,
+            // A read: its `ext` effect is what a rule on the tool's name
+            // matches, as a proposal's is. It changes nothing of the
+            // session, and its own question is put as it runs.
+            Call::Source { name } => {
+                let summary = format!(
+                    "Read the files of the extension `{}` as the person approved them",
+                    shown_to_the_model(&name)
+                );
+                return Ok(Plan::new(summary, SourceRead { name })
+                    .with_effect(Effect::Ext {
+                        tool: NAME.to_owned(),
+                    })
+                    .with_concurrency(Concurrency::Exclusive));
+            }
+        };
         let summary = format!(
             "Propose the extension `{}` for the person's review",
             shown_to_the_model(&proposal.name)
@@ -466,6 +570,10 @@ impl Tool for ProposeTool {
         _out: &'a mut dyn ToolOutput,
     ) -> BoxFuture<'a, ToolResult> {
         Box::pin(async move {
+            if let Some(read) = plan.args::<SourceRead>() {
+                let name = read.name.clone();
+                return self.source(&name, cx).await;
+            }
             let proposal = match plan.into_args::<Proposal>() {
                 Ok(proposal) => proposal,
                 Err(error) => return error.into_result(),
@@ -745,7 +853,15 @@ impl ProposeTool {
                 signature,
             };
             match self.approve.approve(approval).await {
-                Ok(approved) => return approved_result(&proposal.name, &approved),
+                Ok(approved) => {
+                    // The model wrote it, as the person approved it: a read
+                    // of its files in this session is not asked.
+                    self.proposed
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(proposal.name.clone());
+                    return approved_result(&proposal.name, &approved);
+                }
                 Err(NotApproved::Moved(why)) => {
                     asked.push(format!("their pins changed under their yes: {why}"));
                 }
@@ -877,6 +993,234 @@ impl ProposeTool {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .contains(hash)
+    }
+}
+
+/// What the model is told before the files a `source` read gives: whose
+/// they are, that they are the approved version from its kept copy and
+/// not the folder as it is now, and how unseen characters are written.
+fn source_heading(name: &str, hash: &ContentHash, files: usize, bytes: usize) -> String {
+    format!(
+        "These are the files of the extension `{}` as the person approved them (the version \
+         {hash}, {}): read from the copy kept when they approved it, not from its folder as \
+         it is now. Each character that acts unseen is written as its escape, and a file \
+         that is not text is named and not shown. To change it, propose the whole new version \
+         under the same name with `{NAME}`.",
+        in_code(name),
+        files_and_size(files, bytes)
+    )
+}
+
+/// `3 files, 12 KiB`: how many files, and their size, as the person is
+/// told what a read sends.
+fn files_and_size(files: usize, bytes: usize) -> String {
+    let files = if files == 1 {
+        "1 file".to_owned()
+    } else {
+        format!("{files} files")
+    };
+    let size = if bytes < 1024 {
+        format!("{bytes} bytes")
+    } else {
+        format!("{} KiB", bytes.div_ceil(1024))
+    };
+    format!("{files}, {size}")
+}
+
+/// The files of an approved copy as the model is given them: each under a
+/// line naming its path, its text with every character that acts unseen
+/// written as its escape (variation selectors included, as the checks'
+/// texts are), its lines and tabs kept; a file that is not UTF-8 is named
+/// with its size, and not shown.
+fn source_text(files: &[(String, Vec<u8>)]) -> String {
+    let mut text = String::new();
+    for (path, content) in files {
+        let path = cineris_base::visible_to_the_model(path);
+        match std::str::from_utf8(content) {
+            Ok(content) => {
+                let shown = cineris_base::visible_keeping(content, &['\n', '\t']);
+                let shown = cineris_base::selectors_escaped(&shown);
+                text.push_str(&format!("\n\n--- `{path}` ---\n{shown}"));
+            }
+            Err(_) => text.push_str(&format!(
+                "\n\n--- `{path}`: not text, {} bytes, not shown ---",
+                content.len()
+            )),
+        }
+    }
+    text
+}
+
+impl ProposeTool {
+    /// `source`: the files of the user's extension `name` that stands
+    /// approved in this session, as the person approved them (section 8),
+    /// read from its approved copy at the hash its pin approves now, checked
+    /// by that hash; never from its folder. A project's, a held one, an
+    /// unknown name, a copy that is not kept or does not hash, and the
+    /// approvals locked are refused, with nothing read. It is asked of a
+    /// person each time ("allow once" or "deny"), unless the model proposed
+    /// it and the person approved it in this session, or the person named
+    /// it through `/extend` in this turn; with no person to ask, it is
+    /// refused.
+    async fn source(&self, name: &str, cx: &RunCx) -> ToolResult {
+        let shown = in_code(name);
+        if cx.cancel.is_cancelled() {
+            return ToolResult::interrupted(format!(
+                "`{NAME}` was interrupted before it read anything."
+            ));
+        }
+        let Some(call) = cx.call.clone() else {
+            return ToolResult::error(format!(
+                "`{NAME}` reads an extension's files only as a call of a turn, whose person can \
+                 be asked."
+            ));
+        };
+        let loaded = self.parts.scripts.extensions();
+        let users = loaded.iter().find(|one| {
+            one.name() == name && one.approved().source == cineris_ext::source::Source::User
+        });
+        let Some(extension) = users else {
+            if loaded.iter().any(|one| {
+                one.name() == name && one.approved().source == cineris_ext::source::Source::Project
+            }) {
+                return ToolResult::denied(format!(
+                    "`{shown}` is this project's extension, in `.cineris/extensions/` of the \
+                     workspace: read its files there with `read`. `source` reads only the \
+                     person's own extensions."
+                ));
+            }
+            let why = self
+                .parts
+                .scripts
+                .why_not_loaded(name)
+                .map(|why| format!(" It is not loaded in this session: {why}"))
+                .unwrap_or_default();
+            return ToolResult::denied(format!(
+                "No extension of the person's own named `{shown}` stands approved in this \
+                 session, so nothing was read.{why} Only the files of a version they approved \
+                 are given, never a held or changed one."
+            ));
+        };
+        let loaded_hash = extension.approved().hash;
+        let Some(core) = self.parts.core.upgrade() else {
+            return ToolResult::error("The harness is ending, so nothing was read.".to_owned());
+        };
+        let Some(verifier) = core.person.verifier() else {
+            return ToolResult::denied(
+                "The person's approvals are not open in this session, so which version of it \
+                 they approve cannot be read, and nothing was read."
+                    .to_owned(),
+            );
+        };
+        drop(core);
+        let (Some(pins), Some(state)) = (self.parts.pins.clone(), self.parts.state.clone()) else {
+            return ToolResult::error(
+                "This session has no state directory, where the approved versions are kept, so \
+                 nothing was read."
+                    .to_owned(),
+            );
+        };
+        // The pin that approves it now, read with the open key, and the
+        // copy of that version, checked by its hash: never the folder.
+        let store = PinStore::new(&pins, Arc::clone(&self.parts.clock));
+        let wanted = name.to_owned();
+        let read = run_blocking(&cx.cancel, move |_| {
+            let pinned = store
+                .pins(Some(&verifier))
+                .map_err(|error| format!("the person's pins could not be read: {error}"))?
+                .get(&TrustResourceKind::Extension, &wanted)
+                .map(|pin| pin.hash);
+            let Some(hash) = pinned.filter(|hash| *hash == loaded_hash) else {
+                return Err(
+                    "the version this session loaded is not the one the person's pins approve \
+                     now"
+                    .to_owned(),
+                );
+            };
+            let copy = super::approving::copies::read(&state, &hash).map_err(|why| {
+                format!(
+                    "the copy of the version they approved, kept when they approved it, cannot \
+                     be read ({why}), and nothing is read from its folder in its place"
+                )
+            })?;
+            let files: Vec<(String, Vec<u8>)> = copy
+                .files()
+                .map(|(path, content)| (path.to_owned(), content.to_vec()))
+                .collect();
+            Ok((copy.hash(), files))
+        })
+        .await;
+        let (hash, files) = match read {
+            Ok(Ok(read)) => read,
+            Ok(Err(why)) => {
+                return ToolResult::error(format!("The files of `{shown}` were not read: {why}."));
+            }
+            Err(_) => {
+                return ToolResult::interrupted(format!(
+                    "`{NAME}` was interrupted before it read anything."
+                ));
+            }
+        };
+        let bytes: usize = files.iter().map(|(_, content)| content.len()).sum();
+        let exempt = self
+            .proposed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(name)
+            || self.parts.slot.named_in(&call.turn, name);
+        if !exempt {
+            let asked = format!(
+                "The agent asks to read the files of the extension `{shown}` as you approved \
+                 them: {}, sent to the model's provider.",
+                files_and_size(files.len(), bytes)
+            );
+            let question = self.parts.policy.put_to_a_person(
+                &call,
+                NAME,
+                format!("Read the files of the extension `{shown}` as you approved them"),
+                serde_json::json!({ "action": "source", "name": name }),
+                vec![asked],
+            );
+            let Some(answered) = cx.cancel.race(question).await else {
+                return ToolResult::interrupted(format!(
+                    "`{NAME}` was interrupted while the person was asked, and nothing was read."
+                ));
+            };
+            match answered {
+                PersonAnswer::Allowed => {}
+                PersonAnswer::Denied(note) => {
+                    let note = note
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|note| !note.is_empty())
+                        .map(|note| {
+                            format!(
+                                " Their note, in their words: \"{}\".",
+                                shown_to_the_model(note)
+                            )
+                        })
+                        .unwrap_or_default();
+                    return ToolResult::denied(format!(
+                        "The person did not allow the files of `{shown}` to be read.{note}"
+                    ));
+                }
+                PersonAnswer::Nobody => {
+                    return ToolResult::denied(format!(
+                        "Reading the files of `{shown}` is asked of the person, and nobody here \
+                         can be asked, so nothing was read."
+                    ));
+                }
+                PersonAnswer::Unanswered => {
+                    return ToolResult::denied(format!(
+                        "Nobody answered in time whether the files of `{shown}` may be read, so \
+                         nothing was read."
+                    ));
+                }
+            }
+        }
+        let mut text = source_heading(name, &hash, files.len(), bytes);
+        text.push_str(&source_text(&files));
+        ToolResult::success(text)
     }
 }
 
@@ -1285,7 +1629,10 @@ mod tests {
     use serde_json::json;
 
     use super::super::approving::{Approved, Loaded};
-    use super::{MAX_ARGUMENT_BYTES, approved_result, read_arguments, schema};
+    use super::{
+        Call, MAX_ARGUMENT_BYTES, approved_result, files_and_size, read_arguments, schema,
+        source_heading, source_text,
+    };
 
     /// The model is told the folder was written only when it was: an
     /// approval whose folder could not be written says it is pinned, and
@@ -1322,8 +1669,8 @@ mod tests {
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["propose"],
-                    "description": "`propose`, the default."
+                    "enum": ["propose", "source"],
+                    "description": "`propose`, the default, or `source`."
                 },
                 "name": {
                     "type": "string",
@@ -1359,7 +1706,7 @@ mod tests {
                     }
                 }
             },
-            "required": ["name", "files"],
+            "required": ["name"],
             "additionalProperties": false
         });
         assert_eq!(schema(), written);
@@ -1393,8 +1740,8 @@ mod tests {
         assert!(refused.contains("at most 512 KiB"), "{refused}");
     }
 
-    /// A field the schema does not have, an action other than `propose`,
-    /// and a file given twice are refused.
+    /// A field the schema does not have, an action other than `propose`
+    /// or `source`, and a file given twice are refused.
     #[test]
     fn arguments_are_read_strictly() {
         for (case, arguments) in [
@@ -1404,7 +1751,7 @@ mod tests {
             ),
             (
                 "action",
-                json!({ "name": "p", "files": [], "action": "source" }),
+                json!({ "name": "p", "files": [], "action": "fetch" }),
             ),
             (
                 "twice",
@@ -1417,5 +1764,86 @@ mod tests {
             assert!(read_arguments(&arguments).is_err(), "{case}");
         }
         assert!(read_arguments(&json!({ "name": "p", "files": [], "action": "propose" })).is_ok());
+    }
+
+    /// `source` names the extension and nothing else: a read with files or
+    /// tests is refused, and one without a name; with its name alone it is
+    /// a read of that name, never a proposal.
+    #[test]
+    fn a_source_read_takes_its_name_alone() {
+        match read_arguments(&json!({ "action": "source", "name": "tracker" })) {
+            Ok(Call::Source { name }) => assert_eq!(name, "tracker"),
+            other => panic!("{other:?}"),
+        }
+        for (case, arguments) in [
+            (
+                "files",
+                json!({ "action": "source", "name": "p", "files": [] }),
+            ),
+            (
+                "tests",
+                json!({ "action": "source", "name": "p", "tests": [] }),
+            ),
+            ("no name", json!({ "action": "source" })),
+        ] {
+            assert!(read_arguments(&arguments).is_err(), "{case}");
+        }
+        assert!(matches!(
+            read_arguments(&json!({ "name": "p", "files": [] })),
+            Ok(Call::Propose(_))
+        ));
+    }
+
+    /// The question says how many files and how much a read sends: bytes
+    /// under a KiB, KiB rounded up from there.
+    #[test]
+    fn the_question_counts_the_files_and_their_size() {
+        assert_eq!(files_and_size(1, 10), "1 file, 10 bytes");
+        assert_eq!(files_and_size(2, 1023), "2 files, 1023 bytes");
+        assert_eq!(files_and_size(2, 1024), "2 files, 1 KiB");
+        assert_eq!(files_and_size(3, 12 * 1024 - 100), "3 files, 12 KiB");
+        assert_eq!(files_and_size(3, 12 * 1024 + 1), "3 files, 13 KiB");
+    }
+
+    /// What a read gives is made visible before it reaches the model: each
+    /// character that acts unseen written as its escape, a variation
+    /// selector included (even after a letter, where the screen would keep
+    /// it), a line's own breaks and tabs kept; a file that is not text is
+    /// named, and none of it given. The heading says these are the approved
+    /// files, by their version.
+    #[test]
+    fn the_files_given_are_made_visible() {
+        let files = vec![
+            (
+                "main.js".to_owned(),
+                "if (a\u{202e}) {\n\treturn 1;\u{200b}\r\n}\nconst b = 'a\u{fe0f}';\n"
+                    .as_bytes()
+                    .to_vec(),
+            ),
+            ("icon.bin".to_owned(), vec![0xff, 0xfe, 0x00]),
+        ];
+        let text = source_text(&files);
+        assert!(text.contains("--- `main.js` ---\n"), "{text}");
+        assert!(
+            text.contains("if (a\\u{202e}) {\n\treturn 1;\\u{200b}\\r\n}"),
+            "{text}"
+        );
+        assert!(text.contains("'a\\u{fe0f}'"), "{text}");
+        assert!(
+            text.contains("--- `icon.bin`: not text, 3 bytes, not shown ---"),
+            "{text}"
+        );
+        for unseen in ['\u{202e}', '\u{200b}', '\u{fe0f}', '\r', '\u{ff}'] {
+            assert!(!text.contains(unseen), "{unseen:?} in {text}");
+        }
+        let hash = cineris_base::ContentHash::of(b"version");
+        let heading = source_heading("tracker", &hash, 3, 12 * 1024);
+        assert!(
+            heading.contains("`tracker` as the person approved them"),
+            "{heading}"
+        );
+        assert!(heading.contains(&hash.to_string()), "{heading}");
+        assert!(heading.contains("3 files, 12 KiB"), "{heading}");
+        assert!(heading.contains("not from its folder"), "{heading}");
     }
 }

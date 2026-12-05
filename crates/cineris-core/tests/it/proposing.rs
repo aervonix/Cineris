@@ -29,14 +29,16 @@ use serde_json::{Value, json};
 use crate::{Front, World, calls, says, settle};
 
 /// The extension every test proposes: one tool.
-const NAME: &str = "probe";
+pub(crate) const NAME: &str = "probe";
 
-const MANIFEST: &str = "api = 1\nname = \"probe\"\nversion = \"0.1.0\"\nmain = \"main.js\"\n";
+pub(crate) const MANIFEST: &str =
+    "api = 1\nname = \"probe\"\nversion = \"0.1.0\"\nmain = \"main.js\"\n";
 
-const ONE_TOOL: &str = "cineris.tool({ name: 't', description: 'a tool', run: () => 1 });";
+pub(crate) const ONE_TOOL: &str =
+    "cineris.tool({ name: 't', description: 'a tool', run: () => 1 });";
 
 /// The arguments of a proposal of [`NAME`] whose main module is `script`.
-fn proposal_of(script: &str) -> Value {
+pub(crate) fn proposal_of(script: &str) -> Value {
     json!({
         "name": NAME,
         "files": [
@@ -72,7 +74,7 @@ fn proposing(id: &str, arguments: Value) -> [Response; 2] {
 }
 
 /// A person's front end that can sign a review.
-fn reviewer() -> ClientInfo {
+pub(crate) fn reviewer() -> ClientInfo {
     let mut info = ClientInfo::user();
     info.capabilities.reviews = true;
     info
@@ -87,7 +89,7 @@ fn reviewing_core(world: &World, recorder: &Arc<Recorder>) -> Core {
 }
 
 /// A session of `core` opened by a front end that can sign.
-async fn open(world: &World, core: &Core) -> Front {
+pub(crate) async fn open(world: &World, core: &Core) -> Front {
     Front::start_as(world, core, reviewer(), SessionSettings::default())
         .await
         .expect("the session starts")
@@ -106,13 +108,13 @@ fn reviews_in(seen: &[Outgoing]) -> Vec<(RequestId, ExtensionReviewRequest)> {
 }
 
 /// The `n`th review the front was put, from 0, once it has come.
-async fn review(front: &Front, n: usize) -> (RequestId, ExtensionReviewRequest) {
+pub(crate) async fn review(front: &Front, n: usize) -> (RequestId, ExtensionReviewRequest) {
     front.until(|seen| reviews_in(seen).len() > n).await;
     reviews_in(&front.seen.borrow())[n].clone()
 }
 
 /// A yes to a review, signed by `signer` over its proposal, which it has.
-fn yes_by(
+pub(crate) fn yes_by(
     signer: &cineris_policy::test_support::Person,
     proposal: &Option<ApprovalProposal>,
 ) -> ExtensionReviewResponse {
@@ -145,7 +147,11 @@ fn failed(why: &str) -> ExtensionReviewResponse {
     }
 }
 
-fn answer(front: &Front, id: &RequestId, response: ExtensionReviewResponse) -> Result<(), OpError> {
+pub(crate) fn answer(
+    front: &Front,
+    id: &RequestId,
+    response: ExtensionReviewResponse,
+) -> Result<(), OpError> {
     front.core.respond(
         front.client.id,
         id,
@@ -154,7 +160,7 @@ fn answer(front: &Front, id: &RequestId, response: ExtensionReviewResponse) -> R
 }
 
 /// The last result of `propose_extension`: how it ended, and its text.
-fn last_result(front: &Front) -> (String, String) {
+pub(crate) fn last_result(front: &Front) -> (String, String) {
     let (_, outcome, text) = front
         .results()
         .into_iter()

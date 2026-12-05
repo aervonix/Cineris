@@ -587,6 +587,19 @@ pub fn folder_name_refused(name: &str) -> Option<&'static str> {
     None
 }
 
+/// The version the person's pins approve of an extension `cineris ext
+/// add` reads at another hash: what its diff is made against (step 29's
+/// design, section 5, "At a terminal").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApprovedBefore {
+    /// Its files, by path, read from its approved copy and checked by its
+    /// hash: each as text, a byte that is not UTF-8 replaced.
+    Kept(Vec<(String, String)>),
+    /// No copy of it is kept, or the one kept does not hash to it: the
+    /// new version is shown whole.
+    NotKept,
+}
+
 /// What [`Core::extension_to_add`] read, to show before asking: the
 /// snapshot that a yes writes, pins and registers, and nothing read again.
 #[derive(Debug)]
@@ -614,6 +627,10 @@ pub struct ToAdd {
     pub pinned: bool,
     /// Its earlier pin, at another hash, which a yes replaces.
     pub pinned_before: Option<(ContentHash, String)>,
+    /// For an earlier pin, the files of the version it approves, from its
+    /// approved copy, which the new version is diffed against; `None`
+    /// with no earlier pin.
+    pub approved_before: Option<ApprovedBefore>,
     /// What else the person should know before the yes, each a sentence.
     pub notes: Vec<String>,
     /// The whole text of the file it adds to the system prompt, quoted and
@@ -628,18 +645,9 @@ pub struct ToAdd {
     pub commands: Vec<(String, String)>,
     /// Whether it was evaluated: what it registers is known.
     pub evaluated: bool,
-    // What a yes writes and pins. Without the script engine `cineris ext
-    // add` refuses before any yes (`cineris-cli`'s `no_script_engine`), so
-    // nothing reads them.
-    #[cfg_attr(
-        not(feature = "scripts"),
-        expect(dead_code, reason = "without the script engine no extension is added")
-    )]
+    // What a yes writes and pins, and what a diff shows ([`ToAdd::texts`],
+    // [`ToAdd::main`]).
     snapshot: Arc<Snapshot>,
-    #[cfg_attr(
-        not(feature = "scripts"),
-        expect(dead_code, reason = "without the script engine no extension is added")
-    )]
     manifest: Manifest,
     /// The registration cache's entry its checks gave, checked again in
     /// the core.
@@ -669,6 +677,31 @@ pub struct ToAdd {
         expect(dead_code, reason = "without the script engine no extension is added")
     )]
     project: Project,
+}
+
+impl ToAdd {
+    /// The files read, by path, each as text (a byte that is not UTF-8
+    /// replaced), for a diff against [`ToAdd::approved_before`].
+    #[must_use]
+    pub fn texts(&self) -> Vec<(String, String)> {
+        self.snapshot
+            .paths()
+            .map(|path| {
+                (
+                    path.to_owned(),
+                    String::from_utf8_lossy(self.snapshot.file(path).unwrap_or_default())
+                        .into_owned(),
+                )
+            })
+            .collect()
+    }
+
+    /// The path of its main module, the manifest's, which a diff shows
+    /// first.
+    #[must_use]
+    pub fn main(&self) -> &str {
+        &self.manifest.main
+    }
 }
 
 /// What [`Core::add_extension`] did.
@@ -1105,6 +1138,34 @@ impl Core {
         Ok(listing)
     }
 
+    /// The files of the approved version `hash`, from its approved copy,
+    /// checked by its hash: [`ApprovedBefore::NotKept`] where there is none,
+    /// it does not hash to `hash`, or there is no state directory. Blocks.
+    #[cfg(feature = "scripts")]
+    fn approved_files(&self, hash: &ContentHash) -> ApprovedBefore {
+        self.state_dir()
+            .and_then(|state| super::approving::copies::read(&state, hash).ok())
+            .map_or(ApprovedBefore::NotKept, |copy| {
+                ApprovedBefore::Kept(
+                    copy.files()
+                        .map(|(path, content)| {
+                            (
+                                path.to_owned(),
+                                String::from_utf8_lossy(content).into_owned(),
+                            )
+                        })
+                        .collect(),
+                )
+            })
+    }
+
+    /// Without the script engine no copy is read: `ext add` refuses before
+    /// anything is shown.
+    #[cfg(not(feature = "scripts"))]
+    fn approved_files(&self, _hash: &ContentHash) -> ApprovedBefore {
+        ApprovedBefore::NotKept
+    }
+
     /// Reads the folder at `path` once, through handles that follow no link,
     /// as an extension of the user's own to add (`cineris ext add`): what is
     /// shown before the question, and the snapshot a yes takes. Nothing is
@@ -1226,6 +1287,11 @@ impl Core {
         let pinned_before = pin
             .filter(|pin| pin.hash != snapshot.hash())
             .map(|pin| (pin.hash, pin.at.as_str().to_owned()));
+        // The version the earlier pin approves, from its approved copy,
+        // checked by its hash; never the folder as it is now.
+        let approved_before = pinned_before
+            .as_ref()
+            .map(|(hash, _)| self.approved_files(hash));
         let mut notes = Vec::new();
         let projects = discover::names(&[Root::project(&resolver.root().to_fs_path())], &resolver);
         if let Some((_, theirs)) = projects.names.iter().find(|(source, theirs)| {
@@ -1293,6 +1359,7 @@ impl Core {
             unchanged,
             pinned,
             pinned_before,
+            approved_before,
             notes,
             snapshot: Arc::new(snapshot),
             manifest,

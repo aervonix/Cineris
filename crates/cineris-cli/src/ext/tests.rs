@@ -849,3 +849,88 @@ fn sys_a_junction_or_a_directory_link_is_neither_followed_nor_written_through() 
         untouched();
     }
 }
+
+/// `ext add` of a folder whose name the person's pins approve at another
+/// version shows, beside the rest, each changed file's diff against that
+/// version's approved copy (step 29's design, section 5, "At a
+/// terminal"); with no copy kept, it says so and shows the new version
+/// whole; a name pinned at no other version shows neither. A character
+/// that acts unseen in a line is its escape, and counted.
+#[cfg(feature = "scripts")]
+#[test]
+fn ext_add_shows_the_diff_against_the_approved_copy() {
+    let world = World::new("ext_add_diff");
+    let source = world.dir.join("src/tracker");
+    World::extension(&source, "tracker", "find");
+    let to_add = world
+        .core
+        .extension_to_add(&world.project, &source)
+        .unwrap();
+    // New: pinned at no version, nothing of a diff.
+    assert_eq!(to_add.approved_before, None);
+    assert_eq!(diff_text(&to_add), "");
+    world
+        .runtime
+        .block_on(world.core.add_extension(to_add, &world.key))
+        .unwrap();
+    // Changed: its one tool renamed, with a character that acts unseen.
+    World::extension(&source, "tracker", "find\u{200b}_more");
+    let to_add = world
+        .core
+        .extension_to_add(&world.project, &source)
+        .unwrap();
+    assert!(
+        matches!(
+            to_add.approved_before,
+            Some(cineris_core::ApprovedBefore::Kept(_))
+        ),
+        "{:?}",
+        to_add.approved_before
+    );
+    let shown = diff_text(&to_add);
+    assert!(
+        shown.contains("Against the version you approved, `main.js`, changed:\n"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("  -cineris.tool({ name: \"find\","),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("  +cineris.tool({ name: \"find\\u{200b}_more\","),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("(1 character that would act unseen written as its escape)"),
+        "{shown}"
+    );
+    assert!(!shown.contains("extension.toml"), "unchanged: {shown}");
+    assert!(!shown.contains(NOT_KEPT), "{shown}");
+    // Its copy gone: said, and the new version shown whole.
+    let copies = cineris_config::StateDir::from_dirs(&world.dirs)
+        .unwrap()
+        .approved_copies_dir();
+    for copy in std::fs::read_dir(&copies).unwrap() {
+        std::fs::remove_file(copy.unwrap().path()).unwrap();
+    }
+    let to_add = world
+        .core
+        .extension_to_add(&world.project, &source)
+        .unwrap();
+    assert_eq!(
+        to_add.approved_before,
+        Some(cineris_core::ApprovedBefore::NotKept)
+    );
+    let shown = diff_text(&to_add);
+    assert!(shown.starts_with(&format!("{NOT_KEPT}\n")), "{shown}");
+    assert!(
+        shown.find("`main.js`:\n") < shown.find("`extension.toml`:\n"),
+        "the main module first: {shown}"
+    );
+    assert!(
+        shown.contains("  cineris.tool({ name: \"find\\u{200b}_more\","),
+        "{shown}"
+    );
+    assert!(shown.contains("  api = 1\n"), "{shown}");
+    assert!(!shown.contains("  -"), "no diff: {shown}");
+}
