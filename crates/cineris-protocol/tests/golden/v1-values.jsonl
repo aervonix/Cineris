@@ -41,3 +41,4 @@
 {"type":"ReviewThere","value":{"kind":"unreadable","why":"`extension.toml` is larger than 1 MiB"}}
 {"type":"ReviewApproved","value":{"hash":"2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e"}}
 {"type":"ExtensionReviewRequest","value":{"session_id":"s_01JCX4T9Q2","turn_id":"t_6","name":"tracker","files":[{"path":"extension.toml","text":"api = 1\nname = \"tracker\"\nversion = \"0.1.0\"\nmain = \"main.js\"\n"},{"path":"main.js","text":"cineris.tool({ name: 'open', description: 'Lists the open issues', run: () => [] });\n"}],"hash":"3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f","destination":"~/.config/cineris/extensions/tracker","there":{"kind":"nothing"},"registered":{"tools":[{"name":"open","description":"Lists the open issues","input_schema":{"type":"object"}}]}}}
+{"type":"ExtensionsReviewResult","value":{"approved":false,"said":"Nobody answered the review of `tracker`. Nothing was written, pinned or loaded."}}

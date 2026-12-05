@@ -352,3 +352,106 @@ fn extensions_lists_each_with_its_standing() {
     }
     assert!(!all.contains("not in this build"), "{all}");
 }
+
+/// `/extensions` offers to review each of the user's extensions the
+/// session holds (changed, never approved, or not judged while the
+/// approvals are locked), and none of a project's or one approved; picking
+/// one asks the core for its review (`extensions/review`), and what came
+/// of it is said (step 29's fourth pull request).
+#[test]
+fn extensions_offers_a_review_of_each_held_one_of_the_users() {
+    use cineris_protocol::methods::{
+        ComponentStatus, ExtensionSource, ExtensionStanding, ExtensionsReviewResult,
+        ExtensionsStatusResult,
+    };
+    let now = Instant::now();
+    let (mut app, link) = with_models(now);
+    let _ = link.take_sent();
+    run_command(&mut app, "/extensions", now);
+    let (ticket, _) = sent(&link, |op| matches!(op, Op::ExtensionsStatus(_)));
+    let extension = |name: &str, standing: ExtensionStanding, source: ExtensionSource| {
+        let mut status: ComponentStatus = serde_json::from_value(serde_json::json!({
+            "name": name, "state": "ready", "tools": 1
+        }))
+        .expect("a status");
+        status.standing = Some(standing);
+        status.source = Some(source);
+        status
+    };
+    link.give(Inbound::Done(
+        ticket,
+        Ok(OpResult::ExtensionsStatus(ExtensionsStatusResult {
+            extensions: vec![
+                extension("words", ExtensionStanding::Approved, ExtensionSource::User),
+                extension("lint", ExtensionStanding::Changed, ExtensionSource::Project),
+                extension("tracker", ExtensionStanding::Changed, ExtensionSource::User),
+                extension(
+                    "fresh",
+                    ExtensionStanding::NotApproved,
+                    ExtensionSource::User,
+                ),
+            ],
+            problems: Vec::new(),
+        })),
+    ));
+    drain(&mut app, now);
+    let all = notices(&mut app, now);
+    assert!(all.contains("review its files as they are now"), "{all}");
+    // The second offered: `fresh`, after `tracker`; never `words` or `lint`.
+    key(&mut app, "down", now);
+    key(&mut app, "enter", now);
+    let (ticket, op) = sent(&link, |op| matches!(op, Op::ExtensionsReview(_)));
+    let Op::ExtensionsReview(params) = op else {
+        unreachable!()
+    };
+    assert_eq!(params.session_id, SessionId::from(SESSION));
+    assert_eq!(params.name, "fresh");
+    link.give(Inbound::Done(
+        ticket,
+        Ok(OpResult::ExtensionsReview(ExtensionsReviewResult {
+            rejected: true,
+            said: "You rejected `fresh`. It stays held until you approve it.".to_owned(),
+            ..ExtensionsReviewResult::default()
+        })),
+    ));
+    drain(&mut app, now);
+    let all = notices(&mut app, now);
+    assert!(all.contains("It stays held until you approve it."), "{all}");
+}
+
+/// With no extension of the user's held, `/extensions` lists and offers
+/// nothing more.
+#[test]
+fn extensions_offers_no_review_with_none_held() {
+    use cineris_protocol::methods::{
+        ComponentStatus, ExtensionSource, ExtensionStanding, ExtensionsStatusResult,
+    };
+    let now = Instant::now();
+    let (mut app, link) = with_models(now);
+    let _ = link.take_sent();
+    run_command(&mut app, "/extensions", now);
+    let (ticket, _) = sent(&link, |op| matches!(op, Op::ExtensionsStatus(_)));
+    let mut status: ComponentStatus = serde_json::from_value(serde_json::json!({
+        "name": "words", "state": "ready", "tools": 1
+    }))
+    .expect("a status");
+    status.standing = Some(ExtensionStanding::Approved);
+    status.source = Some(ExtensionSource::User);
+    link.give(Inbound::Done(
+        ticket,
+        Ok(OpResult::ExtensionsStatus(ExtensionsStatusResult {
+            extensions: vec![status],
+            problems: Vec::new(),
+        })),
+    ));
+    drain(&mut app, now);
+    let all = notices(&mut app, now);
+    assert!(!all.contains("review its files"), "{all}");
+    key(&mut app, "enter", now);
+    assert!(
+        !link
+            .take_sent()
+            .iter()
+            .any(|(_, op)| matches!(op, Op::ExtensionsReview(_)))
+    );
+}

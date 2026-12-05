@@ -1336,6 +1336,45 @@ pub struct ExtensionsStatusResult {
     pub problems: Vec<String>,
 }
 
+/// `extensions/review` (since step 29): the person asks to review a user's
+/// extension of the session whose files changed outside a proposal (its
+/// folder's hash is not its pin's), or that was never approved, so that it
+/// can be approved as it is now. Only a `user` client may call it. The
+/// core reads the folder once, checks it, and puts `extension/review` to
+/// the session's `user` clients that declared `reviews`, marked
+/// `changed_outside`; it answers once that review is answered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ExtensionsReviewParams {
+    /// The session, which the client has open.
+    pub session_id: SessionId,
+    /// The extension's name: one of the user's own that the session holds.
+    pub name: String,
+}
+
+/// The result of `extensions/review`: the person's answer to the review it
+/// put, or why nothing was approved after it was put. A review that could
+/// not be put at all is refused with an error instead.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct ExtensionsReviewResult {
+    /// Whether the person approved it, signed: pinned, its folder as they
+    /// were shown it, and the session settled with it.
+    #[serde(default)]
+    pub approved: bool,
+    /// Without `approved`: whether the person rejected it. Neither: nothing
+    /// was approved, for the reason `said` gives (nobody answered, their
+    /// front end could not complete the review, the pins could not be
+    /// kept).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub rejected: bool,
+    /// With `rejected`: the person's note, if they gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// What happened, in the core's words, for the front end to show.
+    pub said: String,
+}
+
 // ---------------------------------------------- server → client requests
 
 /// The detail of an approval for a command.
@@ -1955,6 +1994,16 @@ pub struct ExtensionReviewRequest {
     /// those cases, not what it will do.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tests: Vec<ReviewTest>,
+    /// A review of files changed outside a proposal (since step 29's fourth
+    /// pull request): put by `extensions/review`, for an extension of the
+    /// user's whose folder no longer hashes to its pin, or that was never
+    /// pinned, rather than for a proposal of the model's. A front end says
+    /// so at the review's head: the files were changed by the person, or by
+    /// a program, the model's commands included where nothing confines
+    /// them. Such a review has no `turn_id` and no tests. Absent, or false,
+    /// for a proposal's review.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub changed_outside: bool,
 }
 
 /// A folder at an [`ExtensionReviewRequest`]'s destination.
@@ -2451,6 +2500,10 @@ methods! {
     McpStatus(McpStatusParams) -> McpStatusResult => "mcp/status",
     /// The state of the extensions.
     ExtensionsStatus(ExtensionsStatusParams) -> ExtensionsStatusResult => "extensions/status",
+    /// Puts a review of a user's extension whose files changed outside a
+    /// proposal to the person, and answers with their answer (since step
+    /// 29). Only a `user` client.
+    ExtensionsReview(ExtensionsReviewParams) -> ExtensionsReviewResult => "extensions/review",
     /// The custom commands a session may send, and those found and not
     /// used, with why. Only reads.
     CommandsList(CommandsListParams) -> CommandsListResult => "commands/list",

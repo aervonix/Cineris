@@ -90,6 +90,14 @@ pub struct Routes {
 impl Routes {
     /// Where `op` runs. A write is counted until it is done.
     pub fn route(&self, op: &Op) -> Route {
+        // A hand edit's review (step 29) waits for the person to read the
+        // extension and answer, which may take minutes: in the lane it would
+        // hold an interrupt, or the next prompt, behind it. It changes no
+        // session's history, and what it approves is settled under the
+        // session's own lock, so it runs beside the lane, always.
+        if matches!(op, Op::ExtensionsReview(_)) {
+            return Route::Beside;
+        }
         if !reads(op) {
             self.in_flight.fetch_add(1, Ordering::SeqCst);
             return Route::Lane { write: true };
@@ -391,6 +399,25 @@ mod tests {
         assert_eq!(routes.route(&artifact()), Route::Lane { write: false });
         assert_eq!(routes.route(&refresh()), Route::Beside, "a refresh waited");
         assert_eq!(routes.route(&warm()), Route::Beside, "a warm waited");
+    }
+
+    /// A hand edit's review (step 29) waits for the person, so it never
+    /// waits in the lane, nor holds a write sent after it: it runs beside,
+    /// behind a write and before one.
+    #[test]
+    fn a_hand_edits_review_runs_beside_the_lane_always() {
+        use cineris_protocol::methods::{ConfigReloadParams, ExtensionsReviewParams};
+        let routes = Routes::default();
+        let review = || {
+            Op::ExtensionsReview(ExtensionsReviewParams {
+                session_id: SessionId::from("s_1"),
+                name: "tracker".to_owned(),
+            })
+        };
+        assert_eq!(routes.route(&review()), Route::Beside);
+        let reload = Op::ConfigReload(ConfigReloadParams::default());
+        assert_eq!(routes.route(&reload), Route::Lane { write: true });
+        assert_eq!(routes.route(&review()), Route::Beside, "a review waited");
     }
 
     /// A rewind's plan is a read (since step 25): beside the lane, or after

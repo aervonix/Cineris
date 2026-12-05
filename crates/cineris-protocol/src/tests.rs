@@ -359,6 +359,17 @@ fn the_golden_values_round_trip_exactly() {
                 assert_eq!(request.proposal, None);
                 assert!(request.summary.is_empty());
                 assert_eq!(request.registered.tools.len(), 1);
+                // A proposal's: not marked as changed outside one, and the
+                // mark not written (step 29's fourth pull request).
+                assert!(!request.changed_outside);
+            }
+            Some("ExtensionsReviewResult") => {
+                // Since step 29's fourth pull request: a hand edit's review
+                // that ended with no answer of the person's, said only.
+                let result = round_trip::<crate::methods::ExtensionsReviewResult>(value);
+                assert!(!result.approved && !result.rejected);
+                assert_eq!(result.note, None);
+                assert!(!result.said.is_empty());
             }
             Some("ReviewApproved") => {
                 // An approved version whose copy is not kept: no files.

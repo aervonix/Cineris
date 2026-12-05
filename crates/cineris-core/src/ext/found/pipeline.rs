@@ -2438,13 +2438,19 @@ fn not_loaded(found: &Listed, name: &str, standing: Standing, trust_project: boo
         "The project's trust question lists it, to approve it, when a session opens."
     };
     match (found.source, standing) {
+        // The way back from a hand edit (step 29's design, section 5): the
+        // person reviews it as it is now, in the application or at a
+        // terminal.
         (Source::User, Standing::Changed) => format!(
             "Your extension `{name}` (`{shown}`) has changed since you approved it, so it is not \
-             loaded. `cineris ext add {shown}` shows it as it is now, to approve it."
+             loaded. Its files are not the ones you approved, and it is held until you review \
+             them: with `/extensions` in the application, or `cineris ext add {shown}` at a \
+             terminal."
         ),
         (Source::User, _) => format!(
-            "Your extension `{name}` (`{shown}`) is not loaded: you have not approved it. \
-             `cineris ext add {shown}` shows it, to approve it."
+            "Your extension `{name}` (`{shown}`) is not loaded: you have not approved it. Review \
+             it to approve it: with `/extensions` in the application, or `cineris ext add \
+             {shown}` at a terminal."
         ),
         (Source::Project, Standing::Changed) => format!(
             "This project's extension `{name}` (`{shown}`) has changed since you approved it, so \

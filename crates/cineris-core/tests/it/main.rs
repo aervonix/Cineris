@@ -60,6 +60,8 @@ mod extensions_review;
 #[cfg(feature = "scripts")]
 mod extensions_trust;
 mod gates;
+#[cfg(feature = "scripts")]
+mod hand_edits;
 mod harness_git;
 #[cfg(feature = "scripts")]
 mod hook_commands;

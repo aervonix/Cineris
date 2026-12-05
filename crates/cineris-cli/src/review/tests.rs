@@ -66,6 +66,7 @@ fn request_of(manifest: &str, main: &str) -> ExtensionReviewRequest {
             ..ReviewRegistered::default()
         },
         tests: Vec::new(),
+        changed_outside: false,
     };
     let read = cineris_core::ext::review::read(&request, false).unwrap();
     request.hash.clone_from(&read.hash);
@@ -894,4 +895,64 @@ fn a_change_proposed_while_locked_is_put_again_with_its_diff() {
         "{why}"
     );
     assert_eq!(asked_again.get(), 1);
+}
+
+/// A review of files changed outside a proposal (a hand edit's, step 29's
+/// fourth pull request) is checked and signed exactly as a proposal's: its
+/// files must hash to its hash and its proposal pin them, and the yes is
+/// signed over that proposal. It says it has no tests; and its files are a
+/// folder's, which a proposal's rules would refuse (a name no proposal may
+/// have), not a proposal's.
+#[test]
+fn a_hand_edits_review_is_checked_and_signed_as_a_proposals() {
+    let (home, key) = opened("review_hand_edit");
+    let reviews = reviews(&home);
+    let mut marked = request();
+    marked.changed_outside = true;
+    marked
+        .files
+        .push(file("notes/r\u{e9}sum\u{e9}.md", "Written by hand.\n"));
+    let read = cineris_core::ext::review::read(&marked, false).expect("a folder's files");
+    marked.hash.clone_from(&read.hash);
+    marked.proposal = Some(pins_at(&read.hash, &read.registration));
+    // Unmarked, the same files are a proposal's, and refused.
+    let mut unmarked = marked.clone();
+    unmarked.changed_outside = false;
+    assert!(cineris_core::ext::review::read(&unmarked, false).is_err());
+
+    let shown = reviews.shown(&marked).expect("shown as a proposal's");
+    let tests = shown
+        .sections
+        .iter()
+        .find(|section| section.title == "Its tests")
+        .expect("its tests' section");
+    assert_eq!(tests.lines, [super::HAND_EDIT_UNTESTED]);
+
+    // Its hash is checked as a proposal's is.
+    let mut other = marked.clone();
+    other.files[0]
+        .text
+        .push_str("// changed after it was read\n");
+    let refused = reviews.shown(&other).unwrap_err();
+    assert!(
+        refused.contains("not to the hash the review names"),
+        "{refused}"
+    );
+
+    let signature = sign_with(
+        &home.core,
+        allowed,
+        &password(PASSWORD),
+        &marked,
+        false,
+        signing(
+            None,
+            &|| panic!("a proposal was asked for a review that has one"),
+            &|| false,
+        ),
+    )
+    .expect("signed");
+    let statement = cineris_core::signed::statement_of(marked.proposal.as_ref().unwrap()).unwrap();
+    let signature = Signature::from_hex(&signature).unwrap();
+    assert!(key.verifier().verify(&statement, &signature));
 }

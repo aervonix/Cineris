@@ -3366,8 +3366,8 @@ caught-by:
 rule: The session is told of a user's extension it does not load, with the command that approves it.
 file: crates/cineris-core/src/ext/found/pipeline.rs
 in: not_loaded
-in-string: `cineris ext add {shown}` shows it, to approve it.
-replace: It is not shown.
+in-string: `cineris ext add {shown}` at a
+replace: it at a
 caught-by:
     extensions_found::a_users_extension_stands_by_its_pin
 
