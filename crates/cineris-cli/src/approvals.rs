@@ -938,6 +938,9 @@ fn offer_anchor(
     if let Some(warning) = cineris_core::signed::anchor::sudo_warning(anchor::nopasswd()) {
         crate::print_out(&format!("Warning: {warning}.\n"));
     }
+    if let Some(caution) = anchor::sudo_caution(cfg!(windows)) {
+        crate::print_out(&format!("{caution}\n"));
+    }
     crate::print_out("Install one now? [y/N] ");
     if !read_yes() {
         return;

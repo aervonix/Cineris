@@ -245,3 +245,20 @@ fn set_up_reads_the_anchor_back_through_the_check() {
 fn a_verifier() -> Verifier {
     crate::test_home::person_key().1.verifier()
 }
+
+/// On Linux the offer says, before it asks, that a `sudo` password typed
+/// in a shell the person's programs can change is not out of their reach,
+/// and where to install the anchor from instead; Windows refuses an
+/// administrator's account outright.
+#[test]
+fn set_up_says_where_to_install_the_anchor_from_when_sudo_is_typed_here() {
+    let caution = sudo_caution(false).unwrap_or_default();
+    for words in [
+        "only as strong as root is out of the reach",
+        "your `sudo` password",
+        "from another account or a root console",
+    ] {
+        assert!(caution.contains(words), "{words:?} not in {caution:?}");
+    }
+    assert_eq!(sudo_caution(true), None);
+}

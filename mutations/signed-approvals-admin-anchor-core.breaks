@@ -139,3 +139,12 @@ find: if core.approvals_open() {
 replace: if false {
 caught-by:
     cineris-cli::bin/cineris approvals::tests::an_anchor_opens_without_asking_and_its_fallback_asks_saying_why
+
+[break] the-sudo-caution-not-said
+rule: Set-up's offer says on Linux, before it asks, that the anchor is only as strong as root is out of the reach of the person's programs, and where to install it from when they type `sudo` in the shell they run Cineris in.
+file: crates/cineris-cli/src/approvals/anchor.rs
+in: sudo_caution
+find: (!windows).then_some(
+replace: (windows && false).then_some(
+caught-by:
+    cineris-cli::bin/cineris approvals::anchor::tests::set_up_says_where_to_install_the_anchor_from_when_sudo_is_typed_here
