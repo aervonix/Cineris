@@ -122,6 +122,22 @@ fn sys_ordinary_commands_work_without_the_harnesss_console() {
         None => ("@cmd /d /c echo shim-ran\r\n", "shim-ran"),
     };
     std::fs::write(&shim, body).expect("write the shim");
+    // Node's first start on a fresh runner can take tens of seconds (once
+    // 42.6 s, against the call's 30 s), and every later start well under a
+    // tenth of one. Started once here, outside the timed call, it leaves the
+    // call to time the commands and their console, so that a stall inside
+    // the call still fails with its process tree. With no node the shim
+    // runs `cmd`, which needs no warming.
+    if let Some(node) = &node {
+        let warmed = Command::new(node)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("node starts");
+        assert!(warmed.success(), "node --version: {warmed}");
+    }
     let quoted = bench
         .shell()
         .quote(&shim.display().to_string())
