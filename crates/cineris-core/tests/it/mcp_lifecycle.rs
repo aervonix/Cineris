@@ -1384,31 +1384,18 @@ fn a_process_its_start_had_not_taken_yet_is_ended_by_the_close() {
 }
 
 /// A server started again apart whose process in the workspace outlives the
-/// start's limit: the start fails saying so, and the next start, at the
-/// next call after its wait, waits for that process too, never running
-/// beside it (the review 30 fixes, from the pre-push review of its first
-/// part).
+/// start's limit: the start fails saying so, and the next start, which the
+/// next turn's look begins once its wait is over, waits for that process
+/// too, never running beside it (the review 30 fixes, from the pre-push
+/// review of its first part).
 #[test]
 fn a_start_apart_that_waits_out_its_limit_leaves_the_wait_to_the_next() {
-    let world = World::new(
-        "mcp_life_apart_again",
-        [
-            calls(&[(
-                "c1",
-                "tool_call",
-                json!({"tool": "docs/find", "arguments": {}}),
-            )]),
-            says("One."),
-        ],
-    );
+    let world = World::new("mcp_life_apart_again", [says("One.")]);
     let key = crate::extension_folders::project_key(&world);
     let trust = TrustStore::new(state(&world).trust_file(), Arc::new(world.clock.clone()));
     crate::person().trust(&trust, &key, "~/work/app", &[], false);
     let entry = local("docs", Origin::User, "docs-mcp", &[]);
-    pin(
-        &world,
-        &[server_pin(&entry), tool_pin("docs", tool("find"))],
-    );
+    pin(&world, &[server_pin(&entry)]);
     let ending = Gate::new();
     let docs = FakeServer::modern()
         .tools(vec![tool("find")])
@@ -1422,7 +1409,6 @@ fn a_start_apart_that_waits_out_its_limit_leaves_the_wait_to_the_next() {
     let limit = entry.start_timeout;
     world.run(async {
         let front = Front::start(&world, &core).await;
-        front.answering(Answering::allow_all());
         until(&front, "docs", ComponentState::Ready).await;
         assert!(trust.forget(&key).unwrap());
         front
@@ -1447,14 +1433,11 @@ fn a_start_apart_that_waits_out_its_limit_leaves_the_wait_to_the_next() {
             "{failed:?}"
         );
         assert_eq!(docs.spawns(), 1);
-        // Its wait over, the next call starts it again: that start waits
-        // for the old process too.
+        // Its wait over, the next turn's look starts it again: that start
+        // waits for the old process too.
         world.timer.advance(Duration::from_secs(60));
-        let mut turn = std::pin::pin!(front.turn("one"));
-        assert!(
-            pending_until(turn.as_mut(), world.timer.sleeping_for(limit)).await,
-            "the call did not wait for a start"
-        );
+        front.turn("one").await;
+        world.timer.sleeping_for(limit).await;
         for _ in 0..2_000 {
             tokio::task::yield_now().await;
         }
@@ -1464,9 +1447,12 @@ fn a_start_apart_that_waits_out_its_limit_leaves_the_wait_to_the_next() {
             "started apart again while its process in the workspace still ran"
         );
         ending.open();
-        turn.await;
+        until(&front, "docs", ComponentState::Ready).await;
         assert_eq!(docs.spawns(), 2);
-        assert_eq!(docs.of("tools/call").len(), 1);
+        assert_eq!(
+            spawned.asked(),
+            [("docs".to_owned(), true), ("docs".to_owned(), false)]
+        );
         front.close().await;
     });
 }
