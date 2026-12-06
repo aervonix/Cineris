@@ -253,6 +253,17 @@ impl Tree {
         self.inner.members_seen()
     }
 
+    /// The system's console host in the two forms the member check names
+    /// it by (the usual one, and Windows' own, `None` when it could not be
+    /// learned): a test's diagnosis, in a build with the `test-hooks`
+    /// feature, on Windows.
+    #[cfg(all(windows, feature = "test-hooks"))]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn console_host_forms() -> Option<(std::path::PathBuf, Option<String>)> {
+        windows::ConsoleHost::forms()
+    }
+
     /// Ends the tree: kills whatever is left of it, and waits for the
     /// command itself to be gone. After this the tree takes no signal and
     /// counts nothing: those calls fail. [`wait`](Self::wait) still says

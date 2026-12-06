@@ -287,6 +287,25 @@ fn sys_a_commands_own_child_is_known_to_be_under_the_session() {
     );
 }
 
+/// The member check knows the system's console host in Windows' own form
+/// in a closed harness too: a command's console host, ending a moment
+/// after the command, answers only to that form, and one it cannot name is
+/// counted as something the command left (the diagnosis of the interrupt
+/// test's flake, `try` run 47593739354: the volume's device by its letter
+/// was refused in such a harness, so the form was not known).
+#[test]
+fn sys_a_closed_harness_knows_the_console_host_in_windows_own_form() {
+    let report = as_standard_user("host");
+    let said = |key: &str| said(&report, key);
+    assert_eq!(said("harden"), "ok");
+    let native = said("native");
+    assert!(
+        native.starts_with("\\device\\") && native.ends_with("\\windows\\system32\\conhost.exe"),
+        "the console host's own form: {native} (the usual form {})",
+        said("win32")
+    );
+}
+
 /// The report's value for `key`.
 fn said(report: &BTreeMap<String, String>, key: &str) -> String {
     report
@@ -320,6 +339,7 @@ fn harness(report: &Path, scenario: &str) -> i32 {
         "interrupt" => interrupt(&mut out),
         "files" => files(&mut out, report.parent().unwrap()),
         "standing" => standing(&mut out),
+        "host" => host(&mut out),
         _ => out.say("scenario", "unknown"),
     }
     out.say("end", "ok");
@@ -763,6 +783,18 @@ fn standing(out: &mut Report) {
         .find_map(|line| line.trim().strip_prefix("under: "))
         .unwrap_or("not said");
     out.say("under", &format!("{under} ({})", text.trim()));
+}
+
+/// [`sys_a_closed_harness_knows_the_console_host_in_windows_own_form`]:
+/// the forms the member check learns, after the harness closed itself.
+fn host(out: &mut Report) {
+    match Tree::console_host_forms() {
+        Some((win32, native)) => {
+            out.say("win32", &win32.display().to_string());
+            out.say("native", native.as_deref().unwrap_or("not known"));
+        }
+        None => out.say("native", "no system folder"),
+    }
 }
 
 /// [`sys_a_file_takes_its_folders_list_or_the_closed_one`]: the folders

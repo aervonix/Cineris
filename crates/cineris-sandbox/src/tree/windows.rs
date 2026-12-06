@@ -67,7 +67,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, HANDLE, WAIT_OBJECT_0};
-use windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW;
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, GetFinalPathNameByHandleW, QueryDosDeviceW, VOLUME_NAME_NT,
+};
 use windows_sys::Win32::System::Console::{
     AttachConsole, CTRL_BREAK_EVENT, FreeConsole, GenerateConsoleCtrlEvent, GetConsoleProcessList,
 };
@@ -373,7 +376,14 @@ impl Inner {
         });
         let host = console_host().map_or_else(
             || "none".to_owned(),
-            |host| format!("{} {:?}", host.win32.display(), host.native),
+            |host| {
+                format!(
+                    "{} {:?} dos_device={:?}",
+                    host.win32.display(),
+                    host.native,
+                    dos_device("C")
+                )
+            },
         );
         Ok((count, format!("host={host} {}", said.join(" "))))
     }
@@ -586,13 +596,81 @@ fn program_of(process: &OwnedHandle, form: u32) -> Option<OsString> {
 
 /// The system's console host, in the two forms a process's program is
 /// named by.
-struct ConsoleHost {
+pub(super) struct ConsoleHost {
     /// `C:\Windows\System32\conhost.exe`, or wherever the system is.
     win32: PathBuf,
     /// The same in Windows' own form, in lower case: the system's volume
     /// by its device's name (`\Device\HarddiskVolume3`), then the rest.
-    /// `None` when the volume's device could not be asked for.
+    /// `None` when neither way of asking gave it.
     native: Option<String>,
+}
+
+impl ConsoleHost {
+    /// Its two forms: the usual one, and Windows' own, as the member check
+    /// compares them.
+    #[cfg(feature = "test-hooks")]
+    pub(super) fn forms() -> Option<(PathBuf, Option<String>)> {
+        console_host().map(|host| (host.win32.clone(), host.native.clone()))
+    }
+}
+
+/// The program `win32` names in Windows' own form, in lower case, from a
+/// handle to the file itself: its volume's device, then the rest. Asked of
+/// the file, the volume stays part of what is compared, so a program of the
+/// same name on another volume is never taken for it. A harness whose
+/// default list is closed asks the volume's device by its letter in vain
+/// (`QueryDosDeviceW`, refused there), so this is asked first.
+fn native_of_file(win32: &Path) -> Option<String> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    // Its attributes alone, sharing everything: it is the system's own
+    // program, in use.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "one handle to a file's attributes, once for the process's life"
+    )]
+    let file = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .open(win32)
+        .ok()?;
+    let mut path = [0_u16; 1024];
+    let room = u32::try_from(path.len()).ok()?;
+    // SAFETY: `file` is an open handle; the buffer holds `room`
+    // characters, and the call writes at most that many, or none and says
+    // how many it needs.
+    let length = unsafe {
+        GetFinalPathNameByHandleW(
+            file.as_raw_handle(),
+            path.as_mut_ptr(),
+            room,
+            FILE_NAME_NORMALIZED | VOLUME_NAME_NT,
+        )
+    };
+    let written = path
+        .get(..length as usize)
+        .filter(|_| length != 0 && length < room)?;
+    Some(String::from_utf16_lossy(written).to_lowercase())
+}
+
+/// The device of the volume whose letter is `letter` (`C`), from the
+/// system's names of devices: the first, or the error Windows gave.
+fn dos_device(letter: &str) -> Result<String, Option<i32>> {
+    let drive: Vec<u16> = format!("{letter}:").encode_utf16().chain([0]).collect();
+    let mut device = [0_u16; 512];
+    let room = u32::try_from(device.len()).map_err(|_| None)?;
+    // SAFETY: `drive` ends with a NUL; the buffer holds `room` characters,
+    // and the call writes at most that many: the device's names, each ended
+    // by a NUL.
+    let written = unsafe { QueryDosDeviceW(drive.as_ptr(), device.as_mut_ptr(), room) };
+    if written == 0 {
+        return Err(io::Error::last_os_error().raw_os_error());
+    }
+    device
+        .get(..written as usize)
+        .and_then(|names| names.split(|unit| *unit == 0).next())
+        .filter(|name| !name.is_empty())
+        .map(String::from_utf16_lossy)
+        .ok_or(None)
 }
 
 /// The system's console host: `conhost.exe` in the system's folder.
@@ -609,20 +687,10 @@ fn console_host() -> Option<&'static ConsoleHost> {
             .filter(|_| length != 0 && length < room)?;
         let win32 = PathBuf::from(OsString::from_wide(written)).join("conhost.exe");
         let text = win32.to_string_lossy().into_owned();
-        let native = text.split_once(':').and_then(|(letter, rest)| {
-            let drive: Vec<u16> = format!("{letter}:").encode_utf16().chain([0]).collect();
-            let mut device = [0_u16; 512];
-            let room = u32::try_from(device.len()).ok()?;
-            // SAFETY: `drive` ends with a NUL; the buffer holds `room`
-            // characters, and the call writes at most that many: the
-            // device's names, each ended by a NUL.
-            let written = unsafe { QueryDosDeviceW(drive.as_ptr(), device.as_mut_ptr(), room) };
-            let names = device.get(..written as usize)?;
-            let first = names
-                .split(|unit| *unit == 0)
-                .next()
-                .filter(|name| !name.is_empty())?;
-            Some(format!("{}{rest}", String::from_utf16_lossy(first)).to_lowercase())
+        let native = native_of_file(&win32).or_else(|| {
+            let (letter, rest) = text.split_once(':')?;
+            let device = dos_device(letter).ok()?;
+            Some(format!("{device}{rest}").to_lowercase())
         });
         Some(ConsoleHost { win32, native })
     })
