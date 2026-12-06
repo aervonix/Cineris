@@ -957,6 +957,59 @@ fn a_hand_edits_review_is_checked_and_signed_as_a_proposals() {
     assert!(key.verifier().verify(&statement, &signature));
 }
 
+/// On a core the administrator's anchor opened (the signed approvals'
+/// fourth pull request, C4), the review finds the approvals open: it is
+/// put with its proposal and shown with what a yes changes, and no unlock
+/// is asked for it. Its yes still takes the person's password, as every
+/// signature does: a password that is not theirs signs nothing, and theirs
+/// signs with the key it makes. The anchor stands in for nobody.
+#[test]
+fn on_a_core_the_anchor_opened_a_review_skips_the_unlock_and_still_asks_the_password() {
+    let home = Home::new("review_anchor");
+    let key = home.put_key();
+    let core = home.core_with_anchor(key.verifier());
+    assert!(core.approvals_open(), "the anchor opened them at the start");
+    let mut request = request();
+    let read = cineris_core::ext::review::read(&request, false).unwrap();
+    let now = core.pins_now(&request, &read).unwrap().expect("open");
+    request.proposal = Some(now.proposal);
+    let reviews = CoreReviews::new(core.clone(), allowed);
+    let shown = reviews.shown(&request).unwrap();
+    assert!(
+        shown
+            .sections
+            .iter()
+            .any(|section| section.title == CHANGES),
+        "not shown as with the approvals open"
+    );
+    let unlocked = || panic!("an unlock was asked with the approvals open");
+    let wrong = sign_with(
+        &core,
+        allowed,
+        &password("not the person's password"),
+        &request,
+        false,
+        signing(Some(shown_changes(&reviews, &request)), &unlocked, &|| {
+            panic!("put again")
+        }),
+    );
+    assert!(wrong.is_err(), "another password signed: {wrong:?}");
+    let signature = sign_with(
+        &core,
+        allowed,
+        &password(PASSWORD),
+        &request,
+        false,
+        signing(Some(shown_changes(&reviews, &request)), &unlocked, &|| {
+            panic!("put again")
+        }),
+    )
+    .expect("the person's password signs");
+    let statement = cineris_core::signed::statement_of(request.proposal.as_ref().unwrap()).unwrap();
+    let signature = Signature::from_hex(&signature).unwrap();
+    assert!(key.verifier().verify(&statement, &signature));
+}
+
 /// The approved version a change is diffed against was approved as a
 /// folder (by `cineris ext add`, or a hand edit's review), so it is read as
 /// one: a name a proposal may not have is shown in its diff, not refused.
@@ -979,4 +1032,15 @@ fn an_approved_version_is_read_as_a_folder() {
         files: Some(before),
     });
     cineris_core::ext::review::read(&change, false).expect("its approved version is read");
+}
+
+/// What `reviews` showed `request` to change in the approvals.
+fn shown_changes(reviews: &CoreReviews, request: &ExtensionReviewRequest) -> Vec<String> {
+    reviews
+        .changes_shown
+        .lock()
+        .unwrap()
+        .get(&CoreReviews::shown_key(request))
+        .cloned()
+        .expect("shown with the approvals open")
 }

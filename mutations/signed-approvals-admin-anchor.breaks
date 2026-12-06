@@ -261,6 +261,7 @@ caught-by:
     cineris-cli::bin/cineris approvals::tests::an_anchor_opens_without_asking_and_its_fallback_asks_saying_why
     cineris-core::it extensions_approving::on_a_core_the_anchor_opened_a_pinned_extension_counts_from_the_first_look
     cineris-core::it proposing::on_a_core_the_anchor_opened_a_review_is_asked_and_only_its_key_signs
+    cineris-cli::bin/cineris review::tests::on_a_core_the_anchor_opened_a_review_skips_the_unlock_and_still_asks_the_password
 
 [break] fallback-not-taken
 rule: Where a store that carries a signature does not check with the anchor's key, the approvals do not open with it, and the password is asked.

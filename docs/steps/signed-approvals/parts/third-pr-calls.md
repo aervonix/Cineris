@@ -43,7 +43,7 @@ Each part's design note was read by an independent reviewer before anything was 
 | C4, **the owner's** | Its effect | **Yes** (the owner, 2026-12-05): the anchor alone decides, and makes a second `Verifier`, an exception to the review's finding 10. Built in a commit of its own. |
 | —, **the owner's** | A Linux user who can use `sudo` | **Not refused** (the owner, 2026-12-05). A `sudo` password typed in a shell the model's code can change stays the residual stated in `security.md`, §3, and decision 0045, and set-up's offer says it on Linux before it asks. |
 | C5 | A reset | Falls back to the password, which needs the person, and says why. **A reset does not revoke** what the old key signed while the anchor names it. The reset prints the commands to remove the anchor and to install the new key. |
-| — | Step 29 | Step 29 asks for the person through a client that declares `reviews`, never through approvals being open, so an anchor does not stand in for the person there. The fourth pull request re-tests step 29's call 10 and its review with a core opened by an anchor; the review dialog, not built yet, is re-tested by the step 29 pull request that adds it. |
+| — | Step 29 | Step 29 asks for the person through a client that declares `reviews`, never through approvals being open, so an anchor does not stand in for the person there. The fourth pull request re-tests step 29's call 10, its review and its review dialog with a core opened by an anchor. |
 
 ## D: the secure desktop
 
