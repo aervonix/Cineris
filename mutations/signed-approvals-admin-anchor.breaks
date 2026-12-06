@@ -510,3 +510,12 @@ find: && LEAF_MACROS.contains(&text(index + 2))
 replace: && LEAF_MACROS.contains(&text(index + 2)) && false
 caught-by:
     xtask::bin/xtask rules::makers::tests::unsafe_a_module_a_macro_or_an_attribute_in_its_own_module_is_refused
+
+[break] a-standard-privileges-identifier-wrong
+rule: On Windows a standard user's privileges are named from their fixed identifiers with no call to the system; each identifier is the one the system gives that name, so that no other privilege (debugging another's process, 20) is ever named as a standard user's.
+file: crates/cineris-base/src/private/windows.rs
+find: const STANDARD_USER_PRIVILEGE_IDS: [u32; 5] = [23, 19, 25, 33, 34];
+replace: const STANDARD_USER_PRIVILEGE_IDS: [u32; 5] = [23, 20, 25, 33, 34];
+os: windows
+caught-by:
+    cineris-base private::windows::tests::a_standard_users_privileges_are_named_by_the_systems_own_identifiers
