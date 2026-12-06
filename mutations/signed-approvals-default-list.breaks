@@ -1,5 +1,5 @@
 # The signed approvals' part "the default list"
-# (docs/steps/signed-approvals/parts/default-list.md, decision 0044): on
+# (docs/steps/signed-approvals/parts/default-list.md, decision 0046): on
 # Windows the harness's token's default list is the closed one, and every
 # process and pipe it makes goes through `cineris_base::start`, which gives
 # them the user's original list. The closing of the list itself is broken

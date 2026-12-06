@@ -1,6 +1,6 @@
 # Signed approvals, part: the default list
 
-On Windows `cineris_sandbox::harden` closes the harness's process and its threads to the user's other programs. A worker the system made in the process after it closed, the loader's or the thread pool's, kept the token's default access list for its life, which on an ordinary user's machine gives the user every right on it, setting its context included (the open item this part closes, found in the signed approvals step's final run on the runners). **The owner chose route (B) on 2026-12-05** ([decision 0044](../../../decisions/0044-the-harness-closes-its-token-s-default-list-and-starts-every-process-under-an-impersonation.md)): the token's default list becomes the closed one, and every process and pipe the harness makes is made under an impersonation of a duplicate of the token that has the original list.
+On Windows `cineris_sandbox::harden` closes the harness's process and its threads to the user's other programs. A worker the system made in the process after it closed, the loader's or the thread pool's, kept the token's default access list for its life, which on an ordinary user's machine gives the user every right on it, setting its context included (the open item this part closes, found in the signed approvals step's final run on the runners). **The owner chose route (B) on 2026-12-05** ([decision 0046](../../../decisions/0046-the-harness-closes-its-token-s-default-list-and-starts-every-process-under-an-impersonation.md)): the token's default list becomes the closed one, and every process and pipe the harness makes is made under an impersonation of a duplicate of the token that has the original list.
 
 ## What was built
 
@@ -97,6 +97,9 @@ On a hosted Windows runner (`try` run 47585156643, `perf -p cineris-sandbox`, re
 | 47591162681 | 200 rounds of `tree::sys_a_detached_process_the_command_left_is_counted_and_killed` under load, on `main`'s code | 200/200: the plain member check, run by an elevated test process, does not show it |
 | 47591165194 | The same, on this branch | 200/200 |
 | 47593739354 | 200 rounds of the interrupt test under load, at 722326ce (what the check found of each member) | 1 of 200 failed: **the cause.** The command's console host was ending: it opened, it was not yet signalled, and only Windows' own form of its program's name answered (the usual form: error 5, as the console part recorded). But the closed harness had not learned that form of the console host: asked by the volume's letter (`QueryDosDeviceW`), it got nothing. So the host was counted. Fixed: the form is now learned from the file itself (`GetFinalPathNameByHandleW` with the volume's device), with the letter's device as the fallback; `default_list::sys_a_closed_harness_knows_the_console_host_in_windows_own_form` holds it without the race |
+| 47595128576 | 200 rounds of the interrupt test under load (`--cores 2 --load 6`), at 5d095a6e (the console host's form learned from its file) | 200 of 200 passed |
+| 47595131053 | Every Windows test, at 5d095a6e | Every test passed |
+| 47595133242 | `default_list::sys_a_closed_harness_knows_the_console_host_in_windows_own_form`, at 5d095a6e | Passed: the closed standard user's harness knows the console host's own form |
 
 ## Left open
 
