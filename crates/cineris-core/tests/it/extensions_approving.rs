@@ -849,6 +849,50 @@ fn approvals_opened_mid_session_load_a_pinned_extension_at_the_next_turn_with_no
     );
 }
 
+/// On a core the administrator's anchor opened (the signed approvals'
+/// fourth pull request, C4), the key is read at each look as everywhere
+/// (call 10), and open from the session's start: a pinned extension of the
+/// user's counts from the first look, with no password given, its tools
+/// callable in the first turn.
+#[test]
+fn on_a_core_the_anchor_opened_a_pinned_extension_counts_from_the_first_look() {
+    let world = World::new(
+        "approving_anchor_first_look",
+        [
+            calls(&[(
+                "c1",
+                "tool_call",
+                json!({"tool": "probe/echo", "arguments": {"said": "hello"}}),
+            )]),
+            says("Done."),
+        ],
+    );
+    let seen: Arc<Mutex<Option<Arc<ToolRegistry>>>> = Arc::new(Mutex::new(None));
+    let core = world.closed_core_with(|options| {
+        let seen = Arc::clone(&seen);
+        options.on_registry = Some(Arc::new(move |registry: &Arc<ToolRegistry>| {
+            *seen.lock().unwrap() = Some(Arc::clone(registry));
+        }));
+        options.anchor_opening = Some(crate::person().verifier());
+    });
+    world.set_up_key(&core);
+    let snapshot = version("echo", false);
+    write_by_hand(&world, &snapshot);
+    crate::person().pin(&pins(&world), &definition(&snapshot));
+    world.run(async {
+        assert!(core.approvals_open(), "the anchor opened them at the start");
+        let front = start(&world, &core).await;
+        front.answering(Answering::allow_all());
+        front.turn("call the probe").await;
+        assert!(probe_registered(&seen), "loaded at the first look");
+        let results = front.results();
+        let (_, called, text) = results.last().expect("a call was made").clone();
+        assert_eq!(called, "success", "{results:?}");
+        assert!(text.contains("hello"), "{text}");
+        front.close().await;
+    });
+}
+
 /// Only the open key counts: pins another key signed (the model's code's)
 /// never count, whether the approvals are locked or opened with the
 /// person's key while the session runs, and that other key cannot be

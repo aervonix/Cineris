@@ -14,6 +14,13 @@ fn the_test_variables_name_is_the_one_a_shipped_binary_may_not_hold() {
 /// Only a build with `test-hooks` moves the anchors' folder, and only to
 /// the folder the variable names, keeping the file's name; the shipped
 /// build takes the managed folder's file whatever the variable says.
+///
+/// Every build of the tests has `test-hooks` (the crate's own too, since
+/// step 29's second pull request made it a dev-dependency of itself), so
+/// the shipped build's branch below runs in none of them. What holds it is
+/// the size job: `cargo xtask size --check` fails a shipped binary that
+/// holds the variable's name (`xtask/src/shipped.rs`, `TEST_HOOK_MARKS`),
+/// which a `moved` that read it outside `test-hooks` would put there.
 #[test]
 fn the_anchors_folder_moves_only_in_a_build_for_tests() {
     let place = PathBuf::from("/etc/cineris/anchors/1000.pub");

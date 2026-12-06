@@ -131,11 +131,11 @@ Each condition is checked at set-up and again at every open, since each can chan
 
 ## What it changes for step 29
 
-Step 29's pull requests merge before this one. Step 29 adds no configuration key. Where it needs the person present, it asks for a user client that declares `reviews` (`policy.reviewers()`), never for approvals being open, so an anchor that opens a core's approvals at its start, a `serve` with no terminal included, does not stand in for the person there.
+Step 29's first two pull requests merged before this one. Step 29 adds no configuration key. Where it needs the person present, it asks for a user client that declares `reviews` (`policy.reviewers()`), never for approvals being open, so an anchor that opens a core's approvals at its start, a `serve` with no terminal included, does not stand in for the person there.
 
 What this pull request re-tests with a core opened by an anchor:
-- **Step 29's call 10, the key read at each look:** an extension approved under the open key counts from the session's first look, which with an anchor is its start.
-- **Step 29's review dialog:** it finds approvals open, skips the unlock, and still asks the password at the signature, as every signature does.
+- **Step 29's call 10, the key read at each look:** an extension approved under the open key counts from the session's first look, which with an anchor is its start (`extensions_approving::on_a_core_the_anchor_opened_a_pinned_extension_counts_from_the_first_look`).
+- **Step 29's review:** it is still put to the client that declared `reviews`, and only a yes signed with the person's key is taken (`proposing::on_a_core_the_anchor_opened_a_review_is_asked_and_only_its_key_signs`). The application's review dialog is not built yet; the step 29 pull request that adds it re-tests it with an anchor: it finds approvals open, skips the unlock, and still asks the password at the signature, as every signature does.
 
 It also adds the rule the code keeps from then on: **an open verifier never stands in for the person;** nothing reads "open" as "the person is here".
 
