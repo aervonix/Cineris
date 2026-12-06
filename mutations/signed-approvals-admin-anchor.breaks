@@ -10,8 +10,19 @@ file: crates/cineris-base/src/admin_file.rs
 in: read
 find: read_after(path, check(path))
 replace: read_after(path, Verdict::Administrators)
+os: linux
 caught-by:
     cineris-base admin_file::tests::on_linux_a_file_of_the_users_is_refused_and_one_of_roots_passes
+
+[break] admin-file-read-unchecked-on-windows
+rule: On Windows too, an administrator's file is read only when the check finds that no one but an administrator can change it.
+file: crates/cineris-base/src/admin_file.rs
+in: read
+find: read_after(path, check(path))
+replace: read_after(path, if cfg!(windows) { Verdict::Administrators } else { check(path) })
+os: windows
+caught-by:
+    cineris-base private::windows::tests::a_file_of_the_users_is_refused_by_the_administrators_check
 
 [break] anchor-read-unchecked
 rule: The anchor is read only through the administrator's check: a file of the user's at its place is refused, and nothing there is no anchor.
