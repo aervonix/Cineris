@@ -210,6 +210,17 @@ Each against `main` on one hosted runner, at the pull request's head after the s
 | Size | 20,483,576 bytes (19.53 MiB), +45,056 bytes against `main`'s 20,438,520; over the 19.5 MiB line by 36,344 bytes, which step 29's cut of `cineris-protocol` makes room for (the core record's "Start-up and size, before the merge") | 25,110,016 bytes (23.95 MiB of 25 MiB), +54,784 bytes |
 | Tiers (Windows A/B, median of 5, one runner at 5 ms a process start) | | unit +0.5 s (16.0 s), integration +0.9 s (41.6 s, budget 40 s: `main`'s own is 40.7 s on the same runner), system −0.4 s (78.7 s) |
 
+**On `main` after step 29** (0fdfde54, with its size cut; the pull request's head 270088fc, then 8e6cc3d9 for the final, whose later commits change only tests):
+
+| Budget | Linux | Windows |
+|---|---|---|
+| Start-up, headless `cineris -p` to its request (`dist`, 5 rounds of 30) | 10.78 ms against 10.71 (+0.7%, within noise); `cin -p` 10.83 against 11.02 (within noise); every row within noise | 30.08 ms against 30.38 (−1.0%, within noise); `cin -p` 29.24 against 29.32 (within noise); every row within noise |
+| First frame (`release`, 5 rounds, ae0cd75a against 6d56f900) | `cineris` 4.22 ms against 4.17 (+1.1%), `cin` 4.21 against 4.16 (+1.0%), both within noise | (as above) |
+| Size | 20,426,232 bytes (19.48 MiB), +45,056 bytes against `main`'s 20,381,176: 21,000 bytes under the 19.5 MiB line | (as above) |
+| Tiers (Windows A/B, median of 5, one runner at 8 ms a process start) | | unit +0.1 s (29.6 s against 29.5), integration +0.4 s (74.5 s against 74.1), system +0.4 s (124.9 s against 124.5): over the budgets on both sides, as `main` is on that runner |
+
+Runs: start-up 47609577920 (Windows) and 47609579880 (Linux), first frame 47603284432, the final 47613616725 (size, the Windows A/B and Linux 22.04's tests, all passed).
+
 **Windows' start-up before the fix**, at 4430a148 against `main` at 2ad06987 (try run 47591139514): headless `cineris -p` 31.98 ms against 29.79 (+2.19 ms, +7.3%), `cin -p` 31.47 against 29.09 (+8.2%), each breakdown row +2.1 to +2.5 ms, all apart; `--version` within noise. A core's start made the anchor's place check before it looked for the file, and on Windows the check named the token's privileges through the system's security service: 2.0 ms warm, 2.8 ms cold (try run 47597580399). Linux was within noise (try run 47591141629).
 
 **Linux's tiers** in the final run were on a slow runner (5 ms a process start, about 1.8 times a usual runner's tiers): 132%, 110% and 113% of the budgets, warnings. On the earlier final run's usual runner (3 ms, try run 47591137385, at 4430a148): 90%, 89% and 86%.
