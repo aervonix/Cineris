@@ -197,3 +197,21 @@ Each against `main` on one hosted runner, at the pull request's head (2026-12-05
 | Tiers (Windows A/B above, median of 5) | | unit +0.2 s, integration +5.6 s (55.5 s, budget 40 s; accepted, [the-cores-judgment-tests-need-a-rig-in-tier-1](../../outstanding/the-cores-judgment-tests-need-a-rig-in-tier-1.md)), system −0.6 s |
 
 Runs: start-up 47530257891 (Windows) and 47530260219 (Linux), first frame 47533852135 and 47533855034, size 47530239755 (Linux) and 47535812703 (Windows), the A/B 47530239755.
+
+## Fourth pull request: the administrator's anchor, its budgets
+
+Each against `main` on one hosted runner, at the pull request's head after the start-up fix (db9e0613, against `main` at c68f513e, 2026-12-06). Repeat with `cargo xtask startup`, `cargo xtask perf -p cineris-cli perf_start_to_first_frame_under_both_names` and `cargo xtask size --check --against-main`, or their `try` forms with `-f against=main`.
+
+| Budget | Linux | Windows |
+|---|---|---|
+| Start-up, headless `cineris -p` to its request (`dist`, 5 rounds of 30) | 10.72 ms against 10.47 (+2.3%, within noise); `cin -p` 10.84 against 11.09 (within noise) | 23.45 ms against 23.49 (−0.2%, within noise); `cin -p` 21.92 against 21.90 (within noise) |
+| `cineris --version` | 1.05 ms against 1.05 | 5.97 ms against 6.00 |
+| First frame (`release`, 3 rounds) | `cineris` 4.46 ms against 4.40 (+0.06 ms, +1.4%), `cin` 4.46 against 4.09 (+0.37 ms); both apart. At 4430a148: +0.15 and +0.19 ms (+3.6%, +4.5%), apart | Both trees' figures fell on the system timer's 15.6 ms steps (`cin` 15.97 ms against 10.42, `cineris` 10.44 against 15.92) and show nothing either way; at 4430a148 +0.58 and +0.68 ms on about 16 ms, apart |
+| Size | 20,483,576 bytes (19.53 MiB), +45,056 bytes against `main`'s 20,438,520; over the 19.5 MiB line by 36,344 bytes, which step 29's cut of `cineris-protocol` makes room for (the core record's "Start-up and size, before the merge") | 25,110,016 bytes (23.95 MiB of 25 MiB), +54,784 bytes |
+| Tiers (Windows A/B, median of 5, one runner at 5 ms a process start) | | unit +0.5 s (16.0 s), integration +0.9 s (41.6 s, budget 40 s: `main`'s own is 40.7 s on the same runner), system −0.4 s (78.7 s) |
+
+**Windows' start-up before the fix**, at 4430a148 against `main` at 2ad06987 (try run 47591139514): headless `cineris -p` 31.98 ms against 29.79 (+2.19 ms, +7.3%), `cin -p` 31.47 against 29.09 (+8.2%), each breakdown row +2.1 to +2.5 ms, all apart; `--version` within noise. A core's start made the anchor's place check before it looked for the file, and on Windows the check named the token's privileges through the system's security service: 2.0 ms warm, 2.8 ms cold (try run 47597580399). Linux was within noise (try run 47591141629).
+
+**Linux's tiers** in the final run were on a slow runner (5 ms a process start, about 1.8 times a usual runner's tiers): 132%, 110% and 113% of the budgets, warnings. On the earlier final run's usual runner (3 ms, try run 47591137385, at 4430a148): 90%, 89% and 86%.
+
+Runs: start-up 47599222993 (Windows) and 47599225143 (Linux), first frame 47599227218 and 47599229752, size 47599220973 (Linux, the final run's) and 47599231843 (Windows), the A/B 47599220973; before the fix, start-up 47591139514 and 47591141629, first frame 47591143810 and 47591146011.
