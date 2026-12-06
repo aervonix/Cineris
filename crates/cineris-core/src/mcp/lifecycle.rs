@@ -409,13 +409,13 @@ fn has_ended(process: &dyn ServerProcess) -> bool {
 /// The longest a session's end waits for a process another task is ending:
 /// its grace, the staged kill's two stages and the kill's own wait.
 fn ending_bound(grace: Duration) -> Duration {
-    grace + 2 * super::process::STAGE_GRACE + STARTS_WAIT
+    grace + 2 * super::process::STAGE_GRACE + Duration::from_secs(5)
 }
 
-/// How long the session's close waits for the starts in flight, its first
+/// How long the session's close waits for the starts in flight, the first
 /// share of [`ending_bound`]: a start stuck in a slow spawn does not hold
-/// the close past it.
-const STARTS_WAIT: Duration = Duration::from_secs(5);
+/// the close past it, and leaves the processes the rest.
+const STARTS_WAIT: Duration = Duration::from_secs(2);
 
 /// A session's MCP servers.
 pub(crate) struct Servers {
@@ -768,8 +768,8 @@ impl Servers {
         cineris_base::hook::await_point!(SHUTDOWN_PHASE_SET);
         let shared = &self.shared;
         let grace = shared.parts.client.shutdown_grace;
-        let mut bound = std::pin::pin!(shared.parts.timer.sleep(ending_bound(grace)));
         crate::core::together(clients.iter().map(|client| client.shutdown())).await;
+        let mut bound = std::pin::pin!(shared.parts.timer.sleep(ending_bound(grace)));
         // Every start counted before every server was set gone has started
         // its process, which is in the list then, or given up; one counted
         // after sees its server gone and starts nothing. A start that
@@ -1137,8 +1137,13 @@ impl Server {
         if let Some(predecessor) = predecessor
             && let Either::Right(()) = either(predecessor.exited(), deadline.as_mut()).await
         {
+            // Its next start waits for it too: the two never run at once.
+            *self
+                .predecessor
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(predecessor);
             return Err(ClientError::TimedOut {
-                what: "start",
+                what: "end its process in the workspace",
                 limit,
             }
             .to_string());

@@ -142,3 +142,12 @@ find: self.0.send_modify(|count| *count = count.saturating_sub(1));
 replace: let _ = self.0;
 caught-by:
     cineris-core::it mcp_lifecycle::a_start_whose_spawn_panics_is_not_waited_for_at_the_close
+
+[break] a-start-apart-that-times-out-forgets-the-old-process
+rule: A start again apart that waits out its limit for the process in the workspace leaves that wait to the next start.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Server::connect
+find: .unwrap_or_else(PoisonError::into_inner) = Some(predecessor);
+replace: .unwrap_or_else(PoisonError::into_inner) = { drop(predecessor); None };
+caught-by:
+    cineris-core::it mcp_lifecycle::a_start_apart_that_waits_out_its_limit_leaves_the_wait_to_the_next

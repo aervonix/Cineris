@@ -1177,12 +1177,12 @@ fn a_start_in_flight_as_the_session_closes_is_ended_before_the_close_returns() {
 
 /// How long the session's close waits for the starts in flight before it
 /// ends what it has (`mcp::lifecycle`'s `STARTS_WAIT`).
-const STARTS_WAIT: Duration = Duration::from_secs(5);
+const STARTS_WAIT: Duration = Duration::from_secs(2);
 
 /// Polls `future` with the runtime until `first` completes, and says
 /// whether `future` was still pending then.
-async fn pending_until(
-    future: std::pin::Pin<&mut impl std::future::Future<Output = ()>>,
+async fn pending_until<T>(
+    future: std::pin::Pin<&mut impl std::future::Future<Output = T>>,
     first: impl std::future::Future<Output = ()>,
 ) -> bool {
     let mut future = future;
@@ -1285,7 +1285,10 @@ fn a_start_stuck_in_its_spawn_holds_the_close_only_its_share_and_ends_its_own_pr
             "the close returned without waiting for the start in flight"
         );
         world.timer.advance(STARTS_WAIT);
-        closing.await;
+        assert!(
+            finishes(closing).await,
+            "the close waited for the start in flight past its share"
+        );
         assert_eq!(docs.spawns(), 0, "the close returned before the spawn");
         spawning.release();
         eventually(|| docs.spawns() == 1 && !docs.shutdowns().is_empty()).await;
@@ -1377,5 +1380,93 @@ fn a_process_its_start_had_not_taken_yet_is_ended_by_the_close() {
         assert_eq!(docs.spawns(), 1);
         assert_eq!(docs.shutdowns().len(), 1, "{:?}", docs.shutdowns());
         started.release();
+    });
+}
+
+/// A server started again apart whose process in the workspace outlives the
+/// start's limit: the start fails saying so, and the next start, at the
+/// next call after its wait, waits for that process too, never running
+/// beside it (the review 30 fixes, from the pre-push review of its first
+/// part).
+#[test]
+fn a_start_apart_that_waits_out_its_limit_leaves_the_wait_to_the_next() {
+    let world = World::new(
+        "mcp_life_apart_again",
+        [
+            calls(&[(
+                "c1",
+                "tool_call",
+                json!({"tool": "docs/find", "arguments": {}}),
+            )]),
+            says("One."),
+        ],
+    );
+    let key = crate::extension_folders::project_key(&world);
+    let trust = TrustStore::new(state(&world).trust_file(), Arc::new(world.clock.clone()));
+    crate::person().trust(&trust, &key, "~/work/app", &[], false);
+    let entry = local("docs", Origin::User, "docs-mcp", &[]);
+    pin(
+        &world,
+        &[server_pin(&entry), tool_pin("docs", tool("find"))],
+    );
+    let ending = Gate::new();
+    let docs = FakeServer::modern()
+        .tools(vec![tool("find")])
+        .shutdown_gate(&ending)
+        .ignores_closed_input();
+    let spawned = Spawned::with(&[("docs", &[&docs])]);
+    spawned.workspace.store(true, Ordering::SeqCst);
+    let core = world.core_with(|options| {
+        options.mcp = given(vec![entry.clone()], Arc::clone(&spawned));
+    });
+    let limit = entry.start_timeout;
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        front.answering(Answering::allow_all());
+        until(&front, "docs", ComponentState::Ready).await;
+        assert!(trust.forget(&key).unwrap());
+        front
+            .op(Op::ConfigReload(ConfigReloadParams {
+                session_id: Some(front.session.clone()),
+                ..ConfigReloadParams::default()
+            }))
+            .await
+            .unwrap();
+        settle(|| !docs.shutdowns().is_empty()).await;
+        // The start apart waits out its limit for the process in the
+        // workspace, which has not ended.
+        world.timer.sleeping_for(limit).await;
+        world.timer.advance(limit);
+        let failed = until(&front, "docs", ComponentState::Failed).await;
+        assert!(
+            failed
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("end its process in the workspace"),
+            "{failed:?}"
+        );
+        assert_eq!(docs.spawns(), 1);
+        // Its wait over, the next call starts it again: that start waits
+        // for the old process too.
+        world.timer.advance(Duration::from_secs(60));
+        let mut turn = std::pin::pin!(front.turn("one"));
+        assert!(
+            pending_until(turn.as_mut(), world.timer.sleeping_for(limit)).await,
+            "the call did not wait for a start"
+        );
+        for _ in 0..2_000 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            docs.spawns(),
+            1,
+            "started apart again while its process in the workspace still ran"
+        );
+        ending.open();
+        turn.await;
+        assert_eq!(docs.spawns(), 2);
+        assert_eq!(docs.of("tools/call").len(), 1);
+        front.close().await;
     });
 }
