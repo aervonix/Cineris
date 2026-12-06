@@ -73,3 +73,10 @@ All for step 32:
 
 - Nothing of this part is untested there by design: the configuration's tests and the core's unit tests run on both systems in CI.
 - The link test makes a file link, which a Windows runner can (`make_link`), and its paths are compared by the loader, not by the test's text.
+
+## After the pre-push review
+
+- **A disabled server counts toward a shared variable** as a refused one does: a disabled `my_tracker` in `.mcp.json` has an enabled `my-tracker` in `.cineris/config.toml` refused. The narrower choice: turning one on later would otherwise make the pair.
+- **The lifecycle module's own doc** said every entry is the session's at its open; it now says a project's are read live, as 13-mcp does. "Added or restored" became "added": a server that left the session is not started again in it.
+- **The configuration reference** (`mcp.servers.*.headers`) now says the shared-variable rule and the framing headers' refusal.
+- **Left open:** a project's `.cineris/config.toml` linked out of the workspace is still read (its settings are held back until trust and shown whole), and onboarding's discovery still lists a `.mcp.json` linked out of it, which the loader then refuses: [a-projects-file-linked-out-of-the-workspace-is-still-read-or-listed](../../../outstanding/a-projects-file-linked-out-of-the-workspace-is-still-read-or-listed.md).

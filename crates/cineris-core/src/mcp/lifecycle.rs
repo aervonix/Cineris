@@ -34,10 +34,12 @@
 //!   through [`PinsSource`]), is started as at the open: one `cineris mcp
 //!   approve` approved beside the session, a project's whose entry a trust
 //!   yes or `approve` pinned mid-session in a project the session trusts.
-//!   The entries are those the session opened with (an entry added
+//!   The user's entries are those the session opened with (one added
 //!   mid-session takes effect at the next session, as the configuration's
-//!   reference says). One that left the session is not started again in
-//!   it, and a session that opened untrusted stays so.
+//!   reference says); a project's are read live, so one added mid-session
+//!   starts at the next look once approved. One that left the session is
+//!   not started again in it, and a session that opened untrusted stays
+//!   so.
 //! - **A server's own words** (its errors, why it stopped) are masked by
 //!   the session's filter before `mcp/status` or a notice holds them.
 //! - **The end:** every client shut down together, its input closed, its
