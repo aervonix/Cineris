@@ -30,7 +30,7 @@ Route (B). `cineris_sandbox::harden` sets the token's default list to the thread
 1. It closes every thread made after `harden`, the system's included, from its making, which no other way does.
 2. It keeps the standard library's `Command` at every start site: no port of quoting and program search, whose security fixes would have to be followed by hand.
 3. App execution aliases run.
-4. Its cost is small beside a start (tens of microseconds on a start of a millisecond or more).
+4. Its cost is small beside a start: 64 µs on a start of about a millisecond on a hosted runner, and start-up within noise of `main` (the part record has the runs).
 
 ## What is given up
 

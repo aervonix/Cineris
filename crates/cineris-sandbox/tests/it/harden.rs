@@ -377,7 +377,10 @@ fn verdict<'a>(line: &'a str, right: &str) -> &'a str {
 /// its access list, nor open its threads (its first, and one made after it
 /// closed itself) to read or set their context, suspend them or change
 /// them; it can still open it to wait for it, ask it the limited questions
-/// and end it, and open its command as it opens any process of the user.
+/// and end it. Its command, the root of what it starts, is closed too
+/// (the signed approvals' part "the default list"): the probe may wait on
+/// it and suspend it, nothing else, where it opens a process the command
+/// starts as any of the user's (`default_list`'s tests).
 /// What the closed process still reads of itself (its program, its status,
 /// its descriptors, a backtrace with its frames' names) is checked by the
 /// process itself, which says so before it is ready.
@@ -1049,10 +1052,16 @@ mod sys {
             } else {
                 assert_eq!(closed_says, "ok", "{right}: {closed}");
             }
-            // The command is as any process the user starts.
+            // The command is a root the harness started, made under its
+            // closed default list: the probe may wait on it and suspend it.
+            let expected = if matches!(*right, "synchronize" | "suspend_resume") {
+                "ok"
+            } else {
+                "denied(5)"
+            };
             assert_eq!(
                 verdict(command, right),
-                verdict(open, right),
+                expected,
                 "{right}: the command {command}, a process not closed {open}"
             );
         }
