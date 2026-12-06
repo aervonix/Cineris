@@ -16,6 +16,7 @@ use crate::workspace;
 mod crate_graph;
 mod dependency_list;
 pub(crate) mod home_paths;
+mod kept_inline;
 mod layout;
 mod links;
 mod pty_keys;
@@ -75,6 +76,8 @@ pub(crate) fn check_repository(root: &Path) -> Result<Vec<Violation>> {
     violations.extend(test_skips::check(&sources));
     let page = fs::read_to_string(root.join(rust_source::STARTS_PAGE)).ok();
     violations.extend(rust_source::process_starts(&sources, page.as_deref()));
+    let decision = fs::read_to_string(root.join(kept_inline::PAGE)).ok();
+    violations.extend(kept_inline::check(&sources, decision.as_deref()));
     violations.extend(check_docs(root, &files, &names)?);
 
     let metadata = workspace::metadata(root)?;
