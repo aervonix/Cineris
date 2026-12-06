@@ -108,8 +108,9 @@ The step's ten lists, one for each part, were put together into [mutations/step-
 | `dialog` | 42 |
 | `hand-edits` | 26 |
 | `source` | 25 |
+| `protocol-size` | 8 |
 
-Some part records count their list before later parts added to it: `checks-lib` 19, `tool` 26. The table above is the count at the close.
+Some part records count their list before later parts added to it: `checks-lib` 19, `tool` 26. The table above is the count at the close. The size cut before this pull request ([protocol-size.md](protocol-size.md)) merged first, with a list of its own, the eight breaks of its rule; it was put into the step's list here, which then held 262. The run below is of the 254 before it, and the eight were run with their own pull request.
 
 The whole list was run on the runners at the close, shared out among eight runners on each system. Every break did what the list expects except `moved-does-not-ask-again`, which no longer built once the ask returned a result of its own. Its `replace` was corrected, and it is caught ([../answered.md](../answered.md), "The close's runs").
 
