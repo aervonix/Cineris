@@ -73,7 +73,9 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use cineris_base::admin_file::{self, AdminFileError, ElevationType, WindowsToken};
+use cineris_base::admin_file::{self, AdminFileError};
+#[cfg(any(windows, test))]
+use cineris_base::admin_file::{ElevationType, WindowsToken};
 use cineris_protocol::ids::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -370,7 +372,10 @@ impl Holding {
 pub enum PlaceFacts {
     /// Linux's.
     Linux(LinuxFacts),
-    /// Windows's: the process's token, or why it could not be read.
+    /// Windows's: the process's token, or why it could not be read. Built
+    /// for Windows and for this crate's tests only, so that a Linux build
+    /// carries none of [`token_refusal`]'s text.
+    #[cfg(any(windows, test))]
     Windows(Result<WindowsToken, String>),
 }
 
@@ -615,6 +620,7 @@ pub fn group_refusal(facts: &GroupFacts) -> Option<String> {
 /// and every privilege it holds, enabled or not, must be one of a standard
 /// user's ([`admin_file::STANDARD_USER_PRIVILEGES`]). A token that could
 /// not be read refuses.
+#[cfg(any(windows, test))]
 #[must_use]
 pub fn token_refusal(token: Result<&WindowsToken, &str>) -> Option<String> {
     let token = match token {
@@ -659,6 +665,7 @@ pub fn holding(facts: &PlaceFacts) -> Holding {
             .or_else(|| root_refusal(linux.status.as_deref()))
             .or_else(|| wsl_refusal(&linux.wsl))
             .or_else(|| group_refusal(&linux.groups)),
+        #[cfg(any(windows, test))]
         PlaceFacts::Windows(token) => token_refusal(token.as_ref().map_err(String::as_str)),
     };
     Holding {

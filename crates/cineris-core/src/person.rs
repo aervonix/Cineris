@@ -401,12 +401,16 @@ pub(crate) fn stored_files(
     let Ok(listing) = std::fs::read_dir(folder) else {
         return Vec::new();
     };
+    let mut paths: Vec<PathBuf> = listing
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|extension| extension.to_str()) == Some("toml"))
+        .collect();
+    // In the paths' order, sorted as paths before any is read: a sort of
+    // the four fields would be code of its own in the binary, about 7 KB.
+    paths.sort();
     let mut found = Vec::new();
-    for entry in listing.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|extension| extension.to_str()) != Some("toml") {
-            continue;
-        }
+    for path in paths {
         let Some(key) = path.file_stem().and_then(|stem| stem.to_str()) else {
             continue;
         };
@@ -416,7 +420,6 @@ pub(crate) fn stored_files(
             found.push((path, key, count, signed));
         }
     }
-    found.sort_by(|a, b| a.0.cmp(&b.0));
     found
 }
 
