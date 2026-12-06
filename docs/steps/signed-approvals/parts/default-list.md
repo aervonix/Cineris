@@ -91,6 +91,12 @@ On a hosted Windows runner (`try` run 47585156643, `perf -p cineris-sandbox`, re
 | 47585152755 | `stress -p cineris-sandbox --count 20 --cores 2 --load 6`, `default_list::`, `harden::`, `tree::` | 26 of 28 tests passed all 20 times; the same two, every time |
 | 47585154863 | `startup`, `dist`, against `main` | Within noise |
 | 47585156643 | `perf -p cineris-sandbox` | Above |
+| 47587837764 | Every Windows test, at 2932a64c | One failure, now and then: `default_list::sys_the_interrupt_and_the_member_check_work_under_the_closed_list` counted 2 processes left where the command left 1 |
+| 47587839640 | `stress -p cineris-sandbox --count 20 --cores 2 --load 6`, `default_list::`, `harden::`, at 2932a64c | Every test 20/20, the two fixed tests among them |
+| 47589856850 | 200 rounds of the interrupt test under load, at c3ea0c69 (what was near the command) | 1 of 200 failed; the processes near the command were open to the harness, so no closed console host was the cause; the second member had gone by the snapshot |
+| 47591162681 | 200 rounds of `tree::sys_a_detached_process_the_command_left_is_counted_and_killed` under load, on `main`'s code | 200/200: the plain member check, run by an elevated test process, does not show it |
+| 47591165194 | The same, on this branch | 200/200 |
+| 47593739354 | 200 rounds of the interrupt test under load, at 722326ce (what the check found of each member) | 1 of 200 failed: **the cause.** The command's console host was ending: it opened, it was not yet signalled, and only Windows' own form of its program's name answered (the usual form: error 5, as the console part recorded). But the closed harness had not learned that form of the console host: asked by the volume's letter (`QueryDosDeviceW`), it got nothing. So the host was counted. Fixed: the form is now learned from the file itself (`GetFinalPathNameByHandleW` with the volume's device), with the letter's device as the fallback; `default_list::sys_a_closed_harness_knows_the_console_host_in_windows_own_form` holds it without the race |
 
 ## Left open
 
