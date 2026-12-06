@@ -1837,8 +1837,11 @@ mod tests {
 
     #[test]
     fn a_refused_project_is_known_as_such_until_trusted_or_forgotten() {
-        let dir =
-            std::env::temp_dir().join(format!("cineris-policy-refused-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "cineris-policy-refused-{}-{:016x}",
+            std::process::id(),
+            std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), 0u8,),
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let clock: SharedClock = std::sync::Arc::new(

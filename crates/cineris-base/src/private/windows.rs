@@ -1505,7 +1505,11 @@ mod tests {
         use windows_sys::Win32::Security::Authorization::{
             ConvertStringSidToSidW, SetNamedSecurityInfoW,
         };
-        let dir = std::env::temp_dir().join(format!("cineris-users-file-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "cineris-users-file-{}-{:016x}",
+            std::process::id(),
+            std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), 0u8,),
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("config.toml");

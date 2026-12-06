@@ -112,10 +112,13 @@ mod tests {
     #[test]
     fn a_lock_is_taken_and_kept_apart() {
         static NEXT: AtomicU64 = AtomicU64::new(0);
+        // A random part too: Windows soon gives an ended process's id to a new
+        // one, and a folder left under the same name would be taken for this one.
         let scratch = Scratch(std::env::temp_dir().join(format!(
-            "cineris-session-lock-{}-{}",
+            "cineris-session-lock-{}-{}-{:016x}",
             std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
+            NEXT.fetch_add(1, Ordering::Relaxed),
+            std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), 0u8,),
         )));
         let _ = std::fs::remove_file(&scratch.0);
         let first = try_take(&scratch.0).unwrap().expect("a free lock is taken");

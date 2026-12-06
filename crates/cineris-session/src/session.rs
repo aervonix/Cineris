@@ -1131,10 +1131,16 @@ mod tests {
     impl Scratch {
         fn new() -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(0);
+            // A random part too: Windows soon gives an ended process's id to a new
+            // one, and a folder left under the same name would be taken for this one.
             let path = std::env::temp_dir().join(format!(
-                "cineris-session-unit-{}-{}",
+                "cineris-session-unit-{}-{}-{:016x}",
                 std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
+                NEXT.fetch_add(1, Ordering::Relaxed),
+                std::hash::BuildHasher::hash_one(
+                    &std::collections::hash_map::RandomState::new(),
+                    0u8,
+                ),
             ));
             let _ = fs::remove_dir_all(&path);
             fs::create_dir_all(&path).unwrap();
