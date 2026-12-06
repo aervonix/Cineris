@@ -1042,10 +1042,13 @@ mod tests {
             reason = "a test writes its own configuration file"
         )]
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        // A random part too: Windows soon gives an ended process's id to a new
+        // one, and a folder left under the same name would be taken for this one.
         let dir = std::env::temp_dir().join(format!(
-            "cineris-core-commands-{}-{}",
+            "cineris-core-commands-{}-{}-{:016x}",
             std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), 0u8,),
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("config.toml");
