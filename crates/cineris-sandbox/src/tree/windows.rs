@@ -316,6 +316,68 @@ impl Inner {
         }))
     }
 
+    /// [`Self::others_running`], with what each member said, for a test's
+    /// diagnosis: the count, then for each member its id and, as the check
+    /// asks them, whether it opened to be waited on (and was signalled),
+    /// and whether it opened for the limited questions and what each form
+    /// of its program's name was.
+    #[cfg(feature = "test-hooks")]
+    pub(super) fn members_seen(&self) -> io::Result<(usize, String)> {
+        let members = self.members()?;
+        let mut said = Vec::new();
+        for &member in &members {
+            let wait = {
+                // SAFETY: three integers.
+                let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, member) };
+                if process.is_null() {
+                    format!(
+                        "wait=error({:?})",
+                        io::Error::last_os_error().raw_os_error()
+                    )
+                } else {
+                    // SAFETY: just opened, owned here.
+                    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+                    // SAFETY: an open handle with the right to wait.
+                    let signalled =
+                        unsafe { WaitForSingleObject(process.as_raw_handle(), 0) == WAIT_OBJECT_0 };
+                    format!("wait=opened signalled={signalled}")
+                }
+            };
+            let host = {
+                // SAFETY: three integers.
+                let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, member) };
+                if process.is_null() {
+                    format!("ask=error({:?})", io::Error::last_os_error().raw_os_error())
+                } else {
+                    // SAFETY: just opened, owned here.
+                    let process = unsafe { OwnedHandle::from_raw_handle(process) };
+                    let name = |form| {
+                        program_of(&process, form).map_or_else(
+                            || format!("error({:?})", io::Error::last_os_error().raw_os_error()),
+                            |name| name.to_string_lossy().into_owned(),
+                        )
+                    };
+                    format!(
+                        "ask=opened native={} win32={}",
+                        name(PROCESS_NAME_NATIVE),
+                        name(PROCESS_NAME_WIN32)
+                    )
+                }
+            };
+            let counted =
+                member != self.pid && !(is_console_host(member) || has_exited_by_id(member));
+            said.push(format!("[{member} {wait} {host} counted={counted}]"));
+        }
+        let count = others_among(&members, self.pid, |member| {
+            is_console_host(member) || has_exited_by_id(member)
+        });
+        let host = console_host().map_or_else(
+            || "none".to_owned(),
+            |host| format!("{} {:?}", host.win32.display(), host.native),
+        );
+        Ok((count, format!("host={host} {}", said.join(" "))))
+    }
+
     /// The process ids of the job's members: the command and everything it
     /// started that the job still lists. A process that has just exited
     /// may still be among them.
