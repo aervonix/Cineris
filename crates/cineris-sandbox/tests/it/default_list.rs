@@ -49,7 +49,8 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+    TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::StationsAndDesktops::{OpenDesktopW, OpenWindowStationW};
 use windows_sys::Win32::System::Threading::{
@@ -242,7 +243,12 @@ fn sys_the_interrupt_and_the_member_check_work_under_the_closed_list() {
         "the command ignored the interrupt"
     );
     assert_eq!(said("grandchild_alive"), "true");
-    assert_eq!(said("others_running"), "1", "the grandchild it left");
+    assert_eq!(
+        said("others_running"),
+        "1",
+        "the grandchild it left; near the command: {}",
+        said("near")
+    );
     assert_eq!(said("grandchild_gone"), "true", "the tree's end");
 }
 
@@ -695,12 +701,16 @@ fn interrupt(out: &mut Report) {
     out.say("parent_gone", &both[0].gone_within(LIMIT).to_string());
     out.say("grandchild_alive", &both[1].is_alive().to_string());
     let _ = tree.wait();
+    let others = tree.others_running();
+    // What was near the command at that moment, and what each process
+    // gives the harness by its id: the diagnosis of a count that is not
+    // the one the command left.
+    let near = near(&[std::process::id(), tree.id(), both[1].pid()]);
     out.say(
         "others_running",
-        &tree
-            .others_running()
-            .map_or_else(|error| format!("{error}"), |count| count.to_string()),
+        &others.map_or_else(|error| format!("{error}"), |count| count.to_string()),
     );
+    out.say("near", &near);
     tree.end();
     out.say("grandchild_gone", &both[1].gone_within(LIMIT).to_string());
 }
@@ -1183,6 +1193,41 @@ fn threads_of(pid: u32) -> Vec<u32> {
         more = unsafe { Thread32Next(snapshot.as_raw_handle(), &raw mut entry) } != 0;
     }
     threads
+}
+
+/// Each process that is one of `pids` or was started by one of them, at
+/// this moment: its id, its parent's, its program's name (from the
+/// system's list, which opens nothing) and what [`by_id`] gives.
+fn near(pids: &[u32]) -> String {
+    // SAFETY: two integers; for a list of processes the second is not used.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return format!("no list {}", last());
+    }
+    // SAFETY: just made, owned here.
+    let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
+    // SAFETY: plain data, for which all zeroes is valid.
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = u32::try_from(size_of::<PROCESSENTRY32W>()).unwrap();
+    let mut found = Vec::new();
+    // SAFETY: `snapshot` is open, `entry` writable and sized.
+    let mut more = unsafe { Process32FirstW(snapshot.as_raw_handle(), &raw mut entry) } != 0;
+    while more {
+        let (pid, parent) = (entry.th32ProcessID, entry.th32ParentProcessID);
+        if pid != std::process::id() && (pids.contains(&pid) || pids.contains(&parent)) {
+            let units = &entry.szExeFile;
+            let name = String::from_utf16_lossy(
+                &units[..units
+                    .iter()
+                    .position(|&unit| unit == 0)
+                    .unwrap_or(units.len())],
+            );
+            found.push(format!("[{pid} from {parent}: {name}, {}]", by_id(pid)));
+        }
+        // SAFETY: as for `Process32FirstW`.
+        more = unsafe { Process32NextW(snapshot.as_raw_handle(), &raw mut entry) } != 0;
+    }
+    found.join(" ")
 }
 
 /// This process's token's default list, as text.
