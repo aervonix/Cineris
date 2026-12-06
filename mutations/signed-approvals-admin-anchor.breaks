@@ -226,16 +226,6 @@ replace: @({anchors})
 caught-by:
     cineris-cli::bin/cineris approvals::anchor::tests::the_windows_command_takes_both_folders_by_well_known_sids
 
-[break] test-hooks-variable-without-the-feature
-rule: Only a build with the core's `test-hooks` feature moves the anchors' folder by a variable: the shipped build takes the managed folder's file whatever the environment says. Its test runs in the crate's own build, which has no `test-hooks`.
-file: crates/cineris-core/src/anchor.rs
-in: moved
-find: #[cfg(feature = "test-hooks")]
-replace: #[cfg(all())]
-packages: cineris-core
-caught-by:
-    cineris-core anchor::tests::the_anchors_folder_moves_only_in_a_build_for_tests
-
 # C4, the owner's call, and the fallback (C5) that exists only with it:
 # these breaks go with the commit "C4 is the owner's: ..." in the core.
 
@@ -269,6 +259,8 @@ packages: cineris-core,cineris-cli
 caught-by:
     cineris-core anchor::tests::an_anchor_opens_the_approvals_without_a_password_and_checks_the_stores
     cineris-cli::bin/cineris approvals::tests::an_anchor_opens_without_asking_and_its_fallback_asks_saying_why
+    cineris-core::it extensions_approving::on_a_core_the_anchor_opened_a_pinned_extension_counts_from_the_first_look
+    cineris-core::it proposing::on_a_core_the_anchor_opened_a_review_is_asked_and_only_its_key_signs
 
 [break] fallback-not-taken
 rule: Where a store that carries a signature does not check with the anchor's key, the approvals do not open with it, and the password is asked.

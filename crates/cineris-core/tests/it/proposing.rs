@@ -725,6 +725,43 @@ fn while_the_approvals_are_locked_it_is_refused_before_any_check() {
     assert!(recorder.given().is_empty());
 }
 
+/// On a core the administrator's anchor opened, with no password (the
+/// signed approvals' fourth pull request, C4): the review is still put to
+/// the client that declared `reviews`, the anchor standing in for nobody; a yes
+/// signed by any key but the anchor's is refused and approves nothing; the
+/// person's own yes, signed with the key their password makes, is taken.
+/// Approvals open by the anchor never stand in for the person: nothing is
+/// approved without their signed yes.
+#[test]
+fn on_a_core_the_anchor_opened_a_review_is_asked_and_only_its_key_signs() {
+    let world = World::new("propose_anchor", proposing("c1", proposal_of(ONE_TOOL)));
+    let recorder = Recorder::answering([Then::Approved {
+        destination: "there".to_owned(),
+        tools: Vec::new(),
+    }]);
+    let core = world.closed_core_with(|options| {
+        options.reviews = true;
+        options.anchor_opening = Some(crate::person().verifier());
+    });
+    world.set_up_key(&core);
+    core.approve_with(Arc::clone(&recorder));
+    world.run(async {
+        let front = open(&world, &core).await;
+        front.prompt("Write me a probe.").await;
+        let (id, request) = review(&front, 0).await;
+        let refused = answer(&front, &id, yes_by(crate::model_key(), &request.proposal))
+            .expect_err("a yes by another key than the anchor's is refused");
+        assert_eq!(refused.code, "invalid_answer", "{}", refused.message);
+        settle().await;
+        assert!(recorder.given().is_empty(), "a yes by another key approved");
+        assert!(front.ends().is_empty(), "the review was settled");
+        answer(&front, &id, yes_by(crate::person(), &request.proposal))
+            .expect("the person's yes is taken");
+        front.turns(1).await;
+        assert_eq!(recorder.given().len(), 1);
+    });
+}
+
 /// A `deny` rule on the tool's name refuses it, as any rule does.
 #[test]
 fn a_deny_rule_on_it_refuses_it() {
