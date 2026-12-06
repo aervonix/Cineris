@@ -803,7 +803,10 @@ mod tests {
     /// on Windows as an administrator (as a hosted runner is), the test's
     /// own folder and file pass the check, and only the reading of a file
     /// that is no anchor's is asked of them here; the refusals themselves
-    /// are tested from their facts on every system.
+    /// are tested from their facts on every system. Some hosted Windows
+    /// runners' own temporary folder is one the user may change without an
+    /// administrator's rights: there no place below it holds, and an
+    /// administrator's test skips, saying so.
     #[test]
     fn an_anchor_the_user_could_change_is_refused() {
         let scratch = Scratch::new();
@@ -813,6 +816,21 @@ mod tests {
         let administrator = cineris_base::admin_file::windows_token()
             .is_ok_and(|token| token.elevated || token.administrators_enabled);
         let missing = read(&file, &holds());
+        // The walk asks of every folder from the temporary folder down, and
+        // the temporary folder is the one this test did not make.
+        #[cfg(windows)]
+        if administrator
+            && let Err(AnchorError::NotAdministrators { why, .. }) = &missing
+            && why.contains(&format!(
+                "`{}`",
+                scratch.0.parent().unwrap_or(&scratch.0).display()
+            ))
+        {
+            return cineris_testkit::skip(format!(
+                "the user may change this machine's temporary folder without an \
+                 administrator's rights, so no place below it holds: {why}"
+            ));
+        }
         #[cfg(unix)]
         assert!(matches!(missing, Ok(None)), "{missing:?}");
         #[cfg(windows)]
