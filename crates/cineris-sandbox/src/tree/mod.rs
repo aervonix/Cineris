@@ -244,6 +244,15 @@ impl Tree {
         self.inner.others_running()
     }
 
+    /// [`others_running`](Self::others_running), with what the check found
+    /// of each of the job's members: a test's diagnosis, in a build with
+    /// the `test-hooks` feature, on Windows.
+    #[cfg(all(windows, feature = "test-hooks"))]
+    #[doc(hidden)]
+    pub fn members_seen(&self) -> io::Result<(usize, String)> {
+        self.inner.members_seen()
+    }
+
     /// Ends the tree: kills whatever is left of it, and waits for the
     /// command itself to be gone. After this the tree takes no signal and
     /// counts nothing: those calls fail. [`wait`](Self::wait) still says

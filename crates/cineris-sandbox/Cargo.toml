@@ -64,6 +64,8 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+# The tests' own diagnoses (`Tree::members_seen`).
+cineris-sandbox = { path = ".", features = ["test-hooks"] }
 cineris-testkit.workspace = true
 tokio = { workspace = true, features = ["rt", "time"] }
 

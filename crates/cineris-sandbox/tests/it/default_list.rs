@@ -246,8 +246,10 @@ fn sys_the_interrupt_and_the_member_check_work_under_the_closed_list() {
     assert_eq!(
         said("others_running"),
         "1",
-        "the grandchild it left; near the command: {}",
-        said("near")
+        "the grandchild it left; near the command: {}; the job's members just before: {}; just after: {}",
+        said("near"),
+        said("before"),
+        said("after")
     );
     assert_eq!(said("grandchild_gone"), "true", "the tree's end");
 }
@@ -701,7 +703,9 @@ fn interrupt(out: &mut Report) {
     out.say("parent_gone", &both[0].gone_within(LIMIT).to_string());
     out.say("grandchild_alive", &both[1].is_alive().to_string());
     let _ = tree.wait();
+    let before = tree.members_seen();
     let others = tree.others_running();
+    let after = tree.members_seen();
     // What was near the command at that moment, and what each process
     // gives the harness by its id: the diagnosis of a count that is not
     // the one the command left.
@@ -711,6 +715,15 @@ fn interrupt(out: &mut Report) {
         &others.map_or_else(|error| format!("{error}"), |count| count.to_string()),
     );
     out.say("near", &near);
+    for (key, seen) in [("before", before), ("after", after)] {
+        out.say(
+            key,
+            &seen.map_or_else(
+                |error| format!("{error}"),
+                |(count, said)| format!("{count} {said}"),
+            ),
+        );
+    }
     tree.end();
     out.say("grandchild_gone", &both[1].gone_within(LIMIT).to_string());
 }

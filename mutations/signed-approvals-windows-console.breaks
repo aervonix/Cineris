@@ -17,6 +17,7 @@ caught-by:
 [break] the-console-host-counted-as-left-running
 rule: The console host of a command's own console is not something the command left running: the job holds it, and it ends by itself a moment after the command.
 file: crates/cineris-sandbox/src/tree/windows.rs
+in: Inner::others_running
 find: is_console_host(member) || has_exited_by_id(member)
 replace: has_exited_by_id(member)
 os: windows
