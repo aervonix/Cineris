@@ -338,6 +338,15 @@ lto = "thin"
 codegen-units = 16
 debug = false
 
+# The protocol's types, built for size: it saves about 135 KB of the Linux
+# binary and 88 KB of Windows', and almost none of the crate's code is hot,
+# being the derived code that writes and reads its types. The few functions
+# that another crate's hot path calls are `#[inline]`, so that they are built
+# at "s" where they are called; decision 0036, "Functions kept inline", lists
+# them and `cargo xtask rules` holds them to it.
+[profile.release.package.cineris-protocol]
+opt-level = "z"
+
 # Published binaries. Build them with `cargo xtask size` (or, from step 34,
 # `cargo xtask dist`), which also takes the build machine's folders out of
 # the paths the binary holds (decision 0036); a plain `cargo build --profile

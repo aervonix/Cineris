@@ -145,10 +145,18 @@ impl Framed {
     /// same text, it is `raw`'s bytes exactly.
     fn new(text: &str, raw: RawJson) -> Self {
         let block = raw.as_str();
-        let object = block.trim_start().starts_with('{')
-            && serde_json::from_str::<serde::de::IgnoredAny>(block).is_ok();
-        let lead = block.len() - block.trim_start().len();
-        let tail = block.len() - block.trim_end().len();
+        // White space as `trim_start` and `trim_end` take it, through a
+        // closure of this crate's own. They pass `char::is_whitespace`, and
+        // at "s" and "z" a crate shares the generic instantiations it builds
+        // with the crates built on it: this crate's, built for size, was the
+        // index's and the provider protocols' too (decision 0036, "Functions
+        // kept inline").
+        let space = |c: char| c.is_whitespace();
+        let start = block.trim_start_matches(space);
+        let object =
+            start.starts_with('{') && serde_json::from_str::<serde::de::IgnoredAny>(block).is_ok();
+        let lead = block.len() - start.len();
+        let tail = block.len() - block.trim_end_matches(space).len();
         let len = block.len();
         let whole = |raw: RawJson| Self {
             frame: raw.into_string().into_boxed_str(),
@@ -189,6 +197,7 @@ impl Framed {
     }
 
     /// Appends the block, `text` put back where it stood.
+    #[inline]
     fn write(&self, text: &str, out: &mut String) {
         let mut from = 0;
         for &at in &self.holes {
@@ -252,6 +261,7 @@ impl ReasoningPart {
 
     /// Appends the provider's block to `out`, exactly as it was given, with
     /// no copy of it on the way. Returns whether there was one.
+    #[inline]
     pub fn write_raw(&self, out: &mut String) -> bool {
         match &self.raw {
             Some(raw) => {
@@ -269,6 +279,7 @@ impl ReasoningPart {
     /// made to close the request's array and open another message, is not
     /// sent). Written straight from the frame and the text, with no copy of
     /// the block on the way. Returns whether it was written.
+    #[inline]
     pub fn write_raw_object(&self, out: &mut String) -> bool {
         let Some(raw) = self.raw.as_ref().filter(|raw| raw.object) else {
             return false;
@@ -379,6 +390,7 @@ impl<'de> Deserialize<'de> for ReasoningPart {
 /// is written as it is. It is how the provider protocols write a string
 /// into a request and into a stored block, and how a [`ReasoningPart`]
 /// finds its text in its block.
+#[inline]
 pub fn write_json_string_contents(out: &mut String, text: &str) {
     out.reserve(text.len());
     let bytes = text.as_bytes();
@@ -412,6 +424,7 @@ pub fn write_json_string_contents(out: &mut String, text: &str) {
 /// quote, a backslash or a control character. Eight bytes are looked at
 /// together where none of them is one, which is most of any text: a
 /// request writes every replayed reasoning's text this way, each time.
+#[inline]
 fn next_to_escape(bytes: &[u8], from: usize) -> Option<usize> {
     const ONES: u64 = 0x0101_0101_0101_0101;
     const HIGHS: u64 = 0x8080_8080_8080_8080;

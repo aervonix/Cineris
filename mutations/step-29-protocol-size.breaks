@@ -1,0 +1,48 @@
+# Step 29's size cut before its fourth pull request: `cineris-protocol` at
+# `opt-level = "z"`, and the rule that keeps its hot functions inline
+# (decision 0036, "Functions kept inline").
+
+[break] kept-inline-takes-any-attribute
+rule: Only `#[inline]` keeps a function inline: another attribute before it does not.
+file: xtask/src/rules/kept_inline.rs
+in: check
+find: && all[inside.start].text(source) == "inline"
+replace: && !all[inside.start].text(source).is_empty()
+caught-by:
+    rules::kept_inline::tests::a_kept_function_that_lost_its_attribute_fails
+
+[break] kept-inline-reads-past-the-section
+rule: The table is read to the section's end, and a row after it is not one.
+file: xtask/src/rules/kept_inline.rs
+in: listed
+find: if line.starts_with("## ") {
+replace: if line.starts_with("## Nothing") {
+caught-by:
+    rules::kept_inline::tests::a_kept_function_with_its_attribute_passes
+
+[break] kept-inline-takes-the-first-of-two
+rule: A row whose name finds two items fails: it says which function is meant no more.
+file: xtask/src/rules/kept_inline.rs
+in: check
+find: let [item] = items.as_slice() else {
+replace: let [item, ..] = items.as_slice() else {
+caught-by:
+    rules::kept_inline::tests::a_row_that_names_no_one_function_fails
+
+[break] kept-inline-misses-a-missing-section
+rule: A page without the section fails: the rule has nothing to check the code against.
+file: xtask/src/rules/kept_inline.rs
+in: check
+find: let Some(rows) = page.and_then(listed) else {
+replace: let Some(rows) = page.and_then(listed).or(Some(Vec::new())) else {
+caught-by:
+    rules::kept_inline::tests::a_row_that_names_no_one_function_fails
+
+[break] kept-inline-stops-at-a-doc-comment
+rule: Attributes are read back past `pub(crate)` and `const` to the item's keyword.
+file: xtask/src/rules/kept_inline.rs
+in: attributes_before
+find: "pub" | "crate" | "super" | "in" | "(" | ")" | "unsafe" | "async" | "const" | "extern"
+replace: "async"
+caught-by:
+    rules::kept_inline::tests::a_kept_function_with_its_attribute_passes
