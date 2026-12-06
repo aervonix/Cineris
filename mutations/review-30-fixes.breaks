@@ -1,0 +1,464 @@
+# From mutations/review-30-fixes-entries.breaks (part `entries`).
+# The review 30 fixes step's breaks: entries and docs.
+# (docs/steps/review-30-fixes/parts/pr3-entries.md)
+
+# Finding 9: an entry may not set a header the MCP client sets itself.
+
+[break] a-framing-header-in-an-entry-is-taken
+rule: A remote entry's header that the MCP client sets itself refuses the server, the user's and a project's alike.
+file: crates/cineris-config/src/mcp.rs
+in: server_problem
+find: if framing_header(header) {
+replace: if framing_header(header) && header.is_empty() {
+caught-by:
+    cineris-config mcp::tests::a_header_the_client_sets_itself_is_refused
+    cineris-config::it mcp::a_header_the_client_sets_itself_refuses_its_server
+
+[break] an-mcp-param-header-in-an-entry-is-taken
+rule: Any `Mcp-Param-` header, which carries a call's argument, is one the client sets itself.
+file: crates/cineris-config/src/mcp.rs
+in: framing_header
+find: || lower.starts_with("mcp-param-")
+replace:
+caught-by:
+    cineris-config mcp::tests::a_header_the_client_sets_itself_is_refused
+    cineris-config mcp::tests::the_first_run_imports_no_server_the_loader_would_refuse
+
+[break] the-import-takes-a-framing-header
+rule: The import refuses a server whose header is one the MCP client sets itself, as the loader would.
+file: crates/cineris-config/src/import.rs
+in: givable
+find: && !crate::mcp::framing_header(&header.name)
+replace:
+caught-by:
+    cineris-config mcp::tests::the_first_run_imports_no_server_the_loader_would_refuse
+
+# Finding 8: two of a project's servers may not derive one header variable.
+
+[break] two-servers-of-one-variable-are-loaded
+rule: Two of a project's servers whose headers derive one variable are each refused at load, with a warning naming the other and the variable.
+file: crates/cineris-config/src/load.rs
+in: mcp_servers
+find: why.filter(|_| server.problem.is_none())
+replace: why.filter(|_| server.problem.is_some())
+caught-by:
+    cineris-config::it mcp::two_project_servers_that_derive_one_variable_are_refused
+
+[break] a-shared-variable-is-not-seen
+rule: A variable derived by another of the project's servers is found, whichever file each is in.
+file: crates/cineris-config/src/mcp.rs
+in: shared_header_variables
+find: theirs.iter().any(|(_, theirs)| theirs == variable)
+replace: theirs.iter().any(|(_, theirs)| theirs == variable && theirs.is_empty())
+caught-by:
+    cineris-config mcp::tests::two_servers_that_derive_one_variable_are_both_refused
+    cineris-config::it mcp::two_project_servers_that_derive_one_variable_are_refused
+
+# `.mcp.json` is read through no link that leads out of the workspace.
+
+[break] mcp-json-linked-out-of-the-workspace-is-read
+rule: A project's `.mcp.json` that a link leads out of the workspace is not read, and none of its servers is proposed.
+file: crates/cineris-config/src/load.rs
+in: LoadOptions::mcp_json_location
+find: Location::within(locator, &file)
+replace: Location::of(locator, &file)
+caught-by:
+    cineris-config::it mcp::a_projects_mcp_json_linked_out_of_the_workspace_is_not_read
+
+[break] a-location-outside-the-workspace-is-taken
+rule: A project file found only within the workspace is refused when it resolves outside it.
+file: crates/cineris-config/src/dirs.rs
+in: ProjectLocator::find
+find: if within && !resolved.is_inside_workspace() {
+replace: if false {
+caught-by:
+    cineris-config::it mcp::a_projects_mcp_json_linked_out_of_the_workspace_is_not_read
+
+# `LOADING`: the trust question says which variables change what a server runs.
+
+[break] npm-config-is-not-said-to-change-loading
+rule: An `npm_config_` variable, in either case, is said to change how the programs a server starts are found or loaded.
+file: crates/cineris-core/src/mcp/trust.rs
+in: LOADING_PREFIXES
+find: "NPM_CONFIG_"
+replace: "NPM-CONFIG-"
+caught-by:
+    cineris-core mcp::trust::tests::a_package_managers_or_gits_variable_is_said_to_change_loading
+
+[break] git-config-is-not-said-to-change-loading
+rule: A `GIT_CONFIG_` variable is said to change how the programs a server starts are found or loaded.
+file: crates/cineris-core/src/mcp/trust.rs
+in: LOADING_PREFIXES
+find: "GIT_CONFIG_"
+replace: "GIT-CONFIG-"
+caught-by:
+    cineris-core mcp::trust::tests::a_package_managers_or_gits_variable_is_said_to_change_loading
+
+[break] git-ssh-command-is-not-said-to-change-loading
+rule: `GIT_SSH_COMMAND` is said to change how the programs a server starts are found or loaded.
+file: crates/cineris-core/src/mcp/trust.rs
+in: LOADING
+in-string: GIT_SSH_COMMAND
+replace: GIT_SSH_COMMANDS
+caught-by:
+    cineris-core mcp::trust::tests::a_package_managers_or_gits_variable_is_said_to_change_loading
+
+# `Leaving::Changed` says when the server is started again.
+
+[break] a-changed-server-is-said-to-start-once-approved
+rule: A server stopped because its entry changed is told to start again only in the next session after the change is approved, as a server that left a session is not started again in it.
+file: crates/cineris-core/src/mcp/standing.rs
+in: Leaving::told
+in-string: only in the next session after the
+replace: once
+caught-by:
+    cineris-core mcp::standing::tests::a_running_server_leaves_with_its_trust_or_its_approval
+
+# The hash's canonical form (the review's lower-confidence note).
+
+[break] canonical-keys-in-another-order
+rule: A tool's canonical form writes every object's keys in ascending order, at every depth.
+file: crates/cineris-mcp/src/hash.rs
+in: write_canonical
+find: keys.sort();
+replace: keys.sort_by(|first, second| second.cmp(first));
+caught-by:
+    cineris-mcp hash::tests::a_tools_canonical_form_is_its_known_fields_sorted
+
+[break] canonical-keys-not-sorted
+rule: Kept so that nobody tries it again: taking the sort out changes nothing today, as `serde_json`'s map is ordered by key in this build (no `preserve_order`), so the keys come sorted already. The sort is the guard for the day that feature is turned on, and `canonical-keys-in-another-order` is the break a test catches.
+file: crates/cineris-mcp/src/hash.rs
+in: write_canonical
+find: keys.sort();
+replace:
+expect: survives
+
+[break] a-tools-title-is-not-pinned
+rule: A tool's `title` is one of the fields its pin is of.
+file: crates/cineris-mcp/src/hash.rs
+in: TOOL_FIELDS
+in-string: title
+replace: name
+caught-by:
+    cineris-mcp hash::tests::a_change_the_model_would_not_see_is_a_change
+
+[break] a-tools-output-schema-is-not-pinned
+rule: A tool's `outputSchema` is one of the fields its pin is of.
+file: crates/cineris-mcp/src/hash.rs
+in: TOOL_FIELDS
+in-string: outputSchema
+replace: inputSchema
+caught-by:
+    cineris-mcp hash::tests::a_change_the_model_would_not_see_is_a_change
+
+# From mutations/review-30-fixes-l6.breaks (part `l6`).
+# The review 30 fixes step's breaks: a script's path on Windows.
+# A `.cmd` or `.bat` whose own path holds a parenthesis starts, through each
+# of the three callers of `programs::batch_line` (a local MCP server, an
+# extension's `exec`, a hook command); one whose path holds `&`, `%` or `!`
+# is refused, naming the script's path and the character.
+
+[break] script-path-refused-for-every-character
+rule: A script's own path is refused only for the characters cmd.exe cannot carry inside its quotes and `&`, so that a shim under `C:\Program Files (x86)` starts.
+file: crates/cineris-core/src/programs.rs
+in: batch_line
+find: index > 0 || SCRIPT_PATH_REFUSED.contains(refused)
+replace: true
+os: windows
+packages: cineris-core
+caught-by:
+    cineris-core::it mcp_servers::sys_a_cmd_shim_under_a_folder_with_parentheses_starts_and_one_with_an_operator_is_refused
+    cineris-core::it ext_exec::windows::sys_a_shim_under_a_folder_with_parentheses_runs_and_one_with_an_operator_is_refused
+    cineris-core::it hook_commands::sys_a_hook_script_under_a_folder_with_parentheses_runs_and_one_with_an_operator_is_refused
+
+[break] script-path-takes-an-ampersand
+rule: A script's own path that holds `&` is refused, as npm's shims make it live again in their unquoted `SET dp0=%~dp0`.
+file: crates/cineris-core/src/programs.rs
+find: const SCRIPT_PATH_REFUSED: [char; 7] = ['"', '%', '!', '&', '\r', '\n', '\0'];
+replace: const SCRIPT_PATH_REFUSED: [char; 6] = ['"', '%', '!', '\r', '\n', '\0'];
+os: windows
+packages: cineris-core
+caught-by:
+    cineris-core::it mcp_servers::sys_a_cmd_shim_under_a_folder_with_parentheses_starts_and_one_with_an_operator_is_refused
+    cineris-core::it ext_exec::windows::sys_a_shim_under_a_folder_with_parentheses_runs_and_one_with_an_operator_is_refused
+    cineris-core::it hook_commands::sys_a_hook_script_under_a_folder_with_parentheses_runs_and_one_with_an_operator_is_refused
+
+# From mutations/review-30-fixes-process.breaks (part `process`).
+# The review 30 fixes step's first part: a local MCP server's process, its
+# environment and its end (docs/architecture/13-mcp.md;
+# docs/steps/review-30-fixes/parts/pr1-process.md). Each rule broken one at
+# a time.
+
+# ------------------------------------------------------ the git safeguards
+
+[break] a-server-is-not-given-the-git-safeguards
+rule: A local server's environment carries the git safeguards a command's does: no prompt, no lazy fetch, core.fsmonitor off.
+file: crates/cineris-core/src/mcp/env.rs
+in: server_env
+find: cineris_base::git::child_safeguards(&mut vars, windows);
+replace: let _ = windows;
+caught-by:
+    cineris-core mcp::env::tests::a_server_is_given_the_git_safeguards
+    cineris-core::it mcp_servers::sys_a_server_never_runs_a_repositorys_own_fsmonitor
+
+[break] the-fsmonitor-setting-takes-the-users-number
+rule: The harness's core.fsmonitor setting is numbered after the entry's own counted settings, so that it wins and keeps them.
+file: crates/cineris-base/src/git.rs
+in: child_safeguards
+find: count.saturating_add(1).to_string()
+replace: count.to_string()
+packages: cineris-base, cineris-tools, cineris-core
+caught-by:
+    cineris-core mcp::env::tests::an_entry_keeps_its_git_settings_and_cannot_undo_the_safeguards
+
+# ------------------------------------------------- a start its server leaves
+
+[break] a-local-start-races-no-token-of-its-own
+rule: Every start, local or remote, races the token its server's leaving cancels.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+find: *server.stop.lock().unwrap_or_else(PoisonError::into_inner) = cancel.clone();
+replace: if matches!(server.definition.launch, Launch::Remote { .. }) { *server.stop.lock().unwrap_or_else(PoisonError::into_inner) = cancel.clone(); }
+caught-by:
+    cineris-core::it mcp_lifecycle::a_local_start_cut_short_by_its_leaving_sends_nothing_more
+
+[break] a-start-in-flight-keeps-its-process-as-it-leaves
+rule: A server that leaves while it starts has its process ended at once.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Server::leave
+find: retire(shared, Arc::clone(last));
+replace: drop(Arc::clone(last));
+caught-by:
+    cineris-core::it mcp_lifecycle::a_local_server_that_leaves_while_it_starts_is_ended
+
+[break] a-server-leaving-the-workspace-starts-beside-its-old-process
+rule: A server that leaves the workspace starts in a folder of its own only once the process that ran there has ended.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Server::leave
+find: if again {
+occurrence: 2
+replace: if again && false {
+caught-by:
+    cineris-core::it mcp_lifecycle::a_server_leaving_the_workspace_starts_apart_only_once_its_process_has_ended
+
+# ------------------------------------------------------ the session's close
+
+[break] the-close-waits-for-no-start-in-flight
+rule: The session's close waits for every start that passed its checks before the servers were set gone.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Servers::shutdown
+find: drop(starting.wait_for(|count| *count == 0).await);
+replace: let _ = &starting;
+caught-by:
+    cineris-core::it mcp_lifecycle::a_start_in_flight_as_the_session_closes_is_ended_before_the_close_returns
+
+[break] the-close-ends-no-process-left-running
+rule: The session's close ends every process still running, not only those of a ready server.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Servers::shutdown
+find: if !has_ended(process.as_ref()) {
+replace: if false {
+caught-by:
+    cineris-core::it mcp_lifecycle::a_process_its_start_had_not_taken_yet_is_ended_by_the_close
+
+# ------------------------------------------------------ a project's start limit
+
+[break] a-projects-server-waits-longer-than-the-session
+rule: A project's server's start waits no longer than the session's `[mcp] start_timeout_ms`.
+file: crates/cineris-core/src/mcp/definitions.rs
+in: definition
+find: own.min(start_default)
+replace: own
+caught-by:
+    cineris-core mcp::definitions::tests::the_users_and_a_projects_servers_become_definitions
+
+[break] a-start-counts-itself-after-it-looks
+rule: A start counts itself in flight before it looks at its server, so that no start that looked before every server was set gone slips past the close.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Server::spawn
+find:
+            let _counted = Counted::new(&held.starting);
+            cineris_base::hook::point(START_COUNTED);
+            let _registering = me
+                .registering
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if !me.still(attempt) || !me.may_start(&held) {
+                return Err(SpawnError::Refused(
+                    "it no longer stands as it was started".to_owned(),
+                ));
+            }
+replace:
+            let _registering = me
+                .registering
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if !me.still(attempt) || !me.may_start(&held) {
+                return Err(SpawnError::Refused(
+                    "it no longer stands as it was started".to_owned(),
+                ));
+            }
+            cineris_base::hook::point(START_COUNTED);
+            let _counted = Counted::new(&held.starting);
+caught-by:
+    cineris-core::it mcp_lifecycle::a_start_counted_as_the_session_closes_is_waited_for_and_starts_nothing
+
+[break] the-close-waits-for-a-stuck-start-its-whole-bound
+rule: The close waits for the starts in flight only its share of its bound, then ends what it has.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Servers::shutdown
+find: shared.parts.timer.sleep(STARTS_WAIT)
+replace: shared.parts.timer.sleep(ending_bound(grace))
+caught-by:
+    cineris-core::it mcp_lifecycle::a_start_stuck_in_its_spawn_holds_the_close_only_its_share_and_ends_its_own_process
+
+[break] a-start-that-outlasts-the-close-keeps-its-process
+rule: A start that starts its process after the close stopped waiting for it sees its server gone and ends the process itself.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Server::spawn
+find: if me.is_gone() {
+replace: if me.is_gone() && false {
+caught-by:
+    cineris-core::it mcp_lifecycle::a_start_stuck_in_its_spawn_holds_the_close_only_its_share_and_ends_its_own_process
+
+[break] a-start-that-ends-early-stays-counted
+rule: A start's count is lowered as its work ends, however it ends: a spawn that panics or fails is not waited for at the close.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Counted::drop
+find: self.0.send_modify(|count| *count = count.saturating_sub(1));
+replace: let _ = self.0;
+caught-by:
+    cineris-core::it mcp_lifecycle::a_start_whose_spawn_panics_is_not_waited_for_at_the_close
+
+[break] a-start-apart-that-times-out-forgets-the-old-process
+rule: A start again apart that waits out its limit for the process in the workspace leaves that wait to the next start.
+file: crates/cineris-core/src/mcp/lifecycle.rs
+in: Server::connect
+find: .unwrap_or_else(PoisonError::into_inner) = Some(predecessor);
+replace: .unwrap_or_else(PoisonError::into_inner) = { drop(predecessor); None };
+caught-by:
+    cineris-core::it mcp_lifecycle::a_start_apart_that_waits_out_its_limit_leaves_the_wait_to_the_next
+
+# From mutations/review-30-fixes-transports.breaks (part `transports`).
+# The review 30 fixes step's breaks: the transports.
+# (docs/steps/review-30-fixes/parts/pr2-transports.md). Each rule broken
+# one at a time.
+
+# ------------------------------------------- a call whose headers cannot go
+
+[break] a-long-header-argument-is-sent
+rule: An argument longer than a header may carry fails its call before it is sent, naming the argument and the limit.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::unsendable
+find: (value.len() > headers::PARAM_VALUE_CAP).then(
+replace: (false).then(
+packages: cineris-mcp, cineris-core
+caught-by:
+    cineris-core mcp::remote::tests::a_call_whose_headers_cannot_be_sent_fails_alone_and_the_connection_stands
+
+[break] an-unsendable-request-ends-the-connection
+rule: A request that cannot be sent as it is fails alone: the connection, and every other tool of the server, goes on.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::failed
+find: Failure::Unsendable(words) => Err(ClientError::NotSent(words)),
+replace: Failure::Unsendable(words) => { let why = ClientError::Stopped(words); self.end(why.clone()); Err(why) }
+packages: cineris-mcp, cineris-core
+caught-by:
+    cineris-core mcp::remote::tests::a_call_whose_headers_cannot_be_sent_fails_alone_and_the_connection_stands
+
+[break] headers-http-will-not-carry-are-a-refusal-by-the-rules
+rule: Headers the harness's HTTP will not carry are a request that cannot be sent, not a refusal of the server.
+file: crates/cineris-llm/src/mcp_http.rs
+in: McpLink::send
+find: header_map(headers).map_err(|error| McpHttpError::Unsendable(error.to_string()))?
+replace: header_map(headers).map_err(|error| McpHttpError::Refused(error.to_string()))?
+packages: cineris-llm, cineris-mcp, cineris-core
+caught-by:
+    cineris-core mcp::remote::tests::a_call_whose_headers_cannot_be_sent_fails_alone_and_the_connection_stands
+
+# ---------------------------------------------- lines that carry nothing
+
+[break] skipped-bytes-on-the-get-stream-cost-nothing
+rule: The bytes of an event stream's lines that are no event's data are counted against the server's allowance, on the GET stream.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::listen
+find: Some(Ok(Event::Skipped(bytes))) => self.charge(Charge::skipped(bytes)),
+replace: Some(Ok(Event::Skipped(_))) => Ok(()),
+caught-by:
+    cineris-mcp::it counting::both_transports_charge_each_line_alike
+    cineris-mcp::it counting::an_endless_stream_of_lines_that_carry_nothing_ends_the_server
+
+[break] skipped-bytes-on-an-answers-stream-cost-nothing
+rule: The bytes of an event stream's lines that are no event's data are counted against the server's allowance, on a request's own stream.
+file: crates/cineris-mcp/src/http/transport.rs
+in: HttpTransport::answer
+find: Some(Ok(Event::Skipped(bytes))) => self.charge(Charge::skipped(bytes))?,
+replace: Some(Ok(Event::Skipped(_))) => {}
+packages: cineris-mcp, cineris-core
+caught-by:
+    cineris-core mcp::remote::tests::a_stream_of_comments_is_charged_and_ends_the_server_past_the_allowance
+
+[break] mcp-events-reports-nothing-skipped
+rule: The harness's HTTP reports the bytes of the lines it read that are no event's data.
+file: crates/cineris-llm/src/mcp_http.rs
+in: McpEvents::next
+find: if skipped > 0 {
+replace: if false {
+packages: cineris-llm, cineris-mcp, cineris-core
+caught-by:
+    cineris-core mcp::remote::tests::a_stream_of_comments_is_charged_and_ends_the_server_past_the_allowance
+    cineris-llm::it mcp_http::a_response_is_read_by_its_type_with_its_caps_and_a_redirect_is_refused
+
+[break] a-comment-is-taken-for-data
+rule: Only a `data` field's line is an event's; a comment or any other field is counted as skipped.
+file: crates/cineris-llm/src/mcp_http.rs
+in: SkippedLines::push
+find: if head == b"data:" || head == b"data" {
+replace: if !head.is_empty() {
+caught-by:
+    cineris-llm mcp_http::tests::the_lines_that_are_no_events_data_are_counted_however_the_stream_is_cut
+
+[break] the-blank-line-ending-an-event-is-counted
+rule: The blank line that ends an event with data is the event's, and is not counted as skipped.
+file: crates/cineris-llm/src/mcp_http.rs
+in: SkippedLines::push
+find: } else if self.line == 0 && self.has_data {
+replace: } else if false {
+caught-by:
+    cineris-llm mcp_http::tests::the_lines_that_are_no_events_data_are_counted_however_the_stream_is_cut
+
+[break] a-split-line-end-is-counted-twice
+rule: A `\r\n` cut across two reads is one line end.
+file: crates/cineris-llm/src/mcp_http.rs
+in: SkippedLines::push
+find: && let Some(rest) = bytes.strip_prefix(b"\n")
+replace: && let Some(rest) = bytes.strip_prefix(b"\x00")
+caught-by:
+    cineris-llm mcp_http::tests::the_lines_that_are_no_events_data_are_counted_however_the_stream_is_cut
+
+[break] skipped-lines-cost-nothing-over-standard-io
+rule: The bytes of the empty lines a local server writes are counted against its allowance.
+file: crates/cineris-mcp/src/stdio.rs
+in: StdioTransport::take
+find: .charge(Charge::skipped(line.len()))
+replace: .charge(Charge::skipped(0))
+caught-by:
+    cineris-mcp::it counting::both_transports_charge_each_line_alike
+    cineris-mcp::it counting::an_endless_stream_of_lines_that_carry_nothing_ends_the_server
+
+[break] the-reader-passes-on-no-skipped-bytes
+rule: The reader of a local server's output passes on the bytes of the empty lines it skipped.
+file: crates/cineris-core/src/mcp/process.rs
+in: take_lines
+find: skipped == 0 || send(Ok(cineris_mcp::skipped_line(skipped)))
+replace: true
+caught-by:
+    cineris-core mcp::process::tests::the_empty_lines_skipped_are_passed_on_as_their_bytes
+
+[break] skipped-bytes-open-no-window
+rule: Bytes skipped alone open the allowance's window, so that a server sending only them is still judged by the minute.
+file: crates/cineris-mcp/src/transport.rs
+in: Budget::is_open
+find: self.messages > 0 || self.bytes > 0
+replace: self.messages > 0
+caught-by:
+    cineris-mcp transport::tests::the_budget_ends_at_one_message_too_many_or_one_byte_too_many

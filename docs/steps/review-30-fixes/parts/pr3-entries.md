@@ -1,7 +1,7 @@
 # The review 30 fixes step, part 3: entries and docs
 
 This part fixes the review's findings 8 and 9, reads `.mcp.json` through no link out of the workspace, widens the trust question's list of variables that change loading, corrects the docs that disagreed with the code, and opens an item for each lower-confidence note it does not fix.
-Its breaks are in [mutations/review-30-fixes-entries.breaks](../../../../mutations/review-30-fixes-entries.breaks).
+Its breaks are in `mutations/review-30-fixes-entries.breaks`, put together into [mutations/review-30-fixes.breaks](../../../../mutations/review-30-fixes.breaks) at the step's end.
 
 ## Finding 8: two servers of one project derived one header variable
 
