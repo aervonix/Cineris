@@ -312,38 +312,43 @@ fn read_lines(mut output: Output, lines: &mpsc::Sender<Result<Vec<u8>, LineError
     }
 }
 
-/// Pushes `bytes` into `decoder` and gives each whole line to `send`, then
-/// the bytes of the empty lines the decoder skipped, as one
-/// [`cineris_mcp::skipped_line`]: so that a server writing nothing but line
-/// ends is charged for them. A `\r` before a line's end is counted with
-/// them. False when the output is to end: a line too long, or `send`
-/// refused.
+/// Pushes `bytes` into `decoder` and gives each whole line to `send`, each
+/// in its place among the bytes of the empty lines the decoder skipped,
+/// which go as [`cineris_mcp::skipped_line`]s: so that a server writing
+/// nothing but line ends is charged for them, and a line never comes after
+/// the line ends written after it. A `\r` before a line's end is counted
+/// with the skipped bytes before that line. False when the output is to
+/// end: a line too long, or `send` refused.
 fn take_lines(
     decoder: &mut FrameDecoder,
     bytes: &[u8],
     send: &mut dyn FnMut(Result<Vec<u8>, LineError>) -> bool,
 ) -> bool {
     decoder.push(bytes);
-    let held = decoder.buffered();
-    let mut taken = 0_usize;
-    while let Some(line) = decoder.next_line() {
-        let line = match line {
-            Ok(line) => line.to_vec(),
-            Err(_) => {
+    loop {
+        let held = decoder.buffered();
+        let line = match decoder.next_line() {
+            None => {
+                let skipped = held.saturating_sub(decoder.buffered());
+                return skipped == 0 || send(Ok(cineris_mcp::skipped_line(skipped)));
+            }
+            Some(Ok(line)) => line.to_vec(),
+            Some(Err(_)) => {
                 // The output ends after a line too long to take.
                 send(Err(LineError::TooLong(MAX_LINE)));
                 return false;
             }
         };
-        taken = taken.saturating_add(line.len() + 1);
+        let skipped = held
+            .saturating_sub(decoder.buffered())
+            .saturating_sub(line.len() + 1);
+        if skipped > 0 && !send(Ok(cineris_mcp::skipped_line(skipped))) {
+            return false;
+        }
         if !send(Ok(line)) {
             return false;
         }
     }
-    let skipped = held
-        .saturating_sub(decoder.buffered())
-        .saturating_sub(taken);
-    skipped == 0 || send(Ok(cineris_mcp::skipped_line(skipped)))
 }
 
 /// The standard error's thread: read to its end, its last
@@ -517,8 +522,8 @@ mod tests {
 
     /// The empty lines the decoder skips are passed on as their bytes, so
     /// that a server that writes nothing but line ends is charged for them
-    /// (the review of step 30, finding 7); a line cut across two reads is
-    /// not counted until it is whole.
+    /// (the review of step 30, finding 7), each in its place among the
+    /// lines; a line cut across two reads is not counted until it is whole.
     #[test]
     fn the_empty_lines_skipped_are_passed_on_as_their_bytes() {
         let mut decoder = FrameDecoder::with_max_line_len(MAX_LINE);
@@ -534,21 +539,21 @@ mod tests {
         ));
         assert!(take_lines(&mut decoder, b"\":2}\r\n\n\n\n", &mut send));
         assert!(take_lines(&mut decoder, &[b'\n'; 5000], &mut send));
-        let skipped = |line: &Vec<u8>| line.iter().all(|byte| *byte == cineris_mcp::SKIPPED);
-        let lines: Vec<&[u8]> = sent
-            .iter()
-            .filter(|line| !skipped(line))
-            .map(Vec::as_slice)
-            .collect();
-        assert_eq!(lines, [&b"{\"a\":1}"[..], &b"{\"b\":2}"[..]]);
-        let bytes: Vec<usize> = sent
-            .iter()
-            .filter(|line| skipped(line))
-            .map(Vec::len)
-            .collect();
-        // Two line ends and a `\r\n`; the `\r` of the second line and three
-        // line ends; then 5,000.
-        assert_eq!(bytes, [4, 4, 5000]);
+        let skipped = |bytes| cineris_mcp::skipped_line(bytes);
+        // Each in its place: two line ends, the first line, a `\r\n`; the
+        // `\r` of the second line, the line, three line ends; then 5,000.
+        assert_eq!(
+            sent,
+            [
+                skipped(2),
+                b"{\"a\":1}".to_vec(),
+                skipped(2),
+                skipped(1),
+                b"{\"b\":2}".to_vec(),
+                skipped(3),
+                skipped(5000),
+            ]
+        );
     }
 
     #[test]
