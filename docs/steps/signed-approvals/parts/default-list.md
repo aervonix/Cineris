@@ -100,6 +100,9 @@ On a hosted Windows runner (`try` run 47585156643, `perf -p cineris-sandbox`, re
 | 47595128576 | 200 rounds of the interrupt test under load (`--cores 2 --load 6`), at 5d095a6e (the console host's form learned from its file) | 200 of 200 passed |
 | 47595131053 | Every Windows test, at 5d095a6e | Every test passed |
 | 47595133242 | `default_list::sys_a_closed_harness_knows_the_console_host_in_windows_own_form`, at 5d095a6e | Passed: the closed standard user's harness knows the console host's own form |
+| 47600037820 | `mutate signed-approvals-default-list --jobs 2`, on #178 | 3 of 5 caught; `a-start-not-impersonated` and `a-pipe-made-under-the-closed-list` did not build (`Ok(())` with no error type): their `replace` now names it |
+| 47600431373 | The same, after that | 4 of 5 as listed; `a-pipe-made-under-the-closed-list` was caught, by the starts' test and a command's own child's, but its list named the shells' test too, whose pipes are made inside the start: the list now names the two that catch it |
+| 47600910337 | The same, after that | **All 5 caught**, each by the tests its list names |
 
 ## Left open
 
