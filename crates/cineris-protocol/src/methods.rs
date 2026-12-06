@@ -2259,6 +2259,16 @@ pub struct MethodSchema {
     pub result: schemars::Schema,
 }
 
+/// A method's parameters or result, or an event, as JSON: written as text
+/// and read back, so that each type is built for the text writer alone,
+/// which the session log builds some of them for already, and not for
+/// `serde_json::to_value`'s too: 17,536 bytes of the Linux binary at step
+/// 29's close (`docs/measurements/binary-size.md`). The value is the same:
+/// no type of the protocol holds an `f32`, whose text and value differ.
+fn encoded<T: Serialize + ?Sized>(value: &T) -> Result<Value, serde_json::Error> {
+    serde_json::from_str(&serde_json::to_string(value)?)
+}
+
 /// Reads parameters or a result. Absent and `null` both mean "an empty
 /// object", so a method whose parameters are all optional may be called
 /// with none.
@@ -2349,7 +2359,7 @@ macro_rules! methods {
             /// protocol's own types never cause.
             pub fn params(&self) -> Result<Value, serde_json::Error> {
                 match self {
-                    $(Self::$variant(params) => serde_json::to_value(params),)+
+                    $(Self::$variant(params) => encoded(params),)+
                 }
             }
 
@@ -2410,7 +2420,7 @@ macro_rules! methods {
             /// protocol's own types never cause.
             pub fn result(&self) -> Result<Value, serde_json::Error> {
                 match self {
-                    $(Self::$variant(result) => serde_json::to_value(result),)+
+                    $(Self::$variant(result) => encoded(result),)+
                 }
             }
         }
@@ -2566,7 +2576,7 @@ impl SessionEvent {
     pub fn to_notification(&self) -> Result<Notification, serde_json::Error> {
         Ok(Notification {
             method: SESSION_EVENT.to_owned(),
-            params: Some(serde_json::to_value(self)?),
+            params: Some(encoded(self)?),
         })
     }
 }
