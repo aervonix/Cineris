@@ -250,7 +250,13 @@ settings! {
         /// (`Authorization` of the server `tracker` from
         /// `CINERIS_MCP_TRACKER_AUTHORIZATION`), never from a variable the
         /// project chose, one you have for other tools, or as text: a
-        /// repository cannot send a token of yours to a host it picked.
+        /// repository cannot send a token of yours to a host it picked. Two
+        /// of a project's servers whose headers would read one variable
+        /// are both refused. No entry, yours or a project's, may set a
+        /// header the client sets itself (`Mcp-Session-Id`,
+        /// `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`, `Content-Type`,
+        /// `Accept` or an `Mcp-Param-` one, in any case): its server is
+        /// refused.
         [KeptApart, NextSession]
         pub headers: Headers,
         /// Whether a local server may reach the network where the sandbox
