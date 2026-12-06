@@ -116,27 +116,37 @@ fn read(options: &CoreOptions) -> (Option<Verifier>, Option<String>) {
     let Ok(file) = anchor_file(&options.env) else {
         return (None, None);
     };
+    // No file, no anchor: what reading it would say too, since a place
+    // that refuses one with none there has nothing to warn of. Looked for
+    // first because the place's check costs about 2 ms at every start on
+    // Windows (the token's privileges, each asked for by name), where
+    // most people have no anchor; one that appears after this look is
+    // read at the next start.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "whether the anchor's file is there, once, as the core starts"
+    )]
+    let looked = std::fs::symlink_metadata(&file);
+    if looked
+        .as_ref()
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return (None, None);
+    }
     match Anchor::read(&file) {
         Ok(None) => (None, None),
         Ok(Some(anchor)) => (opening_verifier(Some(&anchor), None), None),
         // Said only where a file is there: a place that refuses an anchor
         // with none installed has nothing to warn of.
-        Err(why) => {
-            #[allow(
-                clippy::disallowed_methods,
-                reason = "whether the anchor's file is there, once, as the core starts"
-            )]
-            let there = std::fs::symlink_metadata(&file).is_ok();
-            (
-                None,
-                there.then(|| {
-                    format!(
-                        "The administrator's anchor is not used, and your approvals' password is \
-                         asked as before: {why}"
-                    )
-                }),
-            )
-        }
+        Err(why) => (
+            None,
+            looked.is_ok().then(|| {
+                format!(
+                    "The administrator's anchor is not used, and your approvals' password is \
+                     asked as before: {why}"
+                )
+            }),
+        ),
     }
 }
 

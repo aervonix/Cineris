@@ -72,7 +72,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-use crate::admin_file::{ElevationType, WindowsToken};
+use crate::admin_file::{ElevationType, STANDARD_USER_PRIVILEGES, WindowsToken};
 
 /// The rights of the one entry this module writes: everything that can be
 /// done to a file or a directory.
@@ -1096,10 +1096,29 @@ fn well_known_sid(kind: WELL_KNOWN_SID_TYPE) -> io::Result<[u8; SECURITY_MAX_SID
     Ok(sid)
 }
 
+/// The identifiers of a standard user's privileges, in the order of
+/// [`STANDARD_USER_PRIVILEGES`]: `winnt.h`'s `SE_CHANGE_NOTIFY_PRIVILEGE`
+/// (23), `SE_SHUTDOWN_PRIVILEGE` (19), `SE_UNDOCK_PRIVILEGE` (25),
+/// `SE_INC_WORKING_SET_PRIVILEGE` (33) and `SE_TIME_ZONE_PRIVILEGE` (34),
+/// each a `LUID` with a high part of 0, fixed on every Windows. Named from
+/// here, they cost no call: asking the system for a name goes to its
+/// security service, about 2 ms for a token's privileges at every start.
+/// A test checks each against the system's own answer.
+const STANDARD_USER_PRIVILEGE_IDS: [u32; 5] = [23, 19, 25, 33, 34];
+
 /// The name of the privilege `luid` stands for on this machine, such as
-/// `SeChangeNotifyPrivilege`. One that cannot be named is an error, so that
-/// the anchor refuses rather than pass what it cannot name.
+/// `SeChangeNotifyPrivilege`: a standard user's from
+/// [`STANDARD_USER_PRIVILEGE_IDS`], any other asked of the system. One
+/// that cannot be named is an error, so that the anchor refuses rather than
+/// pass what it cannot name.
 fn privilege_name(luid: &LUID) -> io::Result<String> {
+    let standard = STANDARD_USER_PRIVILEGE_IDS
+        .iter()
+        .zip(STANDARD_USER_PRIVILEGES)
+        .find(|(id, _)| luid.HighPart == 0 && **id == luid.LowPart);
+    if let Some((_, name)) = standard {
+        return Ok(name.to_owned());
+    }
     /// Longer than any privilege's name, in UTF-16 units with its zero.
     const ROOM: u32 = 128;
     let mut name = [0_u16; ROOM as usize];
@@ -1286,6 +1305,7 @@ unsafe fn read_entry(entry: *mut c_void, user: &str) -> io::Result<AccessEntry> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::Security::LookupPrivilegeValueW;
 
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().collect()
@@ -1444,5 +1464,35 @@ mod tests {
         for list in not_private {
             assert!(!list.is_owner_only(), "{list:?}");
         }
+    }
+
+    /// Each standard user's privilege is named from the identifier this
+    /// system gives its name, so that a wrong constant can never name
+    /// another privilege (debugging another's process, say) as one of a
+    /// standard user's; and any other is still asked of the system.
+    #[test]
+    fn a_standard_users_privileges_are_named_by_the_systems_own_identifiers() {
+        for (id, name) in STANDARD_USER_PRIVILEGE_IDS
+            .iter()
+            .zip(STANDARD_USER_PRIVILEGES)
+        {
+            let named: Vec<u16> = name.encode_utf16().chain([0]).collect();
+            let mut luid = LUID {
+                LowPart: 0,
+                HighPart: 0,
+            };
+            // SAFETY: the system's name is null, for this machine; `named`
+            // ends with a zero; `luid` is a live value the call writes.
+            let found =
+                unsafe { LookupPrivilegeValueW(ptr::null(), named.as_ptr(), &raw mut luid) };
+            assert_ne!(found, 0, "{name}: {}", io::Error::last_os_error());
+            assert_eq!((luid.LowPart, luid.HighPart), (*id, 0), "{name}");
+            assert_eq!(privilege_name(&luid).unwrap(), name);
+        }
+        let debugging = LUID {
+            LowPart: 20,
+            HighPart: 0,
+        };
+        assert_eq!(privilege_name(&debugging).unwrap(), "SeDebugPrivilege");
     }
 }
