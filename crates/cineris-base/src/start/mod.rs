@@ -1,6 +1,6 @@
 //! The one way the harness starts a process and makes a pipe (since the
 //! signed approvals' part "the default list", the owner's choice of route
-//! (B), [decision 0044](../../../../docs/decisions/0044-the-harness-closes-its-token-s-default-list-and-starts-every-process-under-an-impersonation.md)).
+//! (B), [decision 0046](../../../../docs/decisions/0046-the-harness-closes-its-token-s-default-list-and-starts-every-process-under-an-impersonation.md)).
 //!
 //! On Windows the harness closes its own process to the user's other
 //! programs (`cineris_sandbox::harden`), and since this part it closes its

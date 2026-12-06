@@ -1,4 +1,4 @@
-# 0044: The harness closes its token's default list and starts every process under an impersonation
+# 0046: The harness closes its token's default list and starts every process under an impersonation
 
 - **Status:** Accepted by the owner on 2026-12-05
 - **Date:** 2026-12-05
