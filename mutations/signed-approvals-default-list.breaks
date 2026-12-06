@@ -51,8 +51,7 @@ os: windows
 packages: cineris-sandbox
 caught-by:
     cineris-sandbox::it default_list::sys_each_kind_of_start_is_an_ordinary_process_under_the_closed_list
-    cineris-sandbox::it default_list::sys_git_shells_and_aliases_run_under_the_closed_list
-
+    cineris-sandbox::it default_list::sys_a_commands_own_child_is_known_to_be_under_the_session
 
 [break] the-console-host-named-only-by-its-volume-letter
 rule: On Windows the member check learns the console host's own form (its volume's device) from the file itself, which a harness whose default list is closed can still ask, so that a command's ending console host is never counted as something the command left.
