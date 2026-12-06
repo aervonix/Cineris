@@ -6,8 +6,8 @@
 rule: Only `#[inline]` keeps a function inline: another attribute before it does not.
 file: xtask/src/rules/kept_inline.rs
 in: check
-find: && all[inside.start].text(source) == "inline"
-replace: && !all[inside.start].text(source).is_empty()
+find: keeps_inline(&texts)
+replace: !texts.is_empty()
 caught-by:
     rules::kept_inline::tests::a_kept_function_that_lost_its_attribute_fails
 
@@ -15,8 +15,8 @@ caught-by:
 rule: The table is read to the section's end, and a row after it is not one.
 file: xtask/src/rules/kept_inline.rs
 in: listed
-find: if line.starts_with("## ") {
-replace: if line.starts_with("## Nothing") {
+find: !line.starts_with("## ")
+replace: !line.starts_with("## Nothing")
 caught-by:
     rules::kept_inline::tests::a_kept_function_with_its_attribute_passes
 
@@ -38,11 +38,38 @@ replace: let Some(rows) = page.and_then(listed).or(Some(Vec::new())) else {
 caught-by:
     rules::kept_inline::tests::a_row_that_names_no_one_function_fails
 
-[break] kept-inline-stops-at-a-doc-comment
-rule: Attributes are read back past `pub(crate)` and `const` to the item's keyword.
+[break] kept-inline-stops-at-a-visibility
+rule: Attributes are read back past `pub(…)`, `const` and `unsafe` to the item's keyword.
 file: xtask/src/rules/kept_inline.rs
 in: attributes_before
-find: "pub" | "crate" | "super" | "in" | "(" | ")" | "unsafe" | "async" | "const" | "extern"
-replace: "async"
+find: } else if previous == ")" {
+replace: } else if previous == "never" {
 caught-by:
     rules::kept_inline::tests::a_kept_function_with_its_attribute_passes
+
+[break] kept-inline-stops-at-an-abi
+rule: Attributes are read back past `extern "C"` to the item's keyword.
+file: xtask/src/rules/kept_inline.rs
+in: attributes_before
+find: previous.starts_with('"') && at >= 2 && text(at - 2) == "extern"
+replace: false
+caught-by:
+    rules::kept_inline::tests::a_kept_function_with_its_attribute_passes
+
+[break] kept-inline-takes-inline-never
+rule: `#[inline(never)]` keeps nothing inline.
+file: xtask/src/rules/kept_inline.rs
+in: keeps_inline
+find: matches!(texts, ["inline"] | ["inline", "(", "always", ")"])
+replace: texts.first() == Some(&"inline")
+caught-by:
+    rules::kept_inline::tests::inline_never_does_not_keep_a_function_inline
+
+[break] kept-inline-skips-an-unreadable-row
+rule: A row the rule cannot read fails: unread, its function would go unchecked.
+file: xtask/src/rules/kept_inline.rs
+in: listed
+find: _ => rows.push(Row::Unreadable(index + 1))
+replace: _ => {}
+caught-by:
+    rules::kept_inline::tests::a_row_the_rule_cannot_read_fails

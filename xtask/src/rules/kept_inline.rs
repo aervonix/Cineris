@@ -3,8 +3,11 @@
 //! `#[inline]`, it is built in the crate that calls it, at "s". The
 //! decision's table names each, with the measurement that found it hot; the
 //! rule fails when a function the table names is gone, names two items, or
-//! has lost its `#[inline]`, so that a rename or a tidy-up cannot move a hot
-//! path to "z" unmeasured (step 29's close).
+//! has lost its `#[inline]` (`#[inline(never)]` keeps nothing inline), and
+//! when a row of the table cannot be read or the table names none, so that
+//! a rename or a tidy-up cannot move a hot path to "z" unmeasured (step 29's
+//! close). If no crate is built at "z" any more, the section goes, and this
+//! rule with it.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -30,13 +33,41 @@ struct Kept {
     line: usize,
 }
 
-/// The table's rows: each whose first two cells are in backquotes, the
-/// second a `.rs` file. `None` when the section is not on the page.
-fn listed(page: &str) -> Option<Vec<Kept>> {
+/// A row of the section's table: a function kept inline, or a row the rule
+/// cannot read, by its line, whose function would go unchecked.
+#[derive(Debug, PartialEq, Eq)]
+enum Row {
+    Kept(Kept),
+    Unreadable(usize),
+}
+
+/// The cells of a table's row, or `None` for a line that is no row.
+fn cells(line: &str) -> Option<Vec<&str>> {
+    let row = line.trim().strip_prefix('|')?;
+    let row = row.strip_suffix('|').unwrap_or(row);
+    Some(row.split('|').map(str::trim).collect())
+}
+
+/// Whether a line is a table's separator row: `|---|:---:|`.
+fn separator(line: &str) -> bool {
+    cells(line).is_some_and(|cells| {
+        cells
+            .iter()
+            .all(|cell| !cell.is_empty() && cell.chars().all(|c| matches!(c, '-' | ':')))
+    })
+}
+
+/// The rows of the section's table, its header and separator left out: the
+/// first two cells of each are the function and its `.rs` file, each in
+/// backquotes. `None` when the section is not on the page.
+fn listed(page: &str) -> Option<Vec<Row>> {
     let mut lines = page.lines().enumerate();
     lines
         .by_ref()
         .find(|(_, line)| line.trim_end() == SECTION)?;
+    let section: Vec<(usize, &str)> = lines
+        .take_while(|(_, line)| !line.starts_with("## "))
+        .collect();
     let code = |cell: &str| {
         cell.strip_prefix('`')
             .and_then(|cell| cell.strip_suffix('`'))
@@ -44,26 +75,25 @@ fn listed(page: &str) -> Option<Vec<Kept>> {
             .map(str::to_owned)
     };
     let mut rows = Vec::new();
-    for (index, line) in lines {
-        if line.starts_with("## ") {
-            break;
-        }
-        let Some(row) = line.trim().strip_prefix('|') else {
+    for (at, &(index, line)) in section.iter().enumerate() {
+        let Some(cells) = cells(line) else {
             continue;
         };
-        let cells: Vec<&str> = row.split('|').map(str::trim).collect();
-        let (Some(item), Some(file)) = (
+        // The header is the row just before the separator.
+        let header = section.get(at + 1).is_some_and(|(_, next)| separator(next));
+        if header || separator(line) {
+            continue;
+        }
+        match (
             cells.first().and_then(|cell| code(cell)),
             cells.get(1).and_then(|cell| code(cell)),
-        ) else {
-            continue;
-        };
-        if file.ends_with(".rs") {
-            rows.push(Kept {
+        ) {
+            (Some(item), Some(file)) if file.ends_with(".rs") => rows.push(Row::Kept(Kept {
                 item,
                 file,
                 line: index + 1,
-            });
+            })),
+            _ => rows.push(Row::Unreadable(index + 1)),
         }
     }
     Some(rows)
@@ -71,18 +101,30 @@ fn listed(page: &str) -> Option<Vec<Kept>> {
 
 /// The attributes before the item whose keyword is token `start`, each as
 /// the range of the tokens inside its brackets, the nearest first: back
-/// over what may come between them and the keyword (`pub(crate)`, `const`,
-/// `unsafe`, `async`), then over each `#[…]`. A doc comment is no token.
+/// over what may come between them and the keyword (`pub`, `pub(crate)`,
+/// `pub(in path)`, `const`, `unsafe`, `async`, `extern "C"`, `default`),
+/// then over each `#[…]`. A doc comment is no token.
 fn attributes_before(source: &str, all: &[Token], start: usize) -> Vec<Range<usize>> {
     let text = |index: usize| all[index].text(source);
     let mut at = start;
-    while at > 0
-        && matches!(
-            text(at - 1),
-            "pub" | "crate" | "super" | "in" | "(" | ")" | "unsafe" | "async" | "const" | "extern"
-        )
-    {
-        at -= 1;
+    while at > 0 {
+        let previous = text(at - 1);
+        if matches!(
+            previous,
+            "pub" | "unsafe" | "async" | "const" | "extern" | "default"
+        ) {
+            at -= 1;
+        } else if previous.starts_with('"') && at >= 2 && text(at - 2) == "extern" {
+            at -= 2;
+        } else if previous == ")" {
+            // `pub(…)`: back to its `pub`, or stop at any other bracket.
+            match (0..at - 1).rev().find(|index| text(*index) == "(") {
+                Some(open) if open > 0 && text(open - 1) == "pub" => at = open - 1,
+                _ => break,
+            }
+        } else {
+            break;
+        }
     }
     let mut attributes = Vec::new();
     while at > 0 && text(at - 1) == "]" {
@@ -111,6 +153,12 @@ fn attributes_before(source: &str, all: &[Token], start: usize) -> Vec<Range<usi
     attributes
 }
 
+/// Whether the tokens inside an attribute's brackets keep a function inline:
+/// `inline` or `inline(always)`, and not `inline(never)`.
+fn keeps_inline(texts: &[&str]) -> bool {
+    matches!(texts, ["inline"] | ["inline", "(", "always", ")"])
+}
+
 /// Checks each function the page's table names against `sources`.
 pub(super) fn check(sources: &BTreeMap<String, String>, page: Option<&str>) -> Vec<Violation> {
     let Some(rows) = page.and_then(listed) else {
@@ -124,6 +172,17 @@ pub(super) fn check(sources: &BTreeMap<String, String>, page: Option<&str>) -> V
             ),
         )];
     };
+    if rows.is_empty() {
+        return vec![Violation::new(
+            PAGE,
+            None,
+            format!(
+                "the table of `{SECTION}` names no function. If no crate is built at `opt-level \
+                 = \"z\"` any more, the section goes, and the rule that reads it \
+                 (`xtask/src/rules/kept_inline.rs`) with it."
+            ),
+        )];
+    }
     let mut violations = Vec::new();
     let at_row = |row: &Kept, what: String| {
         Violation::new(
@@ -136,6 +195,21 @@ pub(super) fn check(sources: &BTreeMap<String, String>, page: Option<&str>) -> V
         )
     };
     for row in &rows {
+        let row = match row {
+            Row::Kept(row) => row,
+            Row::Unreadable(line) => {
+                violations.push(Violation::new(
+                    PAGE,
+                    Some(*line),
+                    format!(
+                        "a row of `{SECTION}` that the rule cannot read, whose function is then \
+                         not checked: its first cell is the function in backquotes (`Type::name` \
+                         for a method), and its second the `.rs` file it is in, in backquotes."
+                    ),
+                ));
+                continue;
+            }
+        };
         let Some(source) = sources.get(&row.file) else {
             violations.push(at_row(
                 row,
@@ -172,8 +246,11 @@ pub(super) fn check(sources: &BTreeMap<String, String>, page: Option<&str>) -> V
             continue;
         }
         let inline = attributes_before(source, &all, item.start)
-            .iter()
-            .any(|inside| inside.start < inside.end && all[inside.start].text(source) == "inline");
+            .into_iter()
+            .any(|inside| {
+                let texts: Vec<&str> = inside.map(|index| all[index].text(source)).collect();
+                keeps_inline(&texts)
+            });
         if !inline {
             violations.push(Violation::new(
                 row.file.clone(),
@@ -215,14 +292,16 @@ mod tests {
 
     /// The functions the table names pass with `#[inline]` before them, in
     /// any of the forms an item has: after a doc comment and other
-    /// attributes, with `pub(crate)` or `const`, as `inline(always)`; a row
-    /// after the section's end is not read.
+    /// attributes, with `pub(crate)`, `pub(in path)`, `const`, `unsafe` or
+    /// `extern "C"`, as `inline(always)`; a row after the section's end is
+    /// not read.
     #[test]
     fn a_kept_function_with_its_attribute_passes() {
         for source in [
             "#[inline]\nfn write() {}\nstruct Framed;\nimpl Framed {\n    #[inline]\n    fn new() {}\n}\n",
             "/// Writes.\n#[inline]\n#[must_use]\npub(crate) fn write() {}\nimpl Framed {\n    #[inline(always)]\n    pub const fn new() {}\n}\n",
             "#[inline]\n/// Writes.\npub fn write() {}\nimpl Framed {\n    #[expect(dead_code, reason = \"x\")]\n    #[inline]\n    fn new() {}\n}\n",
+            "#[inline]\npub(in crate::message) extern \"C\" fn write() {}\nimpl Framed {\n    #[inline]\n    pub(self) const unsafe fn new() {}\n}\n",
         ] {
             assert_eq!(found(source, Some(PAGE)), Vec::<String>::new(), "{source}");
         }
@@ -242,6 +321,20 @@ mod tests {
         assert!(found[0].contains("at \"s\""), "{found:#?}");
         assert!(
             found[1].starts_with(&format!("{FILE}:6: `Framed::new` has lost")),
+            "{found:#?}"
+        );
+    }
+
+    /// `#[inline(never)]` keeps nothing inline: a function so marked is
+    /// built in its own crate, at "z".
+    #[test]
+    fn inline_never_does_not_keep_a_function_inline() {
+        let source =
+            "#[inline(never)]\nfn write() {}\nimpl Framed {\n    #[inline]\n    fn new() {}\n}\n";
+        let found = found(source, Some(PAGE));
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert!(
+            found[0].starts_with(&format!("{FILE}:2: `write` has lost its `#[inline]`")),
             "{found:#?}"
         );
     }
@@ -289,5 +382,38 @@ mod tests {
             "{no_section:#?}"
         );
         assert_eq!(found("fn write() {}\n", None).len(), 1);
+    }
+
+    /// A row the rule cannot read fails at its line, as it would otherwise
+    /// go unchecked: a function or a file out of backquotes, a file that is
+    /// not Rust. So does a table that names no function.
+    #[test]
+    fn a_row_the_rule_cannot_read_fails() {
+        let source = "#[inline]\nfn write() {}\n";
+        for row in [
+            "| write | `crates/cineris-protocol/src/message.rs` | hot |",
+            "| `write` | crates/cineris-protocol/src/message.rs | hot |",
+            "| `write` | `crates/cineris-protocol/src/message.r` | hot |",
+        ] {
+            let page = format!(
+                "# 0036\n\n## Functions kept inline\n\n| Function | File | Why |\n|---|---|---|\n{row}\n"
+            );
+            let found = found(source, Some(&page));
+            assert_eq!(found.len(), 1, "{row}: {found:#?}");
+            assert!(
+                found[0].starts_with(
+                    "docs/decisions/0036-the-shipped-binary-is-optimised-for-size.md:7: a row of"
+                ) && found[0].contains("cannot read"),
+                "{row}: {found:#?}"
+            );
+        }
+        let empty = found(
+            source,
+            Some(
+                "# 0036\n\n## Functions kept inline\n\n| Function | File | Why |\n|---|---|---|\n\n## Why\n",
+            ),
+        );
+        assert_eq!(empty.len(), 1, "{empty:#?}");
+        assert!(empty[0].contains("names no function"), "{empty:#?}");
     }
 }

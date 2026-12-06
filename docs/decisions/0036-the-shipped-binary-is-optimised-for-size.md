@@ -36,21 +36,7 @@ The study's, largest Windows saving first (Windows, Linux musl). The speed figur
 - **No path of the build machine in the binary.** Cargo's `trim-paths` is not stable on the pinned toolchain (1.99.1), so every build of the shipped binary through `xtask` (`size`, `startup --profile dist`, and step 34's `dist`) gives rustc a `--remap-path-prefix` for the home folder, cargo's home, the sysroot, the workspace and the target directory (`xtask/src/shipped.rs`). `cargo xtask size` then reads the binary and fails on any path under a home folder (`/home/…`, `/Users/…`, `C:\Users\…`) or under the build's cargo home. A plain `cargo build --profile dist` does not remap: the shipped binary is built through `xtask`.
 - **Each pull request shows its size.** A job of `ci.yml`, `pr-size`, builds `dist` on both systems after the four required jobs pass, and reports each binary's size, its room and its difference from `main`'s last record; over the budget it fails. It is not a required check ([testing-and-ci.md](../testing-and-ci.md), "Each pull request's binary size").
 
-## Functions kept inline
-
-Each is in `crates/cineris-protocol/src/message.rs`. With the crate at "z" and none of them kept inline, a request after 200 turns of 16 KiB of dense reasoning took 2.20 ms to build against 1.36 ms at "s" (a release build on the reference machine): every provider protocol writes its strings with the first, and the next three write a replayed reasoning part. The last was found by a profile of the 200-turn session once the first four were kept inline: the one function of the crate's own that stood among the session's hot ones (149 of 11,003 samples), where at "s" it had been built into the writer.
-
-| Function | File | What calls it hot |
-|---|---|---|
-| `write_json_string_contents` | `crates/cineris-protocol/src/message.rs` | Every provider protocol, for each string of a request |
-| `Framed::write` | `crates/cineris-protocol/src/message.rs` | A request, for each replayed reasoning part held in its frame |
-| `ReasoningPart::write_raw` | `crates/cineris-protocol/src/message.rs` | A request, for each reasoning part sent back as the provider gave it |
-| `ReasoningPart::write_raw_object` | `crates/cineris-protocol/src/message.rs` | A request, for each such part that is one JSON object |
-| `next_to_escape` | `crates/cineris-protocol/src/message.rs` | `write_json_string_contents`, for each run of text it escapes |
-
-With all five kept inline, against the same tree at "s", on the reference machine, in the shipped musl `dist` build, the two side by side on an otherwise idle machine ([measurements/binary-size.md](../measurements/binary-size.md), "Step 29's close"): the 200-turn inline session 9.6 to 9.9 s against 9.6 to 9.9 s, the binary's CPU 10.0 to 10.1 s on both, and its resident memory after the turns 38.6 to 38.7 MB against 38.8 to 38.9 MB (six rounds each, both warm); the request build 1.32 to 1.41 ms against 1.32 to 1.42 ms (prose) and 6.35 to 6.62 ms against 6.27 to 6.87 ms (dense); the first frame 2.08 to 2.24 ms against 2.09 to 2.33 ms; a request's round trip through the server, whose every method this crate decodes, 365 to 372 µs against 365 to 404 µs in memory and 381.5 to 382.9 µs against 378.4 to 382.3 µs over a socket (five rounds each).
-
-**Measured again whenever a crate's `opt-level` changes, or a crate starts to call `cineris-protocol` on a hot path:** the four `perf_` tests that took the figures above, each against the tree before the change, in the shipped musl `dist` build, the two side by side on an otherwise idle machine, warm and taking turns to run first. They are the arbiter of this decision, as the rule is only of its table:
+**Measured again whenever a crate's `opt-level` changes, or a crate starts to call `cineris-protocol` on a hot path:** the four `perf_` tests that took the figures in "Functions kept inline", each against the tree before the change, in the shipped musl `dist` build, the two side by side on an otherwise idle machine, warm and taking turns to run first. They are the arbiter of this decision, as the rule is only of its table:
 
 | Test | Crate and binary | What it holds |
 |---|---|---|
@@ -60,6 +46,20 @@ With all five kept inline, against the same tree at "s", on the reference machin
 | `perf_a_requests_round_trip_through_the_server` | `cineris-rpc`, `it` | A method's round trip, in memory and over a socket |
 
 Each runs with `cargo test --profile dist --target x86_64-unknown-linux-musl -p <crate> --test <binary> <test> -- --ignored --nocapture` in each tree. `cargo xtask perf-ab --base <other checkout> --cargo-profile dist -p cineris-cli -p cineris-llm -p cineris-rpc perf_building_a_request_after_two_hundred_turns_of_reasoning perf_start_to_first_frame_under_both_names perf_a_requests_round_trip_through_the_server` compares the last three in one command, in the host's own `dist` build; the first prints its own lines, which `perf-ab` does not read.
+
+## Functions kept inline
+
+Each is in `crates/cineris-protocol/src/message.rs`. With the crate at "z" and none of them kept inline, a request after 200 turns of 16 KiB of dense reasoning took 2.20 ms to build against 1.36 ms at "s" (a release build for the reference machine's own C library, whose figures are not those of the musl build below): every provider protocol writes its strings with the first, and the next three write a replayed reasoning part. The last was found by a profile of the 200-turn session once the first four were kept inline: the one function of the crate's own that stood among the session's hot ones (149 of 11,003 samples), where at "s" it had been built into the writer.
+
+| Function | File | What calls it hot |
+|---|---|---|
+| `write_json_string_contents` | `crates/cineris-protocol/src/message.rs` | Every provider protocol, for each string of a request |
+| `Framed::write` | `crates/cineris-protocol/src/message.rs` | A request, for each replayed reasoning part held in its frame |
+| `ReasoningPart::write_raw` | `crates/cineris-protocol/src/message.rs` | A request, for each reasoning part sent back as the provider gave it |
+| `ReasoningPart::write_raw_object` | `crates/cineris-protocol/src/message.rs` | A request, for each such part that is one JSON object |
+| `next_to_escape` | `crates/cineris-protocol/src/message.rs` | `write_json_string_contents`, for each run of text it escapes |
+
+With all five kept inline, against the same tree at "s", on the reference machine, in the shipped musl `dist` build, the two side by side on an otherwise idle machine ([measurements/binary-size.md](../measurements/binary-size.md), "Step 29's close"): the 200-turn inline session 9.6 to 9.9 s against 9.6 to 9.9 s, the binary's CPU 10.0 to 10.1 s on both, and its resident memory after the turns 38.6 to 38.7 MB against 38.8 to 38.9 MB (six rounds each, both warm); the request build 1.32 to 1.41 ms against 1.32 to 1.42 ms (prose) and 6.35 to 6.62 ms against 6.27 to 6.87 ms (dense); the first frame under both names 1.98 to 2.24 ms against 2.08 to 2.33 ms; a request's round trip through the server, whose every method this crate decodes, 365 to 372 µs against 365 to 404 µs in memory and 381.5 to 382.9 µs against 378.4 to 382.3 µs over a socket (five rounds each).
 
 **A generic can carry "z" out of the crate.** At "s" and "z" the compiler shares generic instantiations between crates: a crate that needs one that a crate it is built on has already built uses that crate's copy. So the crates built on `cineris-protocol`, which are nearly all of them, may use its "z" copies of the generics it builds, the standard library's, serde's and serde_json's. A second profile, of the shipped build, found one on a path that runs: `str::trim_start_matches` with `char::is_whitespace`, which `Framed::new` called through `trim_start`, ran in its "z" form in the index's extraction and in `cineris-llm`'s check of a stored block (0.3% of the session's CPU), with `next_code_point` standing alone as a function of its own, where at "s" it is built into its caller. `Framed::new` now trims through a closure of its own, whose instantiation no other crate needs. Others moved in the symbols, serde_json's writer and reader of a `Value` and the nodes of a `BTreeMap` of them among them, and showed on no path measured. The rule cannot see such a case: a profile can, or the symbols of an unstripped build (`cargo xtask size --breakdown` keeps one) compared with the tree's at "s", and the callers of each that moved.
 

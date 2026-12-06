@@ -7,7 +7,7 @@ A pull request of its own, between step 29's third and fourth ([../answered.md](
 - **`cineris-protocol` at `opt-level = "z"`**, set for it alone in the root `Cargo.toml`. It saves 142 KB of the Linux binary on the reference machine, and on the runners about 135 KB of the musl binary and 88 KB of Windows'.
 - **Five of its functions kept inline**, so that the crates that call them build them at "s": the string writer every provider protocol uses, three writers of a replayed reasoning part, and the escape scanner, which a profile of the 200-turn session found. [Decision 0036](../../../decisions/0036-the-shipped-binary-is-optimised-for-size.md) is amended with the table "Functions kept inline", which names each and what showed it hot.
 - **`Framed::new` trims through a closure of its own.** A second profile found the standard library's `trim_start_matches` with `char::is_whitespace` running in its "z" form in the index and in `cineris-llm`: at "s" and "z" a crate shares the generic instantiations it builds with the crates built on it, and both are built on the protocol. With a closure the protocol's instantiation is one no other crate needs. Its behaviour is the same: `trim_start` and `trim_end` pass `char::is_whitespace`.
-- **The rule** (`xtask/src/rules/kept_inline.rs`, run by `cargo xtask rules`): it reads the decision's table, and fails when a function it names is gone, names two items, or has lost its `#[inline]`. [CONTRIBUTING.md](../../../../CONTRIBUTING.md), "The repo rules", lists it.
+- **The rule** (`xtask/src/rules/kept_inline.rs`, run by `cargo xtask rules`): it reads the decision's table, and fails when a function it names is gone, names two items, or has lost its `#[inline]` (`#[inline(never)]` keeps nothing inline), and when a row of the table cannot be read or the table names none. [CONTRIBUTING.md](../../../../CONTRIBUTING.md), "The repo rules", lists it.
 
 ## What was measured
 
@@ -17,7 +17,7 @@ Ten rounds taken cold, with the same side first in each, had put the session at 
 
 ## Breaks
 
-`mutations/step-29-protocol-size.breaks`: five breaks of the rule, each caught by its tests.
+`mutations/step-29-protocol-size.breaks`: eight breaks of the rule, each caught by its tests.
 
 ## Left open
 
