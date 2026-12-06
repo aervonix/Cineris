@@ -451,9 +451,13 @@ fn child(semaphore: &str) -> i32 {
         .spawn();
     match grandchild {
         Ok(mut grandchild) => {
-            let mut line = String::new();
-            let _ = BufReader::new(grandchild.stdout.take().unwrap()).read_line(&mut line);
-            println!("grandchild_semaphore: {}", line.trim());
+            // Its first lines are the test runner's own.
+            let said = BufReader::new(grandchild.stdout.take().unwrap())
+                .lines()
+                .map_while(Result::ok)
+                .find_map(|line| line.trim().strip_prefix("semaphore: ").map(str::to_owned))
+                .unwrap_or_else(|| "not said".to_owned());
+            println!("grandchild_semaphore: {said}");
             // Opened by its id, as another program of the user would.
             // SAFETY: plain values.
             let handle = unsafe {
@@ -495,9 +499,9 @@ fn grandchild(semaphore: &str) -> i32 {
     // SAFETY: plain values, and a name ending in a nul.
     let opened = unsafe { OpenSemaphoreW(SEMAPHORE_MODIFY_STATE, FALSE, name.as_ptr()) };
     if opened.is_null() {
-        println!("{}", last());
+        println!("semaphore: {}", last());
     } else {
-        println!("ok");
+        println!("semaphore: ok");
         // SAFETY: just opened, closed once.
         unsafe { CloseHandle(opened) };
     }

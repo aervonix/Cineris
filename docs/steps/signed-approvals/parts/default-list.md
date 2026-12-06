@@ -78,7 +78,19 @@ The tests of `cineris-sandbox`'s `default_list` run a harness role under a stand
 
 `perf_a_start_with_the_default_list_closed` (`cineris-sandbox`, `cargo xtask perf -p cineris-sandbox`) times 200 starts of a program that ends at once with the list open, then 200 with it closed, in one process.
 
-Results and run ids: to be filled from the runners.
+On a hosted Windows runner (`try` run 47585156643, `perf -p cineris-sandbox`, release build): **a start costs 64 µs more with the list closed**, median 1089 µs against 1024 µs open (200 starts each of `cmd /d /c exit 0`). `harden` itself, the closing of the default list included, takes 8.4 µs (`harden.call`). A tree of one command from start to end is 12.8 ms median, and an interrupt to the command's end 6.5 ms.
+
+**Start-up** against `main` (1f19c8a9) on one runner (`try` run 47585154863, `startup`, `dist`, 5 rounds of 30): every measurement within noise, from −0.9% to +0.8% (`cineris --version` 7.79 ms against 7.72 ms; headless `cineris -p` to its request 28.99 ms against 28.80 ms).
+
+## Runs on the runners
+
+| Run | What | Result |
+|---|---|---|
+| 47585148962 | Every Windows test, at 8888aed2 | Two failures, both of the tests themselves, fixed in the next commit: `default_list`'s grandchild's answer was read from the test runner's first line, and `harden::sys_a_closed_process_keeps_out_another_process_of_its_user` expected a command it started to be as open as any process of the user, where it is now a closed root (above) |
+| 47585150731 | `stress -p cineris-cli --count 30 --cores 2 --load 6`, `hardened::` | Both tests, the system's workers judged, passed all 30 times under load |
+| 47585152755 | `stress -p cineris-sandbox --count 20 --cores 2 --load 6`, `default_list::`, `harden::`, `tree::` | 26 of 28 tests passed all 20 times; the same two, every time |
+| 47585154863 | `startup`, `dist`, against `main` | Within noise |
+| 47585156643 | `perf -p cineris-sandbox` | Above |
 
 ## Left open
 
