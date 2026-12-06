@@ -82,6 +82,8 @@ On a hosted Windows runner (`try` run 47585156643, `perf -p cineris-sandbox`, re
 
 **Start-up** against `main` (1f19c8a9) on one runner (`try` run 47585154863, `startup`, `dist`, 5 rounds of 30): every measurement within noise, from −0.9% to +0.8% (`cineris --version` 7.79 ms against 7.72 ms; headless `cineris -p` to its request 28.99 ms against 28.80 ms).
 
+**On `main` at 43d19d6c** (try runs 47618381897, 47618383812 and 47621410210, the final 47618379873): start-up within noise on every row of both systems (headless `cineris -p` to its request 18.79 ms against 18.58 on Windows, 14.33 against 14.08 on Linux); the Linux binary the same size as `main`'s (20,426,232 bytes), the Windows one 11,264 bytes larger (25,163,264, 24.00 MiB of 25); the Windows system tier 2.6 s longer on one runner (96.4 s against 93.8, the nine `default_list` tests among the 336), unit and integration unchanged.
+
 ## Runs on the runners
 
 | Run | What | Result |
@@ -103,6 +105,8 @@ On a hosted Windows runner (`try` run 47585156643, `perf -p cineris-sandbox`, re
 | 47600037820 | `mutate signed-approvals-default-list --jobs 2`, on #178 | 3 of 5 caught; `a-start-not-impersonated` and `a-pipe-made-under-the-closed-list` did not build (`Ok(())` with no error type): their `replace` now names it |
 | 47600431373 | The same, after that | 4 of 5 as listed; `a-pipe-made-under-the-closed-list` was caught, by the starts' test and a command's own child's, but its list named the shells' test too, whose pipes are made inside the start: the list now names the two that catch it |
 | 47600910337 | The same, after that | **All 5 caught**, each by the tests its list names |
+| 47618379873 | The final, on `main` at 43d19d6c (after the anchor's pull request) | Passed: every Windows and Linux 22.04 test; the Windows A/B below |
+| 47618385714 | `mutate signed-approvals-default-list`, on `main` at 43d19d6c | **All 5 caught**, as listed |
 
 ## Left open
 

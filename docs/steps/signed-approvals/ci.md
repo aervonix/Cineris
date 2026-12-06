@@ -226,3 +226,16 @@ Runs: start-up 47609577920 (Windows) and 47609579880 (Linux), first frame 476032
 **Linux's tiers** in the final run were on a slow runner (5 ms a process start, about 1.8 times a usual runner's tiers): 132%, 110% and 113% of the budgets, warnings. On the earlier final run's usual runner (3 ms, try run 47591137385, at 4430a148): 90%, 89% and 86%.
 
 Runs: start-up 47599222993 (Windows) and 47599225143 (Linux), first frame 47599227218 and 47599229752, size 47599220973 (Linux, the final run's) and 47599231843 (Windows), the A/B 47599220973; before the fix, start-up 47591139514 and 47591141629, first frame 47591143810 and 47591146011.
+
+## Fifth pull request: the default list, its budgets
+
+Against `main` at 43d19d6c (after the fourth pull request) on one hosted runner each, at the pull request's head 1854dde5, 2026-12-06. Repeat with `cargo xtask startup`, `cargo xtask size --check --against-main` and `cargo xtask perf -p cineris-sandbox`, or their `try` forms with `-f against=main`.
+
+| Budget | Linux | Windows |
+|---|---|---|
+| Start-up, headless `cineris -p` to its request (`dist`, 5 rounds of 30) | 14.33 ms against 14.08 (+1.7%, within noise); `cin -p` 14.31 against 14.16 (within noise); every row within noise | 18.79 ms against 18.58 (+1.1%, within noise); `cin -p` 17.89 against 17.57 (within noise); every row within noise |
+| A start with the default list closed (`perf -p cineris-sandbox`) | (a plain start) | +64 µs, 1089 µs against 1024 (the part's record) |
+| Size | 20,426,232 bytes (19.48 MiB), the same as `main`'s: 21,000 bytes under the 19.5 MiB line | 25,163,264 bytes (24.00 MiB of 25 MiB), +11,264 bytes |
+| Tiers (Windows A/B, median of 5, one runner at 6 ms a process start) | Linux 22.04: 70%, 70% and 76% of the budgets | unit +0.0 s (19.8 s), integration −0.1 s (52.6 s against 52.7), system +2.6 s (96.4 s against 93.8, nine new `default_list` tests): integration and system over their budgets on both sides on that runner |
+
+Runs: start-up 47618381897 (Windows) and 47618383812 (Linux), size 47618379873 (Linux, the final's) and 47621410210 (Windows), the A/B 47618379873.
