@@ -812,16 +812,17 @@ mod tests {
         #[cfg(windows)]
         let administrator = cineris_base::admin_file::windows_token()
             .is_ok_and(|token| token.elevated || token.administrators_enabled);
+        let missing = read(&file, &holds());
         #[cfg(unix)]
-        assert!(matches!(read(&file, &holds()), Ok(None)));
+        assert!(matches!(missing, Ok(None)), "{missing:?}");
         #[cfg(windows)]
         if administrator {
-            assert!(matches!(read(&file, &holds()), Ok(None)));
+            assert!(matches!(missing, Ok(None)), "{missing:?}");
         } else {
-            assert!(matches!(
-                read(&file, &holds()),
-                Err(AnchorError::NotAdministrators { .. })
-            ));
+            assert!(
+                matches!(missing, Err(AnchorError::NotAdministrators { .. })),
+                "{missing:?}"
+            );
         }
         let person = key(b"correct horse battery", 1);
         std::fs::write(&file, anchor_text(&person.verifier(), &at())).unwrap();
