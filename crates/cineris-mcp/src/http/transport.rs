@@ -252,7 +252,7 @@ impl HttpTransport {
             (value.len() > headers::PARAM_VALUE_CAP).then(|| {
                 format!(
                     "its argument `{}` is {} bytes as the header `Mcp-Param-{}`, over the {} \
-                     bytes a header may carry, so the call was not sent",
+                     bytes a header may carry",
                     param.path.join("."),
                     value.len(),
                     param.name,
