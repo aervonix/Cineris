@@ -1495,4 +1495,50 @@ mod tests {
         };
         assert_eq!(privilege_name(&debugging).unwrap(), "SeDebugPrivilege");
     }
+
+    /// A file of the user's is refused by the administrator's check as it
+    /// is read (`admin_file::read`), as on Linux. The test gives the file
+    /// it made to the user it runs as, since on a hosted runner, which runs
+    /// as an administrator, the files it makes are the administrators'.
+    #[test]
+    fn a_file_of_the_users_is_refused_by_the_administrators_check() {
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertStringSidToSidW, SetNamedSecurityInfoW,
+        };
+        let dir = std::env::temp_dir().join(format!("cineris-users-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.toml");
+        std::fs::write(&file, "mine").unwrap();
+        let user: Vec<u16> = current_user().unwrap().encode_utf16().chain([0]).collect();
+        let mut sid: PSID = ptr::null_mut();
+        // SAFETY: `user` ends with a zero; `sid` is a live pointer the call
+        // sets to an identifier it allocates, held below to be freed.
+        let converted = unsafe { ConvertStringSidToSidW(user.as_ptr(), &raw mut sid) };
+        assert_ne!(converted, 0, "{}", io::Error::last_os_error());
+        let sid = LocalMemory(sid);
+        let name: Vec<u16> = file.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: `name` ends with a zero; `sid` is the valid identifier
+        // made above, alive for the call; no group or list is given.
+        let status = unsafe {
+            SetNamedSecurityInfoW(
+                name.as_ptr(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                sid.0,
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null(),
+            )
+        };
+        assert_eq!(status, ERROR_SUCCESS, "the file's owner was not set");
+        let read = crate::admin_file::read(&file);
+        let _ = std::fs::remove_dir_all(&dir);
+        match read {
+            Err(crate::admin_file::AdminFileError::NotAdministrators { why, .. }) => {
+                assert!(!why.is_empty());
+            }
+            other => panic!("the user's file was not refused: {other:?}"),
+        }
+    }
 }
