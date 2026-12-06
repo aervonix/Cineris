@@ -10,6 +10,7 @@ file: crates/cineris-mcp/src/http/transport.rs
 in: HttpTransport::unsendable
 find: (value.len() > headers::PARAM_VALUE_CAP).then(
 replace: (false).then(
+packages: cineris-mcp, cineris-core
 caught-by:
     cineris-core mcp::remote::tests::a_call_whose_headers_cannot_be_sent_fails_alone_and_the_connection_stands
 
@@ -19,6 +20,7 @@ file: crates/cineris-mcp/src/http/transport.rs
 in: HttpTransport::failed
 find: Failure::Unsendable(words) => Err(ClientError::NotSent(words)),
 replace: Failure::Unsendable(words) => { let why = ClientError::Stopped(words); self.end(why.clone()); Err(why) }
+packages: cineris-mcp, cineris-core
 caught-by:
     cineris-core mcp::remote::tests::a_call_whose_headers_cannot_be_sent_fails_alone_and_the_connection_stands
 
@@ -28,6 +30,7 @@ file: crates/cineris-llm/src/mcp_http.rs
 in: McpLink::send
 find: header_map(headers).map_err(|error| McpHttpError::Unsendable(error.to_string()))?
 replace: header_map(headers).map_err(|error| McpHttpError::Refused(error.to_string()))?
+packages: cineris-llm, cineris-mcp, cineris-core
 caught-by:
     cineris-core mcp::remote::tests::a_call_whose_headers_cannot_be_sent_fails_alone_and_the_connection_stands
 
@@ -49,6 +52,7 @@ file: crates/cineris-mcp/src/http/transport.rs
 in: HttpTransport::answer
 find: Some(Ok(Event::Skipped(bytes))) => self.charge(Charge::skipped(bytes))?,
 replace: Some(Ok(Event::Skipped(_))) => {}
+packages: cineris-mcp, cineris-core
 caught-by:
     cineris-core mcp::remote::tests::a_stream_of_comments_is_charged_and_ends_the_server_past_the_allowance
 
@@ -58,6 +62,7 @@ file: crates/cineris-llm/src/mcp_http.rs
 in: McpEvents::next
 find: if skipped > 0 {
 replace: if false {
+packages: cineris-llm, cineris-mcp, cineris-core
 caught-by:
     cineris-core mcp::remote::tests::a_stream_of_comments_is_charged_and_ends_the_server_past_the_allowance
     cineris-llm::it mcp_http::a_response_is_read_by_its_type_with_its_caps_and_a_redirect_is_refused
