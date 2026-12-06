@@ -11,7 +11,7 @@ rule: On Windows a process the harness starts after it closed its default list i
 file: crates/cineris-base/src/start/windows.rs
 in: Kept::start
 find: self.as_original(|| command.spawn())?
-replace: (command.spawn(), Ok(()))
+replace: (command.spawn(), Ok::<(), io::Error>(()))
 os: windows
 packages: cineris-sandbox
 caught-by:
@@ -46,7 +46,7 @@ rule: On Windows a pipe the harness makes after it closed its default list is ma
 file: crates/cineris-base/src/start/windows.rs
 in: pipe
 find: kept.as_original(super::plain_pipe)?
-replace: (super::plain_pipe(), Ok(()))
+replace: (super::plain_pipe(), Ok::<(), io::Error>(()))
 os: windows
 packages: cineris-sandbox
 caught-by:
