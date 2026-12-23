@@ -75,7 +75,7 @@ The provider adapter yields neutral model events (see [04-providers.md](04-provi
 
 `item.completed` carries the authoritative content. Deltas are a display convenience and may be coalesced or dropped under backpressure.
 
-**Tool arguments are untrusted partial JSON until the block ends.** They are parsed once, at block end, and validated against the tool's schema. Invalid arguments never reach a tool: the call gets an error result that tells the model what was wrong, and the round continues.
+**Tool arguments are untrusted partial JSON until the block ends.** They are parsed once, at block end, and validated against the tool's schema. Invalid arguments never reach a tool: the call gets an error result that tells the model what was wrong, and the round continues. Arguments the session's log could not read back are invalid too: nested more than 100 levels deep, or with the key `$serde_json::private::RawValue`, which the JSON reader keeps for itself. What is kept of them is their text.
 
 **Calls start as soon as their arguments are complete.** When a tool call's block ends, the loop plans it at once, while the model is still streaming the rest of the response.
 

@@ -56,13 +56,13 @@ The files of the harness's own state (the statistics, the registration cache, th
 | `cineris-agent` | `streaming::arguments_nested_past_the_readers_limit_get_an_error_result_and_the_round_goes_on`, `assistant::tests::a_provider_block_nested_past_the_readers_limit_is_kept_with_no_type` |
 | `cineris-cli` | `attach::tests::a_line_nested_past_the_readers_limit_is_passed_over` |
 | `cineris-config` | `imports::a_file_of_servers_nested_past_the_readers_limit_is_not_read`, `mcp::an_mcp_json_nested_past_the_readers_limit_is_not_read` |
-| `cineris-core` | `redact::tests::a_block_nested_past_the_readers_limit_is_stored_like_another` |
+| `cineris-core` | `redact::tests::a_block_in_too_many_layers_of_escapes_is_taken_to_hold_a_secret` (since the session log's part) |
 | `cineris-ext` | `engine::a_result_nested_past_the_readers_limit_is_the_calls_error`, `engine::a_host_calls_arguments_nested_past_the_readers_limit_are_refused`, `engine::a_schema_nested_past_the_readers_limit_refuses_the_extension`, `checks::a_report_nested_past_the_readers_limit_is_refused` |
 | `cineris-knowledge` | `detect::tests::a_package_json_nested_past_the_readers_limit_offers_nothing` |
 | `cineris-llm` | `anthropic::decode::` and `openai_chat::decode::a_usage_nested_past_the_readers_limit_is_an_error`, `openai_chat::classify::a_body_nested_past_the_readers_limit_is_read_by_its_status`, `openai_chat::endpoints::a_usage_answer_nested_past_the_readers_limit_is_an_error`, `openai_chat::endpoints::a_context_answer_nested_past_the_readers_limit_is_an_error` |
 | `cineris-mcp` | `calls::a_line_nested_past_the_readers_limit_is_passed_over`, `tool::a_text_nested_past_the_readers_limit_is_given_beside_the_structured_result` |
 | `cineris-rpc` | `wire::a_line_nested_past_the_readers_limit_is_answered_and_reading_goes_on` |
-| `cineris-session` | `durability::reading_a_record_nested_past_the_readers_limit_is_an_error` |
+| `cineris-session` | `durability::a_record_nested_past_the_readers_limit_reads_as_it_is_written` (an error before the session log's part) |
 | `cineris-tui` | `app::items::tests::arguments_nested_past_the_readers_limit_name_no_target` |
 
 **That they bite.** The same tests on the same tree with the old lockfile and manifests: all 21 end their process with "has overflowed its stack", on the reference machine. An earlier form of 16 of them did so on hosted runners as well, on Linux and on Windows, where the exit code is `0xc00000fd`. With the new versions all pass. A version cannot be taken back by a break, so this part has no break list.

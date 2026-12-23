@@ -6321,10 +6321,11 @@ caught-by:
 
 [break] a-key-the-hook-wrote-is-quoted-raw
 rule: A failure quotes a key the hook wrote only as code, cut.
-file: crates/cineris-ext/src/hook/answer.rs
-in: StrictValue::visit_map
-find: shown(&key)
+file: crates/cineris-base/src/json.rs
+in: Reader::visit_map
+find: crate::in_code(crate::text::truncate_bytes(&key, 40))
 replace: key
+packages: cineris-ext
 caught-by:
     hook::answer::tests::a_key_the_hook_wrote_is_quoted_as_code_and_cut
 
@@ -6555,10 +6556,10 @@ caught-by:
 
 [break] a-replacement-holds-a-key-twice
 rule: A hook's answer is one JSON value with no object in it, at any depth, holding a key twice: `{"decision":"deny","decision":"allow"}` is a failure, not an allow.
-file: crates/cineris-ext/src/hook/answer.rs
-in: StrictValue::visit_map
-find: if object.contains_key(&key) {
-replace: if false {
+file: crates/cineris-base/src/json.rs
+in: Reader::visit_map
+find: How::Strictly if object.contains_key(&key) =>
+replace: How::Strictly if false =>
 packages: cineris-ext,cineris-core
 caught-by:
     hook::answer::tests::an_unknown_field_or_decision_is_a_failure

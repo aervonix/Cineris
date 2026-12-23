@@ -188,6 +188,7 @@ One line an item: what it covers and who settles it. It is the place to look fir
 
 ### cineris-session
 
+- [a-session-with-a-very-deep-entry-from-before-does-not-open](a-session-with-a-very-deep-entry-from-before-does-not-open.md): A session whose log holds an entry nested 124 levels deep or more, written before the log refused one, does not open. Owner: step 32.
 - [an-undo-after-an-incomplete-look](an-undo-after-an-incomplete-look.md): An undo after an incomplete change look does not say what it missed; the checkpoint lacks the flag. Owner: a later step, else step 32.
 - [hashing-large-files-at-a-rounds-end](hashing-large-files-at-a-rounds-end.md): A changed file is hashed whole at round end and on rewind, uncapped, at 0.4 s a gibibyte. Owner: step 33.
 - [private-keys-in-text-artifacts](private-keys-in-text-artifacts.md): Text artifacts are redacted line by line, so a PEM private key is masked on one line only. Owner: step 32.
