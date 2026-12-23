@@ -27,7 +27,7 @@ A pull request gains from this only once `main` has saved an entry, so a scratch
 - The ten are the crates the change updates and those built on them (`serde`, `serde_json`, `toml`, `schemars`, `syntect` and their like). Every crate of the workspace is built on one of them, and was built too: a change of a leaf crate builds less.
 - **The entry is 450 MB** (429 MiB, compressed). It took `main`'s stand-in 7 and 10 s to save, and a pull request 8 s to restore.
 - **What it pushes out:** the repository held 1.84 GB in six entries that day, of GitHub's 10. A push to `main` now adds about 1.04 GB, 587 MB of it Windows', so about eight pushes fill what is left, and GitHub then drops what was read longest ago: the superseded workspace builds, which nothing reads, before rust-cache's entries, which every run reads. `cargo xtask cache prune --delete` drops them sooner.
-- Both runs were red by one test, as they had to be: the repository's rules refuse a workflow that saves a cache off `main`. The branch and its two entries are deleted.
+- **Both runs were red, and only because of the branch they ran on:** `sys_the_repository_follows_its_own_rules`, on both systems, and `lint-linux`, which runs the same rules, refuse a workflow that saves a cache off `main`, as the stand-in's had to. The branch and its two entries are deleted.
 
 **After the merge** the first run of `main` saves the first entry, and the next pull request's log says `The restored build was made from <commit>` under "Date the checkout against that build".
 

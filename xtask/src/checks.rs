@@ -1008,6 +1008,10 @@ const CI_USAGE: &str = "usage: cargo xtask ci [lint|test]
                               tiers 1 and 2, or the system tests after a start probe; then
                               the tier budgets of that part
        cargo xtask ci --tiers [-p CRATE]... [--top N] [-- NEXTEST ARGUMENT...]
+       cargo xtask ci --tiers --time-not-judged [--top N]
+                              every test, with a warning and no failure for a tier over its
+                              budget: a final run's tests on Linux 22.04. `ci test`, which the
+                              required jobs run, takes no such option
        cargo xtask ci --tiers --like-runner [--base DIR] [-p CRATE]... [--top N]
                               DIR: another checkout of the workspace (`main`'s), run and
                               estimated too, and compared with this one
@@ -1025,6 +1029,9 @@ const TIERS_TOP: usize = 10;
 struct TiersRequest {
     /// The packages to build and test. Empty: the workspace.
     packages: Vec<String>,
+    /// Report the tiers' times and fail on none of them
+    /// ([`tiers::report_unjudged`]).
+    time_not_judged: bool,
     /// How many of each tier's slowest tests to list.
     top: usize,
     /// A report to read in place of running anything.
@@ -1066,6 +1073,7 @@ impl TiersRequest {
     fn parse(arguments: &[String]) -> Result<Self> {
         let mut request = Self {
             packages: Vec::new(),
+            time_not_judged: false,
             top: TIERS_TOP,
             from: None,
             os: tiers::Os::here(),
@@ -1099,6 +1107,7 @@ impl TiersRequest {
                 }
                 "--from" => request.from = Some(PathBuf::from(value("a JUnit report")?)),
                 "--like-runner" => request.like_runner = true,
+                "--time-not-judged" => request.time_not_judged = true,
                 "--starts-from" => {
                     request.starts_from = Some(PathBuf::from(value("a directory of starts")?));
                 }
@@ -1146,6 +1155,18 @@ impl TiersRequest {
             return Err(
                 "`--from` and `--compare` read reports and run nothing, so `-p` and arguments \
                  for nextest have no meaning with them"
+                    .to_owned(),
+            );
+        }
+        if request.time_not_judged
+            && (reads
+                || request.like_runner
+                || request.factors_from.is_some()
+                || !(request.packages.is_empty() && request.rest.is_empty()))
+        {
+            return Err(
+                "`--time-not-judged` is for a run of every test on this machine: it goes with \
+                 `--top` alone"
                     .to_owned(),
             );
         }
@@ -1347,6 +1368,7 @@ fn ci_tiers(arguments: &[String]) -> Result<()> {
     }
     let runs = ci_runs(&request.packages, &rest, true);
     let like_runner = request.like_runner;
+    let time_not_judged = request.time_not_judged;
     // With `--like-runner` each test's process starts are written down, in
     // a directory emptied first.
     let starts = workspace::root()
@@ -1401,6 +1423,9 @@ fn ci_tiers(arguments: &[String]) -> Result<()> {
         }));
     }
     all.push(Step::closure("tier budgets", move || {
+        if time_not_judged {
+            return tiers::report_unjudged(&tiers::ci_report_path(), os, top);
+        }
         let checked = tiers::check_report(&tiers::ci_report_path(), os, top);
         if like_runner {
             let cases = crate::junit::read(&tiers::ci_report_path())?;
@@ -1822,6 +1847,7 @@ mod tests {
             TiersRequest::parse(&[]).unwrap(),
             TiersRequest {
                 packages: vec![],
+                time_not_judged: false,
                 top: 10,
                 from: None,
                 os: Os::here(),
@@ -1848,6 +1874,7 @@ mod tests {
             .unwrap(),
             TiersRequest {
                 packages: strings(&["cineris-llm"]),
+                time_not_judged: false,
                 top: 3,
                 from: None,
                 os: Os::here(),
@@ -1866,6 +1893,7 @@ mod tests {
             TiersRequest::parse(&strings(&["--from", "junit.xml", "--os", "windows"])).unwrap(),
             TiersRequest {
                 packages: vec![],
+                time_not_judged: false,
                 top: 10,
                 from: Some(PathBuf::from("junit.xml")),
                 os: Os::Windows,

@@ -284,6 +284,9 @@ struct Inputs {
     /// cannot affect. Without it, which is what a dispatch by hand sends, a
     /// final run is whole.
     narrow: Option<Narrow>,
+    /// Report the tiers' times and fail on none ([`Inputs::for_part`] sets
+    /// it for the tests on Linux 22.04, and nothing else does).
+    time_not_judged: bool,
 }
 
 /// What a final run's jobs were allowed (the `narrow` input).
@@ -850,6 +853,9 @@ impl Inputs {
                 // The blocking job's build and run, and the tier report:
                 // packages before `--`, the rest for nextest after it.
                 command.extend(owned(&["ci", "--tiers", "--top", "20"]));
+                if self.time_not_judged {
+                    command.push("--time-not-judged".to_owned());
+                }
                 let (packages, others) = packages_and_others(rest)?;
                 for package in packages {
                     command.extend(["-p".to_owned(), package]);
@@ -1342,7 +1348,12 @@ impl Inputs {
             return Ok(inputs);
         }
         match part {
-            "tests" => inputs.words = vec!["test".to_owned()],
+            // On 22.04 a final run asks whether the tests pass on that
+            // kernel; the required jobs judge a tier's time.
+            "tests" => {
+                inputs.words = vec!["test".to_owned()];
+                inputs.time_not_judged = true;
+            }
             "size" => {
                 inputs.words = ["size", "--check", "--against-main"]
                     .map(str::to_owned)
@@ -5415,7 +5426,8 @@ mod tests {
         );
         assert!(
             jobs[2].starts_with("try-linux-22.04 (the tests on Linux 22.04")
-                && jobs[2].ends_with("part tests): $ cargo xtask ci --tiers --top 20"),
+                && jobs[2]
+                    .ends_with("part tests): $ cargo xtask ci --tiers --top 20 --time-not-judged"),
             "{}",
             jobs[2]
         );
@@ -5452,7 +5464,10 @@ mod tests {
                 "{notes:?}"
             );
         }
-        assert!(notes[2].ends_with("ci --tiers --top 20"), "{notes:?}");
+        assert!(
+            notes[2].ends_with("ci --tiers --top 20 --time-not-judged"),
+            "{notes:?}"
+        );
         assert!(!notes[3].contains("--count"), "{notes:?}");
         // The whole run is what a dry run shows, and it says that a dispatch
         // leaves some out.
@@ -5490,7 +5505,10 @@ mod tests {
             "ab --base ../ab-base --label main --top 20 --keep-going --count 4 -- -E \
                      (test(/(^|::)sys_/)) or ("
         ));
-        assert_eq!(part("tests").unwrap(), "ci --tiers --top 20");
+        assert_eq!(
+            part("tests").unwrap(),
+            "ci --tiers --top 20 --time-not-judged"
+        );
         assert_eq!(
             part("size").unwrap(),
             format!("size --check --against-main{}", size_target())
@@ -5515,7 +5533,7 @@ mod tests {
             planned(&["--command", "final", "--part", "tests"])
                 .unwrap()
                 .0,
-            "ci --tiers --top 20",
+            "ci --tiers --top 20 --time-not-judged",
             "the other parts need none"
         );
     }
@@ -5688,8 +5706,52 @@ mod tests {
             ),
             "{system}"
         );
-        assert_eq!(of("tests"), "ci --tiers --top 20");
+        assert_eq!(of("tests"), "ci --tiers --top 20 --time-not-judged");
         assert!(!of("size").contains("-p "));
+    }
+
+    /// A final run's tests on Linux 22.04 are the one job whose time is not
+    /// judged. The required jobs run `ci test`, which takes no such option,
+    /// and no workflow names it.
+    #[test]
+    fn only_a_final_runs_tests_on_22_04_are_not_judged_on_time() {
+        let command = |arguments: &[&str]| planned(arguments).unwrap().0;
+        assert!(!command(&["--command", "test"]).contains("not-judged"));
+        assert!(!command(&["--command", "test -p cineris-base"]).contains("not-judged"));
+        for part in FINAL_PARTS {
+            let command = command(&[
+                "--command",
+                "final",
+                "--part",
+                part.part,
+                "--against",
+                "main",
+            ]);
+            assert_eq!(
+                command.contains("--time-not-judged"),
+                part.job == "linux-22.04",
+                "{command}"
+            );
+        }
+        for form in [
+            &["test", "--time-not-judged"][..],
+            &["test", "tiers", "--from-archive", "x", "--time-not-judged"],
+            &["--time-not-judged"],
+            &["--tiers", "--time-not-judged", "-p", "x"],
+            &["--tiers", "--time-not-judged", "--from", "x.xml"],
+        ] {
+            let form: Vec<String> = form.iter().map(|&word| word.to_owned()).collect();
+            assert!(
+                crate::checks::check_ci_arguments(&form).is_err(),
+                "{form:?}"
+            );
+        }
+        let workflows = crate::workspace::root().join(".github/workflows");
+        for file in std::fs::read_dir(workflows).unwrap() {
+            let file = file.unwrap().path();
+            let text = std::fs::read_to_string(&file).unwrap();
+            assert!(!text.contains("time-not-judged"), "{}", file.display());
+        }
     }
 
     #[test]
