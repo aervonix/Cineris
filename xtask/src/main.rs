@@ -64,6 +64,8 @@ mod schema;
 mod scratch_test;
 mod screens;
 mod shipped;
+mod size_stack;
+mod size_symbols;
 mod skips;
 mod stall;
 mod starts;

@@ -295,7 +295,7 @@ caught-by:
 [break] combine-fetches-into-the-session
 rule: combine writes nothing to the session's repository: what it fetches goes to its clone.
 file: xtask/src/combine.rs
-in: combine
+in: start
 find: git(tree, &fetch)?;
 replace: git(Path::new(&places.source), &fetch)?; git(tree, &fetch)?;
 caught-by:
@@ -305,7 +305,7 @@ caught-by:
 [break] combine-runs-past-a-conflict
 rule: A commit that does not apply stops the combination, and nothing is run on it.
 file: xtask/src/combine.rs
-in: combine
+in: put_on
 find: if picked.is_err() {
 replace: if picked.is_err() && false {
 caught-by:
@@ -316,7 +316,6 @@ rule: The layers go on in the order named, this branch last.
 file: xtask/src/combine.rs
 in: combine
 find: for layer in layers {
-occurrence: 2
 replace: for layer in layers.iter().rev() {
 caught-by:
     combine::tests::sys_two_pull_requests_that_agree_combine_and_the_check_sees_all_three
@@ -324,7 +323,7 @@ caught-by:
 [break] combine-forgets-the-pull-requests
 rule: Each pull request is fetched into the clone by its head.
 file: xtask/src/combine.rs
-in: combine
+in: start
 find: refspecs.push(format!("+{fetch}:{}", layer.head));
 replace: let _ = fetch;
 caught-by:

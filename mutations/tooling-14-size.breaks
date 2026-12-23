@@ -1,0 +1,98 @@
+# The fourteenth tooling step's third pull request: the size outlook.
+
+[break] stack-on-the-prs-own-base
+rule: The stack starts from `main` as the repository has it now, not as the pull requests left it.
+file: xtask/src/combine.rs
+in: start
+find: &["checkout", "--quiet", "--detach", MAIN]
+replace: &["checkout", "--quiet", "--detach", &layers[0].head]
+caught-by:
+    size_stack::tests::sys_a_stack_measures_main_and_each_entry_on_top_of_the_last
+
+[break] stack-goes-on-past-a-conflict
+rule: An entry that does not apply stops the stack, named with its files.
+file: xtask/src/size_stack.rs
+find:
+    layer.label,
+    files.join(", ")
+    ));
+    return Ok(stacked);
+replace:
+    layer.label,
+    files.join(", ")
+    ));
+caught-by:
+    size_stack::tests::sys_a_stack_measures_main_and_each_entry_on_top_of_the_last
+
+[break] stack-merged-entry-is-a-row
+rule: An entry with nothing the main branch lacks is said, and is not a row.
+file: xtask/src/size_stack.rs
+find: Put::On { commits: 0 } => {
+replace: Put::On { commits: usize::MAX } => {
+caught-by:
+    size_stack::tests::sys_a_stack_measures_main_and_each_entry_on_top_of_the_last
+
+[break] stack-change-from-main
+rule: Each row's change is from the row above it.
+file: xtask/src/size_stack.rs
+in: table
+find: before = Some(row.bytes);
+replace: before = before.or(Some(row.bytes));
+caught-by:
+    size_stack::tests::each_row_is_its_change_from_the_one_above_and_the_room_it_leaves
+
+[break] stack-runner-takes-its-own-commit
+rule: A runner measures only what GitHub has: `.` is refused there.
+file: xtask/src/size_stack.rs
+in: check_on_a_runner
+find: self.entries.iter().any(|entry| entry == ".")
+replace: self.entries.iter().any(|entry| entry == "..")
+caught-by:
+    size_stack::tests::a_runner_takes_only_what_github_has_and_its_own_system
+
+[break] stack-entry-is-any-refspec
+rule: An entry is a number, a branch's name or `.`: nothing git reads as a refspec or a range.
+file: xtask/src/size_stack.rs
+in: parse
+find: if entry != "." && !branch_name(entry) {
+replace: if entry.is_empty() {
+caught-by:
+    size_stack::tests::a_stack_is_read_in_the_order_given_and_what_it_cannot_measure_is_refused
+
+[break] symbols-matched-with-their-hashes
+rule: Symbols are matched without the hash the compiler ends a name with.
+file: xtask/src/size_symbols.rs
+in: plain_name
+find: plain = before;
+replace: let _ = before;
+caught-by:
+    size_symbols::tests::a_name_is_matched_without_what_the_compiler_adds
+    size_symbols::tests::a_symbol_whose_hash_changed_alone_is_not_a_change
+
+[break] symbols-copies-counted-once
+rule: The bytes of every copy of a name are added up.
+file: xtask/src/size_symbols.rs
+in: by_name
+find: entry.0 += symbol.size;
+replace: entry.0 = symbol.size;
+caught-by:
+    size_symbols::tests::a_symbol_whose_hash_changed_alone_is_not_a_change
+    size_symbols::tests::the_rows_add_up_to_the_two_files_difference
+
+[break] symbols-rest-dropped
+rule: What is not listed is added up in a row, so that the rows make the total.
+file: xtask/src/size_symbols.rs
+in: table
+find: if !of.is_empty() {
+replace: if of.len() > 100 {
+caught-by:
+    size_symbols::tests::the_rows_add_up_to_the_two_files_difference
+
+[break] symbols-built-for-windows
+rule: A target whose symbols cannot be read is refused before anything is built.
+file: xtask/src/size_symbols.rs
+in: run
+find: if !target.contains("linux") {
+replace: if target.is_empty() {
+caught-by:
+    size_symbols::tests::a_target_it_cannot_read_is_refused_before_anything_is_built

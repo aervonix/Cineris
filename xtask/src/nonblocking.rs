@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::Result;
-use crate::{runs, shipped, steps, workspace};
+use crate::{runs, shipped, size_stack, size_symbols, steps, workspace};
 
 /// The package whose binary is shipped.
 const BINARY_PACKAGE: &str = "cineris-cli";
@@ -23,7 +23,7 @@ const MEBIBYTE: f64 = 1024.0 * 1024.0;
 /// The size budget for a target, in bytes, from docs/performance-budgets.md
 /// ("Binary size"): 20 MiB on Linux, 25 MiB on Windows, since the size step
 /// (docs/decisions/0039-the-binary-s-budgets-are-20-mib-on-linux-and-25-on-windows.md).
-fn budget(target: &str) -> u64 {
+pub(crate) fn budget(target: &str) -> u64 {
     let megabytes: u64 = if target.contains("windows") { 25 } else { 20 };
     megabytes * 1024 * 1024
 }
@@ -241,7 +241,7 @@ fn main_size(target: &str) -> Result<MainSize> {
     clippy::cast_precision_loss,
     reason = "a binary's size in bytes is far below 2^52, where f64 stops being exact"
 )]
-fn mebibytes(bytes: u64) -> f64 {
+pub(crate) fn mebibytes(bytes: u64) -> f64 {
     bytes as f64 / MEBIBYTE
 }
 
@@ -340,6 +340,8 @@ const SIZE_USAGE: &str = "\
 usage: cargo xtask size [--check] [--target TRIPLE] [--against-main]
                         [--profile release|dist] [--breakdown [--top N]] [--at COMMIT]
                         [--features LIST] [--no-default-features]
+       cargo xtask size --stack ENTRY... [--target TRIPLE] [--repo URL] [--check]
+       cargo xtask size --symbols --against REF [--at COMMIT] [--target TRIPLE] [--top N]
 
 Builds `cineris` and reports its size and the crates in the build.
   --check          fail over the budget too (a home path fails every run)
@@ -369,7 +371,12 @@ The report opens with what was measured: the commit and its subject (from
 git, or `GITHUB_SHA` where git cannot read the checkout), any uncommitted
 change, and how many commits behind and ahead of `origin/main` it is. A
 commit behind `origin/main`, or one not known, is warned of: a size compared
-with main's may mislead. Nothing is fetched.";
+with main's may mislead. Nothing is fetched.
+
+`--stack` is the size once the pull requests and branches named have merged into
+main as GitHub has it now, a row after each (`size --stack --help`). `--symbols
+--against REF` is what differs between two builds, symbol by symbol (Linux;
+`size --symbols --help`).";
 
 /// What `cargo xtask size` was asked for.
 #[derive(Debug, PartialEq)]
@@ -416,7 +423,7 @@ fn base_note(record: Option<&str>, base: &str) -> Option<String> {
 /// Whether `text` can be given to git as a commit's name: no option, no
 /// space, none of the characters a revision's syntax does something with
 /// beyond a branch, a tag, a hash and `~` or `^` of them.
-fn commit_name(text: &str) -> bool {
+pub(crate) fn commit_name(text: &str) -> bool {
     !text.is_empty()
         && !text.starts_with('-')
         && text
@@ -768,6 +775,12 @@ impl Plan {
 /// `try` refuses what it cannot pass on before it builds. A runner builds for
 /// its own system.
 pub(crate) fn check_arguments(arguments: &[String], linux: bool) -> Result<()> {
+    if size_stack::asked(arguments) {
+        return size_stack::Request::parse(arguments)?.check_on_a_runner(linux);
+    }
+    if size_symbols::asked(arguments) {
+        return Err(size_symbols::NOT_ON_A_RUNNER.to_owned());
+    }
     let request = SizeRequest::parse(arguments)?;
     if request.at.is_some() {
         return Err(
@@ -798,14 +811,14 @@ pub(crate) const LINUX_TARGET: &str = "x86_64-unknown-linux-musl";
 
 /// A commit's tree, extracted from this repository's history into a folder of
 /// the build directory, and removed when this is dropped.
-struct Archive {
-    tree: PathBuf,
-    hash: String,
+pub(crate) struct Archive {
+    pub(crate) tree: PathBuf,
+    pub(crate) hash: String,
 }
 
 impl Archive {
     /// Extracts the tree of `commit`.
-    fn make(commit: &str) -> Result<Self> {
+    pub(crate) fn make(commit: &str) -> Result<Self> {
         let root = workspace::root();
         let hash = git_in(
             &root,
@@ -895,6 +908,12 @@ fn extract(repository: &Path, hash: &str, into: &Path) -> Result<()> {
 /// [--profile release|dist] [--breakdown [--top N]] [--at COMMIT]
 /// [--features LIST] [--no-default-features]`
 pub(crate) fn size(arguments: &[String]) -> Result<()> {
+    if size_stack::asked(arguments) {
+        return size_stack::run(arguments);
+    }
+    if size_symbols::asked(arguments) {
+        return size_symbols::run(arguments);
+    }
     let request = SizeRequest::parse(arguments)?;
     let target = match &request.target {
         Some(target) => target.clone(),
@@ -1102,7 +1121,7 @@ fn breakdown_outcome(
 }
 
 /// Where cargo puts the binary of `profile` for `target`.
-fn binary_in(target_directory: &Path, target: &str, profile: &str) -> PathBuf {
+pub(crate) fn binary_in(target_directory: &Path, target: &str, profile: &str) -> PathBuf {
     let executable = if target.contains("windows") {
         "cineris.exe"
     } else {
@@ -1162,7 +1181,7 @@ fn breakdown(plan: &Plan, request: &SizeRequest, bytes: u64) -> Result<Vec<(Stri
 }
 
 /// The environment variable that sets a profile's `strip`.
-fn strip_variable(profile: &str) -> String {
+pub(crate) fn strip_variable(profile: &str) -> String {
     format!("CARGO_PROFILE_{}_STRIP", profile.to_uppercase())
 }
 
@@ -1179,16 +1198,16 @@ fn stripped_as_shipped(profile: &str) -> Vec<(String, &'static str)> {
 
 /// A symbol of the binary: its size in bytes and its demangled name.
 #[derive(Debug, PartialEq, Eq)]
-struct Symbol {
-    size: u64,
-    name: String,
+pub(crate) struct Symbol {
+    pub(crate) size: u64,
+    pub(crate) name: String,
 }
 
 /// The symbols of `nm --print-size --demangle --radix=d` output that take
 /// room in the file: code and data with a size, not the uninitialised data
 /// (`bss`), absolute or other symbols that hold no bytes. Names at the same
 /// address count once (the linker may give one body several names).
-fn parse_nm(text: &str) -> Vec<Symbol> {
+pub(crate) fn parse_nm(text: &str) -> Vec<Symbol> {
     let mut seen = BTreeSet::new();
     let mut symbols = Vec::new();
     for line in text.lines() {
@@ -1217,7 +1236,7 @@ fn parse_nm(text: &str) -> Vec<Symbol> {
 /// What a symbol with no crate in its name is counted as.
 const NO_CRATE: &str = "[C, assembly and libc]";
 /// What data with no name of its own (a string, a table) is counted as.
-const ANONYMOUS: &str = "[strings and tables with no name]";
+pub(crate) const ANONYMOUS: &str = "[strings and tables with no name]";
 /// The standard library's crates, counted as one.
 const STD: &str = "std (core, alloc, std)";
 
@@ -1226,7 +1245,7 @@ const STD: &str = "std (core, alloc, std)";
 /// Debug>::fmt` is `serde_json`'s) and for generic code is the generic's own
 /// (`core::ptr::drop_in_place<cineris_core::X>` is the standard library's, the
 /// way it is for `cargo bloat`). A symbol of no Rust crate is C or assembly.
-fn crate_of(name: &str) -> String {
+pub(crate) fn crate_of(name: &str) -> String {
     const PRIMITIVES: [&str; 19] = [
         "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
         "f32", "f64", "bool", "char", "str", "dyn", "fn",
