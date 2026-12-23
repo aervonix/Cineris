@@ -620,10 +620,13 @@ pub(crate) fn runner_report(run: u64) -> Result<Vec<TestCase>> {
     let directory = crate::runs::artifact_dir(run, name)?
         .ok_or_else(|| format!("run {run} kept no `{name}`"))?;
     let files = crate::runs::files_under(&directory)?;
-    match files
+    // An A/B leaves the head's last round where a plain run leaves its
+    // report: its rounds are what it is read from.
+    let plain = files
         .iter()
         .find(|path| path.ends_with("nextest/ci/junit.xml"))
-    {
+        .filter(|_| !crate::records::holds_ab(&files));
+    match plain {
         Some(report) => crate::junit::read(report),
         None => {
             let sides = crate::records::ab_reports(run, Os::Windows)?

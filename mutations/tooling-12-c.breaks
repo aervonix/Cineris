@@ -1,6 +1,6 @@
 # The twelfth tooling step's third part: CI and measurement.
 
-# `try --final`: one run of three jobs.
+# `try --final`: one run of four jobs.
 
 [break] final-tests-part-compares-too
 rule: A final run's Linux 22.04 job runs the tests alone: only the Windows job is an A/B.
@@ -197,16 +197,16 @@ caught-by:
 [break] data-reader-from-the-crates-folder
 rule: A path a build script or `CARGO_MANIFEST_DIR` joins is read from the crate's folder.
 file: xtask/src/mutate/readers.rs
-in: literal_names
-find: if let Some(named) = from(crate_folder)
-replace: if let Some(named) = None::<String>
+in: named_by
+find: found.whole.extend(from(crate_folder));
+replace: let _ = from(crate_folder);
 caught-by:
     mutate::readers::tests::a_build_scripts_paths_are_from_the_crates_folder
 
 [break] data-reader-a-climb-names-nothing
 rule: A literal that climbs past the name it gives (`a/../..`) names nothing, and is no reader of every file above it.
 file: xtask/src/mutate/readers.rs
-in: literal_names
+in: named_by
 find: joined(folder, text).filter(|named| !names_or_holds(named, folder))
 replace: joined(folder, text)
 caught-by:
@@ -215,18 +215,18 @@ caught-by:
 [break] data-reader-a-bare-file-name
 rule: A file's name alone is not a reader: the end of a path names a file only by two names or more.
 file: xtask/src/mutate/readers.rs
-in: literal_names
-find: tail.len() < 2
-replace: tail.is_empty()
+in: named_by
+find: tail.len() >= 2
+replace: !tail.is_empty()
 caught-by:
     mutate::readers::tests::the_end_of_a_path_of_two_names_names_the_file_wherever_it_is
 
 [break] data-reader-in-tests-alone
 rule: A reader in its crate's tests alone is seen by that crate only, not by the crates built on it.
 file: xtask/src/mutate/readers.rs
-in: readers
-find: readers.tests.insert(name.to_owned());
-replace: readers.built.insert(name.to_owned());
+in: Index::readers_of
+find: let names = if tests_only {
+replace: let names = if tests_only && path.is_empty() {
 caught-by:
     mutate::readers::tests::each_wanted_file_gets_the_crates_that_name_it_and_whose_tests_alone_do
 

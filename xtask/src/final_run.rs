@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use crate::Result;
 use crate::combine::git;
 use crate::final_rule::{self, BinaryRule, Change, Reuse, Seen, Touched, touched};
-use crate::mutate::readers::{self, Readers};
+use crate::mutate::readers::{self, Index, Readers};
 use crate::workspace::{self, Package};
 
 /// An earlier A/B another run is asked to stand on.
@@ -248,8 +248,8 @@ impl Commits {
 pub(crate) struct Tree {
     packages: Vec<Package>,
     folders: Vec<(String, String)>,
-    /// `(crate, its folder, the file's path, its text)`.
-    rust: Vec<(String, String, String, String)>,
+    /// Which crates name which paths in their Rust files.
+    index: Index,
     binary: Result<BinaryRule>,
 }
 
@@ -257,7 +257,7 @@ impl Tree {
     pub(crate) fn read(root: &Path) -> Result<Self> {
         let packages = workspace::metadata(root)?.packages;
         let folders = readers::folders(&packages);
-        let mut rust = Vec::new();
+        let mut rust: Vec<(String, String, String, String)> = Vec::new();
         for (name, folder) in &folders {
             let mut waiting = vec![folder.clone()];
             while let Some(at) = waiting.pop() {
@@ -280,10 +280,13 @@ impl Tree {
         let binary = std::fs::read_to_string(&action)
             .map_err(|error| format!("could not read {}: {error}", action.display()))
             .and_then(|text| BinaryRule::read(&text));
+        let index = Index::new(rust.iter().map(|(name, folder, path, text)| {
+            (name.as_str(), folder.as_str(), path.as_str(), text.as_str())
+        }));
         Ok(Self {
             packages,
             folders,
-            rust,
+            index,
             binary,
         })
     }
@@ -292,19 +295,21 @@ impl Tree {
         self.packages.len()
     }
 
-    /// The crates that read each file of `changes`.
+    /// The crates that read each file of `changes`. A crate's Rust file is
+    /// not looked for by the end of its path: `src/lib.rs` is a name many
+    /// tests give a file of their own.
     fn readers(&self, changes: &[&[Change]]) -> BTreeMap<String, Readers> {
-        let wanted: Vec<String> = changes
+        changes
             .iter()
             .flat_map(|list| list.iter())
-            .map(|change| change.path.clone())
-            .collect();
-        readers::readers(
-            &wanted,
-            self.rust.iter().map(|(name, folder, path, text)| {
-                (name.as_str(), folder.as_str(), path.as_str(), text.as_str())
-            }),
-        )
+            .map(|change| {
+                let by_its_end = !change.path.ends_with(".rs");
+                (
+                    change.path.clone(),
+                    self.index.readers_of(&change.path, by_its_end),
+                )
+            })
+            .collect()
     }
 
     fn touched(&self, changes: &[Change], readers: &BTreeMap<String, Readers>) -> Touched {
@@ -494,6 +499,8 @@ pub(crate) struct Record {
     pub(crate) part: String,
     pub(crate) head: String,
     pub(crate) base: String,
+    /// What the run calls the base: the ref it was dispatched against.
+    pub(crate) label: String,
     /// `None`: every crate's tests.
     pub(crate) crates: Option<Vec<String>>,
     pub(crate) did: Did,
@@ -515,6 +522,7 @@ impl Record {
                 "part": self.part,
                 "head": self.head,
                 "base": self.base,
+                "label": self.label,
                 "crates": self.crates,
                 "did": did,
                 "said": self.said,
@@ -560,6 +568,7 @@ impl Record {
             part: word("part")?,
             head: word("head")?,
             base: word("base")?,
+            label: word("label")?,
             crates,
             did,
             said: value.get("said").and_then(words).unwrap_or_default(),
@@ -596,6 +605,37 @@ pub(crate) struct Passed {
     pub(crate) base: String,
     pub(crate) crates: Option<Vec<String>>,
     pub(crate) did: Did,
+}
+
+/// The record among an artifact's files; `None` when it is of no final run's
+/// A/B.
+pub(crate) fn record_in(files: &[PathBuf]) -> Option<Result<Record>> {
+    let file = files
+        .iter()
+        .find(|file| crate::runs::ends_with_names(file, &["ab", RECORD_FILE]))?;
+    Some(
+        std::fs::read_to_string(file)
+            .map_err(|error| format!("could not read {}: {error}", file.display()))
+            .and_then(|text| Record::parse(&text)),
+    )
+}
+
+/// What an A/B's tables must say when they are not of every crate's tests:
+/// a sentence, or `None` when they are (or are of no final run).
+pub(crate) fn left_out_of(files: &[PathBuf]) -> Option<String> {
+    match record_in(files)? {
+        Ok(Record { crates: None, .. }) => None,
+        Ok(Record {
+            crates: Some(crates),
+            ..
+        }) => Some(format!(
+            "NARROWED A/B: the tests of {} crate(s) only, those that can see the change: {}. Its \
+             tiers leave out every other crate's",
+            crates.len(),
+            crates.join(", ")
+        )),
+        Err(error) => Some(format!("what this A/B left out is not known: {error}")),
+    }
 }
 
 /// The two halves as one verdict: what passed, or every reason it did not.
@@ -706,15 +746,8 @@ pub(crate) fn halves_of(
 ) -> Option<Vec<HalfRead>> {
     let record_of = |half: Half| -> Result<Record> {
         let folder = artifact(half.job())?.ok_or("its job kept no artifact")?;
-        let files = crate::runs::files_under(&folder)?;
-        let file = files
-            .iter()
-            .find(|file| crate::runs::ends_with_names(file, &["ab", RECORD_FILE]))
-            .ok_or("its artifact holds none")?;
-        Record::parse(
-            &std::fs::read_to_string(file)
-                .map_err(|error| format!("could not read {}: {error}", file.display()))?,
-        )
+        record_in(&crate::runs::files_under(&folder)?)
+            .unwrap_or_else(|| Err("its artifact holds none".to_owned()))
     };
     let job = |half: Half| status.jobs.iter().find(|job| job.name == half.job());
     let tiers = record_of(Half::Tiers);
@@ -736,6 +769,14 @@ pub(crate) fn halves_of(
         }
     }
     Some(halves)
+}
+
+/// What a final run calls its base, as either half's record has it.
+pub(crate) fn against_of(halves: &[HalfRead]) -> Option<String> {
+    halves
+        .iter()
+        .find_map(|half| half.record.as_ref().ok())
+        .map(|record| record.label.clone())
 }
 
 /// What `try-result` says of a final run before anything else, and what is
@@ -852,6 +893,7 @@ mod tests {
             part: half.part().to_owned(),
             head: HEAD.to_owned(),
             base: BASE.to_owned(),
+            label: "main".to_owned(),
             crates: None,
             did,
             said: vec!["FULL final run".to_owned()],
@@ -871,7 +913,7 @@ mod tests {
             assert_eq!(Record::parse(&one.json()), Ok(one));
         }
         let whole = record(Half::Tiers, Did::Ran).json();
-        for field in ["part", "head", "base", "crates", "did"] {
+        for field in ["part", "head", "base", "label", "crates", "did"] {
             let cut = whole.replace(&format!("\"{field}\""), "\"other\"");
             assert!(Record::parse(&cut).is_err(), "{field}");
         }
@@ -1152,13 +1194,12 @@ mod tests {
 
     /// The whole decision on real commits, with this workspace's own crates.
     #[test]
-    #[cfg_attr(windows, ignore = "starts git some forty times: the nightly runs it")]
+    #[cfg_attr(
+        windows,
+        ignore = "starts git some forty times, seconds on a Windows runner, for a rule whose own tests run there: the nightly runs it on Windows"
+    )]
     fn sys_a_final_run_is_decided_from_the_commits_and_an_ab_stands_after_a_clean_rebase() {
-        // This workspace's crates, and one crate's files to look for readers
-        // in: looking through every crate's takes seconds a decision.
-        let mut tree = Tree::read(&workspace::root()).unwrap();
-        assert!(tree.rust.len() > 500, "every crate's files are read");
-        tree.rust.retain(|(name, ..)| name == "cineris-stats");
+        let tree = Tree::read(&workspace::root()).unwrap();
         let repository = Repository::new("decide");
         // Names no crate's code holds: one that did would count as its reader.
         let cli = "crates/cineris-cli/src/zz_final.rs";
@@ -1184,7 +1225,8 @@ mod tests {
         let Ab::Crates { crates, .. } = &narrowed.ab else {
             panic!("{narrowed:?}");
         };
-        assert_eq!(crates, &["cineris-cli"]);
+        // xtask's rules read the CLI's sources, and nothing is built on it.
+        assert_eq!(crates, &["cineris-cli", "xtask"]);
         assert!(narrowed.tests && narrowed.size);
 
         // The main branch gains a change of another crate, and the branch is
@@ -1252,6 +1294,64 @@ mod tests {
         assert!(decide(&tree, &commits, HEAD, &base, None).is_full());
     }
 
+    /// A diff of hundreds of files is looked up as fast as one of a few, a
+    /// crate that reads another's file is found, and a name many tests give a
+    /// file of their own is nobody's.
+    #[test]
+    fn the_readers_of_hundreds_of_files_are_looked_up_at_once() {
+        let framing =
+            std::fs::read_to_string(workspace::root().join("crates/cineris-base/src/framing.rs"))
+                .unwrap();
+        let own_file =
+            "fn f(ws: &Ws) { ws.file(\"src/lib.rs\", \"\"); ws.file(\"src/a.rs\", \"\"); }";
+        let tree = Tree {
+            packages: Vec::new(),
+            folders: Vec::new(),
+            index: Index::new([
+                (
+                    "cineris-base",
+                    "crates/cineris-base",
+                    "crates/cineris-base/src/framing.rs",
+                    framing.as_str(),
+                ),
+                (
+                    "cineris-tools",
+                    "crates/cineris-tools",
+                    "crates/cineris-tools/tests/it/list.rs",
+                    own_file,
+                ),
+            ]),
+            binary: Err(String::new()),
+        };
+        let change = |path: &str| {
+            let side = |blob: &str| final_rule::Side {
+                mode: "100644".to_owned(),
+                blob: blob.to_owned(),
+            };
+            Change {
+                path: path.to_owned(),
+                old: side(HEAD),
+                new: side(BASE),
+            }
+        };
+        let golden = "crates/cineris-protocol/tests/golden/v1-session.jsonl";
+        let mut changes: Vec<Change> = (0..5000)
+            .map(|at| change(&format!("crates/cineris-stats/src/zz_{at}.rs")))
+            .collect();
+        changes.push(change(golden));
+        changes.push(change("crates/cineris-core/src/lib.rs"));
+        let readers = tree.readers(&[&changes]);
+        assert_eq!(readers.len(), 5002);
+        // The base's framing test reads the protocol's golden session.
+        assert!(
+            readers[golden].tests.contains("cineris-base"),
+            "{:?}",
+            readers[golden]
+        );
+        assert!(readers["crates/cineris-core/src/lib.rs"].is_empty());
+        assert!(readers["crates/cineris-stats/src/zz_7.rs"].is_empty());
+    }
+
     #[test]
     fn a_run_is_a_final_run_by_its_jobs_or_its_record() {
         use crate::try_result::{Job, Status};
@@ -1288,6 +1388,7 @@ mod tests {
         std::fs::remove_dir_all(&folder).unwrap();
         let halves = halves.unwrap();
         assert_eq!(halves.len(), 1);
-        assert!(verdict(&halves).is_err());
+        let why = verdict(&halves).unwrap_err().join("; ");
+        assert!(why.contains("is not in the run"), "{why}");
     }
 }

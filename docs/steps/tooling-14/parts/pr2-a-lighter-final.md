@@ -16,3 +16,19 @@ The rule, its table and its options are in [testing-and-ci.md](../../../testing-
 
 - **`xtask` is no reader of documentation, and no crate two changes have in common by reading.** Its rules read pages, records, lists of breaks and other crates' sources as text. Counted as a reader of documentation it would put its tests in the A/B of every pull request that touches an open item, and make nearly every reuse fail, since the index of the open items differs after a rebase; the maintainers agreed to leave it out there. Its code also names the folders of many crates, so that two product changes with nothing in common would both "touch" it: its tests are run for them, and it does not count as a crate the branch changes unless its own files did. A product crate that reads a file counts in both.
 - **The comparison is by content.** Each file's mode and content hash, before and after, must be the same, and the set of files with them. `git patch-id` ignores whitespace unless told otherwise, and compares patches where the A/B compared trees.
+
+## The independent review
+
+Round 1 was asked first for a diff that gets less than it should, and found none for a narrowed run. What it confirmed, each fixed with a test:
+
+| Finding | Done |
+|---|---|
+| **An A/B was reused when `main` had changed a crate the branch changes,** if the branch's own file there was one that means a full run (`crates/cineris-cli/Cargo.toml`): the file was set aside before its crate was noted | A branch that changes a file every crate can see has no A/B to stand on once `main` has gained any crate's file (`reuse-reaches-all-and-main-gained-a-crate`) |
+| **The look for a file's readers took 0.75 to 0.9 s a file:** every string of every crate against every path, 46 s for 50 files, in each job | The strings are read once into an index, and a path is looked up in it; `mutate --changed` uses the same |
+| **`ci-times --ab` wrote a narrowed A/B as a full one,** and a split one as on one runner | Every table says which crates it is of, that its halves ran on two runners and each one's start; a reused run is said to be that |
+| `ci --tiers --factors-from` read one round of a split final, with tier 3 at nothing | It reads the A/B whole, and refuses a narrowed one or one with a half missing |
+| `try-result` showed the start probe's tests as a tier, called the base `main` whatever it was, and with `--os linux` did not say first that a run was narrowed | Each half's own last round is not shown as a tier report, the base has the name the run was given, and the first line is always said |
+| The one test of the whole decision was ignored on Windows with a reason that said the nightly ran it, and it did not | It is in the nightly's list, which a test holds to the reason's words |
+| Three files of `xtask` on the list of those that no A/B needs are ones it does | They are off the list, and a test looks at what the files that build and read an A/B use |
+| `src/lib.rs` is a name many tests give a file of their own, so that a crate's own `lib.rs` counted nine crates as readers | A crate's Rust file is not looked for by the end of its path |
+| A break named a test that passes with it made; the usage texts and two pages still said three jobs, one job or no tests | Corrected |

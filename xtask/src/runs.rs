@@ -1023,8 +1023,9 @@ prints and writes the rounds as pairs (base / head, each round measured on one
 runner), each tier's and each crate's, with the median of the rounds'
 differences and each side's median: the crates the diff touches first (the
 files GitHub's compare lists between the commits the run checked out). A final
-run (`try --final`) is read from its job that holds the A/B, and its other
-jobs are passed over with a note. The third reads each pull request's latest CI
+run (`try --final`) is read from the two jobs that hold the halves of its A/B,
+as one, and its other jobs are passed over with a note; one narrowed to some
+crates says so in what is written. The third reads each pull request's latest CI
 run's two size jobs, and prints one table: the binary's size on each OS, its
 change against main and its budget, or that it was not built (the binary did
 not change) or has not run yet. What it writes goes between two marks, and

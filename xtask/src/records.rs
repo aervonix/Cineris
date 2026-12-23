@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 
 use crate::Result;
 use crate::compare::{self, Side};
-use crate::final_run::Half;
+use crate::final_run::{Did, Half};
 use crate::junit::{self, TestCase};
 use crate::runs::{self, Measured, RunInfo};
 use crate::tiers::{self, Os, Tier};
@@ -307,6 +307,19 @@ pub(crate) struct Compared {
     /// The tests left out of every round that failed on one side only: a
     /// failure of the run.
     pub(crate) one_sided: Vec<String>,
+    /// What the A/B did not run, when it was not of every crate's tests: said
+    /// with every table made of it.
+    pub(crate) narrowed: Option<String>,
+}
+
+impl Compared {
+    /// The start tier 3 is held above when it ran on a runner of its own.
+    fn own_start(&self) -> Option<f64> {
+        self.head
+            .iter()
+            .chain(&self.base)
+            .find_map(|case| case.start)
+    }
 }
 
 /// The rounds both sides finished, or none when there is no such round. A
@@ -363,6 +376,7 @@ pub(crate) fn compare(os: Os, sides: &Sides) -> Compared {
         left_out: sides.left_out.clone(),
         skipped: sides.skipped.clone(),
         one_sided: sides.one_sided.clone(),
+        narrowed: None,
     }
 }
 
@@ -426,12 +440,25 @@ fn against_label(against: &str) -> String {
 /// and the table of each tier on both sides.
 pub(crate) fn ab_section(run: u64, against: &str, one: &Compared) -> String {
     let mut text = String::new();
+    if let Some(narrowed) = &one.narrowed {
+        let _ = writeln!(text, "**{narrowed}.**\n");
+    }
+    let runner = match one.own_start() {
+        None => format!(
+            "on one runner at {:.1} ms a process start",
+            one.start * 1000.0
+        ),
+        Some(own) => format!(
+            "both trees on one runner in each of two halves: tiers 1 and 2 at {:.1} ms a process \
+             start, tier 3 on another runner at {:.1} ms",
+            one.start * 1000.0,
+            own * 1000.0
+        ),
+    };
     let _ = writeln!(
         text,
-        "`try` with `-f against={against}` (run {run}), the median of {} runs each, on one \
-         runner at {:.1} ms a process start:\n",
-        one.rounds,
-        one.start * 1000.0
+        "`try` with `-f against={against}` (run {run}), the median of {} runs each, {runner}:\n",
+        one.rounds
     );
     let _ = writeln!(
         text,
@@ -459,9 +486,20 @@ pub(crate) fn pr_ab_section(run: u64, compared: &[Compared]) -> String {
     let mut ordered: Vec<&Compared> = compared.iter().collect();
     ordered.sort_by_key(|one| one.os != Os::Windows);
     let rounds = compared.iter().map(|one| one.rounds).min().unwrap_or(0);
+    let halves = if ordered.iter().any(|one| one.own_start().is_some()) {
+        ", tiers 1 and 2 on one and tier 3 on another"
+    } else {
+        ""
+    };
     let mut text = format!(
-        "## CI time (both trees on one runner, the median of {rounds} runs each; try run {run})\n\n| Tier |"
+        "## CI time (both trees on one runner{halves}, the median of {rounds} runs each; try run {run})\n\n"
     );
+    for one in &ordered {
+        if let Some(narrowed) = &one.narrowed {
+            let _ = writeln!(text, "**{}: {narrowed}.**\n", os_name(one.os));
+        }
+    }
+    text.push_str("| Tier |");
     for one in &ordered {
         let _ = write!(text, " {} |", os_name(one.os));
     }
@@ -914,24 +952,46 @@ pub(crate) fn sides_of(run: u64, artifact: &str, files: &[PathBuf]) -> Result<Si
 }
 
 /// Every A/B report a `try` run kept for `os`: `<side>-round-<n>.xml`,
-/// found anywhere under its artifact, which keeps the runner's paths.
+/// found anywhere under its artifact, which keeps the runner's paths. It is
+/// what factors are measured from, so a final run's A/B is given whole or
+/// refused: one of some crates, or with a half that kept no round, would
+/// read as crates and a tier that take no time.
 pub(crate) fn ab_reports(run: u64, os: Os) -> Result<Option<Sides>> {
     let name = runs::try_artifact_name(os);
     let Some(directory) = runs::artifact_dir(run, name)? else {
         return Ok(None);
     };
-    let sides = sides_of(run, name, &runs::files_under(&directory)?)?;
-    // A final run's A/B is in two halves, tier 3's in an artifact of its own.
-    if os == Os::Windows
-        && let Some(directory) = runs::artifact_dir(run, Half::System.job())?
-    {
-        let files = runs::files_under(&directory)?;
-        if holds_ab(&files) {
-            let system = sides_of(run, Half::System.job(), &files)?;
-            return Ok(Some(join_halves(sides, system)));
-        }
+    let files = runs::files_under(&directory)?;
+    let system = match os {
+        Os::Windows => runs::artifact_dir(run, Half::System.job())?
+            .map(|directory| runs::files_under(&directory))
+            .transpose()?,
+        Os::Linux => None,
+    };
+    whole_ab(run, name, &files, system.as_deref()).map(Some)
+}
+
+/// The A/B in `files`, `name`'s, with `system`, the files of a final run's
+/// other half: whole, or refused ([`ab_reports`]).
+fn whole_ab(run: u64, name: &str, files: &[PathBuf], system: Option<&[PathBuf]>) -> Result<Sides> {
+    if let Some(left_out) = crate::final_run::left_out_of(files) {
+        return Err(format!(
+            "run {run} is not an A/B of every crate: {left_out}"
+        ));
     }
-    Ok(Some(sides))
+    let sides = sides_of(run, name, files)?;
+    match system.filter(|files| holds_ab(files)) {
+        Some(files) => Ok(join_halves(
+            sides,
+            sides_of(run, Half::System.job(), files)?,
+        )),
+        // A final run's half, and no other.
+        None if crate::final_run::record_in(files).is_some() => Err(format!(
+            "run {run}'s A/B has no rounds of tier 3: its `{}` kept none",
+            Half::System.job()
+        )),
+        None => Ok(sides),
+    }
 }
 
 /// The two halves of a final run's A/B as one: tiers 1 and 2 from the first,
@@ -1139,7 +1199,9 @@ pub(crate) fn read_abs(run: u64, artifacts: &[(&str, Os, Vec<PathBuf>)]) -> Resu
         let left_out = sides.left_out.clone();
         match complete_rounds(sides) {
             Some(sides) => {
-                read.compared.push(compare(*os, &sides));
+                let mut one = compare(*os, &sides);
+                one.narrowed = crate::final_run::left_out_of(files);
+                read.compared.push(one);
                 read.jobs.push((*name).to_owned());
             }
             None => read.notes.push((
@@ -1152,6 +1214,24 @@ pub(crate) fn read_abs(run: u64, artifacts: &[(&str, Os, Vec<PathBuf>)]) -> Resu
                 ),
             )),
         }
+    }
+    if seen.is_empty()
+        && let Some(did) = artifacts.iter().find_map(|(name, _, files)| {
+            let record = crate::final_run::record_in(files)?.ok()?;
+            match record.did {
+                Did::Reused(from) => Some(format!(
+                    "run {run} ran no A/B: its `{name}` stood on run {}'s, whose tables \
+                     `ci-times --ab {}` has",
+                    from.run, from.run
+                )),
+                Did::Skipped => Some(format!(
+                    "run {run} ran no A/B: the change was documentation no crate reads"
+                )),
+                Did::Began | Did::Ran => None,
+            }
+        })
+    {
+        return Err(did);
     }
     if seen.is_empty() {
         let names: Vec<String> = artifacts
@@ -2286,6 +2366,149 @@ mod tests {
             sides.left_out
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The artifact of one half of a final run's A/B under `root`: two rounds
+    /// of `cases` on each side, and the record of what it ran.
+    fn half_of(
+        root: &Path,
+        half: Half,
+        cases: &[TestCase],
+        crates: Option<&[&str]>,
+        did: Did,
+    ) -> Vec<PathBuf> {
+        let folder = root.join(half.job());
+        let record = crate::final_run::Record {
+            part: half.part().to_owned(),
+            head: "1111111111111111111111111111111111111111".to_owned(),
+            base: "2222222222222222222222222222222222222222".to_owned(),
+            label: "main".to_owned(),
+            crates: crates.map(|names| names.iter().map(|name| (*name).to_owned()).collect()),
+            did,
+            said: Vec::new(),
+        };
+        record.write(&folder).unwrap();
+        let mut xml = String::from("<testsuites name=\"nextest-run\">\n");
+        for case in cases {
+            let _ = writeln!(
+                xml,
+                "<testsuite name=\"{0}\"><testcase name=\"{1}\" classname=\"{0}\" \
+                 time=\"{2}\"/></testsuite>",
+                case.binary, case.name, case.seconds
+            );
+        }
+        xml.push_str("</testsuites>\n");
+        if !cases.is_empty() {
+            for side in ["base", "head"] {
+                for round in 1..=2 {
+                    let file = folder
+                        .join("target")
+                        .join("ab")
+                        .join(format!("{side}-round-{round}.xml"));
+                    std::fs::write(file, &xml).unwrap();
+                }
+            }
+        }
+        runs::files_under(&folder).unwrap()
+    }
+
+    /// Whatever is made of a final run's A/B says what it left out, that its
+    /// halves ran on two runners and what each one's start was.
+    #[test]
+    fn a_narrowed_ab_says_so_in_every_table_made_of_it() {
+        let root = std::env::temp_dir().join(format!("xtask-ab-narrowed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut unit: Vec<TestCase> = cases(1.004, 2.004, 3.004);
+        unit.retain(|case| !case.name.starts_with("sys_"));
+        let named = ["cineris-cli", "cineris-core"];
+        let files = [
+            (
+                Half::Tiers.job(),
+                Os::Windows,
+                half_of(&root, Half::Tiers, &unit, Some(&named), Did::Ran),
+            ),
+            (
+                Half::System.job(),
+                Os::Windows,
+                half_of(
+                    &root,
+                    Half::System,
+                    &cases(1.004, 2.004, 3.004),
+                    Some(&named),
+                    Did::Ran,
+                ),
+            ),
+        ];
+        let read = read_abs(43, &files).unwrap();
+        // The factors' reader refuses it, and one with a half that kept
+        // nothing.
+        let refused = |tiers: &[PathBuf], system: Option<&[PathBuf]>| {
+            whole_ab(43, "try-windows", tiers, system)
+                .err()
+                .unwrap_or_default()
+        };
+        assert!(refused(&files[0].2, Some(&files[1].2)).contains("not an A/B of every crate"));
+        let whole = half_of(&root.join("whole"), Half::Tiers, &unit, None, Did::Ran);
+        assert!(refused(&whole, None).contains("has no rounds of tier 3"));
+        assert_eq!(refused(&whole, Some(&files[1].2)), "");
+        // And a run whose A/B stood on another's says which.
+        let from = crate::final_run::Earlier {
+            run: 42,
+            head: "1".repeat(40),
+            base: "2".repeat(40),
+            ran: None,
+        };
+        let reused = half_of(
+            &root.join("reused"),
+            Half::Tiers,
+            &[],
+            None,
+            Did::Reused(from),
+        );
+        let none = read_abs(44, &[("try-windows", Os::Windows, reused)]);
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            none.err()
+                .is_some_and(|error| error.contains("stood on run 42's")),
+            "a reused A/B is not a run of the wrong kind"
+        );
+
+        assert_eq!(read.compared.len(), 1, "two halves are one A/B");
+        let one = &read.compared[0];
+        let section = ab_section(43, "main", one);
+        assert!(
+            section.starts_with(
+                "**NARROWED A/B: the tests of 2 crate(s) only, those that can see the change: \
+                 cineris-cli, cineris-core."
+            ),
+            "{section}"
+        );
+        assert!(
+            section.contains(
+                "both trees on one runner in each of two halves: tiers 1 and 2 at 4.0 ms a \
+                 process start, tier 3 on another runner at 4.0 ms"
+            ),
+            "{section}"
+        );
+        let pr = pr_ab_section(43, &read.compared);
+        assert!(pr.contains("**Windows: NARROWED A/B"), "{pr}");
+        assert!(
+            pr.contains("tiers 1 and 2 on one and tier 3 on another"),
+            "{pr}"
+        );
+        let written = ab_sections(
+            43,
+            "main",
+            &read.compared,
+            &[],
+            &Placing::default(),
+            &paired::Touched::Unknown("not asked".to_owned()),
+        );
+        assert!(
+            written[0].body.contains("NARROWED A/B"),
+            "{}",
+            written[0].body
+        );
     }
 
     /// A final run's A/B in two halves: tiers 1 and 2 from the first, and
