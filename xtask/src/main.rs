@@ -140,7 +140,7 @@ Checks and tests
                     `<OS>, both trees on one runner`, and the PR's CI section,
                     then each tier's crates and tests that moved, by OS.
   try-result RUN [--os linux|windows|linux-22.04] [--top N] [--tail N]
-             [--queued-warn MIN]
+             [--queued-warn MIN] [--no-known]
                     What a try run found, in one step: for each OS, the A/B's
                     tables (each side's wall time by round among them) or the
                     tiers or the stress summary, every failed test with its
@@ -149,6 +149,7 @@ Checks and tests
                     that has sat queued with no jobs past MIN minutes (10;
                     --queued-limit is the same) is named as one.
   ci-log RUN|JOB [--job NAME] [--all] [--grep RE] [--context N] [--tail N]
+         [--no-known]
                     A CI job's log through gh, escape codes taken out, for any
                     workflow (the nightly's too): a run's failed jobs, the jobs
                     named, or all; or one job by its id. --grep prints the
