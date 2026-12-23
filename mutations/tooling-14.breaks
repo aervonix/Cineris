@@ -1,0 +1,179 @@
+# The fourteenth tooling step's breaks: the size after a red run, a lighter
+# final run, and what a size and a failure are said to be.
+
+# ------------------- pr-size runs after a tier's time alone, and no more
+
+[break] size-job-runs-after-a-failed-lint
+rule: The size job is skipped when lint did not pass.
+file: .github/workflows/ci.yml
+packages: xtask
+find: && needs.lint.result == 'success' && needs.build-windows.result
+replace: && needs.build-windows.result
+caught-by:
+    ci_verdict::tests::the_size_job_is_skipped_after_any_other_failure
+
+[break] size-job-runs-after-a-failed-build
+rule: The size job is skipped when the Windows build did not pass.
+file: .github/workflows/ci.yml
+packages: xtask
+find: needs.lint.result == 'success' && needs.build-windows.result == 'success'
+replace: needs.lint.result == 'success'
+caught-by:
+    ci_verdict::tests::the_size_job_is_skipped_after_any_other_failure
+
+[break] size-job-runs-after-any-red-linux-job
+rule: A red Linux test job counts as a tier's time only when it said so: a failed test, or nothing said, skips the size job.
+file: .github/workflows/ci.yml
+packages: xtask
+find: (needs.test.result == 'failure' && needs.test.outputs.linux == 'only-time')
+replace: needs.test.result == 'failure'
+caught-by:
+    ci_verdict::tests::the_size_job_is_skipped_after_any_other_failure
+
+[break] size-job-runs-after-a-linux-job-cut-off
+rule: A Linux test job that was cut off skips the size job, whatever it had said.
+file: .github/workflows/ci.yml
+packages: xtask
+find: (needs.test.result == 'failure' && needs.test.outputs.linux == 'only-time')
+replace: needs.test.outputs.linux == 'only-time'
+caught-by:
+    ci_verdict::tests::the_size_job_is_skipped_after_any_other_failure
+
+[break] size-job-takes-silent-windows-tiers-for-a-pass
+rule: Windows' tiers 1 and 2 must have said they passed or failed on time: nothing said skips the size job.
+file: .github/workflows/ci.yml
+packages: xtask
+find: (needs.test-windows.outputs.tiers == 'passed' || needs.test-windows.outputs.tiers == 'only-time')
+replace: needs.test-windows.outputs.tiers != 'failed'
+caught-by:
+    ci_verdict::tests::the_size_job_is_skipped_after_any_other_failure
+
+[break] size-job-forgets-windows-system-part
+rule: One part of Windows' tests failing on time does not excuse a failure in the other part.
+file: .github/workflows/ci.yml
+packages: xtask
+find: && (needs.test-windows.outputs.system == 'passed' || needs.test-windows.outputs.system == 'only-time')))
+replace: ))
+caught-by:
+    ci_verdict::tests::the_size_job_is_skipped_after_any_other_failure
+
+[break] size-job-runs-when-no-part-of-windows-said-time
+rule: A red Windows test job counts as a tier's time only when one of its parts said so: two that say they passed skip the size job.
+file: .github/workflows/ci.yml
+packages: xtask
+find: && (needs.test-windows.outputs.tiers == 'only-time' || needs.test-windows.outputs.system == 'only-time')
+replace: && !cancelled()
+caught-by:
+    ci_verdict::tests::the_size_job_is_skipped_after_any_other_failure
+
+[break] size-job-runs-in-a-cancelled-run
+rule: A cancelled run starts no size job.
+file: .github/workflows/ci.yml
+packages: xtask
+find: !cancelled() && github.event_name == 'pull_request'
+replace: always() && github.event_name == 'pull_request'
+caught-by:
+    ci_verdict::tests::the_size_job_is_skipped_after_any_other_failure
+    ci_verdict::tests::the_size_job_runs_after_a_pass_and_after_a_tiers_time_alone
+
+[break] size-job-is-skipped-by-githubs-own-success
+rule: The size job's condition names a status function: without one GitHub adds `success()` and a tier's time skips the job.
+file: .github/workflows/ci.yml
+packages: xtask
+find: !cancelled() && github.event_name == 'pull_request'
+replace: github.event_name == 'pull_request'
+caught-by:
+    ci_verdict::tests::the_size_job_runs_after_a_pass_and_after_a_tiers_time_alone
+
+[break] verdict-never-said
+rule: A test job writes its verdict once every step has run: without it the size job never runs after a tier's time.
+file: xtask/src/ci_verdict.rs
+in: run
+find: say(output, of(&failed, time));
+replace: let _ = of(&failed, time);
+caught-by:
+    ci_verdict::tests::a_job_says_failed_while_it_runs_and_its_verdict_once_it_has
+
+[break] verdict-not-failed-while-the-job-runs
+rule: A test job says "failed" before anything runs, so that one that never ends leaves that behind it.
+file: xtask/src/ci_verdict.rs
+in: run
+find: say(output, Verdict::Failed);
+replace: say(output, Verdict::Passed);
+caught-by:
+    ci_verdict::tests::a_job_says_failed_while_it_runs_and_its_verdict_once_it_has
+
+[break] verdict-given-with-a-failed-test
+rule: A test run that failed beside the tier budgets is a failure, not a tier's time.
+file: xtask/src/ci_verdict.rs
+in: of
+find: [TIER_BUDGETS] if time.0.get()
+replace: [.., TIER_BUDGETS] if time.0.get()
+caught-by:
+    ci_verdict::tests::only_the_tier_budgets_failing_on_time_alone_is_only_time
+
+[break] verdict-takes-any-tier-check-failure-for-time
+rule: A tier check that failed for want of a report, a tier or a probe is a failure, not a tier's time.
+file: xtask/src/ci_verdict.rs
+in: of
+find: [TIER_BUDGETS] if time.0.get()
+replace: [TIER_BUDGETS]
+caught-by:
+    ci_verdict::tests::only_the_tier_budgets_failing_on_time_alone_is_only_time
+
+[break] only-time-said-of-a-report-with-a-failed-test
+rule: The tier check says that only the time failed of no report that holds a failed test.
+file: xtask/src/tiers.rs
+in: every_tier_ran_and_passed
+find: tiers.iter().all(ran) && !cases.iter().any(|case| case.failed)
+replace: tiers.iter().all(ran)
+caught-by:
+    tiers::tests::only_the_time_failed_is_said_of_a_whole_report_with_no_failed_test
+
+[break] only-time-said-when-a-tier-ran-no-test
+rule: The tier check says that only the time failed of no report in which a tier it judges has no test.
+file: xtask/src/tiers.rs
+in: every_tier_ran_and_passed
+find: tiers.iter().all(ran) && !cases
+replace: tiers.iter().any(ran) && !cases
+caught-by:
+    tiers::tests::only_the_time_failed_is_said_of_a_whole_report_with_no_failed_test
+
+[break] only-time-said-of-a-failed-probe-or-no-report
+rule: A report that is missing, or a start probe that failed or is missing, is a failure of its own and never a tier's time.
+file: xtask/src/tiers.rs
+in: Refused::from
+find: only_time: false
+replace: only_time: true
+caught-by:
+    tiers::tests::only_the_time_failed_is_said_of_a_whole_report_with_no_failed_test
+
+[break] windows-tier-2-back-at-40-before-step-33
+rule: Windows' tier 2 has 60 s until step 33.
+file: xtask/src/tiers.rs
+in: Tier::budget
+find: (Tier::Integration, Os::Windows) => 60.0
+replace: (Tier::Integration, Os::Windows) => 40.0
+caught-by:
+    tiers::tests::the_integration_tier_has_more_room_on_windows
+    tiers::tests::the_summary_page_has_the_same_numbers
+
+[break] linux-tier-2-raised-with-windows
+rule: Linux's tier 2 keeps its 40 s.
+file: xtask/src/tiers.rs
+in: Tier::budget
+find: (Tier::Integration, Os::Linux) => 40.0
+replace: (Tier::Integration, Os::Linux) => 60.0
+caught-by:
+    tiers::tests::the_integration_tier_has_more_room_on_windows
+    tiers::tests::the_report_of_a_fixed_run_is_exactly_this
+
+[break] windows-tier-3-back-at-90-before-step-33
+rule: Windows' tier 3 has 110 s until step 33.
+file: xtask/src/tiers.rs
+in: Tier::budget
+find: (Tier::System, Os::Windows) => 110.0
+replace: (Tier::System, Os::Windows) => 90.0
+caught-by:
+    tiers::tests::the_system_tier_has_more_room_on_windows
+    tiers::tests::the_summary_page_has_the_same_numbers

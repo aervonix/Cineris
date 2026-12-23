@@ -27,6 +27,7 @@ mod cache;
 mod checkout_dates;
 mod checks;
 mod ci_log;
+mod ci_verdict;
 mod clippy;
 mod combine;
 mod compare;

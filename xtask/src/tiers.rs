@@ -77,7 +77,7 @@ pub(crate) fn start_of(cases: &[TestCase]) -> (f64, usize) {
     (times[times.len() * START_PERCENTILE / 100], times.len())
 }
 
-/// The OS a report is from. Tier 3 has a larger budget on Windows.
+/// The OS a report is from. Every tier has a larger budget on Windows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Os {
     Linux,
@@ -126,8 +126,15 @@ impl Tier {
             // owner"; docs/steps/small-fixes/answered.md).
             (Tier::Unit, Os::Windows) => 25.0,
             (Tier::Unit, Os::Linux) => 20.0,
-            (Tier::Integration, _) => 40.0,
-            (Tier::System, Os::Windows) => 90.0,
+            (Tier::Integration, Os::Linux) => 40.0,
+            // Temporary, by the owner's decision of 2026-12-23: Windows'
+            // tiers 2 and 3 were over 40 s and 90 s on `main` itself, on
+            // almost every runner. Step 33 makes the tests' work cheaper
+            // and brings both back to 40.0 and 90.0. The open item that
+            // holds it is docs/outstanding/
+            // the-windows-integration-tier-is-over-its-budget-on-main.md.
+            (Tier::Integration, Os::Windows) => 60.0,
+            (Tier::System, Os::Windows) => 110.0,
             (Tier::System, Os::Linux) => 60.0,
         }
     }
@@ -149,6 +156,32 @@ pub(crate) fn ci_report_path() -> PathBuf {
     workspace::nextest_report(&workspace::root(), "ci")
 }
 
+/// Why the tier check failed.
+///
+/// `only_time` is what lets the binary's size be measured after a red job
+/// (`crate::ci_verdict`), so it is said only of a check that read every
+/// tier it judges and found no failed test: any other failure, and any
+/// doubt, is `false`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Refused {
+    pub(crate) message: String,
+    /// A tier's time is past its failure line, and nothing else is wrong
+    /// with the report.
+    pub(crate) only_time: bool,
+}
+
+/// What a check of a run's report came to.
+pub(crate) type Checked = std::result::Result<(), Refused>;
+
+impl From<String> for Refused {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            only_time: false,
+        }
+    }
+}
+
 /// The step that follows the test run in `cargo xtask ci test`.
 ///
 /// **It does not judge a run that stalled.** The test runs leave what the
@@ -158,7 +191,7 @@ pub(crate) fn ci_report_path() -> PathBuf {
 /// step says `not judged: the machine stalled` with the numbers and neither
 /// passes nor fails a budget. On CI (`GITHUB_ACTIONS` set) the budgets are
 /// held as they always were, whatever the pressure ([`stall::judge`]).
-pub(crate) fn check_ci_report() -> Result<()> {
+pub(crate) fn check_ci_report() -> Checked {
     check_ci_report_in(
         &workspace::root(),
         std::env::var_os("GITHUB_ACTIONS").is_some(),
@@ -168,7 +201,7 @@ pub(crate) fn check_ci_report() -> Result<()> {
 
 /// [`check_ci_report`] for the tree at `root`, run on CI or not, with the
 /// job's summary page written or not.
-fn check_ci_report_in(root: &Path, in_actions: bool, summary: bool) -> Result<()> {
+fn check_ci_report_in(root: &Path, in_actions: bool, summary: bool) -> Checked {
     let records = stall::read_records(&stall::record_path(root));
     check_report_with(
         &workspace::nextest_report(root, "ci"),
@@ -231,7 +264,7 @@ pub(crate) const START_PROBE_FILE: &str = "start-probe.xml";
 /// and the system part's tier is held to its budget above the start its
 /// probe measured on the same runner. A probe that failed or ran nothing
 /// fails the check: it never only moves the figure.
-pub(crate) fn check_ci_part(part: Part) -> Result<()> {
+pub(crate) fn check_ci_part(part: Part) -> Checked {
     check_ci_part_in(
         &workspace::root(),
         std::env::var_os("GITHUB_ACTIONS").is_some(),
@@ -242,7 +275,7 @@ pub(crate) fn check_ci_part(part: Part) -> Result<()> {
 
 /// [`check_ci_part`] for the tree at `root`, run on CI or not, with the
 /// job's summary page written or not.
-fn check_ci_part_in(root: &Path, in_actions: bool, summary: bool, part: Part) -> Result<()> {
+fn check_ci_part_in(root: &Path, in_actions: bool, summary: bool, part: Part) -> Checked {
     let records = stall::read_records(&stall::record_path(root));
     check_report_with(
         &workspace::nextest_report(root, "ci"),
@@ -401,7 +434,7 @@ pub(crate) fn check_report(report: &Path, os: Os, slowest: usize) -> Result<()> 
             .all(|case| Tier::of(&case.binary, &case.name) == Tier::System)
     });
     let part = (system_alone && probe.is_file()).then_some((Part::System, probe.as_path()));
-    check_report_with(report, os, slowest, None, true, part)
+    check_report_with(report, os, slowest, None, true, part).map_err(|refused| refused.message)
 }
 
 /// [`check_report`], or, for a run that `stalled`, the same tables with no
@@ -415,7 +448,7 @@ fn check_report_with(
     stalled: Option<stall::Stalled>,
     summary: bool,
     part: Option<(Part, &Path)>,
-) -> Result<()> {
+) -> Checked {
     let cases = junit::read(report)?;
     let scope = match part {
         None => Scope::whole(&cases),
@@ -484,7 +517,22 @@ fn check_report_with(
     if in_actions {
         println!("::error title=Test tier far over budget::{message}");
     }
-    Err(message)
+    Err(Refused {
+        message,
+        only_time: every_tier_ran_and_passed(&cases, scope.tiers),
+    })
+}
+
+/// Whether `cases` hold tests of each of `tiers` and none that failed. The
+/// test runs before the check fail on a failed test themselves, but a run
+/// of a tier with no test in it passes (`checks::ci_runs`).
+fn every_tier_ran_and_passed(cases: &[TestCase], tiers: &[Tier]) -> bool {
+    let ran = |tier: &Tier| {
+        cases
+            .iter()
+            .any(|case| Tier::of(&case.binary, &case.name) == *tier)
+    };
+    tiers.iter().all(ran) && !cases.iter().any(|case| case.failed)
 }
 
 /// What [`check_report`] prints, as text: the tiers against `os`'s budgets
@@ -1032,8 +1080,8 @@ mod tests {
 | Tier | Tests | Time | Above start | Budget | Used |
 |---|---:|---:|---:|---:|---:|
 | 1, unit | 5 | 6.0 s | 5.0 s | 25 s | 20% |
-| 2, integration | 4 | 10.0 s | 9.2 s | 40 s | 23% |
-| 3, system | 4 | 15.0 s | 14.2 s | 90 s | 16% |
+| 2, integration | 4 | 10.0 s | 9.2 s | 60 s | 15% |
+| 3, system | 4 | 15.0 s | 14.2 s | 110 s | 13% |
 "
         );
         assert_eq!(
@@ -1169,14 +1217,31 @@ mod tests {
 
     #[test]
     fn the_system_tier_has_more_room_on_windows() {
-        // 75 s of system tests: over 60 s, inside 90 s.
+        // 100 s of system tests: past one and a half times 60 s, inside
+        // 110 s.
         let cases: Vec<TestCase> = (0..5)
-            .map(|i| case("cineris-cli::system", &format!("sys_slow_{i}"), 15.0))
+            .map(|i| case("cineris-cli::system", &format!("sys_slow_{i}"), 20.0))
             .collect();
 
         assert_eq!(
             summarise(&cases, Os::Linux).1,
-            [(Tier::System, Verdict::OverBudget)]
+            [(Tier::System, Verdict::Failing)]
+        );
+        assert_eq!(summarise(&cases, Os::Windows).1, []);
+    }
+
+    #[test]
+    fn the_integration_tier_has_more_room_on_windows() {
+        // 50 s of integration tests above a start of nothing: over 40 s,
+        // inside 60 s.
+        let mut cases: Vec<TestCase> = (0..5)
+            .map(|i| case("cineris-core::it", &format!("open::slow_{i}"), 10.0))
+            .collect();
+        cases.push(case("cineris-base", "tests::nothing", 0.0));
+
+        assert_eq!(
+            summarise(&cases, Os::Linux).1,
+            [(Tier::Integration, Verdict::OverBudget)]
         );
         assert_eq!(summarise(&cases, Os::Windows).1, []);
     }
@@ -1352,7 +1417,7 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(desk, Ok(()), "a stalled run was judged at a desk");
         assert!(
-            actions.is_err_and(|error| error.contains("times over its time budget")),
+            actions.is_err_and(|error| error.message.contains("times over its time budget")),
             "CI judges a run whatever the pressure"
         );
     }
@@ -1371,7 +1436,7 @@ mod tests {
         let desk = check_ci_report_in(&root, false, false);
         std::fs::remove_dir_all(&root).unwrap();
         assert!(
-            desk.is_err_and(|error| error.contains("times over its time budget")),
+            desk.is_err_and(|error| error.message.contains("times over its time budget")),
             "a stall of the system tests excused the unit tier"
         );
     }
@@ -1389,7 +1454,7 @@ mod tests {
             let checked = check_ci_report_in(&root, false, false);
             std::fs::remove_dir_all(&root).unwrap();
             assert!(
-                checked.is_err_and(|error| error.contains("times over its time budget")),
+                checked.is_err_and(|error| error.message.contains("times over its time budget")),
                 "{label}"
             );
         }
@@ -1444,10 +1509,10 @@ mod tests {
 
     #[test]
     fn the_system_part_is_held_to_its_budget_above_the_start_its_probe_measured() {
-        // 1,000 system tests of 0.1 s: 100 s raw, 50 s above a start of
+        // 1,000 system tests of 0.15 s: 150 s raw, 100 s above a start of
         // 50 ms. Over tier 3's budget raw on every OS, and under it on
-        // Windows above the probe's start.
-        let cases = system_tests(1000, 0.1);
+        // Windows (110 s) above the probe's start.
+        let cases = system_tests(1000, 0.15);
         let root = part_tree(
             "probe-start",
             &cases,
@@ -1459,7 +1524,7 @@ mod tests {
         assert!((scope.start - 0.05).abs() < 1e-9, "{}", scope.start);
         assert_eq!((scope.sample, scope.probe), (600, true));
         let (table, over) = summarise_in(&cases, Os::Windows, |_| true, &scope);
-        assert!(table.contains("50.0 s"), "{table}");
+        assert!(table.contains(" 100.0 s"), "{table}");
         assert!(over.is_empty(), "{table}");
         // Only tier 3, and a start said to be the probe's.
         assert!(
@@ -1490,7 +1555,9 @@ mod tests {
             let checked = check_ci_part_in(&root, true, false, Part::System);
             std::fs::remove_dir_all(&root).unwrap();
             assert!(
-                checked.as_ref().is_err_and(|error| error.contains(said)),
+                checked
+                    .as_ref()
+                    .is_err_and(|error| error.message.contains(said)),
                 "{label}: {checked:?}"
             );
         }
@@ -1529,7 +1596,9 @@ mod tests {
             let checked = check_ci_part_in(&root, true, false, part);
             std::fs::remove_dir_all(&root).unwrap();
             assert!(
-                checked.as_ref().is_err_and(|error| error.contains(said)),
+                checked
+                    .as_ref()
+                    .is_err_and(|error| error.message.contains(said)),
                 "{label}: {checked:?}"
             );
         }
@@ -1545,7 +1614,7 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         assert!(
             over.as_ref()
-                .is_err_and(|error| error.contains("tier 3, system")),
+                .is_err_and(|error| error.message.contains("tier 3, system")),
             "{over:?}"
         );
         let root = part_tree("system-within", &system_tests(10, 1.0), Some(&probe));
@@ -1559,9 +1628,91 @@ mod tests {
         assert!(
             tiers
                 .as_ref()
-                .is_err_and(|error| error.contains("tier 1, unit")),
+                .is_err_and(|error| error.message.contains("tier 1, unit")),
             "{tiers:?}"
         );
+    }
+
+    /// `count` integration tests of `seconds` each.
+    fn integration_tests(count: usize, seconds: f64) -> Vec<TestCase> {
+        (0..count)
+            .map(|i| case("cineris-core::it", &format!("t::it_{i}"), seconds))
+            .collect()
+    }
+
+    /// A report whose one failure is `name`'s, of `cases`.
+    fn report_with_a_failure(cases: &[TestCase], name: &str) -> String {
+        let report = report_of(cases);
+        let start = report.find(&format!("name=\"{name}\"")).unwrap();
+        let end = start + report[start..].find("/>").unwrap();
+        format!(
+            "{}><failure message=\"no\">no</failure></testcase>{}",
+            &report[..end],
+            &report[end + 2..]
+        )
+    }
+
+    /// What the binary's size waits on (`crate::ci_verdict`): a check that
+    /// failed on a tier's time says so only when the report is whole.
+    #[test]
+    fn only_the_time_failed_is_said_of_a_whole_report_with_no_failed_test() {
+        let unit_over = unit_tests_taking(8.0);
+        let mut whole = unit_over.clone();
+        whole.extend(system_tests(1, 0.5));
+        let probe = report_of(&probe_tests(600, 0.01));
+        let system_over = system_tests(100, 2.0);
+        let few = report_of(&probe_tests(SMALL_SAMPLE - 1, 0.01));
+        let whole_job = |report: &str| {
+            let root = part_tree("only-time", &[], None);
+            std::fs::write(workspace::nextest_report(&root, "ci"), report).unwrap();
+            let checked = check_ci_report_in(&root, true, false);
+            std::fs::remove_dir_all(&root).unwrap();
+            checked.map_err(|refused| refused.only_time)
+        };
+        let part = |part, report: &str, probe: Option<&str>| {
+            let root = part_tree("only-time-part", &[], probe);
+            std::fs::write(workspace::nextest_report(&root, "ci"), report).unwrap();
+            let checked = check_ci_part_in(&root, true, false, part);
+            std::fs::remove_dir_all(&root).unwrap();
+            checked.map_err(|refused| refused.only_time)
+        };
+
+        // The time, and nothing else.
+        assert_eq!(whole_job(&report_of(&whole)), Err(true));
+        assert_eq!(part(Part::Tiers, &report_of(&unit_over), None), Err(true));
+        assert_eq!(
+            part(Part::System, &report_of(&system_over), Some(&probe)),
+            Err(true)
+        );
+        // A tier over its line, and a failed test in the report.
+        assert_eq!(
+            whole_job(&report_with_a_failure(&whole, "tests::slow_1")),
+            Err(false)
+        );
+        assert_eq!(
+            part(
+                Part::System,
+                &report_with_a_failure(&system_over, "t::sys_7"),
+                Some(&probe)
+            ),
+            Err(false)
+        );
+        // A tier over its line, and another that ran no test.
+        assert_eq!(whole_job(&report_of(&unit_over)), Err(false));
+        assert_eq!(
+            part(Part::Tiers, &report_of(&integration_tests(200, 1.0)), None),
+            Err(false)
+        );
+        // No report, no probe, a probe that failed or was too small.
+        assert_eq!(whole_job("<testsuites></testsuites>"), Err(false));
+        let probe_failed = report_with_a_failure(&probe_tests(600, 0.01), "t::quick_5");
+        for probe in [None, Some(probe_failed.as_str()), Some(few.as_str())] {
+            assert_eq!(
+                part(Part::System, &report_of(&system_over), probe),
+                Err(false),
+                "{probe:?}"
+            );
+        }
     }
 
     #[test]
@@ -1582,7 +1733,7 @@ mod tests {
         assert!(
             checked
                 .as_ref()
-                .is_err_and(|error| error.contains("fewer than the 500")),
+                .is_err_and(|error| error.message.contains("fewer than the 500")),
             "{checked:?}"
         );
     }
@@ -1614,11 +1765,11 @@ mod tests {
     /// it reads it as that part, above the probe's start.
     #[test]
     fn a_report_with_a_probe_beside_it_is_read_as_the_system_part() {
-        let probe = report_of(&probe_tests(600, 0.4));
-        let root = part_tree("from", &system_tests(100, 1.5), Some(&probe));
-        // 100 tests of 1.5 s: 150 s raw, past one and a half times
-        // Windows' 90 s (a failure), and 110 s above the probe's 0.4 s,
-        // over the budget and under the failure (a warning).
+        let probe = report_of(&probe_tests(600, 0.5));
+        let root = part_tree("from", &system_tests(100, 2.0), Some(&probe));
+        // 100 tests of 2 s: 200 s raw, past one and a half times
+        // Windows' 110 s (a failure), and 150 s above the probe's 0.5 s,
+        // over the budget and under the failure at 165 s (a warning).
         let read = super::check_report(&workspace::nextest_report(&root, "ci"), Os::Windows, 1);
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(read, Ok(()));
