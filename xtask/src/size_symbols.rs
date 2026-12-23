@@ -371,11 +371,18 @@ struct Built {
     bytes: u64,
 }
 
+/// Where a side is built: a folder of its own. The two trees' crates have
+/// the same names from their roots, so that in one folder cargo would take
+/// the second tree's for the first's: it judges a build script by its file's
+/// date alone, and both trees' files are there before the first build.
+fn build_folder(folder: &Path, side: &str) -> PathBuf {
+    folder.join(side).join("target")
+}
+
 /// Builds the tree at `tree` with its symbols kept, reads them, and measures
-/// the binary with its symbols taken out. Both sides are built in one folder,
-/// one after the other, so that the second builds only what differs.
+/// the binary with its symbols taken out.
 fn build(tree: &Path, folder: &Path, target: &str, side: &str) -> Result<Built> {
-    let build = folder.join("target");
+    let build = build_folder(folder, side);
     let variable = strip_variable(shipped::PROFILE);
     shipped::build_with(&shipped::Options {
         profile: shipped::PROFILE,
@@ -585,6 +592,15 @@ mod tests {
             let error = parse(words).unwrap_err();
             assert!(error.contains(said), "{words:?}: {error}");
         }
+    }
+
+    #[test]
+    fn each_side_is_built_in_a_folder_of_its_own() {
+        let folder = Path::new("target/size-symbols");
+        assert_ne!(
+            build_folder(folder, "before"),
+            build_folder(folder, "after")
+        );
     }
 
     #[test]
