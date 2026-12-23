@@ -1,7 +1,7 @@
 //! `cargo xtask cache prune`: the main branch's superseded GitHub Actions
 //! caches, which no run will read again, listed, and deleted when asked.
 //!
-//! Two kinds are kept on the main branch. The Windows build's
+//! Two kinds are kept on the main branch. The whole workspace's build's
 //! (`workspace-build-<OS>-<toolchain>-<checkout settings>-<commit>`) is saved
 //! on every push, and a run restores the newest of its OS. rust-cache's
 //! (`v0-rust-<job>-<OS>-<arch>-<environment>-<lockfile>`) is saved when its
@@ -24,7 +24,7 @@ const USAGE: &str = "\
 usage: cargo xtask cache prune [--delete] [--ref REF]
 
 Lists the GitHub Actions caches of the main branch (or REF, a full ref such
-as refs/heads/main) that no run will read again, through gh: of the Windows
+as refs/heads/main) that no run will read again, through gh: of the workspace's
 build's (`workspace-build-<OS>-…`), all but each OS's newest; of
 rust-cache's (`v0-rust-…`), all but the newest of each key without its
 lockfile's hash, which is the one a run restores. It prints what it keeps,
@@ -46,7 +46,7 @@ pub(crate) struct Entry {
 }
 
 /// The group an entry is the newest of, when it is one of the kinds this
-/// prunes: the Windows build's by its OS, rust-cache's by its key without
+/// prunes: the workspace's build's by its OS, rust-cache's by its key without
 /// the lockfile's hash. `None` for any other cache, which is left alone.
 pub(crate) fn group(key: &str) -> Option<String> {
     if let Some(rest) = key.strip_prefix("workspace-build-") {
