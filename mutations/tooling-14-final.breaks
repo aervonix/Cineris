@@ -335,8 +335,17 @@ caught-by:
 rule: Every table made of a narrowed A/B says which crates it ran.
 file: xtask/src/records.rs
 in: read_abs
-find: one.narrowed = crate::final_run::left_out_of(files);
-replace: one.narrowed = None;
+find: one.narrowed = left_out;
+replace: one.narrowed = left_out.filter(String::is_empty);
+caught-by:
+    records::tests::a_narrowed_ab_says_so_in_every_table_made_of_it
+
+[break] one-half-asked-what-was-left-out
+rule: Both halves' records are asked what was left out: each job decides for itself.
+file: xtask/src/records.rs
+in: halves_left_out
+find: if system.is_none() || of_tiers == of_system {
+replace: if true {
 caught-by:
     records::tests::a_narrowed_ab_says_so_in_every_table_made_of_it
 
@@ -344,7 +353,7 @@ caught-by:
 rule: Factors are measured from an A/B of every crate and every tier, or not at all.
 file: xtask/src/records.rs
 in: whole_ab
-find: if let Some(left_out) = crate::final_run::left_out_of(files) {
+find: if let Some(left_out) = halves_left_out(files, system) {
 replace: if let Some(left_out) = None::<String> {
 caught-by:
     records::tests::a_narrowed_ab_says_so_in_every_table_made_of_it

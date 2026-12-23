@@ -224,6 +224,10 @@ pub(crate) fn place(path: &str, folders: &[(String, String)]) -> Place {
             Place::Everything("the test kit, which every crate's tests are built on")
         }
         Some((name, _)) => Place::Crate(name.clone()),
+        None if path.starts_with(".github/") => Place::Everything(
+            "a workflow, an action or a script of one, which the tests or the final run itself go \
+             through",
+        ),
         None => Place::Everything("in no crate, and a path the rule does not know"),
     }
 }
@@ -796,9 +800,43 @@ mod tests {
         );
     }
 
-    /// Files on the list that `records.rs` uses for another table than an
-    /// A/B's: a `ci` run's log, for the crates a diff touches.
-    const READS_NO_ROUND: [&str; 1] = ["ci_log"];
+    /// Files on the list that those that read an A/B use for something else:
+    /// a `ci` run's log, for the crates a diff touches; the pull requests'
+    /// sizes; a stress run's summary; and the A/B's own `perf-ab` for its
+    /// tables.
+    const READS_NO_ROUND: [&str; 3] = ["ci_log", "runs::sizes", "stress"];
+
+    /// What `code` names of this crate: each module after `crate::`, alone or
+    /// in braces, and the module in it when it is a folder's, with the file
+    /// or the folder it may be.
+    fn used_by(code: &str) -> Vec<(String, String)> {
+        let word = |text: &str| -> String {
+            text.trim_start()
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect()
+        };
+        let mut used = Vec::new();
+        for after in code.split("crate::").skip(1) {
+            let group = after.strip_prefix('{').map(|rest| {
+                let end = rest.find('}').unwrap_or(rest.len());
+                rest[..end].split(',').collect::<Vec<_>>()
+            });
+            for item in group.unwrap_or_else(|| vec![after]) {
+                let name = word(item);
+                used.push((name.clone(), format!("xtask/src/{name}.rs")));
+                used.push((name.clone(), format!("xtask/src/{name}/mod.rs")));
+                if let Some(inner) = item.trim_start()[name.len()..].strip_prefix("::") {
+                    let inner = word(inner);
+                    used.push((
+                        format!("{name}::{inner}"),
+                        format!("xtask/src/{name}/{inner}.rs"),
+                    ));
+                }
+            }
+        }
+        used
+    }
 
     /// The files that hold this rule, and those that build, run and time
     /// the tests of an A/B, are a full run; so is a file of xtask nobody has
@@ -845,6 +883,15 @@ mod tests {
                 "{path}"
             );
         }
+        assert_eq!(
+            used_by("use crate::{ab, rules::links}; crate::runs::sizes::x()")
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect::<BTreeSet<_>>(),
+            ["ab", "rules", "rules::links", "runs", "runs::sizes"]
+                .map(str::to_owned)
+                .into()
+        );
         // No file on the list is used by one that builds, runs or reads an
         // A/B, or that holds the rule.
         let source = crate::workspace::root().join("xtask").join("src");
@@ -854,19 +901,21 @@ mod tests {
             "final_run.rs",
             "records.rs",
             "records/paired.rs",
+            "runs.rs",
+            "try_result.rs",
         ] {
             let text = std::fs::read_to_string(source.join(user)).unwrap();
             let code = text.split("#[cfg(test)]\nmod ").next().unwrap();
-            for used in code.split("crate::").skip(1) {
-                let used = used.trim_start_matches('{');
-                let name: String = used
-                    .chars()
-                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                    .collect();
-                let file = format!("xtask/src/{name}.rs");
+            for (name, file) in used_by(code) {
+                let listed = XTASK_KNOWN.iter().any(|known| {
+                    if known.ends_with('/') {
+                        file.starts_with(known)
+                    } else {
+                        file == *known
+                    }
+                });
                 assert!(
-                    !XTASK_KNOWN.contains(&file.as_str())
-                        || READS_NO_ROUND.contains(&name.as_str()),
+                    !listed || READS_NO_ROUND.contains(&name.as_str()),
                     "{user} uses {file}, which the list says no A/B needs"
                 );
             }

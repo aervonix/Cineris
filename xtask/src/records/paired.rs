@@ -297,12 +297,19 @@ const FLOOR: f64 = 0.05;
 pub(crate) fn tables(one: &Compared, against: &str, touched: &Touched) -> String {
     let base = against_label(against);
     let mut text = String::new();
+    let start = match one.own_start() {
+        None => format!("{:.1} ms, both sides", one.start * 1000.0),
+        Some(own) => format!(
+            "{:.1} ms for tiers 1 and 2, {:.1} ms on tier 3's own runner, both sides",
+            one.start * 1000.0,
+            own * 1000.0
+        ),
+    };
     let _ = writeln!(
         text,
         "Round by round, each pair measured on one runner: base / head, in seconds above the \
-         start of a test's process ({:.1} ms, both sides). The change is the median of the \
-         rounds' differences (head − base); each side's median is of its rounds.\n",
-        one.start * 1000.0
+         start of a test's process ({start}). The change is the median of the rounds' \
+         differences (head − base); each side's median is of its rounds.\n"
     );
     let tier_rows: Vec<(String, Row)> = tier_rows(one)
         .into_iter()
