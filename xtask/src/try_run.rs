@@ -3114,7 +3114,52 @@ fn dispatch(branch: &str, inputs: &Inputs) -> Result<()> {
     ))
 }
 
+/// The variable that names the file a job's whole output goes to: set by
+/// `try.yml`'s Windows step.
+const LOG_VARIABLE: &str = "TRY_LOG";
+
+/// Runs `command` with its output, both streams in the order they are
+/// written, in the file `log`, waits for it and for nothing else, and gives
+/// its exit code.
+///
+/// The output goes to a file and not through a pipe because a pipe ends only
+/// when every process that holds it has closed it, and a process a test
+/// started and left behind holds what the test was given. A final run once
+/// waited 13 minutes after its report, until its step's limit, for one `git`
+/// (run 51406134985).
+fn logged(command: &mut std::process::Command, log: &Path) -> Result<ExitCode> {
+    let failed = |error: std::io::Error| format!("the run's log {}: {error}", log.display());
+    let file = std::fs::File::create(log).map_err(failed)?;
+    let same = file.try_clone().map_err(failed)?;
+    let status = command
+        .env_remove(LOG_VARIABLE)
+        .stdout(file)
+        .stderr(same)
+        .status()
+        .map_err(|error| format!("could not run the command: {error}"))?;
+    // A code this process cannot give, or a run something ended, is a
+    // failure and never 0.
+    Ok(match status.code() {
+        Some(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+        None => ExitCode::FAILURE,
+    })
+}
+
 pub(crate) fn main(arguments: &[String]) -> ExitCode {
+    if let Some(log) = std::env::var_os(LOG_VARIABLE).filter(|log| !log.is_empty()) {
+        let ended = std::env::current_exe()
+            .map_err(|error| format!("could not find this xtask to run it again: {error}"))
+            .and_then(|exe| {
+                logged(
+                    std::process::Command::new(exe).arg("try").args(arguments),
+                    Path::new(&log),
+                )
+            });
+        return ended.unwrap_or_else(|message| {
+            eprintln!("xtask: {message}");
+            ExitCode::FAILURE
+        });
+    }
     match run(arguments) {
         Ok(code) => code,
         Err(message) => {
@@ -5676,6 +5721,48 @@ mod tests {
         assert_eq!(super::KEEP_DIRECTORIES, cineris_testkit::scratch::KEEP);
     }
 
+    /// A command's whole output is in the file, both streams in order, and
+    /// its exit code is the command's own.
+    #[test]
+    fn sys_a_logged_run_ends_with_the_commands_own_code_and_all_it_said() {
+        let log = std::env::temp_dir().join(format!("xtask-try-log-{}", std::process::id()));
+        let run = |script: &str| {
+            let mut command = if cfg!(windows) {
+                let mut command = std::process::Command::new("cmd");
+                command.arg("/C");
+                command
+            } else {
+                let mut command = std::process::Command::new("sh");
+                command.arg("-c");
+                command
+            };
+            command.arg(script).env("TRY_LOG", "the job's");
+            let ended = super::logged(&mut command, &log);
+            (ended, std::fs::read_to_string(&log).unwrap_or_default())
+        };
+        let (ended, said) = run("echo one&& echo two>&2&& echo three&& exit 7");
+        assert_eq!(ended, Ok(std::process::ExitCode::from(7)));
+        assert_eq!(
+            said.split_whitespace().collect::<Vec<_>>(),
+            ["one", "two", "three"]
+        );
+        let (ended, said) = run("echo fine");
+        assert_eq!(ended, Ok(std::process::ExitCode::SUCCESS));
+        assert_eq!(said.trim(), "fine");
+        // The command is not told of the file: it would start itself again.
+        let shown = if cfg!(windows) {
+            "echo [%TRY_LOG%]"
+        } else {
+            "echo [$TRY_LOG]"
+        };
+        assert!(!run(shown).1.contains("the job's"));
+        // A log that cannot be made runs nothing and is no pass.
+        let nowhere = log.join("no").join("folder");
+        let _ = std::fs::remove_file(&log);
+        let mut command = std::process::Command::new("cargo");
+        assert!(super::logged(command.arg("--version"), &nowhere).is_err());
+    }
+
     #[test]
     fn a_final_part_runs_only_on_its_own_system() {
         assert!(check_runner("ab-tiers", true).is_ok());
@@ -5762,6 +5849,18 @@ mod tests {
             2,
             "both runners pass it on"
         );
+        // Windows' step waits for the command and not for whoever holds its
+        // output: no pipe after it, its own exit code, and the log printed
+        // by a step that runs whatever became of this one.
+        let (_, windows) = workflow.split_once("- name: Run (Windows)\n").unwrap();
+        let (windows, after) = windows.split_once("\n      - name: ").unwrap();
+        assert!(!windows.contains(" | "), "{windows}");
+        assert!(windows.contains("TRY_LOG: ${{ runner.temp }}/try-output.log\n"));
+        assert!(windows.contains("            @added\n          exit $LASTEXITCODE\n"));
+        assert!(after.starts_with(
+            "Print the output, and name what the run left behind (Windows)\n        if: ${{ \
+             !cancelled() && runner.os == 'Windows' }}\n"
+        ));
         // What a job may leave out reaches both runners, and is empty, the
         // whole run, unless a dispatch fills it.
         assert_eq!(
