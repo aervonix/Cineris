@@ -420,29 +420,39 @@ pub(crate) fn run_of(source: &Source, needs: &[Wanted]) -> Result<Option<u64>> {
 /// `None` only when the run made no such report. An expired report, a
 /// download that fails, and a question GitHub does not answer are errors.
 pub(crate) fn junit_of(run: u64, os: Os) -> Result<Option<PathBuf>> {
+    junit_of_in(run, os, &listing(run)?, &mut |line| println!("{line}"))
+}
+
+/// [`junit_of`], with the run's artifacts already listed, and what there is
+/// to say of the report given to `say` in place of printed.
+fn junit_of_in(
+    run: u64,
+    os: Os,
+    listed: &[Listed],
+    say: &mut dyn FnMut(&str),
+) -> Result<Option<PathBuf>> {
     let name = artifact_name(os);
     let directory = download_root().join(run.to_string()).join(name);
     let report = directory.join("junit.xml");
     let tried = try_artifact_name(os);
-    let listed = listing(run)?;
-    let parts = match which_artifact(run, &pairs_of(&listed), os)? {
+    let parts = match which_artifact(run, &pairs_of(listed), os)? {
         Chosen::None => return Ok(None),
         Chosen::Partial { kept, missing } => {
-            println!(
+            say(&format!(
                 "run {run} kept `{kept}` and not `{missing}`: one of its test jobs did not keep \
                  its report, so the run has no whole report of its tests, and none is read"
-            );
+            ));
             return Ok(None);
         }
         Chosen::Try => {
-            return match artifact_dir_in(run, tried, &listed)? {
+            return match artifact_dir_in(run, tried, listed)? {
                 Some(directory) => report_of_try(run, &directory),
                 None => Ok(None),
             };
         }
         Chosen::Ci(names) => names,
     };
-    let stamp = stamp(&listed, parts)
+    let stamp = stamp(listed, parts)
         .ok_or_else(|| format!("run {run}: an artifact was listed and then was not"))?;
     let marker = directory.join(".stamp");
     if report.is_file() && is_current(&marker, &stamp) {
@@ -455,11 +465,11 @@ pub(crate) fn junit_of(run: u64, os: Os) -> Result<Option<PathBuf>> {
         // written whole or not at all.
         let mut downloaded = Vec::new();
         for part in parts {
-            let part_directory = artifact_dir_in(run, part, &listed)?
+            let part_directory = artifact_dir_in(run, part, listed)?
                 .ok_or_else(|| format!("run {run}'s `{part}` was listed and then was not there"))?;
             downloaded.push((*part, part_directory));
         }
-        let Some(merged) = merge_parts(run, &downloaded)? else {
+        let Some(merged) = merge_parts(run, &downloaded, say)? else {
             return Ok(None);
         };
         fs::create_dir_all(&directory)
@@ -478,22 +488,139 @@ pub(crate) fn junit_of(run: u64, os: Os) -> Result<Option<PathBuf>> {
     Ok(written)
 }
 
+/// A run of the main branch's `ci` workflow, as GitHub lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MainRun {
+    pub(crate) id: u64,
+    /// The commit, cut to seven characters.
+    pub(crate) sha: String,
+    /// The day it was created, `2026-12-14`.
+    pub(crate) date: String,
+    /// When it was created, in seconds since 1970.
+    pub(crate) created: Option<u64>,
+}
+
+/// The main branch's latest finished `ci` runs, however they ended, newest
+/// first and at most `limit`.
+pub(crate) fn main_ci_runs(limit: usize) -> Result<Vec<MainRun>> {
+    parse_main_runs(&gh(&[
+        "run",
+        "list",
+        "--workflow",
+        "ci",
+        "--branch",
+        "main",
+        "--status",
+        "completed",
+        "--limit",
+        &limit.to_string(),
+        "--json",
+        "databaseId,headSha,createdAt,event",
+    ])?)
+}
+
+/// Reads `gh run list --json databaseId,headSha,createdAt,event`. A pull
+/// request's run is not the main branch's, though a fork's branch may be
+/// named `main` and be listed as such.
+pub(crate) fn parse_main_runs(json: &str) -> Result<Vec<MainRun>> {
+    let value: Value =
+        serde_json::from_str(json).map_err(|error| format!("gh run list: {error}"))?;
+    let runs = value.as_array().ok_or("gh run list: not a list of runs")?;
+    let text = |run: &Value, key: &str| {
+        run.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    Ok(runs
+        .iter()
+        .filter(|run| text(run, "event") != "pull_request")
+        .filter_map(|run| {
+            let created = text(run, "createdAt");
+            Some(MainRun {
+                id: run.get("databaseId")?.as_u64()?,
+                sha: text(run, "headSha").chars().take(7).collect(),
+                date: created.chars().take(10).collect(),
+                created: seconds_of(&created),
+            })
+        })
+        .collect())
+}
+
+/// How long a run's reports are kept (`retention-days` in `ci.yml`).
+const REPORT_KEPT_SECONDS: u64 = 14 * 24 * 60 * 60;
+
+/// What became of a `ci` run's report of one OS.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CiReport {
+    /// It is here.
+    Kept(PathBuf),
+    /// The run made none: its tests did not run (a change of documentation
+    /// alone), or its job ended before the upload.
+    Never,
+    /// It is past the days it is kept for.
+    Expired,
+    /// It may be there, and could not be read whole: why.
+    Unread(String),
+}
+
+/// The report of `os` that `run`, a `ci` run whose artifacts are `listed`,
+/// kept, as [`junit_of`] reads it, with nothing printed. `now` is in seconds
+/// since 1970.
+pub(crate) fn ci_report_of(run: &MainRun, os: Os, listed: &[Listed], now: u64) -> CiReport {
+    if let Some(gone) = gone(run, os, listed, now) {
+        return gone;
+    }
+    let mut said = Vec::new();
+    match junit_of_in(run.id, os, listed, &mut |line| said.push(line.to_owned())) {
+        Ok(Some(report)) => CiReport::Kept(report),
+        Ok(None) => CiReport::Unread(said.join("; ")),
+        Err(error) => CiReport::Unread(error),
+    }
+}
+
+/// Whether `run`'s report of `os` is not there to fetch: expired, or never
+/// made. GitHub takes an expired artifact off its list some time after it
+/// expires, so a run that lists none says nothing once it is older than its
+/// reports are kept: that one is expired too, and never "made none".
+fn gone(run: &MainRun, os: Os, listed: &[Listed], now: u64) -> Option<CiReport> {
+    match which_artifact(run.id, &pairs_of(listed), os) {
+        // Its one error is of an artifact that has expired.
+        Err(_) => Some(CiReport::Expired),
+        Ok(Chosen::None | Chosen::Try) => {
+            let old = run
+                .created
+                .is_none_or(|created| now.saturating_sub(created) >= REPORT_KEPT_SECONDS);
+            Some(if old {
+                CiReport::Expired
+            } else {
+                CiReport::Never
+            })
+        }
+        Ok(Chosen::Ci(_) | Chosen::Partial { .. }) => None,
+    }
+}
+
 /// One report of a split run's `parts`, each an artifact's name and the
 /// directory it was downloaded into, in the order given; `None`, said,
 /// when a part holds no report. A part that kept its start probe's report
 /// beside its own has its cases held above that start
 /// ([`junit::with_start`]).
-fn merge_parts(run: u64, parts: &[(&str, PathBuf)]) -> Result<Option<String>> {
+fn merge_parts(
+    run: u64,
+    parts: &[(&str, PathBuf)],
+    say: &mut dyn FnMut(&str),
+) -> Result<Option<String>> {
     let mut merged: Option<String> = None;
     for (part, part_directory) in parts {
         let file = part_directory.join("junit.xml");
         if !file.is_file() {
             // A job that kept its start probe's report and not its own (its
             // run of the tests ended before nextest wrote one).
-            println!(
+            say(&format!(
                 "run {run}'s `{part}` has no junit.xml: one of its test jobs did not keep its \
                  report, so the run has no whole report of its tests, and none is read"
-            );
+            ));
             return Ok(None);
         }
         let mut text = fs::read_to_string(&file)
@@ -508,19 +635,19 @@ fn merge_parts(run: u64, parts: &[(&str, PathBuf)]) -> Result<Option<String>> {
             let cases = match crate::tiers::read_probe(&probe) {
                 Ok(cases) => cases,
                 Err(error) => {
-                    println!(
+                    say(&format!(
                         "run {run}'s `{part}`: {error}; the run has no whole report of its \
                          tests, and none is read"
-                    );
+                    ));
                     return Ok(None);
                 }
             };
             let (start, sample) = crate::tiers::start_of(&cases);
-            println!(
+            say(&format!(
                 "run {run}: `{part}`'s tests are held above its own runner's start, {:.0} ms a \
                  test (its start probe's {sample} unit tests)",
                 1000.0 * start
-            );
+            ));
             text = junit::with_start(&text, start);
         }
         merged = Some(match merged {
@@ -1913,6 +2040,65 @@ mod try_artifact_tests {
         assert_eq!(sizes.run, None);
     }
 
+    /// GitHub takes an expired artifact off its list: a run past the days a
+    /// report is kept that lists none is not a run that made none.
+    #[test]
+    fn a_run_that_lists_no_report_made_none_only_while_a_report_would_still_be_kept() {
+        use super::{CiReport, MainRun, gone, parse_listing, parse_main_runs, seconds_of};
+        use crate::tiers::Os;
+        let runs = parse_main_runs(
+            r#"[{"databaseId":9,"headSha":"0123456789abcdef","createdAt":"2026-12-14T22:56:07Z","event":"schedule"},
+                {"databaseId":8,"headSha":"fedcba9876543210","createdAt":"2026-12-14T20:00:00Z","event":"pull_request"}]"#,
+        )
+        .unwrap();
+        let created = seconds_of("2026-12-14T22:56:07Z");
+        // A fork's pull request from a branch named `main` is not `main`'s.
+        assert_eq!(
+            runs,
+            [MainRun {
+                id: 9,
+                sha: "0123456".to_owned(),
+                date: "2026-12-14".to_owned(),
+                created,
+            }]
+        );
+        assert!(parse_main_runs("{}").is_err());
+        let now = created.unwrap();
+        let day = 24 * 60 * 60;
+        let of = |listed: &str, now: u64| {
+            gone(&runs[0], Os::Windows, &parse_listing(listed).unwrap(), now)
+        };
+        assert_eq!(of("", now + 13 * day), Some(CiReport::Never));
+        assert_eq!(of("junit-linux false 1", now), Some(CiReport::Never));
+        assert_eq!(of("", now + 14 * day), Some(CiReport::Expired));
+        assert_eq!(
+            of(
+                "junit-windows-tiers true 1\njunit-windows-system true 2",
+                now
+            ),
+            Some(CiReport::Expired)
+        );
+        assert_eq!(
+            of(
+                "junit-windows-tiers false 1\njunit-windows-system false 2",
+                now
+            ),
+            None
+        );
+        // One part of two: there is something to say of it, by the reader.
+        assert_eq!(of("junit-windows-tiers false 1", now), None);
+        let unread = super::ci_report_of(
+            &runs[0],
+            Os::Windows,
+            &parse_listing("junit-windows-tiers false 1").unwrap(),
+            now,
+        );
+        assert!(
+            matches!(&unread, CiReport::Unread(why) if why.contains("not `junit-windows-system`")),
+            "{unread:?}"
+        );
+    }
+
     /// A split run's two parts are made one report, tiers 1 and 2 first,
     /// the system tests held above the start their probe measured; a part
     /// with no report of its own (its probe's alone) makes no report.
@@ -1956,7 +2142,7 @@ mod try_artifact_tests {
             ("junit-windows-tiers", tiers.clone()),
             ("junit-windows-system", system.clone()),
         ];
-        let merged = super::merge_parts(1, &parts).unwrap().unwrap();
+        let merged = super::merge_parts(1, &parts, &mut |_| {}).unwrap().unwrap();
         let cases = crate::junit::parse(&merged);
         let names: Vec<(&str, Option<f64>)> = cases
             .iter()
@@ -1971,10 +2157,10 @@ mod try_artifact_tests {
              </testsuites>\n",
         )
         .unwrap();
-        assert_eq!(super::merge_parts(1, &parts).unwrap(), None);
+        assert_eq!(super::merge_parts(1, &parts, &mut |_| {}).unwrap(), None);
         // A part that kept its probe's report and not its own.
         std::fs::remove_file(system.join("junit.xml")).unwrap();
-        let none = super::merge_parts(1, &parts).unwrap();
+        let none = super::merge_parts(1, &parts, &mut |_| {}).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(none, None);
     }

@@ -1,0 +1,176 @@
+# The fourteenth tooling step's breaks, the part that names known failures
+# (`xtask/src/known.rs`): what `try-result` and `ci-log` say is already known
+# of a failure.
+
+[break] known-main-matched-by-name-alone
+rule: A failure on `main` is matched by its binary too: a test of the same name in another binary is another test.
+file: xtask/src/known.rs
+in: Reading::with
+find: case.binary == test.binary && case.name == test.name
+replace: case.name == test.name
+caught-by:
+    known::tests::a_failure_is_named_only_by_its_binary_and_its_name_exactly
+
+[break] known-main-matched-by-part-of-a-name
+rule: A failure on `main` is matched by the whole of its name.
+file: xtask/src/known.rs
+in: Reading::with
+find: case.name == test.name
+replace: case.name.contains(&test.name)
+caught-by:
+    known::tests::a_failure_is_named_only_by_its_binary_and_its_name_exactly
+
+[break] known-flake-matched-by-name-alone
+rule: A known flake is matched by its binary too.
+file: xtask/src/flaky.rs
+in: find
+find: one.test.binary == binary && one.test.name == name
+replace: one.test.name == name
+caught-by:
+    known::tests::a_failure_is_named_only_by_its_binary_and_its_name_exactly
+
+[break] known-older-linux-taken-for-linux
+rule: The older Linux runner is a system of its own: `main`'s Linux report is not of it.
+file: xtask/src/known.rs
+in: System::report
+find: System::Linux2204 => None
+replace: System::Linux2204 => Some(Os::Linux)
+caught-by:
+    known::tests::a_failure_on_another_system_is_said_as_that_and_is_no_match
+
+[break] known-another-systems-report-read
+rule: The reports read for a system are that system's.
+file: xtask/src/known.rs
+in: Known::reading
+find: Reading::of(main, listed, os, itself)
+replace: Reading::of(main, listed, Os::Windows, itself)
+caught-by:
+    known::tests::a_failure_on_another_system_is_said_as_that_and_is_no_match
+
+[break] known-unread-main-said-as-not-on-main
+rule: When no report of `main` was read, that is said, and never that the test was not seen failing there.
+file: xtask/src/known.rs
+in: Reading::nothing_read
+find: if !self.read.is_empty() {
+replace: if true {
+caught-by:
+    known::tests::main_not_read_is_said_with_why_and_never_as_not_on_main
+
+[break] known-expired-taken-for-never-made
+rule: A run past the days its reports are kept, which GitHub lists none for, is expired and not one that made none.
+file: xtask/src/runs.rs
+in: gone
+find: Some(if old {
+replace: Some(if false {
+caught-by:
+    runs::try_artifact_tests::a_run_that_lists_no_report_made_none_only_while_a_report_would_still_be_kept
+
+[break] known-pull-requests-run-taken-for-mains
+rule: A pull request's run from a branch named `main` is not one of `main`'s.
+file: xtask/src/runs.rs
+in: parse_main_runs
+find: text(run, "event") != "pull_request"
+replace: text(run, "event") != "none"
+caught-by:
+    runs::try_artifact_tests::a_run_that_lists_no_report_made_none_only_while_a_report_would_still_be_kept
+
+[break] known-changes-the-verdict
+rule: What is known of a failure changes no verdict: a named flake still fails the run it failed.
+file: xtask/src/try_result.rs
+in: report_jobs
+find: problems.extend(result.problems);
+replace: if known.is_none() { problems.extend(result.problems); }
+caught-by:
+    try_result::tests::what_is_known_of_a_failure_changes_neither_the_verdict_nor_the_count
+
+[break] known-counts-runs-not-read
+rule: The runs counted are those whose report for that system was read.
+file: xtask/src/known.rs
+in: Known::of_test
+find: reading.read.len(), match reading.ran(test) {
+replace: reading.read.len() + reading.unread.len() + reading.never, match reading.ran(test) {
+caught-by:
+    known::tests::the_runs_counted_are_those_whose_report_was_read
+
+[break] known-unread-runs-not-said
+rule: When some of `main`'s runs could not be read, how many is said.
+file: xtask/src/known.rs
+in: Known::of_test
+find: unread => format!(" ({unread} more could not be read)")
+replace: _ => String::new()
+caught-by:
+    known::tests::the_runs_counted_are_those_whose_report_was_read
+
+[break] known-run-evidence-about-itself
+rule: A run of `main` is no evidence about its own failure.
+file: xtask/src/known.rs
+in: Reading::of
+find: run.id != itself
+replace: run.id != 0 * itself
+caught-by:
+    known::tests::a_run_is_no_evidence_about_itself
+
+[break] known-base-side-not-told-from-the-head
+rule: A failure on an A/B's base side is kept as that, and said first.
+file: xtask/src/known.rs
+in: Failures::add
+find: if !place.starts_with("base ") {
+replace: if !place.is_empty() {
+caught-by:
+    known::tests::the_base_side_of_the_same_run_comes_first
+    known::tests::a_log_names_a_failed_test_by_nextests_own_line_and_the_side_it_ran_on
+    try_result::tests::a_failure_on_an_abs_base_side_is_kept_as_that
+
+[break] known-reads-every-run
+rule: A few of `main`'s runs are read, and no more.
+file: xtask/src/known.rs
+in: Reading::of
+find: if reading.read.len() + reading.unread.len() == RUNS_READ {
+replace: if false {
+caught-by:
+    known::tests::main_is_asked_once_a_command_a_few_runs_and_only_for_a_failure
+
+[break] known-main-asked-with-no-failure
+rule: `main` is asked for only when there is a failure to name.
+file: xtask/src/known.rs
+in: Known::say
+find: if failures.is_empty() {
+replace: if failures.is_empty() && self.main_on(failures.system).is_err() {
+caught-by:
+    known::tests::main_is_asked_once_a_command_a_few_runs_and_only_for_a_failure
+
+[break] known-tests-own-output-read-as-a-failure
+rule: A failed test is read from nextest's own line of a log, not from what a test printed.
+file: xtask/src/known.rs
+in: failed_line
+find: left.chars().count() != STATUS_WIDTH.max(status.chars().count())
+replace: false
+caught-by:
+    known::tests::a_log_names_a_failed_test_by_nextests_own_line_and_the_side_it_ran_on
+
+[break] known-first-try-read-as-a-failure
+rule: A try that failed, before the run's summary, is not a failed test: the next try may pass.
+file: xtask/src/known.rs
+in: failed_line
+find: !tried || number.parse::<u32>().ok()? < 2
+replace: number.parse::<u32>().ok()? < 1
+caught-by:
+    known::tests::a_log_names_a_failed_test_by_nextests_own_line_and_the_side_it_ran_on
+
+[break] known-names-what-was-not-shown
+rule: `ci-log` names the failures of the lines it printed, and no other.
+file: xtask/src/ci_log.rs
+in: failures_shown
+find: printed.contains(line)
+replace: !printed.is_empty() || line.is_empty()
+caught-by:
+    ci_log::tests::only_a_failure_the_printed_lines_show_is_one_to_name
+
+[break] known-flake-said-without-main-unread
+rule: `main` not read is said of a known flake too.
+file: xtask/src/known.rs
+in: Known::of_test
+find: joined("; ")
+replace: if no_flake.is_empty() { return facts; } else { "; " }
+caught-by:
+    known::tests::a_flake_is_said_with_what_was_read_of_main_too
