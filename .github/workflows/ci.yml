@@ -128,6 +128,8 @@ jobs:
     # 10 s into its tests). A cold lint job takes under 2.5 minutes, so the
     # lint jobs keep five.
     timeout-minutes: ${{ github.event_name == 'pull_request' && 5 || 12 }}
+    outputs:
+      linux: ${{ steps.verdict.outputs.linux }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -149,6 +151,7 @@ jobs:
           tool: cargo-nextest@0.9.151
       - name: Tests
         if: steps.changes.outputs.code == 'true'
+        id: tests
         # A hosted runner's disk goes with the job: the tests leave their
         # directories there, where removing them was 2.7 ms of each core
         # test on Windows (docs/steps/ci-budgets-2/answered.md).
@@ -167,6 +170,7 @@ jobs:
       # (docs/testing-and-ci.md, "A CI run's test times"). It is kept when
       # the tests failed too: that is when it is wanted most.
       - name: Keep the JUnit report
+        id: report
         if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -176,6 +180,19 @@ jobs:
           retention-days: 14
           # A re-run of the job replaces the report of the attempt before.
           overwrite: true
+      # What the tests came to, for `pr-size`: the word `ci test` left as its
+      # step's output (`xtask/src/ci_verdict.rs`), under a name of this
+      # job's own. The last step, and only when the report was kept and
+      # nothing else in the job failed (`only-time` is of a job that did,
+      # by its tests' step): a job cut off at its time limit, or red for
+      # another reason, says nothing, and `pr-size` does not run after it.
+      - name: Hand on what the tests came to
+        id: verdict
+        if: ${{ !cancelled() && steps.report.outcome == 'success' && (success() || steps.tests.outputs.verdict == 'only-time') }}
+        shell: bash
+        env:
+          VERDICT: ${{ steps.tests.outputs.verdict }}
+        run: echo "linux=$VERDICT" >> "$GITHUB_OUTPUT"
 
   # Windows' tests, built here and run by the two `test-windows` jobs
   # below, each from this job's archive: a pull request that changes a
@@ -335,6 +352,11 @@ jobs:
             junit: junit-windows-tiers
           - part: system
             junit: junit-windows-system
+    # A name for each part: the parts are legs of one matrix, which write to
+    # one set of outputs, and a leg that leaves a name empty leaves it alone.
+    outputs:
+      tiers: ${{ steps.verdict.outputs.tiers }}
+      system: ${{ steps.verdict.outputs.system }}
     steps:
       - name: Stop unless the build job succeeded
         if: needs.build-windows.result != 'success'
@@ -382,6 +404,7 @@ jobs:
           path: ${{ runner.temp }}/windows-tests
       - name: Tests
         if: steps.changes.outputs.code == 'true'
+        id: tests
         # A hosted runner's disk goes with the job: the tests leave their
         # directories there, where removing them was 2.7 ms of each core
         # test on Windows (docs/steps/ci-budgets-2/answered.md).
@@ -399,6 +422,7 @@ jobs:
       # readers of a run make the two parts' reports one, tiers 1 and 2
       # first (`xtask/src/runs.rs`, `report_forms`).
       - name: Keep the JUnit report
+        id: report
         if: ${{ !cancelled() && steps.changes.outputs.code == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -411,6 +435,20 @@ jobs:
           # A re-run of a failed test job replaces the report of the attempt
           # before, rather than fail on its name.
           overwrite: true
+      # What the tests came to, for `pr-size`: the word `ci test` left as its
+      # step's output (`xtask/src/ci_verdict.rs`), under a name of this
+      # job's own. The last step, and only when the report was kept and
+      # nothing else in the job failed (`only-time` is of a job that did,
+      # by its tests' step): a job cut off at its time limit, or red for
+      # another reason, says nothing, and `pr-size` does not run after it.
+      - name: Hand on what the tests came to
+        id: verdict
+        if: ${{ !cancelled() && steps.report.outcome == 'success' && (success() || steps.tests.outputs.verdict == 'only-time') }}
+        shell: bash
+        env:
+          PART: ${{ matrix.part }}
+          VERDICT: ${{ steps.tests.outputs.verdict }}
+        run: echo "$PART=$VERDICT" >> "$GITHUB_OUTPUT"
 
   # Not a required check, and not one of the blocking jobs: the shipped
   # binary's size on each system, against its budget and against the size
@@ -419,16 +457,33 @@ jobs:
   # pull request's binary size"). Over the budget, it fails with a line that
   # says by how much.
   #
-  # It starts only after the six required jobs have passed (`needs`), so it
+  # It starts only after the six required jobs have ended (`needs`), so it
   # never takes a runner they are waiting for, and a new push cancels it
-  # with the rest of the run. A pull request that cannot change the binary
-  # skips its build (.github/actions/changes, `binary`). No build cache, as
-  # in the `main` workflow's size jobs: the caches here are the test and
-  # build jobs'.
+  # with the rest of the run. It runs when they passed, and when the one
+  # thing that failed in them is a tier's time: that says nothing of whether
+  # the tree builds and its tests pass, and the size is still wanted. Only a
+  # test job that says so itself (`only-time`, `xtask/src/ci_verdict.rs`)
+  # counts as that: a job that failed and said nothing, or anything else,
+  # skips this one, as a failed lint or build does. `!cancelled()` is there
+  # because GitHub adds `success()` to a condition with no status function.
+  # A unit test runs the condition (`ci_verdict::tests`).
+  #
+  # A pull request that cannot change the binary skips its build
+  # (.github/actions/changes, `binary`). No build cache, as in the `main`
+  # workflow's size jobs: the caches here are the test and build jobs'.
   pr-size:
     name: pr-size-${{ matrix.name }}
     needs: [lint, test, build-windows, test-windows]
-    if: github.event_name == 'pull_request'
+    if: >-
+      !cancelled() && github.event_name == 'pull_request'
+      && needs.lint.result == 'success' && needs.build-windows.result == 'success'
+      && (needs.test.result == 'success'
+      || (needs.test.result == 'failure' && needs.test.outputs.linux == 'only-time'))
+      && (needs.test-windows.result == 'success'
+      || (needs.test-windows.result == 'failure'
+      && (needs.test-windows.outputs.tiers == 'only-time' || needs.test-windows.outputs.system == 'only-time')
+      && (needs.test-windows.outputs.tiers == 'passed' || needs.test-windows.outputs.tiers == 'only-time')
+      && (needs.test-windows.outputs.system == 'passed' || needs.test-windows.outputs.system == 'only-time')))
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     # Reading another run's artifacts (`main`'s size records) takes
@@ -447,6 +502,21 @@ jobs:
             os: windows-latest
             target: x86_64-pc-windows-msvc
     steps:
+      - name: Say that a tier's time failed
+        if: needs.test.result != 'success' || needs.test-windows.result != 'success'
+        shell: bash
+        env:
+          LINUX: ${{ needs.test.outputs.linux }}
+          TIERS: ${{ needs.test-windows.outputs.tiers }}
+          SYSTEM: ${{ needs.test-windows.outputs.system }}
+        run: |
+          jobs=""
+          if [ "$LINUX" = only-time ]; then jobs="$jobs, test-linux"; fi
+          if [ "$TIERS" = only-time ]; then jobs="$jobs, test-windows-tiers"; fi
+          if [ "$SYSTEM" = only-time ]; then jobs="$jobs, test-windows-system"; fi
+          said="This size was measured after a red run: a tier's test time is past its failure line in ${jobs#, }. Nothing else failed there: the tree builds and every test passed."
+          echo "$said" >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=Measured after a tier's time failed::$said"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
@@ -487,8 +557,9 @@ jobs:
   # run, and here `CINERIS_TS_CLIENT` makes it run or fail.
   #
   # On a pull request that changes the protocol, the server, the client or
-  # this workflow, and when the workflow is started by hand. Like `pr-size`,
-  # it starts only after the six required jobs have passed. It reads the
+  # this workflow, and when the workflow is started by hand. It starts only
+  # after the six required jobs have passed (unlike `pr-size`, not after a
+  # tier's time failed). It reads the
   # Linux test job's build cache (`shared-key: test`), so it builds only the
   # workspace's crates.
   ts-client:

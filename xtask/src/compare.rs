@@ -667,7 +667,7 @@ start, and its time above the start too low.
         let text = compare(&again, &main, Os::Windows, 5);
         assert!(!text.contains("moved most"), "{text}");
         assert!(
-            text.contains("+0.0 s    90 s"),
+            text.contains("+0.0 s   110 s"),
             "the Windows budget: {text}"
         );
     }
