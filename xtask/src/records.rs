@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 
 use crate::Result;
 use crate::compare::{self, Side};
+use crate::final_run::Half;
 use crate::junit::{self, TestCase};
 use crate::runs::{self, Measured, RunInfo};
 use crate::tiers::{self, Os, Tier};
@@ -919,7 +920,76 @@ pub(crate) fn ab_reports(run: u64, os: Os) -> Result<Option<Sides>> {
     let Some(directory) = runs::artifact_dir(run, name)? else {
         return Ok(None);
     };
-    sides_of(run, name, &runs::files_under(&directory)?).map(Some)
+    let sides = sides_of(run, name, &runs::files_under(&directory)?)?;
+    // A final run's A/B is in two halves, tier 3's in an artifact of its own.
+    if os == Os::Windows
+        && let Some(directory) = runs::artifact_dir(run, Half::System.job())?
+    {
+        let files = runs::files_under(&directory)?;
+        if holds_ab(&files) {
+            let system = sides_of(run, Half::System.job(), &files)?;
+            return Ok(Some(join_halves(sides, system)));
+        }
+    }
+    Ok(Some(sides))
+}
+
+/// The two halves of a final run's A/B as one: tiers 1 and 2 from the first,
+/// and tier 3 from the second, held above the start its own runner's tests
+/// measured (the start probe's, over both trees and every round, as the
+/// A/B's two sides share one). The probe itself is not a tier, and is left
+/// out. A round is kept when both halves have it: each half pairs its two
+/// trees on its own runner, and a round's halves are put together only to
+/// be shown together.
+pub(crate) fn join_halves(tiers: Sides, system: Sides) -> Sides {
+    let every: Vec<TestCase> = crate::ab::medians(&system.head)
+        .into_iter()
+        .chain(crate::ab::medians(&system.base))
+        .collect();
+    let (start, _) = tiers::start_of(&every);
+    let of_tier_3 = |cases: &Vec<TestCase>| -> Vec<TestCase> {
+        cases
+            .iter()
+            .filter(|case| Tier::of(&case.binary, &case.name) == Tier::System)
+            .map(|case| TestCase {
+                start: Some(start),
+                ..case.clone()
+            })
+            .collect()
+    };
+    let mut joined = Sides::default();
+    for (at, number) in tiers.numbers.iter().enumerate() {
+        let Some(other) = system.numbers.iter().position(|each| each == number) else {
+            joined.left_out.push(format!(
+                "round {number}: tier 3's half has no such round to show beside it"
+            ));
+            continue;
+        };
+        joined.numbers.push(*number);
+        for (into, first, second) in [
+            (&mut joined.base, &tiers.base[at], &system.base[other]),
+            (&mut joined.head, &tiers.head[at], &system.head[other]),
+        ] {
+            let mut cases = first.clone();
+            cases.extend(of_tier_3(second));
+            into.push(cases);
+        }
+    }
+    for number in &system.numbers {
+        if !tiers.numbers.contains(number) {
+            joined.left_out.push(format!(
+                "round {number}: tiers 1 and 2's half has no such round to show beside it"
+            ));
+        }
+    }
+    for (half, of) in [("tiers 1 and 2", tiers), ("tier 3", system)] {
+        joined
+            .left_out
+            .extend(of.left_out.iter().map(|line| format!("{half}: {line}")));
+        joined.skipped.extend(of.skipped);
+        joined.one_sided.extend(of.one_sided);
+    }
+    joined
 }
 
 /// What `ci-times --ab` and `try-result` print below one OS's tier table of
@@ -978,10 +1048,11 @@ pub(crate) type LeftOut = Vec<(Os, String)>;
 
 /// The artifacts of a `try` run that can hold an A/B, each with the OS whose
 /// budgets its tiers are held to, in the order they are read. A final run's
-/// `try-windows` is its A/B; its `try-linux` (the size) and
+/// `try-windows` and `try-windows-system` are the halves of its A/B; its `try-linux` (the size) and
 /// `try-linux-22.04` (the tests) hold none and are passed over.
-const AB_ARTIFACTS: [(&str, Os); 3] = [
+const AB_ARTIFACTS: [(&str, Os); 4] = [
     ("try-windows", Os::Windows),
+    ("try-windows-system", Os::Windows),
     ("try-linux", Os::Linux),
     ("try-linux-22.04", Os::Linux),
 ];
@@ -1027,6 +1098,12 @@ pub(crate) fn read_abs(run: u64, artifacts: &[(&str, Os, Vec<PathBuf>)]) -> Resu
             ));
             continue;
         }
+        // The second half of a final run's A/B is read with the first.
+        let system = Half::System.job();
+        let is_half = *name == system;
+        if is_half && seen.iter().any(|(_, first)| *first == Half::Tiers.job()) {
+            continue;
+        }
         if let Some((_, first)) = seen.iter().find(|(read_os, _)| read_os == os) {
             read.passed.push(format!(
                 "run {run}'s `{name}` holds an A/B of {} too, and `{first}`'s is the one read: \
@@ -1036,7 +1113,29 @@ pub(crate) fn read_abs(run: u64, artifacts: &[(&str, Os, Vec<PathBuf>)]) -> Resu
             continue;
         }
         seen.push((*os, name));
-        let sides = sides_of(run, name, files)?;
+        let mut sides = sides_of(run, name, files)?;
+        if is_half {
+            read.passed.push(format!(
+                "run {run}'s `{name}` is tier 3's half of an A/B, and the other half kept no \
+                 reports: tiers 1 and 2 are not compared"
+            ));
+            sides = join_halves(empty_like(&sides), sides);
+        } else if *name == Half::Tiers.job() {
+            let other = artifacts
+                .iter()
+                .find(|(other, _, files)| *other == system && holds_ab(files));
+            if let Some((_, _, files)) = other {
+                sides = join_halves(sides, sides_of(run, system, files)?);
+            } else if files
+                .iter()
+                .any(|file| runs::ends_with_names(file, &["ab", crate::final_run::RECORD_FILE]))
+            {
+                read.passed.push(format!(
+                    "run {run}'s `{name}` is the half of an A/B with tiers 1 and 2, and tier 3's \
+                     kept no reports: tier 3 is not compared"
+                ));
+            }
+        }
         let left_out = sides.left_out.clone();
         match complete_rounds(sides) {
             Some(sides) => {
@@ -1070,6 +1169,16 @@ pub(crate) fn read_abs(run: u64, artifacts: &[(&str, Os, Vec<PathBuf>)]) -> Resu
         ));
     }
     Ok(read)
+}
+
+/// A side with `sides`' rounds and no test in any.
+fn empty_like(sides: &Sides) -> Sides {
+    Sides {
+        base: vec![Vec::new(); sides.base.len()],
+        head: vec![Vec::new(); sides.head.len()],
+        numbers: sides.numbers.clone(),
+        ..Sides::default()
+    }
 }
 
 /// The A/B of each job of a `try` run that holds one ([`read_abs`]), its
@@ -2177,6 +2286,72 @@ mod tests {
             sides.left_out
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A final run's A/B in two halves: tiers 1 and 2 from the first, and
+    /// tier 3 from the second, held above its own runner's start.
+    #[test]
+    fn a_final_runs_two_halves_are_one_ab_each_tier_from_its_own_runner() {
+        // The first half ran no system test, and the second's unit tests are
+        // its start probe, on a runner that starts a test in 200 ms.
+        let tiers_half = |seconds: f64| {
+            let mut cases = cases(seconds, 2.004, 3.004);
+            cases.retain(|case| !case.name.starts_with("sys_"));
+            cases
+        };
+        let system_half = |seconds: f64| {
+            let mut probe: Vec<TestCase> = cases(0.5, 9.0, seconds);
+            for case in &mut probe {
+                if !case.name.starts_with("sys_") {
+                    case.seconds = 0.200;
+                }
+            }
+            probe
+        };
+        let first = Sides {
+            base: vec![tiers_half(1.004), tiers_half(1.004), tiers_half(1.004)],
+            head: vec![tiers_half(1.504), tiers_half(1.504), tiers_half(1.504)],
+            numbers: vec![1, 2, 3],
+            left_out: vec!["round 4: base kept no report".to_owned()],
+            skipped: vec!["a b".to_owned()],
+            ..Sides::default()
+        };
+        let second = Sides {
+            base: vec![system_half(3.200), system_half(3.200)],
+            head: vec![system_half(5.200), system_half(5.200)],
+            numbers: vec![1, 3],
+            one_sided: vec!["c sys_d".to_owned()],
+            ..Sides::default()
+        };
+        let joined = join_halves(first, second);
+        // Round 2 is in one half alone.
+        assert_eq!(joined.numbers, [1, 3]);
+        assert_eq!(
+            joined.left_out,
+            [
+                "round 2: tier 3's half has no such round to show beside it",
+                "tiers 1 and 2: round 4: base kept no report"
+            ]
+        );
+        assert_eq!(joined.skipped, ["a b"]);
+        assert_eq!(joined.one_sided, ["c sys_d"]);
+        let one = compare(Os::Windows, &joined);
+        let of = |tier: Tier| {
+            let (_, head, _, base, tests) = one.tiers[tier.index()];
+            (
+                (head * 10.0).round() / 10.0,
+                (base * 10.0).round() / 10.0,
+                tests,
+            )
+        };
+        assert_eq!(of(Tier::Unit).0, 1.5);
+        assert_eq!(of(Tier::Unit).1, 1.0);
+        // The probe's own time is in no tier: 2 s, as the first half has it.
+        assert_eq!(of(Tier::Integration).0, 2.0);
+        // Above the second runner's 200 ms, not the first's 4.
+        assert_eq!(of(Tier::System), (5.0, 3.0, 1));
+        let system = one.head.iter().find(|case| case.name.starts_with("sys_"));
+        assert_eq!(system.unwrap().start, Some(0.200));
     }
 
     #[test]

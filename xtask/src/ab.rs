@@ -297,20 +297,22 @@ pub(crate) fn walls_table(label: &str, walls: &[Wall]) -> String {
 }
 
 /// Each test's median time over the runs of one side. A test that is not in
-/// every run keeps the median of the runs it is in.
+/// every run keeps the median of the runs it is in, and one held above a
+/// start of its own ([`TestCase::start`]) keeps that.
 pub(crate) fn medians(runs: &[Vec<TestCase>]) -> Vec<TestCase> {
-    let mut times: BTreeMap<(String, String), Vec<f64>> = BTreeMap::new();
+    let mut times: BTreeMap<(String, String), (Vec<f64>, Option<f64>)> = BTreeMap::new();
     for run in runs {
         for case in run {
-            times
+            let (seconds, start) = times
                 .entry((case.binary.clone(), case.name.clone()))
-                .or_default()
-                .push(case.seconds);
+                .or_default();
+            seconds.push(case.seconds);
+            *start = start.or(case.start);
         }
     }
     times
         .into_iter()
-        .map(|((binary, name), mut seconds)| {
+        .map(|((binary, name), (mut seconds, start))| {
             seconds.sort_by(f64::total_cmp);
             let middle = seconds.len() / 2;
             let median = if seconds.len() % 2 == 1 {
@@ -325,7 +327,7 @@ pub(crate) fn medians(runs: &[Vec<TestCase>]) -> Vec<TestCase> {
                 failed: false,
                 retried: false,
                 repeat: None,
-                start: None,
+                start,
             }
         })
         .collect()

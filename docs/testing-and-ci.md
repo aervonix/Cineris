@@ -1250,27 +1250,54 @@ gh workflow run try --ref <branch> -f command="stress -p cineris-testkit" -f cou
   The run just dispatched is minutes old; an earlier one that waits that long says the new one may wait as long.
   `try-result RUN` says the same of a run that has not finished, below its line that the run is not finished.
   The rule is a function of the run's status, the time it was made, the time now, the jobs started and the limit, unit-tested at fixed times (`runs::sat_queued`).
-- **The checks before a pull request, as one run** (since the twelfth tooling step). `cargo xtask try --final --dispatch BRANCH` dispatches `command=final`, and the run is three jobs, whatever `os` says:
+- **The checks before a pull request, as one run** (since the twelfth tooling step). `cargo xtask try --final --dispatch BRANCH` dispatches `command=final`, and the run is four jobs, whatever `os` says:
 
   ```text
   cargo xtask try --final --dry-run
-  cargo xtask try --final --dispatch <branch> [--against REF] [--count N] [--commit SHA]
+  cargo xtask try --final --dispatch <branch> [--full | --reuse RUN] [--against REF] [--count N] [--commit SHA]
   cargo xtask try-result <run id>
   ```
 
   | Job | Part | Runs |
   |---|---|---|
-  | `try-windows` | `ab` | The Windows A/B, `ab --base ../ab-base --label main --top 20 --keep-going [--count N]` |
+  | `try-windows` | `ab-tiers` | The Windows A/B of tiers 1 and 2, `ab --base ../ab-base --label main --top 20 --keep-going [--count N]` with a filter that leaves the system tests out |
+  | `try-windows-system` | `ab-system` | The Windows A/B of tier 3, the same with a filter that takes the system tests, and the start probe the blocking job runs, which measures its runner's start |
   | `try-linux-22.04` | `tests` | The tests on the kernel with Landlock ABI 4, `ci --tiers --top 20` |
   | `try-linux` | `size` | `size --check --against-main --target x86_64-unknown-linux-musl` |
 
   - `--against` is `main` when not given, and resolved to its commit at the dispatch as for any run. `--count` is the A/B's rounds. `--commit` is every job's commit. `--os`, `--profile`, `--filter`, `--load`, `--cores`, `--capture no`, `--testkit` and words after `final` are refused: each part is fixed.
-  - The workflow's matrix for `command=final` gives each job its part, which it passes to `try` as `--part`; `try` makes the part's command, and refuses a part that is not its runner's system (the A/B is Windows'). Only the A/B's job checks the base out, and only the size job is given the token that reads `main`'s size record. A test reads `try.yml` and holds its matrix to `try`'s list of parts.
-  - The jobs are named as any `try` job is, so `try-result RUN` reads the three as it reads any run, and `--os` picks one. Its limit is 60 minutes, for the A/B's base built without the cache.
+  - **The A/B is in two halves, on two runners** (since the fourteenth tooling step): it was one job of 45 to 48 minutes, nearly all of the run's wait. Each half builds both trees and runs both in turn on its own runner, five rounds each, so every tier is still compared on one machine; what it costs is a second Windows runner and a second pair of builds. `try-result` and `ci-times --ab` read the two as one A/B, tier 3 held above its own runner's start. A half that is missing, failed or was cut off makes the A/B not passed.
+  - **A dispatched run leaves out what the diff cannot affect, unless `--full` is given** ("What a final run leaves out", below), and `--reuse RUN` lets an earlier final run's A/B stand after a rebase.
+  - The workflow's matrix for `command=final` gives each job its part, which it passes to `try` as `--part`; `try` makes the part's command, and refuses a part that is not its runner's system (the A/B is Windows'). Only the A/B's jobs check the base out, and only the size job is given the token that reads `main`'s size record. A test reads `try.yml` and holds its matrix to `try`'s list of parts.
+  - The jobs are named as any `try` job is, so `try-result RUN` reads the four as it reads any run, and `--os` picks one system's. Its limit is 60 minutes, for the A/B's base built without the cache.
   - A dispatch by hand (`gh workflow run try -f command=final`) must give `-f against=main`: the workflow checks out only what `against` names, and the A/B's job refuses to run with none, saying so, where it would have looked for a base that is not there.
   - `try-result` fails a run whose `size --against-main` could not read `main`'s size (`size` itself says `main not read` and passes): the comparison asked for did not happen.
   - `--dry-run` prints each job's command, checked as that job will check it.
   - **Linux 22.04's tiers vary with the runner drawn.** Its job holds the tiers to Linux's budgets, and the hosted 22.04 runners differ in speed as the Windows ones do (AGENTS.md, "Windows facts"). The fourth small fixes read `main`'s tests there three times: on two runners that started a test's process in 2 ms, tier 1 took 12.9 s and 11.1 s above that start (65% and 55% of its 20 s budget); on one at 4 ms, 21.2 s (106%, a warning), and tiers 2 and 3 were slower in the same proportion, about 1.6 times. No test is the cause: the slowest unit test took 1.1 s, and `cineris-tui`'s unit tests, the largest share after `xtask`'s, took 8.4 s against 5.2. A tier-1 warning from this job on a runner at 4 ms or more is the runner's; compare it with the start the tier report prints before reading anything into it. The budgets are not changed.
+- **What a final run leaves out** (since the fourteenth tooling step; `xtask/src/final_rule.rs` and `final_run.rs`). A test whose program is the same in both trees measures the runner, so a dispatched final run's A/B runs the tests that can see the branch's diff. The six required checks run every test on both systems whatever this says; what a final run adds is what the tests cost.
+
+  | What the branch changes | The A/B | The tests on Linux 22.04 | The size |
+  |---|---|---|---|
+  | Documentation alone: `docs/` (but for the two generated folders), a Markdown file at the repository's root, `mutations/` | skipped | skipped | skipped |
+  | Files of crates | the changed crates and every crate whose tests can see one (`cargo xtask test --dependents`' rule), and any crate that reads a changed file by its path | every crate's | taken when a changed file can change the binary (`.github/actions/changes`, `binary`) |
+  | `docs/protocol/`, `docs/configuration/` | as a change to `cineris-protocol` or `cineris-config`, whose code writes them | every crate's | as above |
+  | `main.yml`, `nightly.yml`, and the files of `xtask` on the rule's list: those that do not build, run, choose or time an A/B's tests | `xtask`'s tests | every crate's | as above |
+  | Any other file: a manifest, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`, `.config/`, the test kit, `ci.yml`, `try.yml`, an action, `examples/`, `catalog/`, `assets/`, `corpus/`, a file of `xtask` not on the list, a path the rule does not know, a link | every crate's | every crate's | as above |
+  | A diff that cannot be read | every crate's | every crate's | taken |
+
+  - **Documentation is told by its place, not by `.md`:** Markdown under `crates/` is its crate's (a fixture, a text compiled in), and under `examples/` a full run. A page a crate reads by its path counts for that crate. `xtask` is not counted as a reader of documentation: its tests hold every page and list of breaks to the repository's rules, and the required checks run them.
+  - **What it does not know is a full run,** and it says which file made it one.
+  - **Each job works it out for itself,** from its own checkout and the two commits, whose lists of files it fetches from GitHub. The dispatch prints the same, with why, and all it can tell a job is that it may leave something out (the `narrow` input). `gh workflow run try -f command=final -f against=main`, by hand, stays the whole run.
+  - **The first line says what the run was,** at the dispatch, in each job's log and summary and in `try-result`: `FULL final run`, `NARROWED final run` or `REUSED A/B`.
+  - **`--reuse RUN`:** after a rebase, the A/B of the final run `RUN` stands for this one, and the tests and the size are run on the new head. It stands when all of this holds:
+    - both halves of `RUN`'s A/B ran and passed. Its commits are read from the record its jobs keep (`target/ab/final.json`), so a run from before this step, or one whose artifacts have expired (14 days), offers none. A run that itself reused an A/B is refused, and names the one it stood on;
+    - the branch sits on `main` as GitHub has it at the dispatch;
+    - the branch's change is the same outside documentation: the same files, each with the same content and mode before and after. Commits may have been folded: an A/B tests two trees, not the way between them;
+    - what `main` gained since touches no crate the branch changes and nothing that is a full run;
+    - the earlier A/B ran the tests of every crate this one would.
+
+    The Windows jobs check every condition that is the commits' again, and run the A/B when one does not hold, saying which. `try-result` reads the earlier run once more before it calls the A/B passed, and says `PASSED BY REUSE` with that run and its commits.
+  - **What it does not save:** a change to `cineris-base`, `cineris-protocol`, `cineris-llm` or `cineris-term` reaches nearly every crate, and `cineris-core`'s and `cineris-cli`'s tests are about half of all the test time, so most product pull requests still run most of the A/B.
 - **`try-result` of a run of several jobs** (since the twelfth tooling step) ends with each job's conclusion and the command it ran, from its log, together. A job that ran no tests and passed (a `size` check, a start-up measurement) shows its log's last lines, `--tail N` of them, where it showed nothing.
 - **`commit`:** the workflow checks the given commit out in place of the ref's head (`actions/checkout`'s `ref`, empty for none, which is the ref the run was dispatched on), after a step that reads the input from the environment and refuses anything but 40 lower-case hexadecimal digits; `cargo xtask try` checks the form again and that `HEAD` is that commit. The workflow file stays the one of `--ref`. The checked-out commit's own `xtask` runs the command, so **the commit must contain this `try`**: a commit from before the seventh tooling step has no `--commit`, and the job fails at its start with "unknown flag". A commit that no pushed branch reaches cannot be fetched by hash: push it first.
 - **The inputs reach the command as arguments, through the environment, never as text in the script.** `cargo xtask rules` refuses any workflow whose `run:` script has an input or a part of the event pasted into it.
@@ -1289,7 +1316,7 @@ A question a local run cannot answer (does it pass on Windows, on the kernel wit
 - **Many times over:** `-f count=200` makes `test` a stress run; `-f load=6 -f cores=2` squeezes it onto two cores beside six busy loops. A race that shows once in a thousand runs locally often shows in a few hundred there.
 - **A change's cost, apart from the runner:** `-f against=main -f count=5` builds both refs and runs them in turn on one runner ("Two trees on one runner", below).
 - **A change to how the job builds:** `-f command="test --job --setup-head FILE" -f against=main -f count=2` runs the whole job of both refs each round, each with its own setup, and prints each phase's median ("A whole job two ways on one runner", below).
-- **Before opening a pull request:** `cargo xtask try --final --dispatch <branch>` runs the Windows A/B, the tests on Linux 22.04 and the size check in one run (above).
+- **Before opening a pull request:** `cargo xtask try --final --dispatch <branch>` runs the Windows A/B, the tests on Linux 22.04 and the size check in one run, leaving out what the diff cannot affect (above).
 - **A variant without a branch of its own** (since the seventh tooling step). Wave 10 made twelve throwaway branches to try variants, because a force-push to one is refused. Commit each variant on one branch instead, each on top of the last (a commit that reverts the previous variant and makes the next), push normally, and dispatch each commit by its hash:
 
   ```text

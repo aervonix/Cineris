@@ -12,6 +12,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use crate::Result;
+use crate::final_run::{self, Ab, Commits, Decision, Did, Earlier, Half, Record, Tree};
 use crate::workspace::Package;
 
 const USAGE: &str = "\
@@ -55,7 +56,9 @@ COMMAND is one of:
                                    one side from an archive of its tests, as
                                    the Windows test jobs do
   final                            what --final runs (each job is told its
-                                   part with --part ab|tests|size)
+                                   part, --part ab-tiers|ab-system|tests|size,
+                                   and with --narrow whether it may leave
+                                   anything out)
   stress -p CRATE... [ARGS]...     the tests many times over (--count repeats)
   startup                          start-up of `cineris` built in the profile
                                    (release or dist), --count runs; with
@@ -130,11 +133,23 @@ timed; the medians are compared. A round that fails is recorded and the run
 goes on. `try` gives it --minutes, so that it starts no round it would not
 finish within the job's limit.
 
---final (or --command final) is one dispatch of three jobs, each told its part
-by the workflow: `ab` on Windows (`test` against REF, main when not given,
---count rounds), `tests` on Linux 22.04 (`test`, on the partial Landlock's
-kernel) and `size` on Linux (`size --check --against-main`). It takes
---against, --label, --count and --commit, and refuses the other inputs.
+--final (or --command final) is one dispatch of four jobs, each told its part
+by the workflow: `ab-tiers` and `ab-system` on two Windows runners (`test`
+against REF, main when not given, --count rounds: tiers 1 and 2 on one, tier 3
+on the other, each both trees on one runner), `tests` on Linux 22.04 (`test`, on
+the partial Landlock's kernel) and `size` on Linux (`size --check
+--against-main`). It takes --against, --label, --count, --commit, --full and
+--reuse, and refuses the other inputs.
+
+A dispatched final run leaves out what the branch's diff cannot affect: the A/B
+runs the tests of the crates that can see it, the size is taken when a changed
+file can change the binary, and a change to documentation alone runs neither.
+Anything the rule does not know is a full run. The dispatch prints what it finds
+and why; each job works it out again and runs what it finds. --full runs
+everything. --reuse RUN lets the A/B of the final run RUN stand for this one,
+after a rebase, when the branch's change is the same and what main gained since
+touches no crate it changes; otherwise the A/B is run, saying which condition
+did not hold.
 
 --shards N (the `shards` input, 2 to 10) shares a `mutate` run out among N
 runners on each system `os` names: each runs `mutate ... --shard K/N`, its
@@ -260,6 +275,46 @@ struct Inputs {
     /// A scratch test's text, read locally from the file the command
     /// names, for the workflow's `scratch` input.
     scratch: Option<String>,
+    /// `--full`: a final run dispatched whole, whatever the diff is.
+    full: bool,
+    /// `--reuse RUN`: the final run whose A/B a dispatched one may stand on.
+    reuse: Option<u64>,
+    /// The `narrow` input: a final run's jobs may leave out what the diff
+    /// cannot affect. Without it, which is what a dispatch by hand sends, a
+    /// final run is whole.
+    narrow: Option<Narrow>,
+}
+
+/// What a final run's jobs were allowed (the `narrow` input).
+#[derive(Debug, Clone, PartialEq)]
+enum Narrow {
+    /// To leave out what the diff cannot affect.
+    Diff,
+    /// That, and to stand on an earlier run's A/B if it stands.
+    Reuse(Earlier),
+    /// A value this does not read, and why: the whole run, which says so.
+    Unread(String),
+}
+
+impl Narrow {
+    /// The input's text.
+    fn word(&self) -> String {
+        match self {
+            Narrow::Diff => "yes".to_owned(),
+            Narrow::Reuse(earlier) => earlier.word(),
+            Narrow::Unread(_) => String::new(),
+        }
+    }
+
+    fn read(word: &str) -> Self {
+        if word == "yes" {
+            return Narrow::Diff;
+        }
+        match Earlier::parse(word) {
+            Ok(earlier) => Narrow::Reuse(earlier),
+            Err(error) => Narrow::Unread(error),
+        }
+    }
 }
 
 /// One job of a final run (`try --final`): its part, which the workflow
@@ -276,12 +331,18 @@ struct FinalPart {
 
 /// The jobs of a final run. `try.yml`'s matrix for `command=final` must be
 /// these, in this order: a test reads the workflow and holds it to them.
-const FINAL_PARTS: [FinalPart; 3] = [
+const FINAL_PARTS: [FinalPart; 4] = [
     FinalPart {
-        part: "ab",
+        part: "ab-tiers",
         job: "windows",
         runs_on: "windows-latest",
-        what: "the Windows A/B, both trees' tests on one runner",
+        what: "the Windows A/B of tiers 1 and 2, both trees' on one runner",
+    },
+    FinalPart {
+        part: "ab-system",
+        job: "windows-system",
+        runs_on: "windows-latest",
+        what: "the Windows A/B of tier 3, both trees' on another runner",
     },
     FinalPart {
         part: "tests",
@@ -301,8 +362,8 @@ const FINAL_PARTS: [FinalPart; 3] = [
 const FINAL_AGAINST: &str = "main";
 
 /// What a final run with no part to run is told.
-const NO_PART: &str = "a final run is three jobs, each given its part by the workflow (`--part \
-                       ab|tests|size`): `--dry-run` shows what each runs, and `--dispatch` \
+const NO_PART: &str = "a final run is four jobs, each given its part by the workflow (`--part \
+                       ab-tiers|ab-system|tests|size`): `--dry-run` shows what each runs, and `--dispatch` \
                        starts them";
 
 /// What a run shared out with no part to run is told.
@@ -458,6 +519,10 @@ impl Inputs {
                 inputs.words = vec!["final".to_owned()];
                 continue;
             }
+            if flag == "--full" {
+                inputs.full = true;
+                continue;
+            }
             let value = rest
                 .next()
                 .ok_or_else(|| format!("`{flag}` needs a value\n\n{USAGE}"))?;
@@ -565,6 +630,20 @@ impl Inputs {
                         inputs.gather = Some(directory.to_owned());
                     }
                 }
+                "--reuse" => {
+                    inputs.reuse = Some(
+                        value
+                            .trim()
+                            .parse()
+                            .map_err(|_| format!("`--reuse {value}` is not a run's id"))?,
+                    );
+                }
+                "--narrow" => {
+                    let word = value.trim();
+                    if !word.is_empty() {
+                        inputs.narrow = Some(Narrow::read(word));
+                    }
+                }
                 "--part" => {
                     let part = value.trim();
                     if !FINAL_PARTS.iter().any(|each| each.part == part) {
@@ -627,6 +706,7 @@ impl Inputs {
                 "`--part` is the part of a final run a job is: it goes with `--final`".to_owned(),
             );
         }
+        inputs.check_narrowing()?;
         inputs.check_shares()?;
         if inputs.label.is_some() && inputs.against.is_none() {
             return Err(
@@ -693,7 +773,7 @@ impl Inputs {
             let Some(part) = &self.part else {
                 return Err(NO_PART.to_owned());
             };
-            return self.for_part(part)?.command();
+            return self.for_part(part, None)?.command();
         }
         if !self.filters.is_empty() && !matches!(verb.as_str(), "test" | "stress") {
             return Err("`--filter` chooses tests: it goes with `test` or `stress`".to_owned());
@@ -1153,13 +1233,56 @@ impl Inputs {
         self.words.first().is_some_and(|verb| verb == "final")
     }
 
+    /// Refuses `--full`, `--reuse` and `--narrow` where they do not go: the
+    /// first two say what a dispatched final run may leave out, and the last
+    /// is how the workflow says it to a job.
+    fn check_narrowing(&self) -> Result<()> {
+        for (given, flag) in [
+            (self.full, "--full"),
+            (self.reuse.is_some(), "--reuse"),
+            (self.narrow.is_some(), "--narrow"),
+        ] {
+            if given && !self.is_final() {
+                return Err(format!("`{flag}` goes with `--final`"));
+            }
+        }
+        if self.full && (self.reuse.is_some() || self.narrow.is_some()) {
+            return Err(
+                "`--full` runs every part whole: it does not go with `--reuse` or `--narrow`"
+                    .to_owned(),
+            );
+        }
+        if self.reuse.is_some() {
+            if self.dispatch.is_none() {
+                return Err(
+                    "`--reuse RUN` goes with `--dispatch`: the run is read from GitHub then"
+                        .to_owned(),
+                );
+            }
+            if self.against.as_deref() != Some(FINAL_AGAINST) {
+                return Err(format!(
+                    "`--reuse RUN` stands on an A/B against `{FINAL_AGAINST}`: leave \
+                     `--against` out"
+                ));
+            }
+        }
+        if self.narrow.is_some() && self.part.is_none() {
+            return Err(
+                "`--narrow` is what the workflow tells a final run's job: a dispatch narrows by \
+                 itself (`--full` for the whole run)"
+                    .to_owned(),
+            );
+        }
+        Ok(())
+    }
+
     /// Refuses what a final run does not take: its parts are fixed, so the
     /// inputs that would change one are an error and not something it
     /// quietly drops.
     fn check_final(&self) -> Result<()> {
         if self.words.len() > 1 {
             return Err(format!(
-                "`{}`: a final run takes no words; its three parts are fixed",
+                "`{}`: a final run takes no words; its four parts are fixed",
                 self.words.join(" ")
             ));
         }
@@ -1184,7 +1307,7 @@ impl Inputs {
             if given {
                 return Err(format!(
                     "`{input}` does not go with a final run: it takes --against, --label, \
-                     --count and --commit"
+                     --count, --commit, --full and --reuse"
                 ));
             }
         }
@@ -1193,25 +1316,31 @@ impl Inputs {
 
     /// The inputs of the part `part` of a final run: the A/B against
     /// `against` with the count, the tests, or the size, each with the
-    /// commit, and nothing else.
-    fn for_part(&self, part: &str) -> Result<Inputs> {
+    /// commit, and nothing else. The A/B is of `crates`, or of every crate.
+    fn for_part(&self, part: &str, crates: Option<&[String]>) -> Result<Inputs> {
         let mut inputs = Inputs {
             profile: "ci".to_owned(),
             commit: self.commit.clone(),
             part: None,
             ..Inputs::default()
         };
-        match part {
-            "ab" => {
-                inputs.words = vec!["test".to_owned()];
-                inputs.against = Some(self.against.clone().ok_or(
-                    "a final run's A/B job was given no `against`: `cargo xtask try \
+        if let Some(half) = Half::of_part(part) {
+            let (packages, filter) = half.selection(crates);
+            inputs.words = vec!["test".to_owned()];
+            for package in packages {
+                inputs.words.extend(["-p".to_owned(), package]);
+            }
+            inputs.filters = vec![filter];
+            inputs.against = Some(self.against.clone().ok_or(
+                "a final run's A/B job was given no `against`: `cargo xtask try \
                              --final --dispatch BRANCH` sends main, resolved to its commit; a \
                              dispatch by hand needs `-f against=main`. Nothing was built",
-                )?);
-                inputs.label = self.label.clone();
-                inputs.count = self.count;
-            }
+            )?);
+            inputs.label = self.label.clone();
+            inputs.count = self.count;
+            return Ok(inputs);
+        }
+        match part {
             "tests" => inputs.words = vec!["test".to_owned()],
             "size" => {
                 inputs.words = ["size", "--check", "--against-main"]
@@ -1229,7 +1358,7 @@ impl Inputs {
         FINAL_PARTS
             .iter()
             .map(|part| {
-                let command = self.for_part(part.part)?.command()?;
+                let command = self.for_part(part.part, None)?.command()?;
                 Ok(format!(
                     "try-{} ({}, part {}): $ cargo xtask {}",
                     part.job,
@@ -2632,8 +2761,19 @@ fn plan(arguments: &[String], packages: impl FnOnce() -> Result<Vec<Package>>) -
     }
     let command = if inputs.is_final() && inputs.part.is_none() {
         // A dry run or a dispatch of a final run: what each of its jobs
-        // will run, each checked as that job will check it.
-        notes.extend(inputs.final_lines()?);
+        // runs when nothing is left out, each checked as that job will check
+        // it. A dispatch says what is left out once it has read the diff.
+        let lines = inputs.final_lines()?;
+        if inputs.dispatch.is_none() || inputs.full {
+            notes.extend(lines);
+        }
+        if inputs.dispatch.is_none() {
+            notes.push(
+                "a dispatch leaves out what the branch's diff cannot affect, and says what; \
+                 `--full` runs all of this"
+                    .to_owned(),
+            );
+        }
         if !inputs.dry_run {
             return Err(NO_PART.to_owned());
         }
@@ -2715,7 +2855,7 @@ fn check_runner(part: &str, on_windows: bool) -> Result<()> {
         .iter()
         .find(|each| each.part == part)
         .ok_or_else(|| format!("`{part}` is not a part of a final run"))?;
-    let windows = wanted.job == "windows";
+    let windows = wanted.runs_on.starts_with("windows");
     if windows == on_windows {
         Ok(())
     } else {
@@ -2743,11 +2883,11 @@ fn check_checkout(commit: &str, head: &str) -> Result<()> {
     }
 }
 
-/// The commit `HEAD` names in this tree.
-fn head_commit() -> Result<String> {
+/// The commit `HEAD` names in the tree at `root`.
+fn head_commit(root: &Path) -> Result<String> {
     let output = std::process::Command::new("git")
         .args(["rev-parse", "HEAD"])
-        .current_dir(crate::workspace::root())
+        .current_dir(root)
         .output()
         .map_err(|error| format!("could not ask git for HEAD: {error}"))?;
     if !output.status.success() {
@@ -2798,6 +2938,9 @@ fn dispatch_arguments(branch: &str, inputs: &Inputs) -> Vec<String> {
     }
     if let Some(commit) = &inputs.commit {
         field("commit", commit.clone());
+    }
+    if let Some(narrow) = &inputs.narrow {
+        field("narrow", narrow.word());
     }
     if let Some(shards) = inputs.shards {
         field("shards", shards.to_string());
@@ -2998,7 +3141,12 @@ fn run(arguments: &[String]) -> Result<ExitCode> {
         if let Some(said) = said {
             println!("{said}");
         }
-        // A final run's jobs and their commands are in the notes above.
+        let inputs = if inputs.is_final() {
+            narrowed_dispatch(inputs, &branch)?
+        } else {
+            inputs
+        };
+        // A final run's jobs are said above.
         if !inputs.is_final() && !inputs.shared_out() {
             println!("$ cargo xtask {}", inputs.command()?.join(" "));
         }
@@ -3015,7 +3163,10 @@ fn run(arguments: &[String]) -> Result<ExitCode> {
         check_runner(part, cfg!(windows))?;
     }
     if let Some(commit) = &plan.inputs.commit {
-        check_checkout(commit, &head_commit()?)?;
+        check_checkout(commit, &head_commit(&crate::workspace::root())?)?;
+    }
+    if let Some(part) = plan.inputs.part.clone() {
+        return final_job(&plan.inputs, &part);
     }
     let mut plan = plan;
     if plan
@@ -3053,6 +3204,191 @@ fn run(arguments: &[String]) -> Result<ExitCode> {
         return run_as_child(&plan.command, &variables);
     }
     crate::run(first, rest).map(|()| ExitCode::SUCCESS)
+}
+
+/// What a final run of `head` against `base` (a commit's hash) runs, read
+/// from the repository at `url` and from this tree, with how many crates
+/// the workspace has. Whatever goes wrong is a full run that says so.
+fn decide_final(
+    url: Result<String>,
+    head: &str,
+    base: Option<&str>,
+    earlier: Option<&Earlier>,
+) -> (Decision, usize) {
+    let root = crate::workspace::root();
+    let tree = match Tree::read(&root) {
+        Ok(tree) => tree,
+        Err(error) => return (Decision::full(&error), 0),
+    };
+    let crates = tree.crates();
+    let decided = || -> Result<Decision> {
+        let base = base.filter(|base| commit_hash(base)).ok_or(
+            "the job was not given the commit it compares with, and a branch's name may have \
+             moved",
+        )?;
+        let url = url?;
+        let folder = crate::workspace::metadata(&root)?
+            .target_directory
+            .join("final")
+            .join("commits.git");
+        let commits = Commits::fetch(&folder, &url, &[head, base])?;
+        let Some(earlier) = earlier else {
+            return Ok(final_run::decide(&tree, &commits, head, base, None));
+        };
+        match Commits::fetch(&folder, &url, &[&earlier.head, &earlier.base]) {
+            Ok(commits) => Ok(final_run::decide(
+                &tree,
+                &commits,
+                head,
+                base,
+                Some(earlier),
+            )),
+            Err(error) => {
+                let mut decision = final_run::decide(&tree, &commits, head, base, None);
+                decision.not_reused = Some(error);
+                Ok(decision)
+            }
+        }
+    };
+    (decided().unwrap_or_else(|why| Decision::full(&why)), crates)
+}
+
+/// The inputs of a final run as they are dispatched: whole with `--full`,
+/// and otherwise allowed to leave out what the diff cannot affect, and to
+/// stand on the run `--reuse` names. It prints what the jobs will find,
+/// which each of them works out again from its own tree: what is printed
+/// here binds none of them.
+fn narrowed_dispatch(mut inputs: Inputs, branch: &str) -> Result<Inputs> {
+    if inputs.full {
+        println!("FULL final run (asked for with --full)");
+        return Ok(inputs);
+    }
+    let earlier = match inputs.reuse {
+        Some(run) => Some(final_run::earlier_of(run, &final_run::read_halves(run)?)?),
+        None => None,
+    };
+    let head = match &inputs.commit {
+        Some(commit) => commit.clone(),
+        None => github_commit(branch)?.trim().to_owned(),
+    };
+    let url = crate::runs::gh(&["api", "repos/{owner}/{repo}", "--jq", ".clone_url"])
+        .map(|url| url.trim().to_owned());
+    let (decision, crates) = decide_final(url, &head, inputs.against.as_deref(), earlier.as_ref());
+    for line in decision.lines(crates) {
+        println!("{line}");
+    }
+    println!("(each job works this out again from its own checkout, and runs what it finds)");
+    inputs.narrow = Some(earlier.map_or(Narrow::Diff, Narrow::Reuse));
+    Ok(inputs)
+}
+
+/// What the `narrow` input lets a job do: leave out what the diff cannot
+/// affect, and stand on the A/B it names. An input that is empty, or that
+/// this does not read, is the whole run.
+fn allowed(narrow: Option<&Narrow>) -> std::result::Result<Option<&Earlier>, Decision> {
+    match narrow {
+        None => Err(Decision::full(
+            "the run was not asked to leave anything out",
+        )),
+        Some(Narrow::Unread(why)) => Err(Decision::full(&format!(
+            "what the run was asked to leave out was not read: {why}"
+        ))),
+        Some(Narrow::Diff) => Ok(None),
+        Some(Narrow::Reuse(earlier)) => Ok(Some(earlier)),
+    }
+}
+
+/// A job of a final run: works out what its part runs, says it, runs it,
+/// and, for a half of the A/B, leaves the record of what it did.
+fn final_job(inputs: &Inputs, part: &str) -> Result<ExitCode> {
+    let root = crate::workspace::root();
+    let head = head_commit(&root)?;
+    let (decision, crates) = match allowed(inputs.narrow.as_ref()) {
+        Err(whole) => (whole, 0),
+        Ok(earlier) => decide_final(repository_url(), &head, inputs.against.as_deref(), earlier),
+    };
+    let said = decision.lines(crates);
+    for line in &said {
+        println!("{line}");
+    }
+    crate::steps::append_job_summary(&format!("```text\n{}\n```\n\n", said.join("\n")));
+
+    let Some(half) = Half::of_part(part) else {
+        let runs = if part == "size" {
+            decision.size
+        } else {
+            decision.tests
+        };
+        if !runs {
+            println!("part {part}: nothing to run");
+            return Ok(ExitCode::SUCCESS);
+        }
+        return run_final_command(inputs, part, None);
+    };
+    // The base is what the A/B builds, whatever the input called it.
+    let base = head_commit(&root.join(AB_BASE))?;
+    if let Some(against) = inputs.against.as_deref().filter(|text| commit_hash(text)) {
+        check_checkout(against, &base)?;
+    }
+    let mut record = Record {
+        part: half.part().to_owned(),
+        head,
+        base,
+        crates: None,
+        did: Did::Began,
+        said,
+    };
+    let selected = match decision.ab {
+        Ab::Full(_) => None,
+        Ab::Crates { crates, .. } => Some(crates),
+        Ab::Skipped => {
+            record.did = Did::Skipped;
+            record.write(&root)?;
+            println!("part {part}: nothing to run");
+            return Ok(ExitCode::SUCCESS);
+        }
+        Ab::Reused(earlier) => {
+            println!("part {part}: not run, run {}'s A/B stands", earlier.run);
+            record.crates.clone_from(&earlier.ran);
+            record.did = Did::Reused(earlier);
+            record.write(&root)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+    };
+    record.crates.clone_from(&selected);
+    record.write(&root)?;
+    let ended = run_final_command(inputs, part, selected.as_deref())?;
+    if ended == ExitCode::SUCCESS {
+        record.did = Did::Ran;
+    }
+    // Written again whatever happened: the A/B may clear its folder.
+    record.write(&root)?;
+    Ok(ended)
+}
+
+/// Runs a final run's part, of `crates` or of every crate.
+fn run_final_command(inputs: &Inputs, part: &str, crates: Option<&[String]>) -> Result<ExitCode> {
+    let command = inputs.for_part(part, crates)?.command()?;
+    let shown = format!("cargo xtask {}", command.join(" "));
+    println!("$ {shown}");
+    crate::steps::append_job_summary(&format!("### `{shown}`\n\n"));
+    let verb = command.first().map_or("", String::as_str);
+    run_as_child(&command, &variables_for(verb, inputs.commit.as_deref()))
+}
+
+/// The repository a runner's job is of.
+fn repository_url() -> Result<String> {
+    let variable = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| format!("{name} is not set: not a runner's job"))
+    };
+    Ok(format!(
+        "{}/{}",
+        variable("GITHUB_SERVER_URL")?,
+        variable("GITHUB_REPOSITORY")?
+    ))
 }
 
 /// The variable that tells the tests their directories may be left on a
@@ -3123,11 +3459,12 @@ fn reads_the_corpus(command: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        FINAL_PARTS, Inputs, NIGHTLY_JOBS, PerfTest, SCRATCH_VARIABLE, check_checkout,
-        check_runner, check_runner_ref, check_scratch_name, check_with_tree, dispatch_arguments,
-        for_dispatch, job_words, label_of, module_words, modules_in, new_runs, path_modules_in,
-        perf_tests_in, perf_tests_of, plan, resolve_against, scratch_for_job, scratch_name_of,
-        sent_scratch_name, shown_arguments, url_path, waiting_too_long, write_scratch,
+        Earlier, FINAL_PARTS, Half, Inputs, NIGHTLY_JOBS, Narrow, PerfTest, SCRATCH_VARIABLE,
+        check_checkout, check_runner, check_runner_ref, check_scratch_name, check_with_tree,
+        dispatch_arguments, for_dispatch, job_words, label_of, module_words, modules_in, new_runs,
+        path_modules_in, perf_tests_in, perf_tests_of, plan, resolve_against, scratch_for_job,
+        scratch_name_of, sent_scratch_name, shown_arguments, url_path, waiting_too_long,
+        write_scratch,
     };
     use crate::workspace::{DepKind, Dependency, Package};
     use std::path::Path;
@@ -4997,37 +5334,46 @@ mod tests {
     }
 
     #[test]
-    fn a_final_dry_run_shows_each_of_its_three_jobs_and_what_it_runs() {
+    fn a_final_dry_run_shows_each_of_its_four_jobs_and_what_it_runs() {
         let (command, notes) = planned(&["--final", "--dry-run"]).unwrap();
         assert_eq!(command, "", "the jobs' commands are the notes");
         let jobs: Vec<&String> = notes
             .iter()
             .filter(|note| note.starts_with("try-"))
             .collect();
-        assert_eq!(jobs.len(), 3, "{notes:?}");
+        assert_eq!(jobs.len(), 4, "{notes:?}");
         assert!(
-            jobs[0].starts_with("try-windows (the Windows A/B")
+            jobs[0].starts_with("try-windows (the Windows A/B of tiers 1 and 2")
                 && jobs[0].ends_with(
-                    "part ab): $ cargo xtask ab --base ../ab-base --label main --top 20 \
-                     --keep-going"
+                    "part ab-tiers): $ cargo xtask ab --base ../ab-base --label main --top 20 \
+                     --keep-going -- -E not test(/(^|::)sys_/)"
                 ),
             "{}",
             jobs[0]
         );
         assert!(
-            jobs[1].starts_with("try-linux-22.04 (the tests on Linux 22.04")
-                && jobs[1].ends_with("part tests): $ cargo xtask ci --tiers --top 20"),
+            jobs[1].starts_with("try-windows-system (the Windows A/B of tier 3")
+                && jobs[1].contains(
+                    "part ab-system): $ cargo xtask ab --base ../ab-base --label main --top 20 \
+                     --keep-going -- -E (test(/(^|::)sys_/)) or (kind(lib)"
+                ),
             "{}",
             jobs[1]
         );
         assert!(
-            jobs[2].starts_with("try-linux (the binary's size")
-                && jobs[2].ends_with(&format!(
+            jobs[2].starts_with("try-linux-22.04 (the tests on Linux 22.04")
+                && jobs[2].ends_with("part tests): $ cargo xtask ci --tiers --top 20"),
+            "{}",
+            jobs[2]
+        );
+        assert!(
+            jobs[3].starts_with("try-linux (the binary's size")
+                && jobs[3].ends_with(&format!(
                     "part size): $ cargo xtask size --check --against-main{}",
                     size_target()
                 )),
             "{}",
-            jobs[2]
+            jobs[3]
         );
         assert!(
             notes
@@ -5047,12 +5393,20 @@ mod tests {
             "my-base",
         ])
         .unwrap();
+        for half in &notes[..2] {
+            assert!(
+                half.contains("--label my-base --top 20 --keep-going --count 3 -- -E"),
+                "{notes:?}"
+            );
+        }
+        assert!(notes[2].ends_with("ci --tiers --top 20"), "{notes:?}");
+        assert!(!notes[3].contains("--count"), "{notes:?}");
+        // The whole run is what a dry run shows, and it says that a dispatch
+        // leaves some out.
         assert!(
-            notes[0].ends_with("--label my-base --top 20 --keep-going --count 3"),
+            notes.iter().any(|note| note.contains("`--full` runs all")),
             "{notes:?}"
         );
-        assert!(notes[1].ends_with("ci --tiers --top 20"), "{notes:?}");
-        assert!(!notes[2].contains("--count"), "{notes:?}");
     }
 
     #[test]
@@ -5075,9 +5429,14 @@ mod tests {
             .map(|(command, _)| command)
         };
         assert_eq!(
-            part("ab").unwrap(),
-            "ab --base ../ab-base --label main --top 20 --keep-going --count 4"
+            part("ab-tiers").unwrap(),
+            "ab --base ../ab-base --label main --top 20 --keep-going --count 4 -- -E not \
+             test(/(^|::)sys_/)"
         );
+        assert!(part("ab-system").unwrap().starts_with(
+            "ab --base ../ab-base --label main --top 20 --keep-going --count 4 -- -E \
+                     (test(/(^|::)sys_/)) or ("
+        ));
         assert_eq!(part("tests").unwrap(), "ci --tiers --top 20");
         assert_eq!(
             part("size").unwrap(),
@@ -5089,10 +5448,15 @@ mod tests {
             "{error}"
         );
         let error = planned(&["--final", "--part", "all"]).unwrap_err();
-        assert!(error.contains("ab, tests, size"), "{error}");
+        assert!(
+            error.contains("ab-tiers, ab-system, tests, size"),
+            "{error}"
+        );
+        // The part of a final run from before its A/B was split.
+        assert!(planned(&["--final", "--part", "ab"]).is_err());
         // A job given no `against` (a dispatch by hand) is told so before
         // anything is built, and does not look for a base that is not there.
-        let error = planned(&["--command", "final", "--part", "ab"]).unwrap_err();
+        let error = planned(&["--command", "final", "--part", "ab-system"]).unwrap_err();
         assert!(error.contains("needs `-f against=main`"), "{error}");
         assert_eq!(
             planned(&["--command", "final", "--part", "tests"])
@@ -5115,8 +5479,43 @@ mod tests {
             (&["--final", "--profile", "dist"], "`--profile"),
             (&["--command", "final -p x"], "takes no words"),
             (
-                &["--command", "test", "--part", "ab"],
+                &["--command", "test", "--part", "ab-tiers"],
                 "goes with `--final`",
+            ),
+            (&["--command", "test", "--full"], "goes with `--final`"),
+            (
+                &["--command", "test", "--narrow", "yes"],
+                "goes with `--final`",
+            ),
+            (
+                &["--final", "--dispatch", "b", "--full", "--reuse", "42"],
+                "does not go with `--reuse`",
+            ),
+            (
+                &["--final", "--part", "size", "--full", "--narrow", "yes"],
+                "does not go with `--reuse` or `--narrow`",
+            ),
+            (&["--final", "--reuse", "42"], "goes with `--dispatch`"),
+            (
+                &["--final", "--dispatch", "b", "--reuse", "main"],
+                "is not a run's id",
+            ),
+            (
+                &[
+                    "--final",
+                    "--dispatch",
+                    "b",
+                    "--reuse",
+                    "42",
+                    "--against",
+                    "other",
+                ],
+                "leave `--against` out",
+            ),
+            // A job is told what it may leave out; a dispatch works it out.
+            (
+                &["--final", "--dispatch", "b", "--narrow", "yes"],
+                "what the workflow tells a final run's job",
             ),
         ] {
             let error = Inputs::parse(&strings(arguments)).unwrap_err();
@@ -5140,8 +5539,104 @@ mod tests {
             format!(
                 "workflow run try --ref b -f command=final -f count=3 -f against={HASH} \
                  -f label=main"
-            )
+            ),
+            "a dispatch that says nothing of narrowing is the whole run"
         );
+        // What it may leave out goes in an input of its own, so that the
+        // command, which the workflow's conditions read, is always `final`.
+        for (narrow, word) in [
+            (Narrow::Diff, "yes".to_owned()),
+            (
+                Narrow::Reuse(Earlier {
+                    run: 42,
+                    head: HASH.to_owned(),
+                    base: HASH.to_owned(),
+                    ran: None,
+                }),
+                format!("42:{HASH}:{HASH}:all"),
+            ),
+        ] {
+            let sent = Inputs {
+                narrow: Some(narrow.clone()),
+                ..inputs.clone()
+            };
+            let arguments = dispatch_arguments("b", &sent);
+            assert!(arguments.contains(&"command=final".to_owned()));
+            assert!(
+                arguments.contains(&format!("narrow={word}")),
+                "{arguments:?}"
+            );
+            // And a job reads it back.
+            let read =
+                Inputs::parse(&strings(&["--final", "--part", "size", "--narrow", &word])).unwrap();
+            assert_eq!(read.narrow, Some(narrow));
+        }
+        // Empty is what the workflow passes for a run dispatched by hand.
+        let whole =
+            Inputs::parse(&strings(&["--final", "--part", "size", "--narrow", ""])).unwrap();
+        assert_eq!(whole.narrow, None);
+        assert!(super::allowed(None).unwrap_err().is_full());
+        // So is anything it does not read: never a run with less in it, and
+        // never a guess.
+        for odd in [
+            "no",
+            "YES",
+            "yes please",
+            "true",
+            "all",
+            "42",
+            "42:main:main:all",
+            &format!("42:{HASH}:{HASH}"),
+            &format!("42:{HASH}:{HASH}:"),
+        ] {
+            let read =
+                Inputs::parse(&strings(&["--final", "--part", "size", "--narrow", odd])).unwrap();
+            let whole = super::allowed(read.narrow.as_ref()).unwrap_err();
+            assert!(whole.is_full(), "{odd}: {whole:?}");
+        }
+        let yes = super::allowed(Some(&Narrow::Diff));
+        assert_eq!(yes, Ok(None));
+    }
+
+    /// The A/B of a few crates: each half builds and runs those, and nothing
+    /// else changes.
+    #[test]
+    fn a_narrowed_half_names_its_crates_and_the_other_parts_are_whole() {
+        let inputs = Inputs::parse(&strings(&[
+            "--final",
+            "--part",
+            "ab-tiers",
+            "--against",
+            HASH,
+            "--label",
+            "main",
+        ]))
+        .unwrap();
+        let crates = ["cineris-cli".to_owned(), "cineris-core".to_owned()];
+        let of = |part: &str| {
+            inputs
+                .for_part(part, Some(&crates))
+                .unwrap()
+                .command()
+                .unwrap()
+                .join(" ")
+        };
+        assert_eq!(
+            of("ab-tiers"),
+            "ab --base ../ab-base --label main --top 20 --keep-going -p cineris-cli -p \
+             cineris-core -- -E not test(/(^|::)sys_/)"
+        );
+        let system = of("ab-system");
+        assert!(
+            system.contains(
+                "-p cineris-cli -p cineris-core -p cineris-base -p cineris-term -p cineris-tools \
+                 -- -E (test(/(^|::)sys_/) and (package(=cineris-cli) or \
+                 package(=cineris-core))) or ("
+            ),
+            "{system}"
+        );
+        assert_eq!(of("tests"), "ci --tiers --top 20");
+        assert!(!of("size").contains("-p "));
     }
 
     #[test]
@@ -5175,10 +5670,12 @@ mod tests {
 
     #[test]
     fn a_final_part_runs_only_on_its_own_system() {
-        assert!(check_runner("ab", true).is_ok());
+        assert!(check_runner("ab-tiers", true).is_ok());
+        assert!(check_runner("ab-system", true).is_ok());
+        assert!(check_runner("ab-system", false).is_err());
         assert!(check_runner("tests", false).is_ok());
         assert!(check_runner("size", false).is_ok());
-        let error = check_runner("ab", false).unwrap_err();
+        let error = check_runner("ab-tiers", false).unwrap_err();
         assert!(error.contains("windows-latest"), "{error}");
         assert!(check_runner("size", true).is_err());
         assert!(check_runner("other", true).is_err());
@@ -5218,7 +5715,7 @@ mod tests {
         assert_eq!(
             workflow
                 .matches(
-                    "if: inputs.against != '' && (inputs.command != 'final' || matrix.runner.part == 'ab')"
+                    "if: inputs.against != '' && (inputs.command != 'final' || startsWith(matrix.runner.part, 'ab-'))"
                 )
                 .count(),
             2,
@@ -5257,6 +5754,35 @@ mod tests {
             2,
             "both runners pass it on"
         );
+        // What a job may leave out reaches both runners, and is empty, the
+        // whole run, unless a dispatch fills it.
+        assert_eq!(
+            workflow.matches("TRY_NARROW: ${{ inputs.narrow }}").count(),
+            2
+        );
+        assert_eq!(
+            workflow
+                .matches("added+=(--narrow \"$TRY_NARROW\")")
+                .count()
+                + workflow
+                    .matches("$added += @('--narrow', $env:TRY_NARROW)")
+                    .count(),
+            2
+        );
+        let (_, input) = workflow.split_once("\n      narrow:\n").unwrap();
+        let (input, _) = input.split_once("\n      scratch:\n").unwrap();
+        assert!(input.contains("Empty: the full run."), "{input}");
+        assert!(input.ends_with("default: \"\""), "{input}");
+        // The halves' records are kept.
+        assert!(workflow.contains("            target/ab/final.json\n"));
+        // Each half's job is the one its reader looks for.
+        for half in Half::BOTH {
+            let part = FINAL_PARTS
+                .iter()
+                .find(|part| part.part == half.part())
+                .expect("a part for each half");
+            assert_eq!(format!("try-{}", part.job), half.job());
+        }
     }
 
     #[test]

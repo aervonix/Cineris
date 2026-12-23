@@ -546,8 +546,8 @@ caught-by:
 rule: A dry run says that a dispatch would resolve --against REF.
 file: xtask/src/try_run.rs
 in: plan
-find: if inputs.dispatch.is_none()
-replace: if inputs.dispatch.is_some()
+find: if inputs.dispatch.is_none() && let Some(against)
+replace: if inputs.dispatch.is_some() && let Some(against)
 caught-by:
     try_run::tests::a_dry_run_says_it_would_resolve_against_and_asks_nothing
 

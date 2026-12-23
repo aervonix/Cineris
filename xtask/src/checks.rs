@@ -401,6 +401,10 @@ fn xtask_copy_name() -> String {
 pub(crate) const START_PROBE: &str = "kind(lib) & (package(cineris-base) | package(cineris-term) \
                                       | package(cineris-tools)) & not test(/(^|::)sys_/)";
 
+/// The crates [`START_PROBE`] names: a build that leaves other crates out
+/// must hold these to run it.
+pub(crate) const START_PROBE_CRATES: [&str; 3] = ["cineris-base", "cineris-term", "cineris-tools"];
+
 /// `cargo nextest archive` for the blocking test job: the build `ci test`
 /// makes, in the same profile with the same features, written to `file`.
 pub(crate) fn archive_command(file: &Path) -> Vec<String> {

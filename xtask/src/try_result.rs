@@ -29,6 +29,7 @@ use serde_json::Value;
 
 use crate::Result;
 use crate::ci_log;
+use crate::final_run::{self, Half};
 use crate::junit::{self, TestCase};
 use crate::records;
 use crate::runs;
@@ -78,6 +79,15 @@ pub(crate) struct Request {
     pub(crate) queued_warn: u64,
     /// Print what the tests whose names contain this printed.
     pub(crate) output: Option<String>,
+    /// The tables of a final run's A/B were shown, both halves together: set
+    /// by [`run`], and by no flag.
+    pub(crate) joined: bool,
+}
+
+/// Whether the job `name` is a half of a final run's A/B whose tables were
+/// shown with the other's.
+fn joined(request: &Request, name: &str) -> bool {
+    request.joined && Half::BOTH.iter().any(|half| half.job() == name)
 }
 
 impl Request {
@@ -90,6 +100,7 @@ impl Request {
             tail: TAIL,
             queued_warn: runs::QUEUED_WARN_MINUTES,
             output: None,
+            joined: false,
         };
         let mut rest = arguments.iter();
         while let Some(argument) = rest.next() {
@@ -228,7 +239,13 @@ pub(crate) fn chosen_jobs<'a>(status: &'a Status, os: Option<&str>) -> Result<Ve
     let chosen: Vec<&Job> = tried
         .iter()
         .copied()
-        .filter(|job| os.is_none_or(|os| runner(job).as_deref() == Some(os)))
+        .filter(|job| {
+            // A final run's tier 3 half is Windows' as the other half is.
+            os.is_none_or(|os| {
+                runner(job).as_deref() == Some(os)
+                    || os == "windows" && job.name == Half::System.job()
+            })
+        })
         .collect();
     if chosen.is_empty() {
         return Err(format!(
@@ -577,6 +594,9 @@ pub(crate) fn job_result(
         // block below, not as failures of the run.
         let skipped = sides.skipped.clone();
         match records::complete_rounds(sides) {
+            Some(_) if joined(request, name) => {
+                let _ = writeln!(result.text, "Its half of the A/B is in the tables above.\n");
+            }
             Some(sides) => {
                 let one = records::compare(os, &sides);
                 let against = log_text
@@ -880,7 +900,7 @@ fn os_of(name: &str) -> Os {
 
 /// `cargo xtask try-result RUN [--os …] [--top N] [--tail N]`.
 pub(crate) fn run(arguments: &[String]) -> Result<()> {
-    let request = Request::parse(arguments)?;
+    let mut request = Request::parse(arguments)?;
     let run = request.run;
     let id = run.to_string();
     let viewed = runs::gh(&[
@@ -909,13 +929,47 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
             runs::queued_note(&viewed, run, runs::now_seconds(), request.queued_warn)?,
         ));
     }
+    let windows = request.os.as_deref().is_none_or(|os| os == "windows");
+    let halves =
+        final_run::halves_of(&status, &|name| runs::artifact_dir(run, name)).filter(|_| windows);
+    // A final run says first whether it was whole.
+    let mut problems = Vec::new();
+    if let Some(halves) = &halves {
+        let (text, wrong) = final_run::report(halves, &final_run::read_halves);
+        print!("{text}");
+        problems.extend(wrong);
+    }
     println!(
         "try run {run} at {}: {}\n",
         status.sha,
         status.conclusion.as_deref().unwrap_or("no conclusion")
     );
     let ended = conclusion_read(&status, &jobs, request.os.is_some());
-    let mut problems = Vec::new();
+    if halves.is_some() {
+        let read = records::ab_compared(run);
+        match read {
+            Ok(read) => {
+                for note in &read.passed {
+                    if note.contains("half") {
+                        println!("{note}");
+                    }
+                }
+                for (_, note) in &read.notes {
+                    println!("{note}");
+                }
+                for one in &read.compared {
+                    request.joined = true;
+                    println!(
+                        "A/B, both halves, the PR against main:\n\n{}\n{}",
+                        records::ab_section(run, "main", one),
+                        records::ab_detail_text(one, "main", request.top)
+                    );
+                }
+            }
+            // No half kept a round: said above, by the verdict.
+            Err(error) => println!("(no A/B tables: {error})\n"),
+        }
+    }
     let mut together = Vec::new();
     let several = jobs.len() > 1;
     for job in jobs {
@@ -1257,6 +1311,7 @@ mod tests {
                 tail: 9,
                 queued_warn: 10,
                 output: None,
+                joined: false,
             }
         );
         assert_eq!(

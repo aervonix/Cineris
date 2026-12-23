@@ -35,6 +35,8 @@ mod corpus;
 mod decide;
 mod decision;
 mod dependents;
+mod final_rule;
+mod final_run;
 mod flaky;
 mod git_read;
 mod job_ab;

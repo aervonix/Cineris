@@ -1810,8 +1810,8 @@ caught-by:
 rule: `--os` narrows to that runner's job alone, and `linux` is not the Ubuntu 22.04 runner.
 file: xtask/src/try_result.rs
 in: chosen_jobs
-find: .filter(|job| os.is_none_or(|os| runner(job).as_deref() == Some(os)))
-replace: .filter(|job| os.is_none_or(|os| runner(job).is_some_and(|name| name.starts_with(os))))
+find: runner(job).as_deref() == Some(os)
+replace: runner(job).is_some_and(|name| name.starts_with(os))
 caught-by:
     try_result::tests::the_jobs_of_a_try_run_are_chosen_by_runner
 
