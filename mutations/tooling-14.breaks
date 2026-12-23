@@ -176,3 +176,25 @@ replace: (Tier::System, Os::Windows) => 90.0
 caught-by:
     tiers::tests::the_system_tier_has_more_room_on_windows
     tiers::tests::the_summary_page_has_the_same_numbers
+
+# ------------------- Linux's test job has the main branch's build
+
+[break] linux-build-not-dated
+rule: The checkout is dated against the restored build before anything is built, on Linux as on Windows: without it every crate is built again.
+file: .github/workflows/ci.yml
+packages: xtask
+occurrence: 1
+find: run: bash .github/scripts/date-the-checkout.sh "$RESTORED"
+replace: run: true
+caught-by:
+    checkout_dates::each_job_that_builds_the_tests_restores_dates_and_saves_in_that_order
+
+[break] linux-main-restores-its-own-build
+rule: The main branch builds every crate afresh, so that a saved build is one commit's whole build.
+file: .github/workflows/ci.yml
+packages: xtask
+occurrence: 1
+find: if: steps.changes.outputs.code == 'true' && github.ref != 'refs/heads/main'
+replace: if: steps.changes.outputs.code == 'true'
+caught-by:
+    checkout_dates::each_job_that_builds_the_tests_restores_dates_and_saves_in_that_order

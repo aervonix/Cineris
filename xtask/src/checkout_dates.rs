@@ -1,5 +1,5 @@
-//! The tests of `.github/scripts/date-the-checkout.sh`, which the Windows
-//! test job runs after it restores the main branch's build of the
+//! The tests of `.github/scripts/date-the-checkout.sh`, which Linux's test job
+//! and Windows' build job run after they restore the main branch's build of the
 //! workspace's crates (`docs/testing-and-ci.md`, "The workspace's own build,
 //! cached"). It decides what cargo takes as built, so a mistake in it serves
 //! a stale build with every test green: these run it, with the bash CI runs
@@ -231,4 +231,72 @@ fn sys_whatever_the_script_cannot_be_sure_of_leaves_every_date_alone() {
     let said = date(&repository, &key);
     left_alone(&repository, &said);
     assert!(said.contains(".gitattributes"), "{said}");
+}
+
+/// The jobs of `ci.yml` that build the tests, on each system: each restores
+/// the main branch's build after rust-cache has cleaned its own, dates the
+/// checkout against it before anything is built, and saves one after its
+/// build, on the main branch alone. A step out of this order builds every
+/// crate again, or saves a build that is not whole, with every check green.
+#[test]
+fn each_job_that_builds_the_tests_restores_dates_and_saves_in_that_order() {
+    let workflow = fs::read_to_string(crate::workspace::root().join(".github/workflows/ci.yml"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    for (job, builds) in [
+        ("test", "-- ci test\n"),
+        ("build-windows", "-- ci test --archive"),
+    ] {
+        let (_, rest) = workflow.split_once(&format!("\n  {job}:\n")).unwrap();
+        let end = rest
+            .match_indices("\n  ")
+            .find(|(at, _)| !rest[at + 3..].starts_with([' ', '#', '\n']))
+            .map_or(rest.len(), |(at, _)| at);
+        let job_text = &rest[..end];
+        let at = |what: &str| {
+            assert_eq!(job_text.matches(what).count(), 1, "{job}: {what}");
+            job_text.find(what).unwrap()
+        };
+        let order = [
+            at("uses: Swatinem/rust-cache@"),
+            at("id: checkout-settings\n"),
+            at("uses: actions/cache/restore@"),
+            at("run: bash .github/scripts/date-the-checkout.sh \"$RESTORED\"\n"),
+            at(builds),
+            at("uses: actions/cache/save@"),
+        ];
+        assert!(order.is_sorted(), "{job}: {order:?}");
+        // One key and one set of folders, saved as they are restored.
+        assert_eq!(
+            job_text
+                .matches("path: ${{ env.WORKSPACE_BUILD }}\n")
+                .count(),
+            2,
+            "{job}"
+        );
+        let key = "workspace-build-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ \
+                   steps.checkout-settings.outputs.hash }}-";
+        assert_eq!(
+            job_text
+                .matches(&format!(" key: {key}${{{{ github.sha }}}}\n"))
+                .count(),
+            2,
+            "{job}"
+        );
+        assert_eq!(
+            job_text.matches(&format!("restore-keys: {key}\n")).count(),
+            1,
+            "{job}"
+        );
+        // The main branch builds afresh, and is the one that saves.
+        assert!(job_text.contains(
+            "if: steps.changes.outputs.code == 'true' && github.ref != 'refs/heads/main'\n"
+        ));
+        assert!(job_text.contains(
+            "if: success() && steps.changes.outputs.code == 'true' && github.ref == \
+             'refs/heads/main'\n"
+        ));
+        assert!(job_text.contains("if: steps.workspace-build.outcome == 'success'\n"));
+    }
+    assert!(workflow.contains("\n  WORKSPACE_BUILD: |\n    target/ci\n    target/debug\n"));
 }

@@ -37,6 +37,19 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_NET_RETRY: "10"
   RUSTUP_MAX_RETRIES: "10"
+  # The build the test job on Linux and the build job on Windows cache beside
+  # rust-cache: every file cargo made in the `ci` profile the tests build in
+  # and the `dev` one `cargo run --package xtask` builds xtask in, the
+  # third-party crates' included (docs/testing-and-ci.md, "The workspace's
+  # own build, cached"). The third-party crates are here as well as in
+  # rust-cache's entry because rust-cache, when its key is not matched whole
+  # (a pull request that changes a manifest or Cargo.lock), deletes every
+  # restored file built more than a week before; this entry is saved on every
+  # push to main, so a pull request rebuilds only the crates whose version or
+  # features it changes.
+  WORKSPACE_BUILD: |
+    target/ci
+    target/debug
 
 # Every job starts by asking whether the pull request touches anything other
 # than documentation (.github/actions/changes). If it does not, the job's
@@ -149,6 +162,35 @@ jobs:
         uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: cargo-nextest@0.9.151
+      # The main branch's build of the whole workspace, as `build-windows`
+      # restores it and for the reasons said there: every run but the main
+      # branch's reads the newest, and only the main branch saves one.
+      - name: The checkout's settings, for the key of the workspace's build
+        id: checkout-settings
+        if: steps.changes.outputs.code == 'true'
+        shell: bash
+        run: |
+          hash=$({
+            git config --get core.autocrlf || echo "no autocrlf"
+            git config --get core.eol || echo "no eol"
+            git ls-files -s -- ':(glob)**/.gitattributes'
+            cat .git/info/attributes 2>/dev/null || echo "no info/attributes"
+          } | sha256sum | cut -c1-16)
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+      - name: Restore the main branch's build of the workspace's crates
+        id: workspace-build
+        if: steps.changes.outputs.code == 'true' && github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.WORKSPACE_BUILD }}
+          key: workspace-build-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ steps.checkout-settings.outputs.hash }}-${{ github.sha }}
+          restore-keys: workspace-build-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ steps.checkout-settings.outputs.hash }}-
+      - name: Date the checkout against that build
+        if: steps.workspace-build.outcome == 'success'
+        shell: bash
+        env:
+          RESTORED: ${{ steps.workspace-build.outputs.cache-matched-key }}
+        run: bash .github/scripts/date-the-checkout.sh "$RESTORED"
       - name: Tests
         if: steps.changes.outputs.code == 'true'
         id: tests
@@ -165,6 +207,15 @@ jobs:
       - name: Say that every test passed
         if: success() && steps.changes.outputs.code == 'true'
         run: echo "::notice title=test-linux::Every test passed. A cancellation after this is the job's time limit, not a failure."
+      # For the runs after it, under a key that ends in its commit. Its tests
+      # passed: a build whose tests failed is as whole, and the build before it
+      # serves until the next push.
+      - name: Save this build of the workspace's crates (main branch)
+        if: success() && steps.changes.outputs.code == 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.WORKSPACE_BUILD }}
+          key: workspace-build-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ steps.checkout-settings.outputs.hash }}-${{ github.sha }}
       # Every test's time, which the log does not show for a test under two
       # seconds. `cargo xtask ci --tiers --from junit.xml` reads it
       # (docs/testing-and-ci.md, "A CI run's test times"). It is kept when
@@ -205,20 +256,6 @@ jobs:
     # As the Linux test job's, and for the same reason: only main saves the
     # build caches, and a main run must be able to build from cold.
     timeout-minutes: ${{ github.event_name == 'pull_request' && 5 || 12 }}
-    env:
-      # The build this job caches beside rust-cache: every file cargo made
-      # in the `ci` profile the tests build in and the `dev` one `cargo run
-      # --package xtask` builds xtask in, the third-party crates' included
-      # (docs/testing-and-ci.md, "The workspace's own build, cached"). The
-      # third-party crates are here as well as in rust-cache's entry because
-      # rust-cache, when its key is not matched whole (a pull request that
-      # changes a manifest or Cargo.lock), deletes every restored file built
-      # more than a week before; this entry is saved on every push to main,
-      # so a pull request rebuilds only the crates whose version or features
-      # it changes.
-      WORKSPACE_BUILD: |
-        target/ci
-        target/debug
     steps:
       # Two commits deep, for .github/actions/changes; dating the files
       # against a restored build fetches the one commit it needs.
