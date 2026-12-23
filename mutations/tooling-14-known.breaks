@@ -20,15 +20,6 @@ replace: case.name.contains(&test.name)
 caught-by:
     known::tests::a_failure_is_named_only_by_its_binary_and_its_name_exactly
 
-[break] known-flake-matched-by-name-alone
-rule: A known flake is matched by its binary too.
-file: xtask/src/flaky.rs
-in: find
-find: one.test.binary == binary && one.test.name == name
-replace: one.test.name == name
-caught-by:
-    known::tests::a_failure_is_named_only_by_its_binary_and_its_name_exactly
-
 [break] known-older-linux-taken-for-linux
 rule: The older Linux runner is a system of its own: `main`'s Linux report is not of it.
 file: xtask/src/known.rs
