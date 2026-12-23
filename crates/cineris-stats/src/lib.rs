@@ -34,3 +34,7 @@ pub use record::{
 };
 pub use recorder::{DEFAULT_RETENTION, Flushed, GiveUp, Recorder, RecorderOptions};
 pub use store::{Aggregates, Found, LimitsFile, StatsDir, month_of, reads};
+
+fn a_tree_that_does_not_build() -> u32 {
+    "text"
+}
