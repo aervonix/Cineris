@@ -29,7 +29,7 @@ The PR's run is 45951972676, at `72f566b`.
 
 <!-- end of what cargo xtask ci-times wrote -->
 
-`main` at `e3c0175`, which the pull request is on, has no successful run: its `test-windows` failed its tier check (run 45951053644, the integration tier at 152% of its budget on an 8 ms runner, [main-windows-tiers-over-budget-on-slow-runners](../../outstanding/main-windows-tiers-over-budget-on-slow-runners.md)), so "Main" is its run before. The pull request's run builds every crate the merge of step 25's fixes changed, against the build `main` saved at `5eda620`: most of the workspace.
+`main` at `e3c0175`, which the pull request is on, has no successful run: its `test-windows` failed its tier check (run 45951053644, the integration tier at 152% of its budget on an 8 ms runner, `main-windows-tiers-over-budget-on-slow-runners`, now in [the-windows-integration-tier-is-over-its-budget-on-main](../../outstanding/the-windows-integration-tier-is-over-its-budget-on-main.md)), so "Main" is its run before. The pull request's run builds every crate the merge of step 25's fixes changed, against the build `main` saved at `5eda620`: most of the workspace.
 
 ## Each job, and the time to the last required job
 

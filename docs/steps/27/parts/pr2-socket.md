@@ -83,7 +83,7 @@ A race the first round of the core work found, a client that opened the session 
 
 ## Open items
 
-- **Opened:** [sessions-kept-with-no-client](../../../outstanding/sessions-kept-with-no-client.md) (what a kept session costs, and what ends one), and [windows-tier-2-at-its-budget](../../../outstanding/windows-tier-2-at-its-budget.md) (the A/B below; `main` alone at 97% on the slower runners).
+- **Opened:** [sessions-kept-with-no-client](../../../outstanding/sessions-kept-with-no-client.md) (what a kept session costs, and what ends one), and `windows-tier-2-at-its-budget`, now in [the-windows-integration-tier-is-over-its-budget-on-main](../../../outstanding/the-windows-integration-tier-is-over-its-budget-on-main.md) (the A/B below; `main` alone at 97% on the slower runners).
 - **Settled:** `session-list-paging-by-index` and `a-history-reads-pages-can-move-an-item` (the cursors), `an-observer-that-ends-a-session` and `a-closed-view-can-still-answer` (the close rules, approved by the owner), and `secret-filter-on-what-clients-are-sent` (left unfiltered, the owner's answer).
 - **Left as they are:** a grant's stop conditions other than `time` are not judged (said in `within_grant`'s comment); the notice of a grant's limits reaches every client of the session (accepted by the coordinator); the judge of a supervisor's answer builds an engine on the thread that answers.
 
@@ -102,7 +102,7 @@ A race the first round of the core work found, a client that opened the session 
 | Windows | 2, integration | 22.6 s | 21.1 s | +1.5 s | 40 s |
 | Windows | 3, system | 51.1 s | 51.3 s | −0.3 s | 90 s |
 
-On a slower Windows runner (8 ms a process start; `try` run 43985112180) tier 2 read 40.9 s against `main`'s 38.8 s, past its warning: the coordinator accepted it for this pull request, and [windows-tier-2-at-its-budget](../../../outstanding/windows-tier-2-at-its-budget.md) leaves the budget to the owner. The first Linux run of the final A/B failed on `cineris-index`'s memory-peak test, a known item ([a-memory-peak-test-near-its-limit](../../../outstanding/a-memory-peak-test-near-its-limit.md)), and passed again.
+On a slower Windows runner (8 ms a process start; `try` run 43985112180) tier 2 read 40.9 s against `main`'s 38.8 s, past its warning: the coordinator accepted it for this pull request, and `windows-tier-2-at-its-budget`, now in [the-windows-integration-tier-is-over-its-budget-on-main](../../../outstanding/the-windows-integration-tier-is-over-its-budget-on-main.md) leaves the budget to the owner. The first Linux run of the final A/B failed on `cineris-index`'s memory-peak test, a known item ([a-memory-peak-test-near-its-limit](../../../outstanding/a-memory-peak-test-near-its-limit.md)), and passed again.
 
 ## The binary's size
 

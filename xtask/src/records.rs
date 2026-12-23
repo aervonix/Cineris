@@ -1486,7 +1486,7 @@ mod tests {
         );
         assert!(
             text.contains(
-                "| Tier 3, system (60 s on Linux, 90 s on Windows) | 3.0 s | 3.0 s | 6.0 s |"
+                "| Tier 3, system (60 s on Linux, 110 s on Windows) | 3.0 s | 3.0 s | 6.0 s |"
             ),
             "{text}"
         );
@@ -1531,11 +1531,11 @@ mod tests {
             "{section}"
         );
         assert!(
-            section.contains("| 2, integration | 1.0 s (1 tests) | 2.0 s (1) | −1.0 s | 40 s |"),
+            section.contains("| 2, integration | 1.0 s (1 tests) | 2.0 s (1) | −1.0 s | 60 s |"),
             "{section}"
         );
         assert!(
-            section.contains("| 3, system | 3.0 s (1 tests) | 3.0 s (1) | +0.0 s | 90 s |"),
+            section.contains("| 3, system | 3.0 s (1 tests) | 3.0 s (1) | +0.0 s | 110 s |"),
             "{section}"
         );
         assert!(
@@ -1545,7 +1545,7 @@ mod tests {
             "{pr}"
         );
         assert!(
-            pr.contains("| 2, integration | −1.0 s (1.0 s of 40) |"),
+            pr.contains("| 2, integration | −1.0 s (1.0 s of 60) |"),
             "{pr}"
         );
     }
@@ -2225,7 +2225,7 @@ mod tests {
         );
         // 6.004 s above 1.004 s, not above 4 ms.
         assert!(
-            text.contains("| Tier 3, system (60 s on Linux, 90 s on Windows) | 5.0 s |"),
+            text.contains("| Tier 3, system (60 s on Linux, 110 s on Windows) | 5.0 s |"),
             "{text}"
         );
     }

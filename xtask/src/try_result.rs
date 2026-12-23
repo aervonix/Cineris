@@ -1982,7 +1982,7 @@ mod tests {
             "{}",
             result.text
         );
-        assert!(result.text.contains("90 s"), "{}", result.text);
+        assert!(result.text.contains("110 s"), "{}", result.text);
         assert!(result.problems.is_empty(), "{:?}", result.problems);
         assert!(!result.text.contains("FAILED"), "{}", result.text);
         let _ = std::fs::remove_dir_all(dir);

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::Result;
+use crate::ci_verdict::{self, OnlyTime, TIER_BUDGETS};
 use crate::mutate;
 use crate::rules;
 use crate::runs::{self, Source};
@@ -355,7 +356,9 @@ pub(crate) fn require_nextest() -> Result<()> {
 /// still fits the time budget). Building and running are separate steps so
 /// that their times are reported separately, and so are the job's two runs
 /// ([`ci_runs`]).
-fn ci_test_steps() -> Vec<Step> {
+///
+/// With them, what notes whether the tier budgets failed on time alone.
+fn ci_test_steps() -> (Vec<Step>, OnlyTime) {
     let mut build = ci_run(&[]);
     build.push("--no-run".to_owned());
     let mut all = vec![
@@ -371,8 +374,12 @@ fn ci_test_steps() -> Vec<Step> {
     all.extend(run_steps(ci_runs(&[], &[], true), true));
     // Each test has its own limit in .config/nextest.toml. This checks
     // what the tests of each tier took together.
-    all.push(Step::function("tier budgets", tiers::check_ci_report));
-    all
+    let time = OnlyTime::default();
+    let noted = time.clone();
+    all.push(Step::closure(TIER_BUDGETS, move || {
+        noted.note(tiers::check_ci_report())
+    }));
+    (all, time)
 }
 
 /// The file of the tests' archive in the folder `ci test --archive DIR`
@@ -527,8 +534,9 @@ pub(crate) fn from_archive_run(root: &Path, filter: &str) -> Vec<String> {
 /// The steps of `ci test PART --from-archive DIR`: the archive extracted
 /// over this checkout, the part's runs, and the tier budgets of its tiers.
 /// The system part runs its start probe first ([`START_PROBE`]), and keeps
-/// its report apart from the job's.
-fn ci_part_steps(part: tiers::Part, dir: PathBuf) -> Vec<Step> {
+/// its report apart from the job's. With them, what notes whether the tier
+/// budgets failed on time alone.
+fn ci_part_steps(part: tiers::Part, dir: PathBuf) -> (Vec<Step>, OnlyTime) {
     // Whether the archive was extracted, and into the checkout it was built
     // in: every later step needs it, and none runs a test without it. The
     // steps run whatever an earlier one did, so each asks.
@@ -599,11 +607,13 @@ fn ci_part_steps(part: tiers::Part, dir: PathBuf) -> Vec<Step> {
             }));
         }
     }
-    all.push(Step::closure("tier budgets", move || {
+    let time = OnlyTime::default();
+    let noted = time.clone();
+    all.push(Step::closure(TIER_BUDGETS, move || {
         needs(&extracted)?;
-        tiers::check_ci_part(part)
+        noted.note(tiers::check_ci_part(part))
     }));
-    all
+    (all, time)
 }
 
 /// The system tests, tier 3, as `.config/nextest.toml` picks them: by name.
@@ -921,9 +931,9 @@ pub(crate) fn ci(arguments: &[String]) -> Result<()> {
         ["test"] => {
             require_nextest()?;
             let skips = crate::skips::Run::start(&workspace::root());
-            let mut all = ci_test_steps();
+            let (mut all, time) = ci_test_steps();
             all.push(skips_step(skips));
-            steps::run("Tests", all)
+            run_test_job("Tests", all, &time)
         }
         ["test", "--archive", dir] => {
             require_nextest()?;
@@ -940,9 +950,9 @@ pub(crate) fn ci(arguments: &[String]) -> Result<()> {
                 tiers::Part::System => "The system tests, from the tests' archive",
             };
             let skips = crate::skips::Run::start(&workspace::root());
-            let mut all = ci_part_steps(part, PathBuf::from(dir));
+            let (mut all, time) = ci_part_steps(part, PathBuf::from(dir));
             all.push(skips_step(skips));
-            steps::run(title, all)
+            run_test_job(title, all, &time)
         }
         [] => {
             require_nextest()?;
@@ -951,12 +961,20 @@ pub(crate) fn ci(arguments: &[String]) -> Result<()> {
                 .filter_map(|name| check_step(name))
                 .collect();
             let skips = crate::skips::Run::start(&workspace::root());
-            all.extend(ci_test_steps());
+            all.extend(ci_test_steps().0);
             all.push(skips_step(skips));
             steps::run("Everything that blocks a pull request", all)
         }
         _ => Err(CI_USAGE.to_owned()),
     }
+}
+
+/// Runs the steps of a blocking test job, and says to the workflow what
+/// they came to (`crate::ci_verdict`).
+fn run_test_job(title: &str, all: Vec<Step>, time: &OnlyTime) -> Result<()> {
+    let output = ci_verdict::output_file();
+    let failed = ci_verdict::run(output.as_deref(), time, || steps::run_all(title, all));
+    steps::outcome(&failed)
 }
 
 /// Whether `cargo xtask ci` would take `arguments`, which it reads and runs
@@ -2148,7 +2166,7 @@ mod tests {
     #[test]
     fn a_parts_runs_wait_for_the_extraction() {
         for part in [crate::tiers::Part::Tiers, crate::tiers::Part::System] {
-            let steps = super::ci_part_steps(part, PathBuf::from("no-such-archive-folder"));
+            let (steps, _) = super::ci_part_steps(part, PathBuf::from("no-such-archive-folder"));
             assert_eq!(steps[0].name, "extract the tests");
             assert!(steps.len() >= 3, "{part:?}");
             // The first step not run: every other refuses, running nothing.

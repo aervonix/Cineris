@@ -1,6 +1,6 @@
 # Answered in the change to Windows' tiers 1 and 2 one at a time, on 2026-12-04
 
-A change outside the numbered steps, given by the maintainers: every session's pull requests read Windows' integration tier (tier 2: 40 s, a warning above it, a failure at 60 s) near its failure line on slow hosted runners ([outstanding/main-windows-tiers-over-budget-on-slow-runners.md](../../outstanding/main-windows-tiers-over-budget-on-slow-runners.md)). The Windows tier 2 fix measured the lever and left it to the owner ([steps/windows-tier2/answered.md](../windows-tier2/answered.md), "Left for the maintainers"): tiers 1 and 2 one at a time in place of two. The owner took it on 2026-12-04.
+A change outside the numbered steps, given by the maintainers: every session's pull requests read Windows' integration tier (tier 2: 40 s, a warning above it, a failure at 60 s) near its failure line on slow hosted runners (`main-windows-tiers-over-budget-on-slow-runners`, now in [the-windows-integration-tier-is-over-its-budget-on-main](../../outstanding/the-windows-integration-tier-is-over-its-budget-on-main.md)). The Windows tier 2 fix measured the lever and left it to the owner ([steps/windows-tier2/answered.md](../windows-tier2/answered.md), "Left for the maintainers"): tiers 1 and 2 one at a time in place of two. The owner took it on 2026-12-04.
 
 ## What changed
 

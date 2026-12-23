@@ -105,7 +105,7 @@ One line an item: what it covers and who settles it. It is the place to look fir
 - [the-shell-version-after-a-shell-update](the-shell-version-after-a-shell-update.md): The first session after a shell is installed or updated has no shell version in its prompt, so the next resume is a `resume` epoch. Owner: step 33.
 - [the-top-of-a-tree-past-the-listing-cap](the-top-of-a-tree-past-the-listing-cap.md): A listing cut at 100,000 entries holds the first directories of a depth-first walk, not the top of the tree. Owner: a later index step, or step 33.
 - [the-trust-question-shows-no-diff-of-a-projects-changed-extension](the-trust-question-shows-no-diff-of-a-projects-changed-extension.md): The trust question shows a project's changed extension whole, with no diff against the version the person trusted. Owner: the maintainers.
-- [the-windows-integration-tier-is-over-its-budget-on-main](the-windows-integration-tier-is-over-its-budget-on-main.md): Tier 2 on Windows is over its 40 s budget on `main`, mostly in `cineris-core`'s integration tests, so a pull request can fail `test-windows-tiers` by the runner it draws. Owner: step 33 (performance), the maintainers.
+- [the-windows-integration-tier-is-over-its-budget-on-main](the-windows-integration-tier-is-over-its-budget-on-main.md): Windows' tiers 2 and 3 are over their budgets on `main`; the budgets are raised to 60 s and 110 s until step 33 makes the tests' work cheaper and brings them back to 40 s and 90 s. Owner: step 33 (performance), the maintainers.
 - [what-start-up-opens-traced](what-start-up-opens-traced.md): The blocking check that start-up opens no file outside an allow-list does not exist; the index's part is checked with a held gate. Owner: the next start-up step, or step 33.
 
 ### cineris-ext
@@ -267,7 +267,6 @@ One line an item: what it covers and who settles it. It is the place to look fir
 - [breaks-whose-lists-no-longer-say-how-they-are-caught](breaks-whose-lists-no-longer-say-how-they-are-caught.md): `mutate --check` passes a break that does not compile and a break that changes nothing, so a list can stop saying how its break is caught and no check says so until the breaks are run. Owner: a later tooling step.
 - [c-source-paths-in-a-windows-build](c-source-paths-in-a-windows-build.md): A Windows build of the shipped binary on a local machine keeps the build machine's folders in QuickJS's asserts, since MSVC has no flag the shipped build can give it to take them out. Owner: step 34.
 - [caught-by-names-in-a-blocking-job](caught-by-names-in-a-blocking-job.md): The nightly checks each `caught-by` against the tests that exist; whether a blocking job should too, at minutes more, is the owner's choice. Owner: the owner.
-- [main-windows-tiers-over-budget-on-slow-runners](main-windows-tiers-over-budget-on-slow-runners.md): On a slow Windows runner, `main`'s own integration and system tiers are over their budgets, so a pull request that lands on one shows warnings it did not cause. Owner: the maintainers, a CI-budgets step.
 - [mutate-does-not-read-the-skip-records](mutate-does-not-read-the-skip-records.md): `mutate` does not yet read the test kit's skip records, so a break whose every caught-by test skipped on the machine is still reported NOT CAUGHT there, not "not judged here". Owner: a later tooling step.
 - [perf-in-the-main-workflow](perf-in-the-main-workflow.md): `cargo xtask perf` is not yet run in the `main` workflow on both systems with stored baselines. Owner: a tooling step, or step 33.
 - [replace-and-the-comments-beside-a-match](replace-and-the-comments-beside-a-match.md): `replace` stacks a `--to`'s doc comment on the file's, and can leave a read-only file's temporary copy on Windows. Owner: a later tooling step.
@@ -281,7 +280,6 @@ One line an item: what it covers and who settles it. It is the place to look fir
 - [the-pr-size-jobs-rough-edges](the-pr-size-jobs-rough-edges.md): A script that waits for a whole `ci` run counts `pr-size` with the blocking jobs. Owner: a tooling step.
 - [timeout-report-for-tests-without-the-test-kit](timeout-report-for-tests-without-the-test-kit.md): A test using none of the test kit's waits gets no timeout report, since nextest lacks pre-timeout scripts. Owner: a later tooling step.
 - [typed-values-in-composite-actions](typed-values-in-composite-actions.md): The repo rule against event values in scripts reads `.github/workflows/` only, not composite actions under `.github/actions/`. Owner: a later tooling step.
-- [windows-tier-2-at-its-budget](windows-tier-2-at-its-budget.md): Windows' tier 2 is at its 40 s budget on the slower hosted runners: `main` alone reads 97% of it, and step 27's second pull request takes it past. Owner: the owner (the budget), then a tooling step.
 
 ### Windows
 

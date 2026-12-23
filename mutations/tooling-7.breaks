@@ -1889,7 +1889,7 @@ caught-by:
     try_result::tests::a_stress_run_prints_its_summary_and_fails_on_a_test_that_failed
 
 [break] try-result-holds-windows-to-linuxs-budgets
-rule: A runner is held to its OS's budgets: tier 3 has 90 s on Windows.
+rule: A runner is held to its OS's budgets: tier 3 has more room on Windows than on Linux.
 file: xtask/src/try_result.rs
 in: os_of
 find: if name.contains("windows") {

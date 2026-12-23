@@ -145,6 +145,20 @@ pub(crate) fn cargo_with<S: AsRef<OsStr>>(
 
 /// Runs the steps in order and reports. Fails if any step failed.
 pub(crate) fn run(title: &str, steps: Vec<Step>) -> Result<()> {
+    outcome(&run_all(title, steps))
+}
+
+/// [`run`]'s result, for the steps that failed.
+pub(crate) fn outcome(failed: &[&str]) -> Result<()> {
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("failed: {}", failed.join(", ")))
+    }
+}
+
+/// Runs the steps in order and reports, and names those that failed.
+pub(crate) fn run_all(title: &str, steps: Vec<Step>) -> Vec<&'static str> {
     let in_actions = env::var_os("GITHUB_ACTIONS").is_some();
     let mut results: Vec<(&'static str, Duration, Result<()>)> = Vec::new();
 
@@ -187,16 +201,11 @@ pub(crate) fn run(title: &str, steps: Vec<Step>) -> Result<()> {
 
     write_job_summary(title, &results, total);
 
-    let failed: Vec<&str> = results
+    results
         .iter()
         .filter(|(_, _, outcome)| outcome.is_err())
         .map(|(name, _, _)| *name)
-        .collect();
-    if failed.is_empty() {
-        Ok(())
-    } else {
-        Err(format!("failed: {}", failed.join(", ")))
-    }
+        .collect()
 }
 
 /// In GitHub Actions, the timings also go on the run's summary page, which is

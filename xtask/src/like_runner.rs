@@ -729,7 +729,7 @@ mod tests {
         // Windows: 1 s of cineris-llm's tier 2 is 2.2 s on the runner and
         // 2.6 s on a slow one; 1 s of an unknown crate's tier 1 is 2.6 s.
         assert!(
-            text.contains("  2, integration      1.0 s    2.2 s          2.6 s     40 s\n"),
+            text.contains("  2, integration      1.0 s    2.2 s          2.6 s     60 s\n"),
             "{text}"
         );
         assert!(text.contains("      most: cineris-llm 2.2 s\n"), "{text}");
@@ -747,14 +747,14 @@ mod tests {
     #[test]
     fn a_tier_a_slow_runner_would_put_over_its_budget_is_named() {
         let mut cases = desk();
-        cases.push(case("cineris-tools::it", "shell::sys_x", 2.502));
+        cases.push(case("cineris-tools::it", "shell::sys_x", 3.102));
 
         let text = estimate(&cases);
 
-        // 2.5 s of cineris-tools' system tests is 78.9 s on the Windows
-        // runner, and 96 s on a slow one.
-        assert!(text.contains("78.9 s"), "{text}");
-        assert!(text.contains("90 s  over on a slow runner"), "{text}");
+        // 3.1 s of cineris-tools' system tests is 97.8 s on the Windows
+        // runner, within its 110 s, and 119 s on a slow one.
+        assert!(text.contains("97.8 s"), "{text}");
+        assert!(text.contains("110 s  over on a slow runner"), "{text}");
     }
 
     fn starts(lines: &[(&str, &str, &str, usize)]) -> Starts {
