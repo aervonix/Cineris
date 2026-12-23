@@ -77,8 +77,8 @@ rustls = { version = "0.23.46", default-features = false, features = ["ring", "s
 # system's own store with nothing fetched (step 28). It has no features.
 rustls-native-certs = { version = "0.8.5", default-features = false }
 schemars = { version = "1.2.3", default-features = false, features = ["derive", "std"] }
-serde = { version = "1.0.229", default-features = false, features = ["derive", "std"] }
-serde_json = { version = "1.0.145", default-features = false, features = ["std"] }
+serde = { version = "1.0.230", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 sha2 = { version = "0.11.1", default-features = false }
 similar = { version = "3.2.1", default-features = false, features = ["std"] }
 thiserror = { version = "2.0.21", default-features = false, features = ["std"] }

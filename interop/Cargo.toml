@@ -30,7 +30,7 @@ cineris-mcp = { path = "../crates/cineris-mcp" }
 # transport over any reader and writer (`transport-async-rw`); no macros,
 # no client, no HTTP.
 rmcp = { version = "=3.12.0", default-features = false, features = ["server"] }
-serde_json = { version = "1.0.145", default-features = false, features = ["std"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 # `test-util` for the paused clock every test runs on: no test waits for
 # real time (rule 12 of AGENTS.md).
 tokio = { version = "1.54.1", default-features = false, features = ["io-util", "macros", "rt", "sync", "test-util", "time"] }
