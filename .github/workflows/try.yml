@@ -420,8 +420,10 @@ jobs:
           if ($env:TRY_BEGAN) {
             $began = [datetime]::Parse($env:TRY_BEGAN, $null, 'RoundtripKind')
             $session = (Get-Process -Id $PID).SessionId
-            # This step's own shell, and Windows' hosts of consoles and queries.
-            $own = 'pwsh.exe', 'conhost.exe', 'WmiPrvSE.exe', 'Runner.Worker.exe'
+            # This step's own shell, what Windows starts by itself in the
+            # session (hosts of consoles, queries and services), and the
+            # linker's reporter, which a build leaves for a few minutes.
+            $own = 'pwsh.exe', 'conhost.exe', 'OpenConsole.exe', 'WmiPrvSE.exe', 'svchost.exe', 'Runner.Worker.exe', 'vctip.exe'
             $left = @(Get-CimInstance Win32_Process | Where-Object {
               $_.CreationDate -gt $began -and $_.SessionId -eq $session -and
               ($own -notcontains $_.Name -or ($_.Name -eq 'pwsh.exe' -and $_.ProcessId -ne $PID))

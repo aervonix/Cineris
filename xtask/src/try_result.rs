@@ -396,6 +396,22 @@ pub(crate) struct JobResult {
     pub(crate) problems: Vec<String>,
     /// The command the job ran, as its log says (`$ cargo xtask …`).
     pub(crate) command: Option<String>,
+    /// What the run's last line must say though nothing failed: a time that
+    /// was not judged.
+    pub(crate) notes: Vec<String>,
+}
+
+/// What is said of a job that ran `command` and does not judge its tiers'
+/// times, when one is over: `runner` is the runner's name (`22.04`).
+fn over_unjudged(command: Option<&str>, job: &str, cases: &[TestCase], os: Os) -> Option<String> {
+    let unjudged = command.is_some_and(|command| {
+        command
+            .split_whitespace()
+            .any(|word| word == "--time-not-judged")
+    });
+    let runner = job.strip_prefix("try-linux-").unwrap_or(job);
+    let over = tiers::over_time(cases, os).filter(|_| unjudged)?;
+    Some(format!("over time on {runner} (not judged there): {over}"))
 }
 
 /// The command a `try` job ran, from its log: `try` prints `$ cargo xtask
@@ -683,6 +699,10 @@ pub(crate) fn job_result(
             "Tiers, against {os:?}'s budgets:\n\n{}",
             tiers::report_text(&cases, os, request.top)
         );
+        if let Some(said) = over_unjudged(result.command.as_deref(), name, &cases, os) {
+            let _ = writeln!(result.text, "{said}\n");
+            result.notes.push(said);
+        }
         failures_in(&read_text(path)?, "the tests", &mut failed);
     }
     if let Some(path) = &kept.stress {
@@ -977,6 +997,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
         }
     }
     let mut together = Vec::new();
+    let mut notes = Vec::new();
     let several = jobs.len() > 1;
     for job in jobs {
         let directory = runs::artifact_dir(run, &job.name)?;
@@ -997,6 +1018,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
         )?;
         print!("{}", result.text);
         problems.extend(result.problems);
+        notes.extend(result.notes);
         together.push((
             job.name.clone(),
             job.conclusion
@@ -1008,6 +1030,9 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
     if several {
         print!("{}", summary_text(run, &together));
         println!();
+    }
+    for note in &notes {
+        println!("{note}");
     }
     if problems.is_empty() && ended.is_none() {
         println!("run {run}: nothing failed");
@@ -1155,6 +1180,30 @@ mod tests {
         )
         .unwrap();
         assert!(!every_job_ended(&queued), "no job yet");
+    }
+
+    /// A final run's tests on 22.04 that took longer than the budgets are
+    /// not read as a clean time, and a job that is judged says it itself.
+    #[test]
+    fn a_time_that_was_not_judged_is_said() {
+        let mut cases = junit::parse(
+            "<testsuites><testsuite name=\"cineris-core::it\">\
+             <testcase name=\"loop_::quick\" classname=\"cineris-core::it\" time=\"0.0\"/>\
+             <testcase name=\"loop_::far\" classname=\"cineris-core::it\" time=\"70.0\"/>\
+             </testsuite></testsuites>",
+        );
+        let unjudged = Some("ci --tiers --top 20 --time-not-judged");
+        let said = |command, cases: &[junit::TestCase]| {
+            super::over_unjudged(command, "try-linux-22.04", cases, Os::Linux)
+        };
+        assert_eq!(
+            said(unjudged, &cases).as_deref(),
+            Some("over time on 22.04 (not judged there): tier 2, integration, 70.0 s of its 40 s")
+        );
+        assert_eq!(said(Some("ci --tiers --top 20"), &cases), None);
+        assert_eq!(said(None, &cases), None);
+        cases.pop();
+        assert_eq!(said(unjudged, &cases), None);
     }
 
     #[test]

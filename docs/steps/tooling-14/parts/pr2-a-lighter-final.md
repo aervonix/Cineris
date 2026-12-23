@@ -35,6 +35,43 @@ Round 1 was asked first for a diff that gets less than it should, and found none
 | Round 2: only the tiers half's record was asked what was left out, and a missing half was said on the screen and not in the page | Both records are asked, and what is written says when the halves differ or one is missing |
 | Round 2: the test of the list missed a grouped `use` and the list's folders, and the paired tables gave one start for two runners | It reads both, over two more files, and the tables give both starts |
 
+## Measured on the runners
+
+All on commit 5dbab519, before its rebase onto a later `main`; 2026-12-23. The times are the jobs' own, without the wait for a runner.
+
+| Run | The longest job | Tiers 1 and 2 | Tier 3 | Linux 22.04 | Size |
+|---|---:|---:|---:|---:|---:|
+| Full, the A/B split over two runners (51414836600) | 28 min | 28 min | 23 min | 5 min | 5 min |
+| The same A/B, unsplit, on one runner (51414855097) | 44 min | in one job | in one job | not run | not run |
+| Narrowed to 2 of 21 crates, `cineris-cli` and `xtask` (51417348635) | 15 min | 10 min | 15 min | 5 min | 5 min |
+
+- **The split changes the wait and not the answer.** Each tier's change against `main`, split and unsplit: tier 1 −0.1 s and −0.1 s, tier 2 −0.1 s and −1.1 s, tier 3 −0.6 s and +0.8 s. All are within what a tier's rounds differ by among themselves. The tiers' own times differ more (tier 2 was 52.5 s and 65.1 s), because the runners do; that is why both trees run on one runner in each half.
+- The unsplit run's 44 minutes are up to the end of its report. The job then sat until its limit of 50, held by two `git` processes, as the next section tells.
+- The narrowed run was a replay of a merged change to the CLI, on a branch without it. **Both halves of its A/B passed and the run was red,** by tier 2's time on Linux 22.04: 70.0 s above the start of its processes, against 43.7 s for the same commit in the full run and a budget of 40 s, with every test passed. That job is never narrowed.
+
+**Linux 22.04's tiers in those two runs,** each above the start of its processes, which was 6 ms and 5 ms:
+
+| Tier | Budget | Full (51414836600) | Narrowed (51417348635) |
+|---|---:|---:|---:|
+| 1, unit | 20 s | 23.6 s | 24.3 s |
+| 2, integration | 40 s | 43.7 s | 70.0 s |
+| 3, system | 60 s | 74.8 s | 75.9 s |
+
+The same commit and the same 6,696 and 493 tests, all passed. The cause of tier 2's difference was not looked for. The maintainers decided that a final run does not judge time there: `test-linux`, its budgets and the line at which a tier fails are as they were, and the job reports its tiers beside their budgets with a warning (`tiers::report_unjudged`, which shares no verdict with the required jobs' check).
+
 ## A run that ends when its command does
 
-The final run of pull request 188 waited 13 minutes after its report was printed, until its step's limit, for a `git` a test had left behind: `try.yml` piped the command's output on Windows, and the leftover held the pipe. The maintainers asked for the fix here. `try` now puts its whole output in the file `TRY_LOG` names, by starting itself again with that file as its output, and the step waits for it alone and ends with its exit code. The next step prints the file whatever became of the run, so the log is no longer live on Windows, and names every process begun since the run and still there, as a warning and in the summary. Linux's step is as it was. What leaves the `git` is an open item: [a-test-leaves-a-git-behind-on-windows](../../../outstanding/a-test-leaves-a-git-behind-on-windows.md).
+The final run of pull request 188 waited 13 minutes after its report was printed, until its step's limit, with a `git` still running, and so did the unsplit run above for 7: `try.yml` piped the command's output on Windows, and the leftover held the pipe. The maintainers asked for the fix here. `try` now puts its whole output in the file `TRY_LOG` names, by starting itself again with that file as its output, and the step waits for it alone and ends with its exit code. The next step prints the file whatever became of the run, so the log is no longer live on Windows, and names every process begun since the run and still there, as a warning and in the summary. Linux's step is as it was.
+
+Shown on a Windows runner, on commit 027f4d569:
+
+| The run | What it did |
+|---|---|
+| The old step, with a test that passes and leaves a `ping` behind (51422863597) | Held until its limit of 14 minutes, 13 after the test had passed |
+| The new step, the same test (51456238017) | Ended green in 2 minutes, and named `PING.EXE` with its command line |
+| A test made to fail (51456242364) | Red, with exit code 1 and the test's message in the log |
+| `stress` cut off by a limit of 5 minutes (51456247286) | Red, with its 152 passed rounds printed and its log kept |
+
+The first of the new step's runs also named three processes no test had left: `vctip.exe`, which Microsoft's linker starts, `svchost.exe` and, in the last, `OpenConsole.exe`. They are left out of the list since.
+
+What leaves the `git` is an open item: [a-test-leaves-a-git-behind-on-windows](../../../outstanding/a-test-leaves-a-git-behind-on-windows.md).

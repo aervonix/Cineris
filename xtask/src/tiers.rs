@@ -523,6 +523,72 @@ fn check_report_with(
     })
 }
 
+/// The tiers' times of a run whose time is not judged: Linux 22.04's in a
+/// final run, which asks whether the tests pass on that kernel. The budgets
+/// were set for the runners the required jobs draw, and those jobs judge
+/// time there with [`check_ci_report`], which this shares no verdict with.
+///
+/// It prints what [`check_report`] does, with a warning for a tier over its
+/// budget however far. It fails when there is no report, when a tier ran no
+/// test, and when a test failed.
+pub(crate) fn report_unjudged(report: &Path, os: Os, slowest: usize) -> Result<()> {
+    let cases = junit::read(report)?;
+    for tier in Tier::ALL {
+        if !cases
+            .iter()
+            .any(|case| Tier::of(&case.binary, &case.name) == tier)
+        {
+            return Err(format!(
+                "the run's report has no test of tier {}: it did not run",
+                tier.name()
+            ));
+        }
+    }
+    if !every_tier_ran_and_passed(&cases, &Tier::ALL) {
+        return Err("the run's report holds a test that failed".to_owned());
+    }
+    print!("{}", report_text(&cases, os, slowest));
+    let over = over_time(&cases, os);
+    let said = over.as_ref().map(|over| {
+        format!("over time (not judged here: the required test jobs judge a tier's time): {over}")
+    });
+    if let Some(said) = &said {
+        if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            println!("::warning title=Over time, not judged::{said}");
+        } else {
+            println!("warning: {said}");
+        }
+    }
+    let scope = Scope::whole(&cases);
+    steps::append_job_summary(&format!(
+        "### Test time by tier\n\n{}{}\n{}\n{}\n",
+        said.map_or_else(String::new, |said| format!("{said}\n\n")),
+        markdown_in(&cases, os, &scope),
+        crates_markdown(&cases, scope.start),
+        slowest_markdown(&cases, slowest)
+    ));
+    Ok(())
+}
+
+/// Each tier of `cases` over `os`'s budget, with its time beside it, or
+/// `None` when every tier is within its own.
+pub(crate) fn over_time(cases: &[TestCase], os: Os) -> Option<String> {
+    let scope = Scope::whole(cases);
+    let over: Vec<String> = summarise_in(cases, os, |_| true, &scope)
+        .1
+        .iter()
+        .map(|(tier, _)| {
+            format!(
+                "tier {}, {:.1} s of its {:.0} s",
+                tier.name(),
+                total(cases, *tier, scope.start).above_start,
+                tier.budget(os)
+            )
+        })
+        .collect();
+    (!over.is_empty()).then(|| over.join("; "))
+}
+
 /// Whether `cases` hold tests of each of `tiers` and none that failed. The
 /// test runs before the check fail on a failed test themselves, but a run
 /// of a tier with no test in it passes (`checks::ci_runs`).
@@ -1496,14 +1562,20 @@ mod tests {
     /// The tree of a part's run: its report and, when given, its probe's
     /// report (as text: a probe's failure needs a `<failure>`).
     fn part_tree(label: &str, cases: &[TestCase], probe: Option<&str>) -> std::path::PathBuf {
-        let root =
-            std::env::temp_dir().join(format!("xtask-tiers-part-{label}-{}", std::process::id()));
-        let report = workspace::nextest_report(&root, "ci");
-        std::fs::create_dir_all(report.parent().unwrap()).unwrap();
-        std::fs::write(&report, report_of(cases)).unwrap();
+        let root = part_tree_of(label, &report_of(cases));
         if let Some(probe) = probe {
             std::fs::write(start_probe_path(&root), probe).unwrap();
         }
+        root
+    }
+
+    /// The tree of a run whose report is the text `report`.
+    fn part_tree_of(label: &str, report: &str) -> std::path::PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("xtask-tiers-part-{label}-{}", std::process::id()));
+        let path = workspace::nextest_report(&root, "ci");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, report).unwrap();
         root
     }
 
@@ -1713,6 +1785,73 @@ mod tests {
                 "{probe:?}"
             );
         }
+    }
+
+    /// A final run's tests on Linux 22.04 report their time and are not
+    /// judged by it, whatever else they are judged by; and the same report
+    /// fails the required jobs, the whole one and each part.
+    #[test]
+    fn a_time_not_judged_passes_nowhere_but_where_it_is_asked_for() {
+        let mut far = unit_tests_taking(40.0);
+        far.push(case("cineris-agent::it", "loop_::far", 200.0));
+        far.extend(system_tests(100, 5.0));
+        let unjudged = |cases: &str| {
+            let root = part_tree_of("unjudged", cases);
+            let read =
+                super::report_unjudged(&workspace::nextest_report(&root, "ci"), Os::Linux, 1);
+            std::fs::remove_dir_all(&root).unwrap();
+            read
+        };
+        assert_eq!(unjudged(&report_of(&far)), Ok(()));
+        let said = super::over_time(&far, Os::Linux).unwrap();
+        for tier in [
+            "tier 1, unit, ",
+            "tier 2, integration, ",
+            "tier 3, system, ",
+        ] {
+            assert!(said.contains(tier), "{said}");
+        }
+        assert!(said.contains(" s of its 40 s"), "{said}");
+
+        // The required jobs, on the same tests.
+        let root = part_tree("judged", &far, None);
+        let whole = check_ci_report_in(&root, true, false);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(whole.unwrap_err().only_time);
+        let (tiers, system): (Vec<TestCase>, Vec<TestCase>) = far
+            .iter()
+            .cloned()
+            .partition(|case| Tier::of(&case.binary, &case.name) != Tier::System);
+        let probe = report_of(&probe_tests(600, 0.01));
+        for (cases, probe, part) in [
+            (&tiers, None, Part::Tiers),
+            (&system, Some(probe.as_str()), Part::System),
+        ] {
+            let root = part_tree("judged-part", cases, probe);
+            let checked = check_ci_part_in(&root, true, false, part);
+            std::fs::remove_dir_all(&root).unwrap();
+            assert!(checked.unwrap_err().only_time, "{part:?}");
+        }
+
+        // Not judged on time, and on everything else.
+        let failed = report_with_a_failure(&far, "loop_::far");
+        assert!(
+            unjudged(&failed)
+                .unwrap_err()
+                .contains("a test that failed")
+        );
+        for tier in Tier::ALL {
+            let mut without = far.clone();
+            without.retain(|case| Tier::of(&case.binary, &case.name) != tier);
+            let refused = unjudged(&report_of(&without)).unwrap_err();
+            assert!(
+                refused.contains(&format!("no test of tier {}", tier.name())),
+                "{refused}"
+            );
+        }
+        let nowhere = std::env::temp_dir().join("xtask-tiers-no-such-report.xml");
+        assert!(super::report_unjudged(&nowhere, Os::Linux, 1).is_err());
+        assert_eq!(super::over_time(&unit_tests_taking(0.1), Os::Linux), None);
     }
 
     #[test]

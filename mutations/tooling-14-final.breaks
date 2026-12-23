@@ -358,6 +358,43 @@ replace: Some(_) => ExitCode::SUCCESS
 caught-by:
     try_run::tests::sys_a_logged_run_ends_with_the_commands_own_code_and_all_it_said
 
+[break] required-job-not-judged-on-time
+rule: The required jobs judge a tier's time: only a final run's tests on Linux 22.04 do not.
+file: xtask/src/tiers.rs
+in: check_ci_report_in
+find: let records = stall::read_records(&stall::record_path(root));
+replace:
+    if in_actions { return report_unjudged(&workspace::nextest_report(root, "ci"), Os::here(), 1).map_err(Refused::from); }
+    let records = stall::read_records(&stall::record_path(root));
+caught-by:
+    tiers::tests::a_time_not_judged_passes_nowhere_but_where_it_is_asked_for
+
+[break] time-not-judged-for-every-test-run
+rule: Only a final run's tests on Linux 22.04 are not judged on time.
+file: xtask/src/try_run.rs
+find: if self.time_not_judged {
+replace: if true {
+caught-by:
+    try_run::tests::only_a_final_runs_tests_on_22_04_are_not_judged_on_time
+
+[break] unjudged-time-passes-a-tier-not-run
+rule: A run whose time is not judged still fails when a tier ran no test.
+file: xtask/src/tiers.rs
+in: report_unjudged
+find: for tier in Tier::ALL {
+replace: for tier in [Tier::Unit] {
+caught-by:
+    tiers::tests::a_time_not_judged_passes_nowhere_but_where_it_is_asked_for
+
+[break] unjudged-time-not-said
+rule: A time over its budget that was not judged is said by `try-result`.
+file: xtask/src/try_result.rs
+in: over_unjudged
+find: .filter(|_| unjudged)?
+replace: .filter(|_| !unjudged)?
+caught-by:
+    try_result::tests::a_time_that_was_not_judged_is_said
+
 [break] one-half-asked-what-was-left-out
 rule: Both halves' records are asked what was left out: each job decides for itself.
 file: xtask/src/records.rs
