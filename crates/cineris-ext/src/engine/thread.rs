@@ -20,7 +20,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 
-use cineris_base::ContentHash;
+use cineris_base::{ContentHash, json};
 use rquickjs::context::intrinsic;
 use rquickjs::function::Opt;
 use rquickjs::promise::PromiseState;
@@ -474,6 +474,8 @@ impl Work<'_> {
     }
 
     fn call(&mut self, target: &Target, input: &Json) -> (Result<Json, Failure>, After) {
+        // A hook's answer has its `arguments` in an object of its own.
+        let around = usize::from(matches!(target, Target::Hook(_)));
         let started = self.context.with(|ctx| -> Result<Running, Failure> {
             let function = self
                 .shared
@@ -491,7 +493,7 @@ impl Work<'_> {
             if let Some(promise) = value.as_promise() {
                 Ok(Running::Promise(Persistent::save(&ctx, promise.clone())))
             } else {
-                Ok(Running::Value(from_js(&ctx, value)?))
+                Ok(Running::Value(from_js(&ctx, value, around)?))
             }
         });
         let promise = match started {
@@ -525,7 +527,7 @@ impl Work<'_> {
                 match promise.state() {
                     PromiseState::Pending => None,
                     PromiseState::Resolved => Some(match promise.result::<Value>() {
-                        Some(Ok(value)) => from_js(&ctx, value),
+                        Some(Ok(value)) => from_js(&ctx, value, around),
                         Some(Err(error)) => Err(Failure::Thrown(error.to_string())),
                         None => Ok(Json::Null),
                     }),
@@ -684,7 +686,9 @@ fn to_js<'js>(ctx: &Ctx<'js>, value: &Json) -> Result<Value<'js>, Failure> {
         .map_err(|error| Failure::Thrown(error.to_string()))
 }
 
-fn from_js<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> Result<Json, Failure> {
+/// What a script gives as JSON, a value to keep in it within `around` levels
+/// of its own.
+fn from_js<'js>(ctx: &Ctx<'js>, value: Value<'js>, around: usize) -> Result<Json, Failure> {
     let text = ctx
         .json_stringify(value)
         .catch(ctx)
@@ -701,7 +705,8 @@ fn from_js<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> Result<Json, Failure> {
             text.len()
         )));
     }
-    serde_json::from_str(&text).map_err(|error| Failure::Result(error.to_string()))
+    json::take(text.as_bytes(), around)
+        .map_err(|refused| Failure::Result(format!("the value it gives {refused}")))
 }
 
 /// What the native functions share with the thread.
@@ -981,10 +986,11 @@ fn host_call<'js>(
                 ),
             ));
         }
-        let payload: Json = serde_json::from_str(payload).map_err(|_| {
+        // A value to keep is in the arguments' own object.
+        let payload = json::take(payload.as_bytes(), 1).map_err(|refused| {
             Refused::Thrown(
                 "type",
-                "a host function's arguments must be JSON".to_owned(),
+                format!("what the arguments of `{kind}` hold {refused}"),
             )
         })?;
         parse_call(kind, &payload).map_err(|message| Refused::Thrown("type", message))
@@ -1262,7 +1268,7 @@ fn read_entry<'js>(
             let input = if input.is_undefined() || input.is_null() {
                 serde_json::json!({"type": "object", "properties": {}, "additionalProperties": false})
             } else {
-                let schema = from_js(ctx, input).map_err(|failure| {
+                let schema = from_js(ctx, input, 0).map_err(|failure| {
                     refuse(format!("`input` must be a JSON Schema: {failure}"))
                 })?;
                 check_schema(&schema).map_err(refuse)?;

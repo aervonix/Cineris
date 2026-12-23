@@ -29,6 +29,7 @@
 //! - **Artifacts that are not text**, such as images.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 use serde_json::Value;
 
@@ -60,12 +61,14 @@ impl Redactor for NoRedaction {
 }
 
 /// The fields of an entry that hold JSON somebody else wrote: a tool
-/// call's arguments (the model's), a tool result's payload, and the
-/// free-form fields of this crate's own records. A key named `raw` inside
+/// call's arguments (the model's), a tool result's payload, the schema of a
+/// tool in an epoch (a server's or an extension's), and the free-form
+/// fields of this crate's own records. A key named `raw` inside
 /// one is that somebody's, not a provider's block.
-const FREE_FORM: [&str; 6] = [
+const FREE_FORM: [&str; 7] = [
     "arguments",
     "payload",
+    "parameters",
     "data",
     "detail",
     "basis",
@@ -134,10 +137,48 @@ fn walk(value: &mut Value, redactor: &dyn Redactor, free_form: bool, raw: Raw) -
                     changed += walk(item, redactor, free_form, raw);
                 }
             }
+            if free_form {
+                changed += mask_keys(fields, redactor);
+            }
             changed
         }
         Value::Null | Value::Bool(_) | Value::Number(_) => 0,
     }
+}
+
+/// Renames each key of somebody else's object that holds a secret to what
+/// the redactor makes of it, with ` 2`, ` 3` and so on after it when the
+/// object has that key, and returns how many. The harness's own keys hold
+/// none.
+fn mask_keys(fields: &mut serde_json::Map<String, Value>, redactor: &dyn Redactor) -> usize {
+    let renamed: Vec<(String, String)> = fields
+        .keys()
+        .filter_map(|key| match redactor.redact(key) {
+            Cow::Owned(masked) if masked != *key => Some((key.clone(), masked)),
+            _ => None,
+        })
+        .collect();
+    // The last number given to each name: a script's result may have
+    // thousands of keys that all become one.
+    let mut given: HashMap<&str, usize> = HashMap::new();
+    for (key, masked) in &renamed {
+        let Some(item) = fields.remove(key) else {
+            continue;
+        };
+        let n = given.entry(masked).or_insert(0);
+        let name = loop {
+            *n += 1;
+            let name = match *n {
+                1 => masked.clone(),
+                n => format!("{masked} {n}"),
+            };
+            if !fields.contains_key(&name) {
+                break name;
+            }
+        };
+        fields.insert(name, item);
+    }
+    renamed.len()
 }
 
 #[cfg(test)]
@@ -194,6 +235,58 @@ pub(crate) mod tests {
             json!("[redacted]")
         );
         assert!(!exported.to_string().contains("hunter2"));
+    }
+
+    /// A key of somebody else's JSON is masked as a value is, in the log and
+    /// in an export, with every value kept under a name of its own.
+    #[test]
+    fn a_secret_that_is_a_key_is_masked_and_its_value_kept() {
+        let entry = json!({
+            "arguments": {"path": "a", "hunter2": 1, "in": [{"x hunter2": 2, "x [redacted]": 3}]},
+            "kind": "tool_call",
+            "tools": [{"parameters": {"properties": {"hunter2": {}, "raw": {"title": "hunter2"}}}}],
+        });
+        let masked = json!({
+            "arguments": {"path": "a", "[redacted]": 1, "in": [{"x [redacted]": 3, "x [redacted] 2": 2}]},
+            "kind": "tool_call",
+            "tools": [{"parameters": {"properties": {"[redacted]": {}, "raw": {"title": "[redacted]"}}}}],
+        });
+        let mut logged = entry.clone();
+        assert!(value(&mut logged, &MaskHunter));
+        assert_eq!(logged, masked);
+        let mut exported = entry;
+        assert_eq!(for_export(&mut exported, &MaskHunter), 4);
+        assert_eq!(exported, masked);
+    }
+
+    /// Keys that all become one name are numbered in turn, past a name that
+    /// is taken. Thousands of them take no longer than as many of any other:
+    /// counting from the start for each would run out of the test's time.
+    #[test]
+    fn keys_that_become_one_name_each_get_a_number() {
+        #[derive(Debug)]
+        struct MaskWhole;
+        impl Redactor for MaskWhole {
+            fn redact<'a>(&self, text: &'a str) -> Cow<'a, str> {
+                if text.starts_with("hunter2") {
+                    Cow::Owned("[redacted]".to_owned())
+                } else {
+                    Cow::Borrowed(text)
+                }
+            }
+        }
+        let mut keys: serde_json::Map<String, Value> = (0..20_000)
+            .map(|n| (format!("hunter2 {n:05}"), json!(n)))
+            .collect();
+        keys.insert("[redacted] 2".to_owned(), json!("taken"));
+        let mut entry = json!({ "payload": keys });
+        assert!(value(&mut entry, &MaskWhole));
+        let kept = entry["payload"].as_object().unwrap();
+        assert_eq!(kept.len(), 20_001);
+        assert_eq!(kept["[redacted]"], json!(0));
+        assert_eq!(kept["[redacted] 2"], json!("taken"));
+        assert_eq!(kept["[redacted] 3"], json!(1));
+        assert_eq!(kept["[redacted] 20001"], json!(19_999));
     }
 
     /// The core's filter, for tests.

@@ -20,6 +20,7 @@ mod index;
 mod perf;
 mod private;
 mod put_back;
+mod reads_back;
 mod snapshot;
 mod store;
 mod tree;

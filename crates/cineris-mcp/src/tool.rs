@@ -30,6 +30,7 @@ use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::{Arc, LazyLock};
 
+use cineris_base::json::{self, Unkept};
 use cineris_base::text::truncate_bytes;
 use cineris_base::{
     CancelToken, in_code, one_line, unescape, visible, visible_keeping, visible_to_the_model,
@@ -100,6 +101,9 @@ pub enum WhyLeftOut {
     SchemaNotObject,
     /// Its input schema is nested deeper than [`MAX_SCHEMA_DEPTH`].
     SchemaTooDeep,
+    /// Its definition, which a question about it shows whole, is not one the
+    /// harness keeps (`cineris_base::json`).
+    Unkept(Unkept),
     /// Its input schema is over [`MAX_SCHEMA_BYTES`] written compactly, as
     /// the server sent it or as the model would be shown it (escaped).
     SchemaTooLarge,
@@ -128,6 +132,7 @@ impl std::fmt::Display for WhyLeftOut {
                 f.write_str("the server's entry offers only the tools its `tools` names")
             }
             Self::SchemaNotObject => f.write_str("its input schema is not the schema of an object"),
+            Self::Unkept(unkept) => write!(f, "its definition {unkept}"),
             Self::SchemaTooDeep => write!(
                 f,
                 "its input schema is nested deeper than {MAX_SCHEMA_DEPTH} levels"
@@ -234,6 +239,7 @@ pub fn admit(
     if !is_tool_name(&definition.name) {
         return Err(WhyLeftOut::Name);
     }
+    json::check_kept(&definition.raw, 0).map_err(WhyLeftOut::Unkept)?;
     check_schema(&definition.input_schema)?;
     if let Some(why) = definition.unusable() {
         return Err(WhyLeftOut::Unusable(why));

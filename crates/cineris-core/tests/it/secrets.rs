@@ -259,6 +259,157 @@ fn a_provider_block_that_holds_a_secret_is_never_written_and_the_live_session_ke
     });
 }
 
+/// A provider's block that nests past what the JSON reader takes, with the
+/// key spelled in escapes at the bottom of it: it is not written, the user is
+/// told, the running session replays it, and the next run goes on without
+/// it. A block as deep with nothing to hide is written, and replayed by the
+/// next run.
+#[test]
+fn a_deep_block_is_stored_unless_it_holds_a_secret_and_the_next_run_goes_on() {
+    let spelled: String = KEY
+        .chars()
+        .map(|c| format!("\\u{:04x}", c as u32))
+        .collect();
+    for (name, held, is_kept) in [
+        ("deep_secret", spelled.as_str(), false),
+        ("deep_clean", "nothing \\u00e9", true),
+    ] {
+        let block = format!(
+            r#"{{"type":"later","more":{}"{held}"{}}}"#,
+            "[".repeat(300),
+            "]".repeat(300)
+        );
+        let world = World::new(
+            name,
+            [
+                Response::new()
+                    .provider_block_text(&block)
+                    .text("First answer.")
+                    .end(StopReason::End),
+                says("Second answer."),
+                says("After the resume."),
+            ],
+        );
+        let core = with_key(&world);
+        let session = world.run(async {
+            let front = Front::start(&world, &core).await;
+            front.turn("one").await;
+            let told = front
+                .notices()
+                .iter()
+                .any(|notice| notice.contains("stored without its provider blocks"));
+            assert_eq!(told, !is_kept, "{name}");
+            front.turn("two").await;
+            let request = world.provider.requests().pop().unwrap();
+            assert!(has_raw(&request.messages[1]), "{name}: lost while it ran");
+            front.close().await;
+            front.session.clone()
+        });
+        assert_eq!(stored_anywhere(&world, KEY), Vec::<String>::new());
+        assert_eq!(stored_anywhere(&world, &spelled), Vec::<String>::new());
+        assert_eq!(
+            world.log().contains(r#"\"type\":\"later\""#),
+            is_kept,
+            "{name}"
+        );
+
+        let core = with_key(&world);
+        let front = resume(&world, &core, &session);
+        world.run(async {
+            front.turn("three").await;
+            assert_eq!(front.last_text(), "After the resume.", "{name}");
+            let request = world.provider.requests().pop().unwrap();
+            assert_eq!(text_of(&request.messages[1]), "First answer.", "{name}");
+            assert_eq!(has_raw(&request.messages[1]), is_kept, "{name}");
+            front.close().await;
+        });
+    }
+}
+
+/// A key spelled in escapes is in no line of the log, whatever part of a
+/// response it is in: the arguments of an attempt that was given up, JSON in
+/// a string of arguments that read, the text of an answer, and the name of
+/// an argument, in plain sight there. What stood round it is kept.
+#[test]
+fn a_key_behind_escapes_is_masked_wherever_a_session_keeps_it() {
+    let spelled: String = KEY
+        .chars()
+        .map(|c| format!("\\u{:04x}", c as u32))
+        .collect();
+    let inner = format!(r#"{{"key":"{spelled}"}}"#);
+    let given_up = Response::new()
+        .tool_call_in("c1", "read", &[&format!(r#"{{"path":"{spelled}"#)])
+        .event(ModelEvent::Start {
+            response_id: None,
+            model: "again".to_owned(),
+        })
+        .text("Done.")
+        .end(StopReason::End);
+    let cases = [
+        ("attempt", vec![given_up], "\"kind\":\"attempt\""),
+        (
+            "in_a_string",
+            vec![
+                calls(&[("c1", "read", json!({ "path": inner }))]),
+                says("Done."),
+            ],
+            r#"{\"key\":\"[redacted]\"}"#,
+        ),
+        (
+            "text",
+            vec![says(&format!("It is \"{spelled}\"."))],
+            r#"It is \"[redacted]\"."#,
+        ),
+        (
+            "name",
+            vec![
+                calls(&[("c1", "read", json!({ "path": "a", KEY: 1 }))]),
+                says("Done."),
+            ],
+            r#""[redacted]":1"#,
+        ),
+    ];
+    let filter = cineris_base::SecretFilter::new().with_value(&Secret::new(KEY));
+    for (name, responses, kept) in cases {
+        let world = World::new(&format!("escaped_{name}"), responses);
+        let core = with_key(&world);
+        world.run(async {
+            let front = Front::start(&world, &core).await;
+            front.turn("one").await;
+            front.close().await;
+        });
+        let log = world.log();
+        for line in log.lines() {
+            assert!(!filter.finds_escaped(line), "{name}: {line}");
+        }
+        assert!(log.contains(kept), "{name}: {log}");
+    }
+}
+
+/// A block with a long run of backslashes in it, as a drawing has, holds no
+/// secret for that.
+#[test]
+fn a_long_run_of_backslashes_is_no_secret() {
+    let world = World::new(
+        "backslashes",
+        [Response::new()
+            .reasoning(&"\\".repeat(2000))
+            .text("Done.")
+            .end(StopReason::End)],
+    );
+    let core = with_key(&world);
+    world.run(async {
+        let front = Front::start(&world, &core).await;
+        front.turn("one").await;
+        let notices = front.notices();
+        assert!(
+            !notices.iter().any(|told| told.contains("credential")),
+            "{notices:?}"
+        );
+        front.close().await;
+    });
+}
+
 /// A provider that ties each reasoning block to the history before it, as
 /// Anthropic's current models do: a block sent back after anything before
 /// it has changed is refused.

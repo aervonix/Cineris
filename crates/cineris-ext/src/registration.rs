@@ -157,6 +157,7 @@ pub fn check_schema(schema: &Json) -> Result<(), String> {
     if !schema.is_object() || schema.to_string().len() > MAX_SCHEMA_BYTES {
         return Err("`input` must be a JSON Schema object of at most 16 KiB".to_owned());
     }
+    cineris_base::json::check_kept(schema, 0).map_err(|unkept| format!("`input` {unkept}"))?;
     check_schema_text(schema)
 }
 
@@ -453,5 +454,25 @@ pub fn check_allowed(name: &str, event: Event, allowed: &[Event]) -> Result<(), 
             name,
             event.sees()
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// A cached entry is held to what a live runtime registers: a schema the
+    /// session's log could not read back is none.
+    #[test]
+    fn a_schema_the_log_could_not_keep_is_refused() {
+        let reserved = cineris_base::json::RESERVED;
+        let refused = check_schema(&json!({ "$defs": {}, reserved: "1" })).unwrap_err();
+        assert!(refused.contains("which is reserved"), "{refused}");
+        let deep = (0..cineris_base::json::MAX_LEVELS).fold(json!(1), |inner, _| json!([inner]));
+        let refused = check_schema(&json!({ "enum": deep })).unwrap_err();
+        assert!(refused.contains("more than 100 levels deep"), "{refused}");
+        assert_eq!(check_schema(&json!({ "type": "object" })), Ok(()));
     }
 }

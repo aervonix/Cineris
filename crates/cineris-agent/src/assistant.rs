@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use cineris_base::json;
 use cineris_llm::{BlockKind, ModelEvent};
 use cineris_protocol::event::{Delta, TextDelta, ToolArgsDelta, ToolCallDelta};
 use cineris_protocol::message::{ProviderBlockPart, ReasoningPart, TextPart, ToolCallPart};
@@ -300,7 +301,7 @@ fn parse_arguments(text: &str) -> Result<Json, String> {
     if text.trim().is_empty() {
         return Ok(Json::Object(serde_json::Map::new()));
     }
-    serde_json::from_str(text).map_err(|error| error.to_string())
+    json::take(text.as_bytes(), 0).map_err(|refused| refused.to_string())
 }
 
 /// The provider's name for a block's type, where its JSON has one.

@@ -28,7 +28,7 @@
 
 use std::fmt;
 
-use cineris_base::{ContentHash, FileMode};
+use cineris_base::{ContentHash, FileMode, json};
 use cineris_protocol::error::{ErrorData, ErrorKind as WireKind, code};
 use cineris_protocol::event::{TurnCompleted, TurnOutcome, Verification};
 use cineris_protocol::ids::{
@@ -46,6 +46,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
 use crate::base::BaseState;
+use crate::error::SessionError;
 use crate::redact::{self, Redactor};
 
 /// The format version this build writes, and the newest it reads in full.
@@ -1145,7 +1146,11 @@ fn payload(body: &Body) -> Result<Map<String, Value>, serde_json::Error> {
 
 /// Writes an entry as one line, newline included, with the redactor applied
 /// to its text. The provider's own blocks (`raw`) are left as they are.
-pub(crate) fn encode(entry: &Entry, redactor: &dyn Redactor) -> Result<Vec<u8>, serde_json::Error> {
+///
+/// What could not be read back is not written: the entry would be in memory
+/// now, and the session would not open again. It is looked at whole, since
+/// what a value is kept in has levels of its own.
+pub(crate) fn encode(entry: &Entry, redactor: &dyn Redactor) -> Result<Vec<u8>, SessionError> {
     let mut fields = payload(&entry.body)?;
     let mut redacted = entry.redacted;
     if !redactor.is_noop() {
@@ -1174,13 +1179,15 @@ pub(crate) fn encode(entry: &Entry, redactor: &dyn Redactor) -> Result<Vec<u8>, 
     }
     for (key, value) in fields {
         if ENVELOPE.contains(&key.as_str()) {
-            return Err(serde::ser::Error::custom(format_args!(
-                "the field `{key}` is the envelope's"
-            )));
+            let error: serde_json::Error =
+                serde::ser::Error::custom(format_args!("the field `{key}` is the envelope's"));
+            return Err(error.into());
         }
         line.insert(key, value);
     }
-    let mut bytes = serde_json::to_vec(&Value::Object(line))?;
+    let line = Value::Object(line);
+    json::check(&line, json::MAX_READ)?;
+    let mut bytes = serde_json::to_vec(&line)?;
     // Compact JSON escapes every newline inside a string, so the only one
     // is the one that ends the line.
     debug_assert!(!bytes.contains(&b'\n'));
@@ -1194,8 +1201,11 @@ pub(crate) struct NotAnEntry(pub(crate) String);
 
 /// Reads one line (without its newline) as an entry.
 pub(crate) fn decode(line: &[u8]) -> Result<Entry, NotAnEntry> {
-    let mut fields: Map<String, Value> =
-        serde_json::from_slice(line).map_err(|error| NotAnEntry(error.to_string()))?;
+    let Value::Object(mut fields) =
+        json::read_line(line).map_err(|error| NotAnEntry(error.to_string()))?
+    else {
+        return Err(NotAnEntry("not an object".to_owned()));
+    };
     let text = |fields: &mut Map<String, Value>, key: &str| match fields.remove(key) {
         Some(Value::String(text)) => Ok(Some(text)),
         None | Some(Value::Null) => Ok(None),

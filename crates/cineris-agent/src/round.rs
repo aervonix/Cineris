@@ -673,8 +673,8 @@ impl Round {
                     call.token,
                     &name,
                     ToolResult::error(format!(
-                        "The arguments of this call were not valid JSON ({problem}). Send the \
-                         arguments as one JSON object that fits the tool's schema."
+                        "What the arguments of this call hold {problem}. Send the arguments as \
+                         one JSON object that fits the tool's schema."
                     )),
                     ToolStatOutcome::InvalidArguments,
                 );

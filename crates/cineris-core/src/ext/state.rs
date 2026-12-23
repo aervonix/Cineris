@@ -451,6 +451,9 @@ fn change_of(record: &ExtRecord) -> Option<(&str, Option<&Json>)> {
 /// When they would be over [`STATE_MAX_BYTES`] and larger than before:
 /// a change that does not grow them is always taken.
 fn apply(before: &Values, key: &str, value: Option<&Json>) -> Result<Option<Values>, HostError> {
+    if key == cineris_base::json::RESERVED {
+        return Err(failed(format!("the key `{key}` is reserved")));
+    }
     if before.get(key) == value {
         return Ok(None);
     }
@@ -558,7 +561,7 @@ pub(crate) fn parse_file(bytes: &[u8]) -> Result<Values, String> {
         cineris_base::visible(cineris_base::text::truncate_bytes(text, 80)).into_owned()
     };
     let json: Json =
-        serde_json::from_slice(bytes).map_err(|error| format!("is not JSON ({error})"))?;
+        cineris_base::json::read_line(bytes).map_err(|error| format!("is not JSON ({error})"))?;
     let Json::Object(mut fields) = json else {
         return Err("is not a JSON object".to_owned());
     };
@@ -624,6 +627,20 @@ mod tests {
     use cineris_testkit::Scratch;
 
     use super::*;
+
+    /// A value kept by a build that did not refuse `serde_json`'s own key
+    /// reads, the key under another name, and the file's others with it.
+    #[test]
+    fn a_file_with_the_reserved_key_from_an_earlier_build_reads() {
+        let reserved = cineris_base::json::RESERVED;
+        let file = format!(r#"{{"values":{{"a":{{"{reserved}":"1","z":2}},"b":3}},"version":1}}"#);
+        let values = parse_file(file.as_bytes()).unwrap();
+        assert_eq!(values["b"], json!(3));
+        assert_eq!(
+            values["a"],
+            json!({ format!("{reserved} (reserved)"): "1", "z": 2 })
+        );
+    }
 
     #[test]
     fn an_extensions_values_are_keyed_by_where_it_comes_from_and_its_name() {

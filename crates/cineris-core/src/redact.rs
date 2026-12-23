@@ -36,6 +36,10 @@ use serde_json::Value;
 
 /// The core's filter, as the session store's hook. It is read each time:
 /// a key the core finds while the session runs is masked from then on.
+///
+/// It masks what stands behind the escapes of JSON too
+/// ([`SecretFilter::redact_escaped`]): any text a session keeps may be JSON
+/// or hold some, a call's arguments that could not be read among them.
 #[derive(Debug, Clone)]
 pub(crate) struct LogRedactor(pub(crate) crate::provider::SharedFilter);
 
@@ -44,7 +48,7 @@ impl Redactor for LogRedactor {
         self.0
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .redact(text)
+            .redact_escaped(text)
     }
 }
 
@@ -97,40 +101,19 @@ pub(crate) fn for_export(
     (out, u32::try_from(masked).unwrap_or(u32::MAX))
 }
 
-/// Adds to `count` the masks in the strings of `value`.
+/// Adds to `count` the masks in the strings and the keys of `value`.
 fn count_masks(value: &Value, count: &mut usize) {
     match value {
         Value::String(text) => *count += text.matches(cineris_base::redact::MASK).count(),
         Value::Array(items) => items.iter().for_each(|item| count_masks(item, count)),
-        Value::Object(fields) => fields.values().for_each(|item| count_masks(item, count)),
+        Value::Object(fields) => {
+            for (key, item) in fields {
+                *count += key.matches(cineris_base::redact::MASK).count();
+                count_masks(item, count);
+            }
+        }
         Value::Null | Value::Bool(_) | Value::Number(_) => {}
     }
-}
-
-/// Whether the filter finds a secret in a provider's block.
-///
-/// The block is JSON text, so what it says is written with escapes: a key
-/// that follows a line break stands after `\n`, and one may be spelled
-/// with `\u` escapes all through. The text is looked at as it is, and
-/// then each of its strings as it reads once the escapes are undone.
-fn raw_holds_secret(filter: &SecretFilter, raw: &str) -> bool {
-    if filter.finds(raw) {
-        return true;
-    }
-    if !raw.contains('\\') {
-        return false;
-    }
-    fn any(filter: &SecretFilter, value: &Value) -> bool {
-        match value {
-            Value::String(text) => filter.finds(text),
-            Value::Array(items) => items.iter().any(|item| any(filter, item)),
-            Value::Object(fields) => fields
-                .iter()
-                .any(|(key, item)| filter.finds(key) || any(filter, item)),
-            Value::Null | Value::Bool(_) | Value::Number(_) => false,
-        }
-    }
-    serde_json::from_str::<Value>(raw).is_ok_and(|value| any(filter, &value))
 }
 
 /// Whether the filter finds a secret in one of the message's raw blocks.
@@ -139,7 +122,7 @@ fn has_secret_in_raw(filter: &SecretFilter, message: &AssistantMessageItem) -> b
         .usage
         .as_ref()
         .and_then(|usage| usage.raw.as_ref())
-        .is_some_and(|raw| raw_holds_secret(filter, raw.as_str()));
+        .is_some_and(|raw| filter.finds_escaped(raw.as_str()));
     in_usage
         || message.parts.iter().any(|part| {
             let raw = match part {
@@ -153,7 +136,7 @@ fn has_secret_in_raw(filter: &SecretFilter, message: &AssistantMessageItem) -> b
                 Part::ProviderBlock(block) => Some(Cow::Borrowed(block.raw.as_str())),
                 _ => None,
             };
-            raw.is_some_and(|raw| raw_holds_secret(filter, &raw))
+            raw.is_some_and(|raw| filter.finds_escaped(&raw))
         })
 }
 
@@ -325,23 +308,6 @@ mod tests {
         SecretFilter::new().with_value(&Secret::new(KEY))
     }
 
-    /// A provider's block is read again as it is stored, and one that nests
-    /// past what the reader counts ends nothing (RUSTSEC-2026-0650: it ended
-    /// the process).
-    #[test]
-    fn a_block_nested_past_the_readers_limit_is_stored_like_another() {
-        use cineris_testkit::nested_json::{LAYERS_2_MIB, overflowing};
-        let deep = overflowing(LAYERS_2_MIB);
-        assert!(!raw_holds_secret(
-            &filter(),
-            &format!(r#"{{"more":{deep}}}"#)
-        ));
-        assert!(raw_holds_secret(
-            &filter(),
-            &format!(r#"{{"key":"{KEY}","more":{deep}}}"#)
-        ));
-    }
-
     /// What an export reads: the items in progress left out, the rest
     /// masked by the log's walk, and no provider block, even one with no
     /// secret in it (step 25).
@@ -450,6 +416,66 @@ mod tests {
         // A block with escapes and no secret is kept.
         let clean = r#"{"type":"thinking","thinking":"line one\nline two \u00e9"}"#;
         assert!(for_disk(&known, &Item::AssistantMessage(message(clean))).is_none());
+    }
+
+    /// Every character of the harness's own key as a `\u` escape.
+    fn spelled() -> String {
+        KEY.chars()
+            .map(|c| format!("\\u{:04x}", c as u32))
+            .collect()
+    }
+
+    /// A key spelled with escapes is found however deep the block nests, and
+    /// behind JSON written in a string of the block's; and a block that nests
+    /// as deep with nothing to hide is kept, so that it is replayed.
+    #[test]
+    fn a_secret_behind_escapes_is_found_however_deep_the_block_is() {
+        let deep = |inner: &str| {
+            format!(
+                r#"{{"type":"later","more":{}{inner}{}}}"#,
+                "[".repeat(300),
+                "]".repeat(300)
+            )
+        };
+        let in_a_string = Value::String(format!(r#"{{"key":"{}"}}"#, spelled())).to_string();
+        for raw in [
+            deep(&format!("\"{}\"", spelled())),
+            deep(&in_a_string),
+            format!(r#"{{"type":"function","arguments":{in_a_string}}}"#),
+        ] {
+            assert!(!raw.contains(KEY));
+            let stored = for_disk(&filter(), &Item::AssistantMessage(message(&raw)));
+            assert!(stored.is_some(), "kept as it was: {raw}");
+        }
+        for clean in [
+            deep(r#""line one\nline two \u00e9 \ud83d""#),
+            format!(r#"{{"path":{}}}"#, json!(r"D:\work\new\table\\server")),
+        ] {
+            let stored = for_disk(&filter(), &Item::AssistantMessage(message(&clean)));
+            assert!(stored.is_none(), "not kept: {clean}");
+        }
+    }
+
+    /// Arguments that could not be read are kept as the model's text: a key
+    /// spelled with escapes in it is masked where it stands, in the log and
+    /// in an export of a session that was never stored.
+    #[test]
+    fn a_secret_behind_the_escapes_of_arguments_kept_as_text_is_masked() {
+        let shared: crate::provider::SharedFilter =
+            std::sync::Arc::new(std::sync::RwLock::new(filter()));
+        let cut_short = format!(r#"{{"command":"echo {}"#, spelled());
+        let masked = r#"{"command":"echo [redacted]"#;
+        assert_eq!(LogRedactor(shared.clone()).redact(&cut_short), masked);
+        let mut message = message(r#"{"type":"thinking","thinking":"x"}"#);
+        for part in &mut message.parts {
+            if let Part::ToolCall(call) = part {
+                call.arguments = Value::String(cut_short.clone());
+            }
+        }
+        let (items, count) = for_export(vec![Item::AssistantMessage(message)], &[], shared);
+        let text = serde_json::to_string(&items).unwrap();
+        assert!(text.contains(&json!(masked).to_string()), "{text}");
+        assert_eq!(count, 1);
     }
 
     #[test]

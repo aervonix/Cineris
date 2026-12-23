@@ -3,6 +3,7 @@
 use std::io;
 use std::path::PathBuf;
 
+use cineris_base::json::Unkept;
 use cineris_base::{Classified, ErrorKind};
 
 /// Why the session store could not do what was asked.
@@ -80,6 +81,9 @@ pub enum SessionError {
         /// The longest line a log may have.
         limit: u64,
     },
+    /// An entry holds a value the log could not read back.
+    #[error("the entry {0}, so the log could not be read again with it")]
+    Unkept(#[from] Unkept),
     /// Stored content does not match the hash it is filed under.
     #[error("the stored content `{hash}` is damaged: its content no longer matches its hash")]
     Corrupt {
@@ -132,6 +136,7 @@ impl Classified for SessionError {
             | Self::NotARegularFile { .. } => ErrorKind::Usage,
             Self::Broken
             | Self::EntryTooLarge { .. }
+            | Self::Unkept(_)
             | Self::NotALog { .. }
             | Self::Corrupt { .. }
             | Self::Io { .. }
@@ -152,6 +157,7 @@ impl Classified for SessionError {
             Self::Corrupt { .. } => "stored_content_damaged",
             Self::NotARegularFile { .. } => "not_a_regular_file",
             Self::EntryTooLarge { .. } => "session_entry_too_large",
+            Self::Unkept(_) => "session_entry_not_kept",
             Self::Io { .. } => "session_io",
             Self::Encode(_) => "session_encode",
         }

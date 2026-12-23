@@ -2020,7 +2020,7 @@ fn a_result_nested_past_the_readers_limit_is_the_calls_error() {
     };
     let result = run(&nested_json::overflowing(nested_json::LAYERS_8_MIB));
     assert!(
-        matches!(&result, Err(CallError::Failed(Failure::Result(why))) if why.contains("RawValue")),
+        matches!(&result, Err(CallError::Failed(Failure::Result(why))) if why.contains("nested more than 100 levels")),
         "{result:?}"
     );
     assert_eq!(run("1").unwrap(), json!(1));
@@ -2043,7 +2043,7 @@ fn a_host_calls_arguments_nested_past_the_readers_limit_are_refused() {
     };
     assert_eq!(
         run(&nested_json::overflowing(nested_json::LAYERS_8_MIB)),
-        json!("a host function's arguments must be JSON")
+        json!("what the arguments of `state.set` hold is nested more than 100 levels deep")
     );
     assert_eq!(run("1"), json!("kept"));
 }
@@ -2060,5 +2060,47 @@ fn a_schema_nested_past_the_readers_limit_refuses_the_extension() {
     assert!(
         matches!(&error, LoadError::Evaluation(why) if why.contains("JSON Schema")),
         "{error}"
+    );
+}
+
+/// What a script gives, stores or registers is kept, so it is held to what
+/// the session's log can read back: the call fails saying what is wrong, and
+/// the runtime goes on.
+#[test]
+fn what_a_script_gives_that_could_not_be_kept_is_an_error_that_says_why() {
+    use cineris_base::json::{MAX_LEVELS, RESERVED};
+    let timer = timer();
+    let snapshot = tool(
+        "",
+        &format!(
+            "async (args) => {{ const nest = (n) => {{ let v = 1; for (let i = 0; i < n; i++) v = [v]; return v }}; \
+             const made = args.levels ? nest(args.levels) : {{ a: 1, '{RESERVED}': '1' }}; \
+             if (!args.store) return made; \
+             try {{ await cineris.state.set('k', made); return 'kept' }} catch (e) {{ return e.message }} }}"
+        ),
+    );
+    let runtime = start(&snapshot, &timer).unwrap();
+    let run = |arguments: Json| call(&runtime, &snapshot, &FakeHost::new(), &timer, arguments);
+    for (arguments, told) in [
+        (
+            json!({"levels": MAX_LEVELS + 1}),
+            "nested more than 100 levels deep",
+        ),
+        (json!({}), "which is reserved"),
+    ] {
+        let error = run(arguments.clone()).unwrap_err();
+        assert!(
+            matches!(&error, CallError::Failed(Failure::Result(why)) if why.contains(told)),
+            "{error}"
+        );
+        let mut store = arguments;
+        store["store"] = json!(true);
+        let said = run(store).unwrap();
+        assert!(said.as_str().unwrap().contains(told), "{said}");
+    }
+    assert!(run(json!({"levels": MAX_LEVELS})).is_ok());
+    assert_eq!(
+        run(json!({"levels": MAX_LEVELS, "store": true})).unwrap(),
+        json!("kept")
     );
 }
