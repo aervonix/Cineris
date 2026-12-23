@@ -15,7 +15,7 @@ use cineris_ext::checks::{
 use cineris_ext::folder::Snapshot;
 use cineris_ext::manifest::Manifest;
 use cineris_ext::registration::{HookDef, Registration, ToolDef};
-use cineris_testkit::{FakeTimer, block_on, join};
+use cineris_testkit::{FakeTimer, block_on, join, nested_json};
 use serde_json::{Value as Json, json};
 
 fn timer() -> FakeTimer {
@@ -583,6 +583,20 @@ fn the_checks_time_ends_them() {
         );
     }
     assert!(!report.passed());
+}
+
+/// The child's report comes from a process that ran code nobody approved: a
+/// schema in it that nests past what the reader counts is a report that is
+/// not read (RUSTSEC-2026-0650: it ended the harness).
+#[test]
+fn a_report_nested_past_the_readers_limit_is_refused() {
+    let deep = nested_json::overflowing(nested_json::LAYERS_2_MIB);
+    let report = format!(
+        r#"{{"evaluation":{{"outcome":"registered"}},"registration":{{"tools":[{{"name":"t","description":"a tool","input":{deep},"read_only":false}}],"commands":[],"hooks":[]}},"tests":[]}}"#
+    );
+    assert!(report.len() < checks::MAX_BYTES);
+    let refused = Report::read(report.as_bytes()).unwrap_err();
+    assert!(refused.contains("not one this build reads"), "{refused}");
 }
 
 /// The report is read strictly within 256 KiB, and reads back as written.

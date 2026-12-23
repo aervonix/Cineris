@@ -7,6 +7,7 @@
 use cineris_config::import::servers_in;
 use cineris_config::write::{FirstRunChoices, Imports, user_config_text};
 use cineris_config::{KeyPath, LayerKind};
+use cineris_testkit::nested_json;
 
 use crate::Machine;
 
@@ -480,4 +481,14 @@ fn the_trust_question_shows_what_the_formats_would_hide_unless_it_is_a_secret() 
         2,
         "{held}"
     );
+}
+
+/// A file of servers from another program that nests past what the reader
+/// counts is a file that does not read (RUSTSEC-2026-0650: it ended the
+/// process).
+#[test]
+fn a_file_of_servers_nested_past_the_readers_limit_is_not_read() {
+    let deep = nested_json::overflowing(nested_json::LAYERS_8_MIB);
+    let text = format!(r#"{{"mcpServers": {{"a": {deep}}}}}"#);
+    assert!(servers_in(&text, false).is_err());
 }

@@ -462,6 +462,33 @@ mod tests {
         assert_eq!(part.arguments, json!("{\"path\": "));
     }
 
+    /// A provider's block of a kind this build does not know is kept as it
+    /// was sent, with no name for its type, when it nests past what the
+    /// reader counts (RUSTSEC-2026-0650: it ended the process).
+    #[test]
+    fn a_provider_block_nested_past_the_readers_limit_is_kept_with_no_type() {
+        use cineris_testkit::nested_json::{LAYERS_2_MIB, overflowing};
+        let block = RawJson::new(format!(
+            r#"{{"type":"hologram","more":{}}}"#,
+            overflowing(LAYERS_2_MIB)
+        ));
+        assert_eq!(block_type(&block), None);
+        let mut draft = Draft::default();
+        draft.apply(ModelEvent::BlockStart {
+            index: 0,
+            kind: BlockKind::ProviderBlock,
+        });
+        draft.apply(ModelEvent::BlockEnd {
+            index: 0,
+            raw: block.clone(),
+        });
+        let parts = draft.parts(Calls::Keep);
+        let [Part::ProviderBlock(part)] = parts.as_slice() else {
+            panic!("{} parts", parts.len());
+        };
+        assert_eq!((&part.block_type, &part.raw), (&None, &block));
+    }
+
     #[test]
     fn a_call_with_no_arguments_has_an_empty_object() {
         let mut draft = Draft::default();

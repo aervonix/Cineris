@@ -325,6 +325,23 @@ mod tests {
         SecretFilter::new().with_value(&Secret::new(KEY))
     }
 
+    /// A provider's block is read again as it is stored, and one that nests
+    /// past what the reader counts ends nothing (RUSTSEC-2026-0650: it ended
+    /// the process).
+    #[test]
+    fn a_block_nested_past_the_readers_limit_is_stored_like_another() {
+        use cineris_testkit::nested_json::{LAYERS_2_MIB, overflowing};
+        let deep = overflowing(LAYERS_2_MIB);
+        assert!(!raw_holds_secret(
+            &filter(),
+            &format!(r#"{{"more":{deep}}}"#)
+        ));
+        assert!(raw_holds_secret(
+            &filter(),
+            &format!(r#"{{"key":"{KEY}","more":{deep}}}"#)
+        ));
+    }
+
     /// What an export reads: the items in progress left out, the rest
     /// masked by the log's walk, and no provider block, even one with no
     /// secret in it (step 25).

@@ -380,6 +380,19 @@ mod tests {
         assert!(found(&[("package.json", &text)]).is_empty());
     }
 
+    /// A `package.json` that nests past what the reader counts offers
+    /// nothing (RUSTSEC-2026-0650: it ended the process, in a folder nobody
+    /// trusted yet).
+    #[test]
+    fn a_package_json_nested_past_the_readers_limit_offers_nothing() {
+        use cineris_testkit::nested_json::{LAYERS_8_MIB, overflowing};
+        let text = format!(
+            "{{\"scripts\": {{\"test\": \"jest\"}}, \"more\": {}}}",
+            overflowing(LAYERS_8_MIB)
+        );
+        assert!(found(&[("package.json", &text)]).is_empty());
+    }
+
     /// What a script runs is given whole, or the script is not offered: a
     /// text of `MAX_RUNS` characters is offered as it is, one a character
     /// longer is not, and the cap counts characters, not bytes.

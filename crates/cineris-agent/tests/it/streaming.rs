@@ -11,7 +11,7 @@ use cineris_protocol::event::{Event, TurnOutcome, Verification};
 use cineris_protocol::item::ToolOutcome;
 use cineris_protocol::usage::TokenUsage;
 use cineris_protocol::{ErrorKind, Item, Part, StopReason};
-use cineris_testkit::{FakeTimer, Response};
+use cineris_testkit::{FakeTimer, Response, nested_json};
 use serde_json::json;
 
 use crate::transitions::refused;
@@ -209,6 +209,43 @@ fn arguments_that_are_not_json_get_an_error_result_and_the_round_goes_on() {
     assert_eq!(
         outcomes,
         [ToolStatOutcome::InvalidArguments, ToolStatOutcome::Ok]
+    );
+}
+
+/// Arguments that nest past what the reader counts are the model's mistake
+/// like any other text that does not read (RUSTSEC-2026-0650: they ended
+/// the process).
+#[test]
+fn arguments_nested_past_the_readers_limit_get_an_error_result_and_the_round_goes_on() {
+    let deep = nested_json::overflowing(nested_json::LAYERS_2_MIB);
+    let nested = Response::new()
+        .tool_call_in("c1", "read", &[&deep])
+        .tool_call("c2", "read", &json!({"path": "b"}))
+        .end(StopReason::ToolCalls);
+    let (world, rig) = Rig::one("nested_arguments", [nested, says("Sorry.")]);
+    // Played whole: cut at the model's limit they would not be JSON at all.
+    world.provider.set_output_limit(false);
+    turn(&world, &rig, 1);
+
+    let results: Vec<_> = rig
+        .store
+        .items()
+        .into_iter()
+        .filter_map(|item| match item {
+            Item::ToolResult(result) => Some(result),
+            _ => None,
+        })
+        .collect();
+    let [first, second] = results.as_slice() else {
+        panic!("{results:#?}");
+    };
+    assert_eq!(first.outcome, ToolOutcome::Error);
+    assert!(text_of_result(first).contains("RawValue"), "{first:#?}");
+    assert_eq!(second.outcome, ToolOutcome::Success);
+    assert_eq!(
+        world.log.lines(),
+        ["start read b", "end read b"],
+        "the nested call never ran"
     );
 }
 

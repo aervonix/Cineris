@@ -14,6 +14,7 @@ use cineris_llm::openai_chat::{context, flag, providers};
 use cineris_llm::{FlagValue, Headers, Method, ProviderInfo};
 use cineris_protocol::ModelId;
 use cineris_protocol::usage::{LimitMeasure, LimitWindow};
+use cineris_testkit::nested_json;
 
 use super::provider;
 
@@ -560,4 +561,38 @@ mod over_http {
         assert!(provider.base_url.starts_with("http://127.0.0.1"));
         assert_ne!(provider.base_url, self::provider("llamacpp").base_url);
     }
+}
+
+/// The answer of a usage endpoint that nests past what the reader counts is
+/// one it does not document (RUSTSEC-2026-0650: it ended the process).
+#[test]
+fn a_usage_answer_nested_past_the_readers_limit_is_an_error() {
+    let deep = nested_json::overflowing(nested_json::LAYERS_2_MIB);
+    let error = account::read(
+        &provider(providers::OPENROUTER),
+        200,
+        &Headers::new(),
+        format!("{{\"data\":{deep}}}").as_bytes(),
+        now(),
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Provider);
+}
+
+/// So is a local server's answer about the model it has loaded.
+#[test]
+fn a_context_answer_nested_past_the_readers_limit_is_an_error() {
+    let deep = nested_json::overflowing(nested_json::LAYERS_2_MIB);
+    let error = context::read(
+        &provider(providers::OLLAMA),
+        &ModelId::new("m"),
+        200,
+        format!("{{\"models\":{deep}}}").as_bytes(),
+    )
+    .unwrap_err();
+    assert!(
+        error.message.contains("not a JSON object"),
+        "{}",
+        error.message
+    );
 }

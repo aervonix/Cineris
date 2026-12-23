@@ -14,7 +14,7 @@ use cineris_ext::engine::{
 };
 use cineris_ext::folder::Snapshot;
 use cineris_ext::manifest::Manifest;
-use cineris_testkit::{FakeTimer, block_on, join};
+use cineris_testkit::{FakeTimer, block_on, join, nested_json};
 use serde_json::{Value as Json, json};
 
 use crate::{FakeHost, extension, snapshot};
@@ -2003,5 +2003,62 @@ fn a_queued_hook_out_of_its_time_says_so_whatever_ended_the_thread() {
         block_on(queued),
         Err(CallError::TimedOut),
         "a queued hook out of its time said its runtime was stopped"
+    );
+}
+
+/// What a script gives back is read as JSON in the harness's own process.
+/// A result that nests past what the reader counts is an error of the
+/// call's, and the runtime goes on (RUSTSEC-2026-0650: it ended the process).
+#[test]
+fn a_result_nested_past_the_readers_limit_is_the_calls_error() {
+    let timer = timer();
+    let snapshot = tool("", "(args) => JSON.parse(args.made)");
+    let runtime = start(&snapshot, &timer).unwrap();
+    let run = |made: &str| {
+        let arguments = json!({ "made": made });
+        call(&runtime, &snapshot, &FakeHost::new(), &timer, arguments)
+    };
+    let result = run(&nested_json::overflowing(nested_json::LAYERS_8_MIB));
+    assert!(
+        matches!(&result, Err(CallError::Failed(Failure::Result(why))) if why.contains("RawValue")),
+        "{result:?}"
+    );
+    assert_eq!(run("1").unwrap(), json!(1));
+}
+
+/// The same of what a script hands a host function: the script is told, and
+/// goes on.
+#[test]
+fn a_host_calls_arguments_nested_past_the_readers_limit_are_refused() {
+    let timer = timer();
+    let snapshot = tool(
+        "",
+        "async (args) => { try { await cineris.state.set('k', JSON.parse(args.made)); return 'kept' } \
+         catch (e) { return e.message } }",
+    );
+    let runtime = start(&snapshot, &timer).unwrap();
+    let run = |made: &str| {
+        let arguments = json!({ "made": made });
+        call(&runtime, &snapshot, &FakeHost::new(), &timer, arguments).unwrap()
+    };
+    assert_eq!(
+        run(&nested_json::overflowing(nested_json::LAYERS_8_MIB)),
+        json!("a host function's arguments must be JSON")
+    );
+    assert_eq!(run("1"), json!("kept"));
+}
+
+/// The same of the schema of a tool a script registers: the extension is
+/// refused.
+#[test]
+fn a_schema_nested_past_the_readers_limit_refuses_the_extension() {
+    let script = format!(
+        "cineris.tool({{ name: 't', description: 'a tool', input: JSON.parse({}), run: () => 1 }});",
+        Json::from(nested_json::overflowing(nested_json::LAYERS_8_MIB))
+    );
+    let error = start(&extension("", &script), &timer()).unwrap_err();
+    assert!(
+        matches!(&error, LoadError::Evaluation(why) if why.contains("JSON Schema")),
+        "{error}"
     );
 }

@@ -10,6 +10,7 @@ use cineris_llm::openai_chat::{OpenAiChat, providers};
 use cineris_llm::{EventSink, Headers, HttpFailure, ModelEvent, ModelRequest, Protocol};
 use cineris_protocol::Speed;
 use cineris_protocol::usage::{LimitMeasure, LimitWindow};
+use cineris_testkit::nested_json;
 
 use super::scenario;
 use super::{DEEPSEEK, OPENAI_LUNA, VENICE, fixture_names, load};
@@ -949,4 +950,15 @@ fn a_fast_variant_at_capacity_is_the_tiers_refusal_from_its_fixture() {
         classify_with(fixture.status, &fixture.headers, &body, &standard).tier,
         None
     );
+}
+
+/// The body of a failure that nests past what the reader counts is one that
+/// does not read: the status says what failed (RUSTSEC-2026-0650: it ended
+/// the process).
+#[test]
+fn a_body_nested_past_the_readers_limit_is_read_by_its_status() {
+    let deep = nested_json::overflowing(nested_json::LAYERS_8_MIB);
+    let error = classify(503, &format!("{{\"error\":{deep}}}"));
+    let plain = classify(503, "not JSON");
+    assert_eq!((error.kind, error.status), (plain.kind, plain.status));
 }

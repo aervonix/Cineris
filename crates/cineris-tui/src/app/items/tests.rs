@@ -604,3 +604,30 @@ fn a_commands_output_whose_deltas_stopped_is_taken_from_its_result() {
     assert!(output.contains("what the model saw"), "{output}");
     assert!(!output.contains("streamed"), "{output}");
 }
+
+/// A call's arguments are read here too, from what arrived of them, for its
+/// line: ones that nest past what the reader counts name nothing
+/// (RUSTSEC-2026-0650: they ended the process).
+#[test]
+fn arguments_nested_past_the_readers_limit_name_no_target() {
+    use cineris_testkit::nested_json::{LAYERS_2_MIB, overflowing};
+    let mut rig = Rig::new();
+    rig.started("i_1");
+    rig.event(Event::ItemDelta(ItemDelta {
+        item_id: ItemId::from("i_1"),
+        delta: Delta::ToolArgs(ToolArgsDelta {
+            call_id: CallId::from("c_1"),
+            json: overflowing(LAYERS_2_MIB),
+        }),
+    }));
+    let call = Part::ToolCall(ToolCallPart {
+        id: CallId::from("c_1"),
+        name: "read".to_owned(),
+        arguments: serde_json::Value::Null,
+        raw: None,
+    });
+    rig.completed(assistant("i_1", vec![call], StopReason::ToolCalls));
+    let calls = rig.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].target, crate::view::Target::None);
+}

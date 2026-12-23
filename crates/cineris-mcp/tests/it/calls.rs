@@ -5,7 +5,7 @@
 use cineris_base::CancelToken;
 use cineris_mcp::fake::{Gate, Reply};
 use cineris_mcp::{CallOutput, Client, ClientError, Content};
-use cineris_testkit::join;
+use cineris_testkit::{join, nested_json};
 
 use super::*;
 
@@ -646,4 +646,26 @@ fn a_dropped_client_shuts_its_server_down_without_waiting() {
         drop(client);
         until(|| server.shutdowns() == [GRACE]).await;
     });
+}
+
+/// A line that nests past what the reader counts is no message, and the
+/// server is used on (RUSTSEC-2026-0650: it ended the process). The text of
+/// a result is read as JSON too, beside its structured one.
+#[test]
+fn a_line_nested_past_the_readers_limit_is_passed_over() {
+    let deep = nested_json::overflowing(nested_json::LAYERS_8_MIB);
+    for server in eras() {
+        run(async {
+            let timer = timer();
+            let server = server.reply("find", Reply::Result(text("found")));
+            let client = connect(&server, &timer).await;
+            server.send_line(deep.as_bytes()).await;
+            settle().await;
+            let output = client
+                .call("find", json!({}), &CancelToken::new())
+                .await
+                .unwrap();
+            assert_eq!(words(&output), "found");
+        });
+    }
 }

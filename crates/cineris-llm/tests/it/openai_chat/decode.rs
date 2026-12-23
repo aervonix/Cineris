@@ -31,6 +31,7 @@ use cineris_llm::request::ReasoningVisibility;
 use cineris_llm::{BlockKind, FlagValue, ModelEvent, ModelRequest, ProviderInfo};
 use cineris_protocol::speed::SpeedFallbackBy;
 use cineris_protocol::{Speed, StopReason};
+use cineris_testkit::nested_json;
 use serde_json::{Value, json};
 
 use super::scenario;
@@ -1959,5 +1960,20 @@ fn the_cache_counts_are_read_from_where_each_recorded_server_puts_them() {
     assert_eq!(
         usage.tokens.input + usage.tokens.cache_read + usage.tokens.cache_write,
         raw["prompt_tokens"].as_u64().unwrap()
+    );
+}
+
+/// Usage a server nests past what the reader counts fails the response, as
+/// any usage that does not read (RUSTSEC-2026-0650: it ended the process).
+#[test]
+fn a_usage_nested_past_the_readers_limit_is_an_error() {
+    let deep = nested_json::overflowing(nested_json::LAYERS_8_MIB);
+    let (request, provider) = plain();
+    let chunk = format!("{{\"id\":\"c\",\"choices\":[],\"usage\":{{\"cost\":{deep}}}}}");
+    let result = decode_events(&request, &provider, &[&chunk]);
+    assert!(
+        result.is_err(),
+        "decoded as {} events",
+        result.unwrap().len()
     );
 }
