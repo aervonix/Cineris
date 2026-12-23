@@ -308,7 +308,8 @@ fn a_projects_literal_never_reaches_a_debug_form() {
 /// `.cineris/config.toml` has is that file's, the other named in a note; a
 /// `${…}` inside a value, or a header not from its derived variable,
 /// refuses that server alone; a file that does not read starts none of its
-/// servers and loads the rest; and with `compat.mcp` off it is not read.
+/// servers and loads the rest; and with `compat.mcp` off none of its servers
+/// is taken.
 #[test]
 fn a_projects_mcp_json_is_read_as_its_servers() {
     use cineris_config::mcp::ProjectMcpFile;
@@ -598,4 +599,21 @@ fn a_projects_mcp_json_linked_out_of_the_workspace_is_not_read() {
     crate::write(&inside, servers);
     assert!(crate::make_link(&inside, &json, false));
     assert_eq!(names(&machine.load()), ["config", "docs"]);
+}
+
+/// A project's `.mcp.json` that nests past what the reader counts is one
+/// that does not read, and the rest of the configuration loads
+/// (RUSTSEC-2026-0650: it ended the process, in a folder nobody trusted yet).
+/// It is read, and so it ended the process, with `compat.mcp` off too.
+#[test]
+fn an_mcp_json_nested_past_the_readers_limit_is_not_read() {
+    let deep =
+        cineris_testkit::nested_json::overflowing(cineris_testkit::nested_json::LAYERS_8_MIB);
+    for user in ["", "[compat]\nmcp = false\n"] {
+        let machine = Machine::new("mcp_json_nested");
+        machine.layer(LayerKind::User, user);
+        let file = machine.options.workspace.clone().unwrap().join(".mcp.json");
+        std::fs::write(&file, format!(r#"{{"mcpServers": {{"a": {deep}}}}}"#)).unwrap();
+        assert!(machine.try_load().is_ok(), "{user:?}");
+    }
 }

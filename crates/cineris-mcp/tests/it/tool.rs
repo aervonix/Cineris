@@ -14,6 +14,7 @@ use cineris_mcp::{
 };
 use cineris_protocol::item::ToolOutcome;
 use cineris_protocol::lease::RuleAction;
+use cineris_testkit::nested_json;
 use cineris_tools::{
     Concurrency, ConcurrencyClass, Effect, Json, NoOutput, RegistryError, SourceKind, Tool,
     ToolCall, ToolRegistry, ToolResult, ToolSearch,
@@ -383,6 +384,30 @@ fn a_result_is_labelled_as_the_servers_and_each_block_has_its_form() {
         )
     );
     assert_eq!(server.calls(), [("find".to_owned(), json!({"q": "x"}))]);
+}
+
+/// The text beside a structured result is read as JSON, to give the result
+/// once: a text that nests past what the reader counts is text like any
+/// other (RUSTSEC-2026-0650: it ended the process).
+#[test]
+fn a_text_nested_past_the_readers_limit_is_given_beside_the_structured_result() {
+    let ws = Workspace::new("result_nested");
+    let server = FakeClient::new(Vec::new());
+    let found = tool(&server, &definition("find", "Finds.", object()));
+    let deep = nested_json::overflowing(nested_json::LAYERS_2_MIB);
+    server.answer(
+        "find",
+        Ok(CallOutput {
+            content: vec![Content::Text(deep.clone())],
+            structured: Some(json!({"hits": 2})),
+            is_error: false,
+        }),
+    );
+    let result = run(&ws, &found, json!({"q": "x"}));
+    assert_eq!(result.outcome(), &ToolOutcome::Success);
+    let text = result.text();
+    assert!(text.contains(&deep[..120]), "the text was dropped");
+    assert!(text.ends_with("\n{\"hits\":2}"), "the result was dropped");
 }
 
 /// A structured result is given as compact JSON when no text block

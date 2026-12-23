@@ -26,7 +26,7 @@ use cineris_llm::error::Throttle;
 use cineris_llm::{BlockKind, ModelEvent, ModelRequest};
 use cineris_protocol::usage::CacheWriteTokens;
 use cineris_protocol::{Speed, StopReason};
-use cineris_testkit::cases;
+use cineris_testkit::{cases, nested_json};
 use serde_json::{Value, json};
 
 use super::scenario;
@@ -1067,5 +1067,22 @@ fn no_bytes_make_the_decoder_panic_or_end_a_response_twice() {
             }
             Ok(())
         },
+    );
+}
+
+/// Usage a server nests past what the reader counts fails the response, as
+/// any usage that does not read (RUSTSEC-2026-0650: it ended the process).
+#[test]
+fn a_usage_nested_past_the_readers_limit_is_an_error() {
+    let deep = nested_json::overflowing(nested_json::LAYERS_8_MIB);
+    let stream = format!(
+        "event: message_start\ndata: {{\"type\":\"message_start\",\"message\":{{\"id\":\"m\",\
+         \"model\":\"x\",\"usage\":{{\"input_tokens\":1,\"more\":{deep}}}}}}}\n\n"
+    );
+    let result = decode(&scenario::text(), stream.as_bytes(), &[]);
+    assert!(
+        result.is_err(),
+        "decoded as {} events",
+        result.unwrap().len()
     );
 }

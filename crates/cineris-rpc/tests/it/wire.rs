@@ -13,6 +13,7 @@ use cineris_protocol::methods::{Empty, Op, SessionNewParams, SessionRef, TurnSta
 use cineris_protocol::{Part, SessionId};
 use cineris_rpc::Ended;
 use cineris_testkit::conformance::{self, Carrier, anthropic};
+use cineris_testkit::nested_json;
 use serde_json::{Map, Value, json};
 
 use crate::{Wire, World};
@@ -126,6 +127,26 @@ fn each_bad_line_is_answered_and_reading_goes_on() {
     // A response to a request the server never put is dropped.
     wire.lines
         .write_raw(b"{\"jsonrpc\":\"2.0\",\"id\":99,\"result\":{}}\n");
+    assert!(wire.lines.call(Op::ModelsList(Empty {})).is_ok());
+}
+
+/// A line that nests past what the reader counts is answered as one that
+/// is not a message, and reading goes on (RUSTSEC-2026-0650: it ended the
+/// server).
+#[test]
+fn a_line_nested_past_the_readers_limit_is_answered_and_reading_goes_on() {
+    let world = World::new("nested-line");
+    let core = world.core();
+    let mut wire = Wire::connect(&core, world.serve_options());
+    let deep = nested_json::overflowing(nested_json::LAYERS_8_MIB);
+    wire.lines.write_raw(
+        format!("{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"models/list\",\"params\":{deep}}}\n")
+            .as_bytes(),
+    );
+    assert_eq!(
+        error_of(&mut wire),
+        (None, jsonrpc::code::INVALID_REQUEST, None)
+    );
     assert!(wire.lines.call(Op::ModelsList(Empty {})).is_ok());
 }
 

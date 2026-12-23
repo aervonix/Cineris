@@ -790,6 +790,26 @@ mod tests {
             .block_on(future)
     }
 
+    /// A line from the server that nests past what the reader counts is
+    /// passed over, and the next one is read (RUSTSEC-2026-0650: it ended the
+    /// terminal's process).
+    #[test]
+    fn a_line_nested_past_the_readers_limit_is_passed_over() {
+        use cineris_testkit::nested_json::{LAYERS_8_MIB, overflowing};
+        let (feed, mut input) = mpsc::channel(4);
+        let line = format!(
+            "{{\"jsonrpc\":\"2.0\",\"method\":\"session/event\",\"params\":{}}}\n",
+            overflowing(LAYERS_8_MIB)
+        );
+        feed.try_send(Ok(line.into_bytes())).unwrap();
+        let next = delta(1, "after");
+        let mut line = serde_json::to_vec(&next).unwrap();
+        line.push(b'\n');
+        feed.try_send(Ok(line)).unwrap();
+        let read = run(read(&mut input, &mut Lines::default()));
+        assert_eq!(read, Some(next));
+    }
+
     /// From a history read's asking to its answer no delta of the session is
     /// merged, and the answer fences the queue at its `seq`: the server may
     /// send a delta after the read's `seq` before the answer (it writes a
