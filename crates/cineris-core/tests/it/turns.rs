@@ -11,7 +11,8 @@ use cineris_protocol::methods::{
     Op, OpResult, SessionForkParams, SessionListParams, SessionReadParams, SessionRef,
     SessionRewindParams,
 };
-use cineris_protocol::{Item, Part};
+use cineris_protocol::{Item, Part, StopReason};
+use cineris_testkit::{Response, nested_json};
 use serde_json::{Value, json};
 
 use crate::{Front, World, calls, says};
@@ -137,6 +138,65 @@ fn a_turn_runs_the_models_tool_calls_and_records_everything() {
     );
     assert!(!epoch["tools"].as_array().unwrap().is_empty());
     assert!(epoch["hash"].is_string() && epoch["base"].is_string());
+}
+
+/// Whatever a model sends as a call's arguments, the session opens again:
+/// arguments the log could not read back are refused as they are read, the
+/// model told why, and the next run sends the whole conversation on. Each
+/// of them made a session that never opened again, and one with nesting
+/// enough ended the process that opened it (RUSTSEC-2026-0650).
+#[test]
+fn a_session_opens_again_whatever_its_calls_arguments_were() {
+    let reserved = cineris_base::json::RESERVED;
+    let nested = format!("{{\"path\":{}{}}}", "[".repeat(123), "]".repeat(123));
+    // The reader's key second, as a value read from this would not write it.
+    let second = |text: &str| format!("{{\"path\":\"a\",\"{reserved}\":{}}}", json!(text));
+    let deep = nested_json::overflowing(nested_json::LAYERS_2_MIB);
+    let world = World::new(
+        "any_arguments",
+        [
+            Response::new()
+                .tool_call_in("c1", "read", &[&second("1")])
+                .tool_call_in("c2", "read", &[&second(&deep)])
+                .tool_call_in("c3", "read", &[&nested])
+                .end(StopReason::ToolCalls),
+            says("First answer."),
+            says("Second answer."),
+        ],
+    );
+    // Played whole: cut at the model's limit they would not be JSON at all.
+    world.provider.set_output_limit(false);
+    let core = world.core();
+    let session = world.run(async {
+        let front = Front::start(&world, &core).await;
+        front.turn("one").await;
+        assert_eq!(front.last_text(), "First answer.");
+        let told: Vec<String> = front
+            .results()
+            .into_iter()
+            .map(|(_, _, text)| text)
+            .collect();
+        assert_eq!(told.len(), 3, "{told:?}");
+        for refused in &told[..2] {
+            assert!(refused.contains("which is reserved"), "{refused}");
+        }
+        assert!(told[2].contains("more than 100 levels deep"), "{}", told[2]);
+        front.close().await;
+        front.session.clone()
+    });
+
+    // A second core, as a second run of the program.
+    let core = world.core();
+    world.run(async {
+        let front = Front::open(&core, &session).await;
+        front.turn("two").await;
+        assert_eq!(front.last_text(), "Second answer.");
+        // The first turn's prompt, its calls, their results and its answer,
+        // and the second's prompt.
+        let request = world.provider.requests().pop().unwrap();
+        assert!(request.messages.len() >= 5, "{}", request.messages.len());
+        front.close().await;
+    });
 }
 
 #[test]

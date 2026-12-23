@@ -1016,6 +1016,31 @@ impl Front {
         })
     }
 
+    /// A user's front end on the stored session `session`, as a later run of
+    /// the program opens it.
+    pub async fn open(core: &Core, session: &SessionId) -> Self {
+        let client = core.connect(ClientInfo::user());
+        let open = core.handle(
+            client.id,
+            Op::SessionOpen(SessionRef {
+                session_id: session.clone(),
+            }),
+        );
+        let (result, read) = not_now(core, &client, open).await;
+        let OpResult::SessionOpen(result) = result.expect("the session opens") else {
+            panic!("not the result of session/open");
+        };
+        Self {
+            core: core.clone(),
+            client,
+            session: session.clone(),
+            state: result.session,
+            seen: std::cell::RefCell::new(read),
+            answered: std::cell::RefCell::new(Vec::new()),
+            answering: std::cell::RefCell::new(Answering::default()),
+        }
+    }
+
     /// Another client on the same session.
     pub async fn join(&self, info: ClientInfo) -> Self {
         let client = self.core.connect(info);

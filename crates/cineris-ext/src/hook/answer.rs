@@ -30,7 +30,7 @@
 //! `session.start`). A failure's words quote what the hook wrote only as
 //! code, cut ([`cineris_base::in_code`]).
 
-use serde::Deserialize;
+use cineris_base::json;
 use serde_json::Value as Json;
 
 use crate::event::Event;
@@ -107,96 +107,16 @@ pub fn value(output: &[u8]) -> Result<Option<Json>, String> {
     if output.iter().all(u8::is_ascii_whitespace) {
         return Ok(None);
     }
-    let mut reader = serde_json::Deserializer::from_slice(output);
-    let Strict(value) = Strict::deserialize(&mut reader).map_err(|error| {
-        format!(
-            "is not one JSON value: {}",
-            cineris_base::visible(&error.to_string())
-        )
+    let value = json::read_strictly(output).map_err(|error| {
+        let error = error.to_string();
+        if error.starts_with("trailing characters") {
+            return "is more than one JSON value".to_owned();
+        }
+        format!("is not one JSON value: {}", cineris_base::visible(&error))
     })?;
-    reader
-        .end()
-        .map_err(|_| "is more than one JSON value".to_owned())?;
+    // Its `arguments` are in the answer's own object.
+    json::check_kept(&value, 1).map_err(|unkept| unkept.to_string())?;
     Ok(Some(value))
-}
-
-/// A JSON value read with no object in it, at any depth, holding a key
-/// twice.
-struct Strict(Json);
-
-impl<'de> Deserialize<'de> for Strict {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(StrictValue).map(Strict)
-    }
-}
-
-/// Reads one JSON value of any kind, refusing a key given twice.
-struct StrictValue;
-
-impl<'de> serde::de::Visitor<'de> for StrictValue {
-    type Value = Json;
-
-    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("a JSON value")
-    }
-
-    fn visit_bool<E>(self, value: bool) -> Result<Json, E> {
-        Ok(Json::Bool(value))
-    }
-
-    fn visit_i64<E>(self, value: i64) -> Result<Json, E> {
-        Ok(Json::from(value))
-    }
-
-    fn visit_u64<E>(self, value: u64) -> Result<Json, E> {
-        Ok(Json::from(value))
-    }
-
-    fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Json, E> {
-        serde_json::Number::from_f64(value)
-            .map(Json::Number)
-            .ok_or_else(|| E::custom("a number JSON cannot hold"))
-    }
-
-    fn visit_str<E>(self, value: &str) -> Result<Json, E> {
-        Ok(Json::String(value.to_owned()))
-    }
-
-    fn visit_string<E>(self, value: String) -> Result<Json, E> {
-        Ok(Json::String(value))
-    }
-
-    fn visit_unit<E>(self) -> Result<Json, E> {
-        Ok(Json::Null)
-    }
-
-    fn visit_none<E>(self) -> Result<Json, E> {
-        Ok(Json::Null)
-    }
-
-    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Json, A::Error> {
-        let mut items = Vec::new();
-        while let Some(Strict(item)) = seq.next_element::<Strict>()? {
-            items.push(item);
-        }
-        Ok(Json::Array(items))
-    }
-
-    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Json, A::Error> {
-        use serde::de::Error as _;
-        let mut object = serde_json::Map::new();
-        while let Some(key) = map.next_key::<String>()? {
-            if object.contains_key(&key) {
-                return Err(A::Error::custom(format_args!(
-                    "the key `{}` is given twice",
-                    shown(&key)
-                )));
-            }
-            let Strict(value) = map.next_value::<Strict>()?;
-            object.insert(key, value);
-        }
-        Ok(Json::Object(object))
-    }
 }
 
 /// The fields an event's answer may hold.
@@ -451,6 +371,33 @@ mod tests {
             assert!(read(event, r#"{"context":"x"}"#).is_ok(), "{event:?}");
         }
         assert_eq!(read(Event::SessionEnd, "{}").unwrap(), Answer::default());
+    }
+
+    /// Arguments a hook gives in place of the model's are kept in the
+    /// session's log as the model's are.
+    #[test]
+    fn an_answer_the_log_could_not_keep_is_refused() {
+        let nested = |levels: usize| {
+            format!(
+                r#"{{"arguments":{}{}}}"#,
+                "[".repeat(levels),
+                "]".repeat(levels)
+            )
+        };
+        assert!(value(nested(json::MAX_LEVELS).as_bytes()).is_ok());
+        assert_eq!(
+            value(nested(json::MAX_LEVELS + 1).as_bytes()).unwrap_err(),
+            "is nested more than 100 levels deep"
+        );
+        for held in [r#"{"KEY":"{}"}"#, r#"{"a":1,"KEY":"{}"}"#] {
+            let answer = format!(r#"{{"arguments":{held}}}"#).replace("KEY", json::RESERVED);
+            assert!(
+                value(answer.as_bytes())
+                    .unwrap_err()
+                    .contains("which is reserved"),
+                "{answer}"
+            );
+        }
     }
 
     #[test]

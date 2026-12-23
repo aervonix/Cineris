@@ -335,10 +335,10 @@ fn an_entry_over_the_line_limit_is_refused_and_nothing_is_lost() {
 }
 
 /// A record in the log that nests past what the reader counts is an entry of
-/// the log, whose fields this build does not know are skipped as it opens,
-/// and reading it is an error (RUSTSEC-2026-0650: it ended the process).
+/// the log like any other: the log's reader has no key of its own, and to it
+/// the nesting is a text (RUSTSEC-2026-0650: reading it ended the process).
 #[test]
-fn reading_a_record_nested_past_the_readers_limit_is_an_error() {
+fn a_record_nested_past_the_readers_limit_reads_as_it_is_written() {
     let world = World::new("nested_line");
     let mut session = world.create("s_1");
     let first = session.append(None, user("hello")).unwrap();
@@ -355,8 +355,12 @@ fn reading_a_record_nested_past_the_readers_limit_is_an_error() {
 
     let (log, report) = Log::open(&dir).unwrap();
     assert!(report.is_clean(), "{report:?}");
-    let error = log.read(&"e_0002".into()).unwrap_err();
-    assert!(error.to_string().contains("RawValue"), "{error}");
+    let entry = log.read(&"e_0002".into()).unwrap();
+    assert!(
+        matches!(&entry.body, Body::Meta(Meta { title: Some(title), .. }) if title == "T"),
+        "{:?}",
+        entry.body
+    );
     drop(log);
     let (mut session, _) = world.resume("s_1");
     session.append(None, user("more")).unwrap();

@@ -20,8 +20,10 @@
 //!
 //! **It runs once per line of every text artifact,** so it is one pass over
 //! the bytes with a table lookup per byte, and allocates only when it finds
-//! something. The cost is measured by an ignored test of this module and
-//! recorded in `docs/performance-budgets.md`.
+//! something. A text with a backslash in it, whose escapes are undone to look
+//! behind them ([`SecretFilter::redact_escaped`], what a session's log uses),
+//! costs a copy and a pass more for each layer. The cost is measured by an
+//! ignored test of this module and recorded in `docs/performance-budgets.md`.
 //!
 //! The filter is used through `cineris-session`'s `Redactor` hook, which
 //! `cineris-core` fills with it, and by the log subscriber of this crate
@@ -38,6 +40,15 @@ pub const MASK: &str = REDACTED;
 /// The shortest credential that is masked by value. A shorter one would
 /// mask ordinary text: a three-letter password is in every other word.
 pub const MIN_VALUE_LEN: usize = 8;
+
+/// The most layers of escapes undone in one text: JSON written in a string
+/// of a block's JSON is two.
+const MAX_LAYERS: usize = 8;
+
+/// The most times one text is masked. Once is enough but where a credential
+/// stands right after another, with nothing between them: only when the
+/// first is masked is the second a word of its own.
+const MAX_ROUNDS: usize = 8;
 
 /// A credential given by value can begin with this byte.
 const VALUE: u8 = 1;
@@ -200,8 +211,10 @@ const fn format_pairs() -> [u64; 1024] {
 
 /// The beginning of a private key in PEM form, up to the kind of key.
 const PEM_BEGIN: &str = "-----BEGIN ";
-/// What ends the first line of a private key in PEM form.
-const PEM_PRIVATE: &str = "PRIVATE KEY-----";
+/// The kind of key that is a private one.
+const PEM_PRIVATE: &str = "PRIVATE KEY";
+/// What ends the first line of a private key: the second is PGP's.
+const PEM_LINE_ENDS: [&str; 2] = ["-----", " BLOCK-----"];
 /// The beginning of the line that ends a key in PEM form.
 const PEM_END: &str = "-----END ";
 /// The longest name between `BEGIN` and `PRIVATE KEY`: `ENCRYPTED `,
@@ -332,6 +345,91 @@ impl SecretFilter {
         self.next(text.as_bytes(), 0).is_some()
     }
 
+    /// [`redact`](Self::redact), with what stands behind the escapes of JSON
+    /// in `text` masked too: a credential may be spelled with `\u` escapes all
+    /// through or in part, in a string of JSON or of JSON inside that. Each is
+    /// masked where it is written, escapes and all, and the rest of the text
+    /// stays as it was. `text` need not be JSON, nor whole.
+    ///
+    /// A text with more layers of escapes than are undone, and `\u` escapes
+    /// still in the last, is masked whole: what is behind them was not seen.
+    #[must_use]
+    pub fn redact_escaped<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        let mut masked = Cow::Borrowed(text);
+        for _ in 0..MAX_ROUNDS {
+            match self.credentials(&masked) {
+                Found::Nothing => return masked,
+                Found::Credentials(spans) => masked = Cow::Owned(replaced(&masked, &spans)),
+                Found::Unseen => break,
+            }
+        }
+        Cow::Owned(MASK.to_owned())
+    }
+
+    /// Whether [`redact_escaped`](Self::redact_escaped) would change `text`.
+    #[must_use]
+    pub fn finds_escaped(&self, text: &str) -> bool {
+        !matches!(self.credentials(text), Found::Nothing)
+    }
+
+    /// The credentials in `text` and behind every layer of its escapes, by
+    /// where they are written in `text`. All of them are found before any is
+    /// masked: the part of a key that stands in plain sight may have the
+    /// shape of a whole one, and masked first would hide the rest of it.
+    fn credentials(&self, text: &str) -> Found {
+        // What each layer holds, by where it is in that layer: the text's own
+        // first.
+        let mut layers = vec![self.spans(text)];
+        let mut last = Cow::Borrowed(text);
+        while let Some(next) = undone(&last, |_, _| {}) {
+            if layers.len() > MAX_LAYERS {
+                if last.split('\\').skip(1).any(|rest| unit(rest).is_some()) {
+                    return Found::Unseen;
+                }
+                break;
+            }
+            layers.push(self.spans(&next));
+            last = Cow::Owned(next);
+        }
+        while layers.last().is_some_and(Vec::is_empty) {
+            layers.pop();
+        }
+        // Where each escape was is only asked for here: next to no text has
+        // a credential, and the list is many times as long as the text.
+        let mut escapes = Vec::with_capacity(layers.len());
+        let mut last = Cow::Borrowed(text);
+        for _ in 1..layers.len() {
+            let mut of_layer = Escapes(Vec::new());
+            let Some(next) = undone(&last, |stands, written| of_layer.0.push((stands, written)))
+            else {
+                break;
+            };
+            escapes.push(of_layer);
+            last = Cow::Owned(next);
+        }
+        let Some(mut spans) = layers.pop() else {
+            return Found::Nothing;
+        };
+        while let (Some(outer), Some(escapes)) = (layers.pop(), escapes.pop()) {
+            for span in &mut spans {
+                *span = escapes.written(span);
+            }
+            spans.extend(outer);
+        }
+        Found::Credentials(joined(spans))
+    }
+
+    /// Where each credential in plain sight in `text` is, in order.
+    fn spans(&self, text: &str) -> Vec<Range<usize>> {
+        let mut spans = Vec::new();
+        let mut from = 0;
+        while let Some(span) = self.next(text.as_bytes(), from) {
+            from = span.end;
+            spans.push(span);
+        }
+        spans
+    }
+
     /// Where the first credential at or after byte `from` of `text` is: the
     /// span [`redact`](Self::redact) would replace, which begins and ends
     /// between characters. For a caller that judges a span before masking
@@ -350,11 +448,29 @@ impl SecretFilter {
             if starts != 0
                 && let Some(found) = self.matches_at(bytes, at, starts)
             {
-                return Some(found);
+                return Some(self.with_values(bytes, at, found));
             }
             at += 1;
         }
         None
+    }
+
+    /// `found`, whose match begins at `at`, and every credential given by
+    /// value that begins in it: a known shape may end in the middle of one, a
+    /// bearer token at a character that only this key has.
+    fn with_values(&self, bytes: &[u8], mut at: usize, mut found: Range<usize>) -> Range<usize> {
+        while at < found.end {
+            if self.starts[usize::from(bytes[at])] & VALUE != 0
+                && let Some(value) = self
+                    .values
+                    .iter()
+                    .find(|value| bytes[at..].starts_with(value))
+            {
+                found = found.start.min(at)..found.end.max(at + value.len());
+            }
+            at += 1;
+        }
+        found
     }
 
     /// The credential that `at` is the beginning of, if it is one. What is
@@ -398,6 +514,128 @@ impl SecretFilter {
             }
         }
     }
+}
+
+/// What a text holds, behind its escapes too.
+enum Found {
+    /// No credential.
+    Nothing,
+    /// These, by where they are written, in order and apart.
+    Credentials(Vec<Range<usize>>),
+    /// More layers than were undone.
+    Unseen,
+}
+
+/// `text` with every JSON escape in it undone once. `None` when it has none.
+/// Half of a character written as two escapes, alone, is a replacement
+/// character, and a backslash that begins no escape stays. `each` is told of
+/// every escape, in order: where what it stands for is in the answer, and
+/// where it was written.
+fn undone(text: &str, mut each: impl FnMut(Range<usize>, Range<usize>)) -> Option<String> {
+    let mut next = text.find('\\')?;
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    let mut any = false;
+    loop {
+        out.push_str(&text[from..next]);
+        let (character, taken) = escape(&text[next + 1..]).unwrap_or(('\\', 0));
+        let begin = out.len();
+        out.push(character);
+        from = next + 1 + taken;
+        if taken > 0 {
+            any = true;
+            each(begin..out.len(), next..from);
+        }
+        match text[from..].find('\\') {
+            Some(at) => next = from + at,
+            None => break,
+        }
+    }
+    out.push_str(&text[from..]);
+    any.then_some(out)
+}
+
+/// The escapes [`undone`] told of in one layer.
+struct Escapes(Vec<(Range<usize>, Range<usize>)>);
+
+impl Escapes {
+    /// Where `span` of the text with the escapes undone, which begins and
+    /// ends between characters, was written.
+    fn written(&self, span: &Range<usize>) -> Range<usize> {
+        let place = |at: usize, end: bool| {
+            // The escapes that begin before `at`; for a beginning, at it too.
+            let before = self
+                .0
+                .partition_point(|(stands, _)| stands.start < at || (!end && stands.start == at));
+            match before.checked_sub(1).map(|last| &self.0[last]) {
+                None => at,
+                Some((stands, written)) if !end && at < stands.end => written.start,
+                Some((stands, written)) => written.end + (at - stands.end),
+            }
+        };
+        place(span.start, false)..place(span.end, true)
+    }
+}
+
+/// `spans` in order, those that overlap made one.
+fn joined(mut spans: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    spans.sort_unstable_by_key(|span| (span.start, span.end));
+    let mut apart: Vec<Range<usize>> = Vec::with_capacity(spans.len());
+    for span in spans {
+        match apart.last_mut() {
+            Some(last) if span.start < last.end => last.end = last.end.max(span.end),
+            _ => apart.push(span),
+        }
+    }
+    apart
+}
+
+/// The character the escape stands for whose text after the backslash
+/// `rest` begins with, and how much of `rest` it takes.
+fn escape(rest: &str) -> Option<(char, usize)> {
+    let one = match rest.as_bytes().first()? {
+        b'"' => '"',
+        b'\\' => '\\',
+        b'/' => '/',
+        b'b' => '\u{8}',
+        b'f' => '\u{c}',
+        b'n' => '\n',
+        b'r' => '\r',
+        b't' => '\t',
+        _ => {
+            let high = unit(rest)?;
+            if (0xd800..=0xdbff).contains(&high)
+                && let Some(low @ 0xdc00..=0xdfff) = rest[5..].strip_prefix('\\').and_then(unit)
+            {
+                let code = 0x1_0000 + ((high - 0xd800) << 10) + (low - 0xdc00);
+                return char::from_u32(code).map(|character| (character, 11));
+            }
+            return Some((char::from_u32(high).unwrap_or('\u{fffd}'), 5));
+        }
+    };
+    Some((one, 1))
+}
+
+/// The number in `u` and four hexadecimal digits, at the start of `text`.
+fn unit(text: &str) -> Option<u32> {
+    let digits = text.strip_prefix('u')?.get(..4)?;
+    if !digits.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(digits, 16).ok()
+}
+
+/// `text` with [`MASK`] in place of each of `spans`, which are in order.
+fn replaced(text: &str, spans: &[Range<usize>]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for span in spans {
+        out.push_str(&text[from..span.start]);
+        out.push_str(MASK);
+        from = span.end;
+    }
+    out.push_str(&text[from..]);
+    out
 }
 
 /// Whether what stands before `at` is a written-out line break or tab
@@ -471,7 +709,11 @@ fn pem(rest: &[u8]) -> Option<usize> {
     {
         return None;
     }
-    let body = PEM_BEGIN.len() + kind + PEM_PRIVATE.len();
+    let line = &after[kind + PEM_PRIVATE.len()..];
+    let ends = PEM_LINE_ENDS
+        .iter()
+        .find(|ends| line.starts_with(ends.as_bytes()))?;
+    let body = PEM_BEGIN.len() + kind + PEM_PRIVATE.len() + ends.len();
     let Some(end) = find(&rest[body..], PEM_END.as_bytes()) else {
         return Some(rest.len());
     };
@@ -550,6 +792,248 @@ mod tests {
 
     fn filter() -> SecretFilter {
         SecretFilter::new().with_value(&Secret::new(OWN))
+    }
+
+    /// Each character of `text` as a `\u` escape.
+    fn spelled(text: &str) -> String {
+        text.chars()
+            .map(|c| format!("\\u{:04x}", c as u32))
+            .collect()
+    }
+
+    /// `text` as a string of JSON, without its quotes.
+    fn in_json(text: &str) -> String {
+        text.replace('\\', "\\\\").replace('"', "\\\"")
+    }
+
+    /// One of the harness's own credentials is masked whole where a known
+    /// shape begins before it and ends in it, and two that overlap are.
+    #[test]
+    fn the_harnesss_own_key_is_masked_past_the_end_of_a_shape() {
+        let token = "abcdefghij0123456789KLMN:opqrstuvwxyz98765";
+        let password = "p4ss@word-of-the-proxy";
+        let filter = filter()
+            .with_value(&Secret::new(token))
+            .with_value(&Secret::new(password))
+            .with_value(&Secret::new("98765-and-on"));
+        for (text, masked) in [
+            (
+                format!("Authorization: Bearer {token}\n"),
+                "Authorization: Bearer [redacted]\n",
+            ),
+            (
+                format!("http://user:{password}@proxy:3128/"),
+                "http://user:[redacted]@proxy:3128/",
+            ),
+            (
+                format!("ghp_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8{OWN}."),
+                "[redacted].",
+            ),
+            (format!("<{token}-and-on>"), "<[redacted]>"),
+        ] {
+            assert_eq!(filter.redact(&text), masked, "{text}");
+            assert_eq!(filter.redact_escaped(&text), masked, "{text}");
+            let escaped = in_json(&text).replace("76", "\\u0037\\u0036");
+            assert_eq!(
+                filter.redact_escaped(&escaped),
+                in_json(masked),
+                "{escaped}"
+            );
+        }
+    }
+
+    /// PGP's private keys say that a block begins; its public ones are none.
+    #[test]
+    fn a_pgp_private_key_is_masked_and_a_public_one_is_not() {
+        let filter = filter();
+        let block = |kind: &str| {
+            format!(
+                "a\n-----BEGIN PGP {kind} KEY BLOCK-----\n\nlQOYBGabc\n=x1Yz\n-----END PGP {kind} KEY BLOCK-----\nb"
+            )
+        };
+        assert_eq!(filter.redact(&block("PRIVATE")), "a\n[redacted]\nb");
+        assert_eq!(
+            filter.redact_escaped(&block("PRIVATE").replace('\n', r"\n")),
+            r"a\n[redacted]\nb"
+        );
+        assert!(!filter.finds(&block("PUBLIC")));
+    }
+
+    /// A credential behind escapes is masked where it is written, in every
+    /// layer, and the text round it stays to the byte.
+    #[test]
+    fn a_credential_behind_escapes_is_masked_where_it_is_written() {
+        let filter = filter();
+        let own = spelled(OWN);
+        for (text, masked) in [
+            (
+                format!("a\\n{own}\\u00e9 z"),
+                "a\\n[redacted]\\u00e9 z".to_owned(),
+            ),
+            // Half of it spelled, and one after another.
+            (
+                format!("{}{} {own}", &OWN[..4], spelled(&OWN[4..])),
+                "[redacted] [redacted]".to_owned(),
+            ),
+            // Cut in the middle of the JSON it is in.
+            (format!("{{\"k\":\"{own}"), "{\"k\":\"[redacted]".to_owned()),
+            // Two layers down, beside one in plain sight and one a layer down.
+            (
+                format!(
+                    "{{\"in\":\"{}\",\"{own}\":\"{OWN}\"}}",
+                    in_json(&format!("{{\"k\":\"{own}\"}}"))
+                ),
+                format!(
+                    "{{\"in\":\"{}\",\"[redacted]\":\"[redacted]\"}}",
+                    in_json("{\"k\":\"[redacted]\"}")
+                ),
+            ),
+        ] {
+            assert_eq!(filter.redact_escaped(&text), masked, "{text}");
+            assert!(filter.finds_escaped(&text), "{text}");
+            assert!(!filter.finds_escaped(&masked), "{masked}");
+        }
+    }
+
+    /// A key of a known shape that begins in plain sight and goes on in
+    /// escapes, in the same layer or one further down, is masked to its end,
+    /// and so is a bearer token with an escape in it, as an encoder writes
+    /// `/` and `+`. One right after another, in every layer, is masked too.
+    #[test]
+    fn a_credential_partly_behind_escapes_is_masked_to_its_end() {
+        let long = "sk-ant-api03-a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0u1V2w3X4y5Z6a7B8";
+        let filter = SecretFilter::new()
+            .with_value(&Secret::new(OWN))
+            .with_value(&Secret::new(long));
+        for at in 1..long.len() {
+            let (plain, rest) = long.split_at(at);
+            for text in [
+                format!("{{\"k\":\"{plain}{}\"}}", spelled(rest)),
+                format!("{{\"k\":\"{plain}{}\"}}", in_json(&spelled(rest))),
+                format!("{{\"k\":\"{}{rest}\"}}", spelled(plain)),
+            ] {
+                assert_eq!(
+                    filter.redact_escaped(&text),
+                    "{\"k\":\"[redacted]\"}",
+                    "{text}"
+                );
+            }
+        }
+        for escaped in [r"\/", r"\u002B", r"\u003d"] {
+            let text = format!("\"Bearer abcdefghij0123456789KLMN{escaped}opqrstuvwxyz98765\"");
+            assert_eq!(
+                filter.redact_escaped(&text),
+                "\"Bearer [redacted]\"",
+                "{text}"
+            );
+        }
+        let pair = format!(
+            "{}{}",
+            spelled(OWN),
+            spelled("ghp_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8")
+        );
+        let text = (0..MAX_LAYERS)
+            .map(|layer| (0..layer).fold(pair.clone(), |inner, _| in_json(&inner)))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let masked = filter.redact_escaped(&text).into_owned();
+        assert_eq!(masked, ["[redacted][redacted]"; MAX_LAYERS].join(" "));
+    }
+
+    /// Any text of keys, escapes and pieces of them: nothing is found again in
+    /// what is masked, and what stands round a key is kept.
+    #[test]
+    fn whatever_is_masked_holds_nothing_and_loses_nothing_else() {
+        let filter = filter();
+        cases::check("redact-escaped", 2_000, escaped, |(text, marks)| {
+            let masked = filter.redact_escaped(text);
+            ensure!(!filter.finds_escaped(&masked), "still found in {masked}");
+            for mark in marks {
+                ensure!(masked.contains(mark), "{mark} is lost: {masked}");
+            }
+            Ok(())
+        });
+    }
+
+    /// A text of the key, plain and in escapes, and of pieces of escapes,
+    /// some of it in further layers; and the marks put between them.
+    fn escaped(rng: &mut crate::rng::SeededRng) -> (String, Vec<String>) {
+        let mut text = String::new();
+        let mut marks = Vec::new();
+        for n in 0..=rng.below(7) {
+            let at = 1 + usize::try_from(rng.below(OWN.len() as u64 - 1)).unwrap_or(0);
+            let (first, rest) = OWN.split_at(at);
+            match rng.below(12) {
+                0 => text.push_str(OWN),
+                1 => text.push_str(&spelled(OWN)),
+                2 => text.extend([first, &spelled(rest)]),
+                3 => text.extend([&spelled(first), rest]),
+                4 => text.push_str(&"\\".repeat(at % 6)),
+                5 => text.push_str(r"\ud83d\ude00\n"),
+                6 => text.push_str(r"\ud83d"),
+                7 => text.push_str("\u{1f600}é"),
+                8 => text.push_str(r"\u00"),
+                9 => text.push_str(r"\u005c"),
+                10 => text = in_json(&text),
+                _ => {
+                    let mark = format!("<{n}>");
+                    text.push_str(&mark);
+                    marks.push(mark);
+                }
+            }
+        }
+        (text, marks)
+    }
+
+    /// Text with escapes and no credential comes back as it was, a long run
+    /// of backslashes and a Windows path among it.
+    #[test]
+    fn escapes_with_nothing_behind_them_are_left_alone() {
+        let filter = filter();
+        for text in [
+            r"line one\nline two \u00e9 \ud83d\ude00 \ud83d",
+            r"D:\work\new\table\\server\u",
+            &"\\".repeat(4096),
+            &format!(r"{} D:\units\u12", "\\".repeat(4096)),
+            "nothing here",
+        ] {
+            assert!(
+                matches!(filter.redact_escaped(text), Cow::Borrowed(_)),
+                "{text}"
+            );
+            assert!(!filter.finds_escaped(text), "{text}");
+        }
+    }
+
+    /// Past the layers that are undone nothing was seen: with `\u` escapes
+    /// still there the text is masked whole.
+    #[test]
+    fn a_text_in_too_many_layers_of_escapes_is_masked_whole() {
+        let filter = filter();
+        let within = |layers: usize| (0..layers).fold(spelled(OWN), |inner, _| in_json(&inner));
+        let seen = format!("before {}", within(MAX_LAYERS - 1));
+        assert_eq!(filter.redact_escaped(&seen), "before [redacted]");
+        let unseen = format!("before {}", within(MAX_LAYERS));
+        assert_eq!(filter.redact_escaped(&unseen), MASK);
+        assert!(filter.finds_escaped(&unseen));
+    }
+
+    #[test]
+    fn a_layer_of_escapes_is_undone_whole_and_what_is_no_escape_stays() {
+        for (text, undone) in [
+            (r#"a\"b\\c\/d\n\t\r\b\f"#, Some("a\"b\\c/d\n\t\r\u{8}\u{c}")),
+            (r"\u0041\u00e9\ud83d\ude00", Some("A\u{e9}\u{1f600}")),
+            (
+                r"\ud83d\u0041 \ude00 \ud83d",
+                Some("\u{fffd}A \u{fffd} \u{fffd}"),
+            ),
+            (r"\\u0041", Some(r"\u0041")),
+            (r"D:\Work \u12 \uzzzz \", None),
+            ("plain", None),
+        ] {
+            let found = super::undone(text, |_, _| {});
+            assert_eq!(found.as_deref(), undone, "{text}");
+        }
     }
 
     #[test]
@@ -832,9 +1316,19 @@ mod tests {
         let filter = SecretFilter::new()
             .with_value(&Secret::new(OWN))
             .with_value(&Secret::new("another-provider-key-0123456789abcdef"));
-        // A build log: lines of ordinary output, 64 MiB of them, with a key
-        // in one line of every thousand.
+        // A build log: lines of ordinary output.
         let line = "   Compiling cineris-tools v0.0.0 (crates/cineris-tools) warning: unused variable `x` --> src/lib.rs:12:9\n";
+        measure("ordinary lines", &filter, line);
+        // A log of JSON: escapes in every line, one of them of another layer.
+        measure(
+            "lines with escapes",
+            &filter,
+            "{\"level\":\"info\",\"msg\":\"line one\\nline \\\"two\\\" and D:\\\\work\\\\new\\\\table.rs\",\"n\":12}\n",
+        );
+    }
+
+    /// 64 MiB of `line`, with a key in one line of every thousand.
+    fn measure(what: &str, filter: &SecretFilter, line: &str) {
         let with_key = format!("export ANTHROPIC_API_KEY={OWN} # oops\n");
         let lines = (64 << 20) / line.len();
         let started = std::time::Instant::now();
@@ -847,14 +1341,14 @@ mod tests {
                 line
             };
             bytes += text.len();
-            if let Cow::Owned(_) = filter.redact(text) {
+            if let Cow::Owned(_) = filter.redact_escaped(text) {
                 masked += 1;
             }
         }
         let elapsed = started.elapsed();
         let mib = bytes as f64 / f64::from(1 << 20);
         eprintln!(
-            "redacted {mib:.0} MiB in {lines} lines ({masked} masked) in {elapsed:?}: {:.0} MiB/s, {:.0} ns a line",
+            "{what}: redacted {mib:.0} MiB in {lines} lines ({masked} masked) in {elapsed:?}: {:.0} MiB/s, {:.0} ns a line",
             mib / elapsed.as_secs_f64(),
             elapsed.as_nanos() as f64 / lines as f64,
         );

@@ -20,6 +20,7 @@
 //! | [`hook`] | [`hook::point`]: a place in library code where a test can make the thread stop, and with the `test-hooks` feature the `Hold` that does it. Nothing at all without the feature. |
 //! | [`private`] | Files and directories that only the current user can open, on Linux and on Windows. |
 //! | [`framing`] | The newline-delimited JSON reader and writer of the RPC protocol. |
+//! | [`json`] | Which JSON values from outside the harness keeps, and how it reads them back. |
 //! | [`watch`] | [`WatchList`]: the modification-time check behind hot-reload. |
 //! | [`zone`] | [`Zone`] and [`LocalDate`]: the local date at a moment, for the usage view's days. |
 //! | [`admin_file`] | [`admin_file::read`]: a file's bytes only when no one but an administrator can change it, the managed configuration's check (moved here in the signed approvals step's fourth pull request); on Windows, the facts of the process's token the administrator's anchor asks. |
@@ -76,6 +77,7 @@ pub mod git;
 pub mod hash;
 pub mod hook;
 pub mod id;
+pub mod json;
 pub mod log;
 pub mod mode;
 pub mod nofollow;

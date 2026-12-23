@@ -951,3 +951,46 @@ fn a_string_is_read_back_only_where_the_schema_lists_it() {
         )]
     );
 }
+
+/// A tool whose definition could not be shown whole, or kept, is left out,
+/// whichever of its fields holds what is wrong; the server's others stay.
+#[test]
+fn a_tool_whose_definition_could_not_be_kept_is_left_out() {
+    use cineris_base::json::{MAX_LEVELS, RESERVED, Unkept};
+    let server = FakeClient::new(Vec::new());
+    let holding = |name: &str, field: &str, value: Json| {
+        let mut held = definition(name, "Holds it.", object());
+        held.raw[field] = value;
+        held
+    };
+    let deep = (0..MAX_LEVELS).fold(json!(1), |inner, _| json!([inner]));
+    let definitions = vec![
+        definition("find", "Finds.", object()),
+        holding("deep", "outputSchema", deep),
+        holding("noted", "annotations", json!({"a": 1, RESERVED: "1"})),
+        definition(
+            "asks",
+            "Asks for it.",
+            json!({"type": "object", "properties": {"a": {}, RESERVED: {}}}),
+        ),
+    ];
+    let admitted = admit_all(&entry("docs", None), &definitions, &caller(&server));
+    assert_eq!(admitted.tools.len(), 1);
+    let why: Vec<(&str, WhyLeftOut)> = admitted
+        .left_out
+        .iter()
+        .map(|left| (left.tool.as_str(), left.why.clone()))
+        .collect();
+    assert_eq!(
+        why,
+        [
+            ("deep", WhyLeftOut::Unkept(Unkept::TooDeep(MAX_LEVELS))),
+            ("noted", WhyLeftOut::Unkept(Unkept::Reserved)),
+            ("asks", WhyLeftOut::Unkept(Unkept::Reserved)),
+        ]
+    );
+    assert_eq!(
+        why[0].1.to_string(),
+        "its definition is nested more than 100 levels deep"
+    );
+}

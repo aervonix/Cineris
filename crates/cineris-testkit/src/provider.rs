@@ -173,9 +173,20 @@ impl Response {
 
     /// A block the neutral model does not name, with the provider's JSON.
     #[must_use]
-    pub fn provider_block(mut self, raw: &Value) -> Self {
+    pub fn provider_block(self, raw: &Value) -> Self {
+        self.provider_block_text(&raw.to_string())
+    }
+
+    /// The same, with the block's JSON text exactly as it is given: its
+    /// escapes, and nesting no value could hold.
+    #[must_use]
+    pub fn provider_block_text(mut self, raw: &str) -> Self {
         let index = self.block(BlockKind::ProviderBlock);
-        self.end_block(index, raw)
+        self.steps.push(Step::Event(ModelEvent::BlockEnd {
+            index,
+            raw: RawJson::new(raw.to_owned()),
+        }));
+        self
     }
 
     /// The tokens the response has used. They are reported by every

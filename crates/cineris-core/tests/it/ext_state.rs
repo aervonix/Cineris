@@ -13,11 +13,11 @@ use cineris_core::ext::ApprovedExtension;
 use cineris_core::{ClientInfo, Core};
 use cineris_ext::folder::Snapshot;
 use cineris_ext::source::Source;
+use cineris_protocol::Item;
 use cineris_protocol::methods::{
     Op, OpResult, SessionForkParams, SessionNewParams, SessionRef, SessionRewindParams,
 };
 use cineris_protocol::session::SessionSettings;
-use cineris_protocol::{Item, SessionId};
 use cineris_testkit::{FakeClock, FakeTimer, Response, block_on};
 use serde_json::{Value, json};
 
@@ -28,9 +28,16 @@ use crate::{Front, World, calls, not_now, says};
 /// `"fill": n`, a text of `n` x's) gives `kept`; `{"len": key}` gives the
 /// length of a text kept; `{"repeat": n, "key": key}` sets the key to 0, 1,
 /// … `n - 1` and says how far it got. Each may name a `scope`; anything
-/// refused gives `refused: ` and the reason.
+/// refused gives `refused: ` and the reason. `"make"` in place of a value is
+/// one the session's log could not read back, `deep` or `reserved`, and
+/// `{"give": …}` in place of `ops` has the tool return it.
 const SCRIPT: &str = r#"
+const made = {
+  deep: () => { let v = 1; for (let i = 0; i < 101; i++) v = [v]; return v; },
+  reserved: () => ({ a: 1, '$serde_json::private::RawValue': '1' }),
+};
 cineris.tool({ name: 'state', input: { type: 'object' }, run: async (args) => {
+  if (args.give !== undefined) return made[args.give]();
   const out = [];
   for (const op of args.ops) {
     const scope = op.scope === undefined ? undefined : { scope: op.scope };
@@ -47,7 +54,8 @@ cineris.tool({ name: 'state', input: { type: 'object' }, run: async (args) => {
           out.push('kept ' + i);
         } catch (e) { out.push('refused at ' + i + ': ' + e.message); }
       } else {
-        const value = op.fill === undefined ? op.value : 'x'.repeat(op.fill);
+        const value = op.make !== undefined ? made[op.make]()
+          : op.fill === undefined ? op.value : 'x'.repeat(op.fill);
         await cineris.state.set(op.set, value, scope);
         out.push('kept');
       }
@@ -118,30 +126,6 @@ async fn turn(front: &Front, text: &str) -> Vec<String> {
         .find(|line| line.starts_with('['))
         .unwrap_or_else(|| panic!("no outcomes in {text}"));
     serde_json::from_str(line).unwrap()
-}
-
-/// A user's front end on the stored session `session`, opened by `core`.
-async fn reopen(core: &Core, session: &SessionId) -> Front {
-    let client = core.connect(ClientInfo::user());
-    let open = core.handle(
-        client.id,
-        Op::SessionOpen(SessionRef {
-            session_id: session.clone(),
-        }),
-    );
-    let (result, read) = not_now(core, &client, open).await;
-    let OpResult::SessionOpen(result) = result.expect("the session opens") else {
-        panic!("not the result of session/open");
-    };
-    Front {
-        core: core.clone(),
-        client,
-        session: session.clone(),
-        state: result.session,
-        seen: std::cell::RefCell::new(read),
-        answered: std::cell::RefCell::default(),
-        answering: std::cell::RefCell::default(),
-    }
 }
 
 /// A user's front end on a new session in `workspace`, another project's.
@@ -327,7 +311,7 @@ fn a_resumed_session_has_its_values_as_it_left_them() {
     });
     let core = core_with(&world, &extension);
     world.run(async {
-        let front = reopen(&core, &session).await;
+        let front = Front::open(&core, &session).await;
         assert_eq!(turn(&front, "read").await, ["got 2", "got null"]);
         front.close().await;
     });
@@ -439,7 +423,7 @@ fn a_resumed_fork_has_the_values_as_they_were_at_the_fork() {
     });
     let core = core_with(&world, &extension);
     world.run(async {
-        let front = reopen(&core, &fork).await;
+        let front = Front::open(&core, &fork).await;
         assert_eq!(
             turn(&front, "in the fork, again").await,
             ["got 1", "got null"],
@@ -529,7 +513,7 @@ fn a_sessions_records_are_held_to_their_budget_at_its_edge_and_after_a_resume() 
     });
     let core = budgeted(&extension);
     world.run(async {
-        let front = reopen(&core, &session).await;
+        let front = Front::open(&core, &session).await;
         let outcomes = turn(&front, "resumed").await;
         assert!(
             refused(&outcomes[0]),
@@ -676,7 +660,7 @@ fn the_users_and_the_projects_extension_of_one_name_never_see_each_others_values
     });
     let core = core_with(&world, &project);
     world.run(async {
-        let front = reopen(&core, &session).await;
+        let front = Front::open(&core, &session).await;
         assert_eq!(
             turn(&front, "the project's").await,
             ["got null", "got null", "kept", "kept"]
@@ -685,7 +669,7 @@ fn the_users_and_the_projects_extension_of_one_name_never_see_each_others_values
     });
     let core = core_with(&world, &user);
     world.run(async {
-        let front = reopen(&core, &session).await;
+        let front = Front::open(&core, &session).await;
         assert_eq!(
             turn(&front, "the user's again").await,
             [r#"got "user's""#, r#"got "user's""#]
@@ -854,6 +838,82 @@ fn a_project_file_this_build_did_not_write_is_refused_and_left_as_it_is() {
                 "the file is not written over"
             );
         }
+        front.close().await;
+    });
+}
+
+/// A value the session's log could not read back is refused where the
+/// extension gives it, as a result or to be kept in either scope: the call
+/// says what is wrong, what was kept before stays, and the session goes on
+/// and opens again.
+#[test]
+fn a_value_the_log_could_not_read_back_is_refused_and_the_session_goes_on() {
+    let give = |id: &str, what: &str| {
+        calls(&[(
+            id,
+            "tool_call",
+            json!({"tool": "probe/state", "arguments": {"give": what}}),
+        )])
+    };
+    let world = World::new(
+        "ext_state_unkept",
+        [
+            ops(
+                "c1",
+                json!([
+                    {"set": "n", "value": 1},
+                    {"set": "n", "make": "deep"},
+                    {"set": "n", "make": "reserved"},
+                    {"set": "n", "make": "deep", "scope": "project"},
+                    {"set": "n", "make": "reserved", "scope": "project"},
+                    {"get": "n"},
+                    {"set": cineris_base::json::RESERVED, "value": 7},
+                    {"set": cineris_base::json::RESERVED, "value": 7, "scope": "project"},
+                ]),
+            ),
+            says("Kept."),
+            give("c2", "deep"),
+            says("Not that."),
+            give("c3", "reserved"),
+            says("Nor that."),
+            ops("c4", json!([{"get": "n"}])),
+            says("Read."),
+        ],
+    );
+    let extension = users(&world);
+    let core = core_with(&world, &extension);
+    let session = world.run(async {
+        let front = Front::start(&world, &core).await;
+        let told = turn(&front, "keep").await;
+        assert_eq!((told[0].as_str(), told[5].as_str()), ("kept", "got 1"));
+        for (at, why) in [
+            (1, "nested more than 100 levels deep"),
+            (2, "which is reserved"),
+            (3, "nested more than 100 levels deep"),
+            (4, "which is reserved"),
+            // A key of the store that is the reader's own.
+            (6, "is reserved"),
+            (7, "is reserved"),
+        ] {
+            assert!(
+                told[at].starts_with("refused: ") && told[at].contains(why),
+                "{told:?}"
+            );
+        }
+        for why in ["nested more than 100 levels deep", "which is reserved"] {
+            front.turn_allowing("give").await;
+            let results = front.results();
+            let (_, outcome, text) = results.last().unwrap();
+            assert_eq!(*outcome, "error", "{text}");
+            assert!(text.contains(why), "{text}");
+        }
+        front.close().await;
+        front.session.clone()
+    });
+    let core = core_with(&world, &extension);
+    world.run(async {
+        let front = Front::open(&core, &session).await;
+        assert_eq!(turn(&front, "read").await, ["got 1"]);
         front.close().await;
     });
 }

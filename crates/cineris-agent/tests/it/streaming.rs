@@ -240,13 +240,81 @@ fn arguments_nested_past_the_readers_limit_get_an_error_result_and_the_round_goe
         panic!("{results:#?}");
     };
     assert_eq!(first.outcome, ToolOutcome::Error);
-    assert!(text_of_result(first).contains("RawValue"), "{first:#?}");
+    assert!(
+        text_of_result(first).contains("is nested more than 100 levels deep"),
+        "{first:#?}"
+    );
     assert_eq!(second.outcome, ToolOutcome::Success);
     assert_eq!(
         world.log.lines(),
         ["start read b", "end read b"],
         "the nested call never ran"
     );
+}
+
+/// Arguments the session's log could not keep are refused with what is
+/// wrong with them, so that the model can send them again otherwise: one
+/// level too many, and the key the reader keeps for itself, first or not.
+#[test]
+fn arguments_the_log_could_not_keep_are_refused_with_what_is_wrong() {
+    use cineris_base::json::{MAX_LEVELS, RESERVED};
+    let nested = |levels: usize| {
+        format!(
+            "{{\"path\":{}{}}}",
+            "[".repeat(levels - 1),
+            "]".repeat(levels - 1)
+        )
+    };
+    let deep = nested(MAX_LEVELS + 1);
+    let second = format!("{{\"path\":\"a\",\"{RESERVED}\":\"1\"}}");
+    let only = format!("{{\"path\":{{\"{RESERVED}\":\"{{}}\"}}}}");
+    let response = Response::new()
+        .tool_call_in("c1", "read", &[&deep])
+        .tool_call_in("c2", "read", &[&second])
+        .tool_call_in("c3", "read", &[&only])
+        .tool_call_in("c4", "read", &[&nested(MAX_LEVELS)])
+        .tool_call("c5", "read", &json!({"path": "b"}))
+        .end(StopReason::ToolCalls);
+    let (world, rig) = Rig::one("unkept_arguments", [response, says("Sorry.")]);
+    turn(&world, &rig, 1);
+
+    let results: Vec<String> = rig
+        .store
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            Item::ToolResult(result) => Some(text_of_result(result)),
+            _ => None,
+        })
+        .collect();
+    let [deep, second, only, most, _] = results.as_slice() else {
+        panic!("{results:#?}");
+    };
+    assert!(
+        deep.contains("is nested more than 100 levels deep"),
+        "{deep}"
+    );
+    for refused in [second, only] {
+        assert!(
+            refused.contains("has the key `$serde_json::private::RawValue`, which is reserved"),
+            "{refused}"
+        );
+    }
+    // At the most levels they are taken, and the tool runs with them.
+    assert!(!most.contains("levels deep"), "{most}");
+    assert_eq!(
+        world.log.lines(),
+        ["start read ", "end read ", "start read b", "end read b"]
+    );
+    // What is kept of a refused call is its text.
+    let items = rig.store.items();
+    let Item::AssistantMessage(message) = &items[1] else {
+        panic!("{:#?}", items[1]);
+    };
+    let Part::ToolCall(call) = &message.parts[1] else {
+        panic!("{:#?}", message.parts);
+    };
+    assert!(call.arguments.is_string(), "{:?}", call.arguments);
 }
 
 fn text_of_result(result: &cineris_protocol::item::ToolResultItem) -> String {
