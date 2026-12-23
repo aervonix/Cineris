@@ -20,7 +20,9 @@
 //! What is combined: the main branch as GitHub has it now, then each pull
 //! request's commits since it left the main branch, in the order given, then
 //! this branch's commits since it left the main branch: the order a rebase
-//! merge of each would make. Uncommitted changes are not in it.
+//! merge of each would make. A commit whose change is there already (a pull
+//! request that has merged, or one built on another in the list) is left
+//! out, as `git rebase` leaves it out. Uncommitted changes are not in it.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -238,12 +240,23 @@ pub(crate) enum Put {
     },
 }
 
-/// Puts `layer`'s commits since it left the main branch on top of what is
-/// checked out in the clone.
+/// Puts `layer`'s commits on top of what is checked out in the clone: those
+/// whose change is not in it already, as `git rebase` takes them. A rebase
+/// merge writes a pull request's commits again, so one that has merged has
+/// none left; and one built on another in the list has only its own.
 pub(crate) fn put_on(tree: &Path, layer: &Layer) -> Result<Put> {
-    let since = git(tree, &["merge-base", MAIN, &layer.head])?;
-    let range = format!("{since}..{}", layer.head);
-    let commits = git(tree, &["rev-list", "--reverse", "--no-merges", &range])?;
+    let range = format!("HEAD...{}", layer.head);
+    let commits = git(
+        tree,
+        &[
+            "rev-list",
+            "--reverse",
+            "--no-merges",
+            "--cherry-pick",
+            "--right-only",
+            &range,
+        ],
+    )?;
     let commits: Vec<&str> = commits.lines().filter(|line| !line.is_empty()).collect();
     for commit in &commits {
         let picked = git(

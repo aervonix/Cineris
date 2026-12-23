@@ -96,3 +96,21 @@ find: if !target.contains("linux") {
 replace: if target.is_empty() {
 caught-by:
     size_symbols::tests::a_target_it_cannot_read_is_refused_before_anything_is_built
+
+[break] stack-takes-commits-that-are-there-already
+rule: A commit whose change is there already is not put on again: a pull request that has merged, or one built on another in the list.
+file: xtask/src/combine.rs
+in: put_on
+find: "--cherry-pick"
+replace: "--topo-order"
+caught-by:
+    size_stack::tests::sys_a_stack_measures_main_and_each_entry_on_top_of_the_last
+
+[break] symbols-sides-share-a-build
+rule: Each side of a comparison is built in a folder of its own: in one, cargo takes the second tree's build script for the first's.
+file: xtask/src/size_symbols.rs
+in: build_folder
+find: folder.join(side).join("target")
+replace: folder.join("target").join(&side[..0])
+caught-by:
+    size_symbols::tests::each_side_is_built_in_a_folder_of_its_own

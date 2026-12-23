@@ -17,8 +17,10 @@
 # (`.github/scripts/**`) cannot. The files of `xtask` that build
 # the shipped binary and judge it count: `shipped.rs` (how it is built),
 # `nonblocking.rs` (`size`, the budgets and the verdict), `steps.rs` (how
-# cargo is run), `workspace.rs` (the workspace and target folders) and
-# `rules/home_paths.rs` (the home-path check). So do the workflows that hold
+# cargo is run), `workspace.rs` (the workspace and target folders),
+# `rules/home_paths.rs` (the home-path check), `measured.rs` (what the report
+# says was measured), and `size_stack.rs` and `size_symbols.rs` (the other
+# forms of `size`). So do the workflows that hold
 # the size jobs (`ci.yml`, `main.yml`) and this action, so that a change to
 # the job runs it on its own pull request. Anything else can.
 #

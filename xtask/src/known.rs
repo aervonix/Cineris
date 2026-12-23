@@ -636,21 +636,25 @@ fn failed_line(line: &str, tried: bool) -> Option<(&str, &str)> {
     if left.chars().count() != STATUS_WIDTH.max(status.chars().count()) {
         return None;
     }
-    let status = match status.strip_prefix("TRY ") {
-        None => status,
+    let failed = match status.strip_prefix("TRY ") {
+        None => {
+            matches!(
+                status,
+                "FAIL" | "TIMEOUT" | "TMT" | "XFAIL" | "FAIL + LEAK" | "LEAK-FAIL" | "FL+LK"
+            ) || status.starts_with("SIG")
+                || status.starts_with("ABORT")
+        }
         Some(again) => {
             let (number, status) = again.split_once(' ')?;
             if !tried || number.parse::<u32>().ok()? < 2 {
                 return None;
             }
-            status
+            // After a try's number nextest writes a status short: a signal by
+            // its bare name (`ABRT`, `SEGV`), a leak that fails as `LKFAIL`.
+            // What passed has one of these few.
+            !matches!(status, "PASS" | "LEAK" | "TMPASS" | "SLOW")
         }
     };
-    let failed = matches!(
-        status,
-        "FAIL" | "TIMEOUT" | "TMT" | "XFAIL" | "FAIL + LEAK" | "LEAK-FAIL" | "FL+LK"
-    ) || status.starts_with("SIG")
-        || status.starts_with("ABORT");
     if !failed {
         return None;
     }
@@ -1168,6 +1172,9 @@ pub(crate) mod tests {
 2026-12-05T23:44:58.9697609Z      Summary [  91.121s] 321 tests run: 319 passed, 1 failed
 2026-12-05T23:44:58.9950959Z         FAIL [   1.266s] (162/321) demo::it changes::sys_git
 2026-12-05T23:44:58.9950960Z   TRY 2 FAIL [   1.266s] (165/321) demo::it timing::fails_twice
+2026-12-05T23:44:58.9950961Z   TRY 2 ABRT [   1.266s] (166/321) demo::it timing::aborts_twice
+2026-12-05T23:44:58.9950962Z TRY 2 LKFAIL [   1.266s] (167/321) demo::it timing::leaks_twice
+2026-12-05T23:44:58.9950963Z TRY 2 TMPASS [   1.266s] (168/321) demo::it timing::is_slow_and_passes
 2026-12-05T23:44:59.0129774Z == round 1 of 5: the head (this tree) ==
 2026-12-05T23:44:59.7585595Z  Nextest run ID 2e7b7e36 with nextest profile: ci
 2026-12-05T23:45:00.0184300Z      TIMEOUT [  10.000s] (9/321) demo a::hangs
@@ -1198,6 +1205,8 @@ pub(crate) mod tests {
             [
                 ("demo::it", "changes::sys_git", &base[..], false),
                 ("demo::it", "timing::fails_twice", &base[..], false),
+                ("demo::it", "timing::aborts_twice", &base[..], false),
+                ("demo::it", "timing::leaks_twice", &base[..], false),
                 ("demo", "a::hangs", &[][..], true),
                 ("demo", "a::aborts", &[][..], true),
             ]

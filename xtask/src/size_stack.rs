@@ -245,18 +245,29 @@ pub(crate) fn stack(
         stopped: None,
     };
     for layer in layers {
-        let commit = short(&layer.head)?;
-        let behind = git(
-            tree,
-            &["rev-list", "--count", &format!("{}..{MAIN}", layer.head)],
-        )?
-        .parse()
-        .map_err(|_| "git counted no commits".to_owned())?;
-        match combine::put_on(tree, layer)? {
+        let put = || -> Result<(String, u64, Put)> {
+            let commit = short(&layer.head)?;
+            let behind = git(
+                tree,
+                &["rev-list", "--count", &format!("{}..{MAIN}", layer.head)],
+            )?
+            .parse()
+            .map_err(|_| "git counted no commits".to_owned())?;
+            Ok((commit, behind, combine::put_on(tree, layer)?))
+        };
+        // What was measured before is kept, whatever stops the next.
+        let (commit, behind, put) = match put() {
+            Ok(put) => put,
+            Err(error) => {
+                stacked.stopped = Some(format!("{} was not put on: {error}", layer.label));
+                return Ok(stacked);
+            }
+        };
+        match put {
             Put::On { commits: 0 } => {
                 stacked.stopped = Some(format!(
-                    "{} (`{commit}`) has no commit the main branch lacks: has it merged? The rows \
-                     above are what was measured before it",
+                    "{} (`{commit}`) has no change that is not there already: has it merged? The \
+                     rows above are what was measured before it",
                     layer.label
                 ));
                 return Ok(stacked);
@@ -360,7 +371,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
         mebibytes(limit)
     );
     println!("\n{head}\n\n{table}");
-    if !target.contains("windows") {
+    if !target.contains("windows") && own.is_none() {
         println!(
             "Windows' sizes come from a Windows runner: gh workflow run try --ref BRANCH -f \
              os=windows -f command=\"size --stack {}\"",
@@ -623,7 +634,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(windows, ignore = "starts git some sixty times: the nightly runs it")]
+    #[cfg_attr(
+        windows,
+        ignore = "starts git some hundred times, seconds on a Windows runner, for a tool run locally or by hand: the nightly runs it on Windows"
+    )]
     fn sys_a_stack_measures_main_and_each_entry_on_top_of_the_last() {
         let remote = Remote::new("order");
         let (stacked, trees) = remote.stack(&["1", "2"]);
@@ -669,10 +683,42 @@ mod tests {
             "{stopped}"
         );
 
-        // One that has merged adds nothing, and is said.
-        remote.git(&["update-ref", "refs/pull/4/head", "main"]);
-        let (stacked, _) = remote.stack(&["4"]);
+        // One built on another in the stack adds its own change alone, though
+        // the other changes one line twice.
+        remote.git(&["checkout", "--quiet", "-B", "work", "main"]);
+        remote.commit("a", "first");
+        remote.commit("a", "second!");
+        remote.git(&["update-ref", "refs/pull/5/head", "HEAD"]);
+        remote.commit("b", "its own");
+        remote.git(&["update-ref", "refs/pull/6/head", "HEAD"]);
+        remote.git(&["checkout", "--quiet", "main"]);
+        let (stacked, trees) = remote.stack(&["5", "6"]);
+        assert_eq!(stacked.stopped, None);
+        assert_eq!(stacked.rows.len(), 3);
+        assert_eq!(
+            trees[2],
+            ["a=second!", "b=its own", "c=main moved", "size=100"]
+        );
+
+        // One that has merged, its commits written again as a rebase merge
+        // writes them, and the main branch gone on from there on the same
+        // line: it is said, and is neither a row nor a conflict.
+        remote.git(&["cherry-pick", "refs/pull/1/head"]);
+        assert_ne!(
+            remote.git(&["rev-parse", "main"]),
+            remote.git(&["rev-parse", "refs/pull/1/head"])
+        );
+        remote.commit("a", "and on");
+        let (stacked, _) = remote.stack(&["1"]);
         assert_eq!(stacked.rows.len(), 1);
         assert!(stacked.stopped.unwrap().contains("has it merged?"));
+
+        // A git that fails half way keeps the rows it had.
+        let (stacked, _) = {
+            remote.git(&["update-ref", "refs/pull/7/head", "main^{tree}"]);
+            remote.stack(&["2", "7"])
+        };
+        assert_eq!(stacked.rows.len(), 2);
+        assert!(stacked.stopped.unwrap().contains("#7 was not put on"));
     }
 }

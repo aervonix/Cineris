@@ -2417,6 +2417,7 @@ pub(crate) const GIT_TESTS_ON_WINDOWS: &[&str] = &[
     "branch::tests::sys_records_reach_a_branch_not_checked_out_and_a_fold_rewrites_only_the_current_one",
     "mutate::changed::tests::sys_a_real_repository_gives_the_files_a_diff_touches_with_both_names_of_a_move",
     "final_run::tests::sys_a_final_run_is_decided_from_the_commits_and_an_ab_stands_after_a_clean_rebase",
+    "size_stack::tests::sys_a_stack_measures_main_and_each_entry_on_top_of_the_last",
     "git_read::tests::sys_the_three_questions_read_a_branch_its_changes_and_its_new_files",
     "rename::tests::sys_a_rust_file_is_formatted_again_only_when_it_was_formatted",
     "rename::tests::sys_a_branch_is_made_again_in_the_new_names_on_every_system",
