@@ -647,10 +647,11 @@ caught-by:
     cineris-core::it approvals::an_observer_starts_nothing_changes_no_history_and_ends_nothing
 
 [break] raw-block-read-with-its-escapes
-rule: A provider's block is looked at string by string with its escapes undone.
+rule: A provider's block is looked at with its escapes undone.
 file: crates/cineris-core/src/redact.rs
-find: serde_json::from_str::<Value>(raw).is_ok_and(|value| any(filter, &value))
-replace: serde_json::from_str::<Value>(raw).is_ok_and(|value| false && any(filter, &value))
+in: has_secret_in_raw
+find: raw.is_some_and(|raw| filter.finds_escaped(&raw))
+replace: raw.is_some_and(|raw| filter.finds(&raw))
 caught-by:
     cineris-core redact::tests::a_secret_behind_the_escapes_of_a_raw_block_is_found
 

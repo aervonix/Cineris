@@ -1,0 +1,239 @@
+# The dependency advisories step (docs/steps/dependency-advisories/). A
+# version cannot be taken back by a break: what shows that the tests of an
+# advisory bite is their run on the old version, in the step's records.
+# These are of the step's own code.
+
+# ------------------------------------ what the log accepts, it reads back
+
+[break] a-value-is-kept-at-any-depth
+rule: A value from outside that the harness keeps has at most a hundred levels.
+file: crates/cineris-base/src/json.rs
+in: check
+find: if level > levels =>
+replace: if level > levels * 1000 =>
+packages: cineris-base,cineris-agent
+caught-by:
+    cineris-base json::tests::a_value_is_kept_up_to_its_levels_and_without_the_reserved_key
+    cineris-agent::it streaming::arguments_the_log_could_not_keep_are_refused_with_what_is_wrong
+
+[break] a-value-is-kept-with-the-reserved-key
+rule: A value from outside that the harness keeps has no object with the key `serde_json` keeps for itself, first or not.
+file: crates/cineris-base/src/json.rs
+in: check
+find: if fields.contains_key(RESERVED) {
+replace: if false {
+packages: cineris-base,cineris-agent,cineris-session
+caught-by:
+    cineris-base json::tests::a_value_is_kept_up_to_its_levels_and_without_the_reserved_key
+    cineris-agent::it streaming::arguments_the_log_could_not_keep_are_refused_with_what_is_wrong
+    cineris-session::it reads_back::what_the_log_accepts_it_reads_back_and_the_rest_costs_nothing
+
+[break] a-calls-arguments-are-read-past-the-check
+rule: A tool call's arguments are held to what the log reads back as they are read, and the model told what is wrong.
+file: crates/cineris-agent/src/assistant.rs
+in: parse_arguments
+find: json::take(text.as_bytes(), 0).map_err(|refused| refused.to_string())
+replace: { let _ = json::MAX_LEVELS; serde_json::from_str(text).map_err(|error| error.to_string()) }
+packages: cineris-agent,cineris-core
+caught-by:
+    cineris-agent::it streaming::arguments_the_log_could_not_keep_are_refused_with_what_is_wrong
+    cineris-core::it turns::a_session_opens_again_whatever_its_calls_arguments_were
+
+[break] an-entry-is-written-that-is-not-read-back
+rule: The log refuses an entry it could not read back, looked at whole, before anything is written.
+file: crates/cineris-session/src/entry.rs
+in: encode
+find: json::check(&line, json::MAX_READ)?;
+replace:
+packages: cineris-session
+caught-by:
+    cineris-session::it reads_back::what_the_log_accepts_it_reads_back_and_the_rest_costs_nothing
+    cineris-session::it reads_back::an_entry_is_accepted_up_to_the_level_the_reader_takes
+
+[break] a-line-is-read-with-the-reserved-key-as-it-is
+rule: A line an earlier build wrote with the reserved key reads, the key under a name no reader trips over.
+file: crates/cineris-base/src/json.rs
+in: read_line
+find: read(line, How::Renamed)
+replace: read(line, How::AsWritten)
+packages: cineris-base,cineris-session
+caught-by:
+    cineris-base json::tests::a_line_reads_as_it_is_written_with_the_reserved_key_renamed
+    cineris-session::it reads_back::a_log_with_the_reserved_key_from_an_earlier_build_opens
+
+[break] the-log-reads-its-lines-as-serde-does
+rule: The log reads its lines with a reader that has no key of its own.
+file: crates/cineris-session/src/entry.rs
+in: decode
+find: json::read_line(line)
+replace: serde_json::from_slice(line)
+packages: cineris-session
+caught-by:
+    cineris-session::it reads_back::a_log_with_the_reserved_key_from_an_earlier_build_opens
+
+[break] a-scripts-value-is-read-past-the-check
+rule: What a script gives as a result is held to what the log reads back.
+file: crates/cineris-ext/src/engine/thread.rs
+in: from_js
+find: json::take(text.as_bytes(), around)
+replace: { let _ = around; serde_json::from_str(&text) }
+packages: cineris-ext,cineris-core
+caught-by:
+    cineris-ext::it engine::what_a_script_gives_that_could_not_be_kept_is_an_error_that_says_why
+    cineris-core::it ext_state::a_value_the_log_could_not_read_back_is_refused_and_the_session_goes_on
+
+[break] a-host-calls-arguments-are-read-past-the-check
+rule: What a script hands a host function, a value to be kept among them, is held to what the log reads back.
+file: crates/cineris-ext/src/engine/thread.rs
+in: host_call
+find: json::take(payload.as_bytes(), 1)
+replace: serde_json::from_str(payload)
+packages: cineris-ext,cineris-core
+caught-by:
+    cineris-ext::it engine::what_a_script_gives_that_could_not_be_kept_is_an_error_that_says_why
+    cineris-core::it ext_state::a_value_the_log_could_not_read_back_is_refused_and_the_session_goes_on
+
+[break] a-hooks-answer-is-not-checked
+rule: Arguments a hook command gives in place of the model's are held to what the log reads back.
+file: crates/cineris-ext/src/hook/answer.rs
+in: value
+find: json::check_kept(&value, 1).map_err(|unkept| unkept.to_string())?;
+replace:
+packages: cineris-ext
+caught-by:
+    cineris-ext hook::answer::tests::an_answer_the_log_could_not_keep_is_refused
+
+[break] a-servers-tool-is-taken-with-any-definition
+rule: A server's tool whose definition could not be shown whole or kept is left out, whichever field holds what is wrong.
+file: crates/cineris-mcp/src/tool.rs
+in: admit
+find: json::check_kept(&definition.raw, 0).map_err(WhyLeftOut::Unkept)?;
+replace:
+packages: cineris-mcp
+caught-by:
+    cineris-mcp::it tool::a_tool_whose_definition_could_not_be_kept_is_left_out
+
+[break] a-projects-state-file-is-read-as-serde-does
+rule: A project's file of an extension's values that an earlier build wrote with the reserved key reads.
+file: crates/cineris-core/src/ext/state.rs
+in: parse_file
+find: cineris_base::json::read_line(bytes)
+replace: serde_json::from_slice(bytes)
+packages: cineris-core
+caught-by:
+    cineris-core ext::state::tests::a_file_with_the_reserved_key_from_an_earlier_build_reads
+
+# ----------------------------------- a secret behind the escapes of JSON
+
+[break] a-texts-escapes-are-undone-once
+rule: A secret is found behind every layer of a text's escapes.
+file: crates/cineris-base/src/redact.rs
+in: SecretFilter::credentials
+find: if layers.len() > MAX_LAYERS {
+replace: if layers.len() > 1 {
+packages: cineris-base
+caught-by:
+    cineris-base redact::tests::a_credential_behind_escapes_is_masked_where_it_is_written
+    cineris-base redact::tests::a_credential_partly_behind_escapes_is_masked_to_its_end
+
+[break] a-text-past-the-layers-looked-at-is-clean
+rule: A text in more layers of escapes than are undone, with `\u` escapes still in the last, is taken to hold a secret.
+file: crates/cineris-base/src/redact.rs
+in: SecretFilter::credentials
+find: if last.split('\\').skip(1).any(|rest| unit(rest).is_some()) {
+replace: if false {
+packages: cineris-base
+caught-by:
+    cineris-base redact::tests::a_text_in_too_many_layers_of_escapes_is_masked_whole
+
+[break] a-run-of-backslashes-is-a-secret
+rule: A long run of backslashes is no secret, however many layers of escapes it could be.
+file: crates/cineris-base/src/redact.rs
+in: SecretFilter::credentials
+find: if last.split('\\').skip(1).any(|rest| unit(rest).is_some()) {
+replace: if true {
+packages: cineris-base,cineris-core
+caught-by:
+    cineris-base redact::tests::escapes_with_nothing_behind_them_are_left_alone
+    cineris-core::it secrets::a_long_run_of_backslashes_is_no_secret
+
+[break] a-credential-is-masked-layer-by-layer
+rule: The credentials of every layer are found before any is masked, so that the plain part of one does not hide the rest.
+file: crates/cineris-base/src/redact.rs
+in: SecretFilter::credentials
+find: spans.extend(outer);
+replace: if !outer.is_empty() { spans = outer; }
+packages: cineris-base
+caught-by:
+    cineris-base redact::tests::a_credential_partly_behind_escapes_is_masked_to_its_end
+
+[break] a-shape-that-ends-in-a-key-hides-the-rest
+rule: One of the harness's own credentials is masked whole where a known shape ends in it.
+file: crates/cineris-base/src/redact.rs
+in: SecretFilter::next
+find: return Some(self.with_values(bytes, at, found));
+replace: return Some(found);
+packages: cineris-base
+caught-by:
+    cineris-base redact::tests::the_harnesss_own_key_is_masked_past_the_end_of_a_shape
+
+[break] a-pgp-private-key-is-no-private-key
+rule: A PGP private key, whose first line says that a block begins, is masked.
+file: crates/cineris-base/src/redact.rs
+find: const PEM_LINE_ENDS: [&str; 2] = ["-----", " BLOCK-----"];
+replace: const PEM_LINE_ENDS: [&str; 2] = ["-----", "-----"];
+packages: cineris-base
+caught-by:
+    cineris-base redact::tests::a_pgp_private_key_is_masked_and_a_public_one_is_not
+
+[break] what-is-masked-once-is-not-looked-at-again
+rule: A credential right after another is masked too.
+file: crates/cineris-base/src/redact.rs
+find: const MAX_ROUNDS: usize = 8;
+replace: const MAX_ROUNDS: usize = 1;
+packages: cineris-base
+caught-by:
+    cineris-base redact::tests::a_credential_behind_escapes_is_masked_where_it_is_written
+    cineris-base redact::tests::a_credential_partly_behind_escapes_is_masked_to_its_end
+
+[break] the-log-masks-only-what-is-in-plain-sight
+rule: What a session keeps is masked behind the escapes of JSON too, in every text of every entry.
+file: crates/cineris-core/src/redact.rs
+in: LogRedactor::redact
+find: .redact_escaped(text)
+replace: .redact(text)
+packages: cineris-core
+caught-by:
+    cineris-core redact::tests::a_secret_behind_the_escapes_of_arguments_kept_as_text_is_masked
+    cineris-core::it secrets::a_key_behind_escapes_is_masked_wherever_a_session_keeps_it
+
+[break] a-secret-that-is-a-key-is-kept
+rule: A key of somebody else's JSON is masked as a value is.
+file: crates/cineris-session/src/redact.rs
+in: walk
+find: if free_form {
+replace: if false && free_form {
+packages: cineris-session,cineris-core
+caught-by:
+    cineris-session redact::tests::a_secret_that_is_a_key_is_masked_and_its_value_kept
+    cineris-core::it secrets::a_key_behind_escapes_is_masked_wherever_a_session_keeps_it
+
+[break] a-store-takes-the-readers-own-key
+rule: An extension's value is not kept under the key the JSON reader keeps for itself.
+file: crates/cineris-core/src/ext/state.rs
+in: apply
+find: if key == cineris_base::json::RESERVED {
+replace: if false && key == cineris_base::json::RESERVED {
+packages: cineris-core
+caught-by:
+    cineris-core::it ext_state::a_value_the_log_could_not_read_back_is_refused_and_the_session_goes_on
+
+[break] a-cached-schema-is-taken-as-it-is
+rule: A cached entry's schema is held to what the session's log reads back.
+file: crates/cineris-ext/src/registration.rs
+in: check_schema
+find: cineris_base::json::check_kept(schema, 0).map_err(|unkept| format!("`input` {unkept}"))?;
+replace:
+packages: cineris-ext
+caught-by:
+    cineris-ext registration::tests::a_schema_the_log_could_not_keep_is_refused
