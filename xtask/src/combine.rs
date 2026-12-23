@@ -163,6 +163,37 @@ pub(crate) fn combine(
     layers: &[Layer],
     check: Option<Check<'_>>,
 ) -> Result<Outcome> {
+    start(places, layers)?;
+    let tree = &places.tree;
+    let mut applied = Vec::new();
+    for layer in layers {
+        match put_on(tree, layer)? {
+            Put::On { commits } => applied.push(format!("{} ({commits} commit(s))", layer.label)),
+            Put::Conflict { commit, files } => {
+                return Ok(Outcome::Conflict {
+                    layer: layer.label.clone(),
+                    commit,
+                    files,
+                    applied,
+                });
+            }
+        }
+    }
+    Ok(match check {
+        Some(check) => Outcome::Checked {
+            passed: check(tree)?,
+            applied,
+        },
+        None => Outcome::Combined { applied },
+    })
+}
+
+/// The clone's name for the main branch as the remote has it.
+pub(crate) const MAIN: &str = "refs/combine/main";
+
+/// Makes the clone, fetches the main branch and the layers into it, and
+/// checks the main branch out.
+pub(crate) fn start(places: &Places, layers: &[Layer]) -> Result<()> {
     remove_tree(&places.tree)?;
     if let Some(parent) = places.tree.parent() {
         fs::create_dir_all(parent)
@@ -180,7 +211,7 @@ pub(crate) fn combine(
     git(parent, &clone)?;
     let tree = &places.tree;
 
-    let mut refspecs = vec!["+refs/heads/main:refs/combine/main".to_owned()];
+    let mut refspecs = vec![format!("+refs/heads/main:{MAIN}")];
     for layer in layers {
         if let Some(fetch) = &layer.fetch {
             refspecs.push(format!("+{fetch}:{}", layer.head));
@@ -189,50 +220,53 @@ pub(crate) fn combine(
     let mut fetch = vec!["fetch", "--quiet", "--no-tags", places.remote.as_str()];
     fetch.extend(refspecs.iter().map(String::as_str));
     git(tree, &fetch)?;
-    git(
-        tree,
-        &["checkout", "--quiet", "--detach", "refs/combine/main"],
-    )?;
+    git(tree, &["checkout", "--quiet", "--detach", MAIN])?;
 
-    let mut applied = Vec::new();
-    for layer in layers {
-        let since = git(tree, &["merge-base", "refs/combine/main", &layer.head])?;
-        let range = format!("{since}..{}", layer.head);
-        let commits = git(tree, &["rev-list", "--reverse", "--no-merges", &range])?;
-        for commit in commits.lines().filter(|line| !line.is_empty()) {
-            let picked = git(
-                tree,
-                &[
-                    "cherry-pick",
-                    "--allow-empty",
-                    "--keep-redundant-commits",
-                    commit,
-                ],
-            );
-            if picked.is_err() {
-                let files = git(tree, &["diff", "--name-only", "--diff-filter=U"])?;
-                let subject = git(tree, &["log", "-1", "--format=%h %s", commit])?;
-                let _ = git(tree, &["cherry-pick", "--abort"]);
-                return Ok(Outcome::Conflict {
-                    layer: layer.label.clone(),
-                    commit: subject,
-                    files: files.lines().map(str::to_owned).collect(),
-                    applied,
-                });
-            }
+    Ok(())
+}
+
+/// How putting a layer on what is checked out ended.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Put {
+    On {
+        commits: usize,
+    },
+    /// A commit of it did not apply, and what it conflicts in.
+    Conflict {
+        commit: String,
+        files: Vec<String>,
+    },
+}
+
+/// Puts `layer`'s commits since it left the main branch on top of what is
+/// checked out in the clone.
+pub(crate) fn put_on(tree: &Path, layer: &Layer) -> Result<Put> {
+    let since = git(tree, &["merge-base", MAIN, &layer.head])?;
+    let range = format!("{since}..{}", layer.head);
+    let commits = git(tree, &["rev-list", "--reverse", "--no-merges", &range])?;
+    let commits: Vec<&str> = commits.lines().filter(|line| !line.is_empty()).collect();
+    for commit in &commits {
+        let picked = git(
+            tree,
+            &[
+                "cherry-pick",
+                "--allow-empty",
+                "--keep-redundant-commits",
+                commit,
+            ],
+        );
+        if picked.is_err() {
+            let files = git(tree, &["diff", "--name-only", "--diff-filter=U"])?;
+            let subject = git(tree, &["log", "-1", "--format=%h %s", commit])?;
+            let _ = git(tree, &["cherry-pick", "--abort"]);
+            return Ok(Put::Conflict {
+                commit: subject,
+                files: files.lines().map(str::to_owned).collect(),
+            });
         }
-        applied.push(format!(
-            "{} ({} commit(s))",
-            layer.label,
-            commits.lines().filter(|line| !line.is_empty()).count()
-        ));
     }
-    Ok(match check {
-        Some(check) => Outcome::Checked {
-            passed: check(tree)?,
-            applied,
-        },
-        None => Outcome::Combined { applied },
+    Ok(Put::On {
+        commits: commits.len(),
     })
 }
 

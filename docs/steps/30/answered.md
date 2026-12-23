@@ -308,7 +308,7 @@ From the build plan ([build-plan.md](../../build-plan.md), "Step 30: MCP client"
 | A changed tool definition needs approval again | `cineris-core::it mcp_held` (part 3): a tool changed since its pin is held and asked about as `changed`, whatever the rules or the level; over RPC, the conformance scenario's question (part 8) | Met |
 | A project's `.mcp.json` yields proposed servers that run only after trust and approval | `cineris-core::it mcp_manage::servers_are_started_and_pinned_only_by_the_hashes_shown`; `cineris-config::it mcp::a_projects_mcp_json_is_read_as_its_servers` (part 7) | Met |
 | Output limits apply | `cineris-mcp::it tool::the_output_policy_is_applied_once_by_tool_call` (part 2); a tool declared directly runs as `tool_call`'s call, under the same policy (part 8) | Met |
-| The build without the `mcp` feature works and the size difference is recorded | `cargo xtask check` lints the binary without `mcp` (part 2); its size, 848,000 bytes (0.85 MB, 0.81 MiB) on Linux musl ([parts/pr8-close.md](parts/pr8-close.md), "The size"); on Windows about 1.19 MB (1.13 MiB), an estimate from Linux's ratio of new code (1.4), as the maintainers settled, until `size` can build without a feature ([a-size-build-without-a-feature](../../outstanding/a-size-build-without-a-feature.md)) | Met, Windows by estimate |
+| The build without the `mcp` feature works and the size difference is recorded | `cargo xtask check` lints the binary without `mcp` (part 2); its size, 848,000 bytes (0.85 MB, 0.81 MiB) on Linux musl ([parts/pr8-close.md](parts/pr8-close.md), "The size"); on Windows about 1.19 MB (1.13 MiB), an estimate from Linux's ratio of new code (1.4), as the maintainers settled, until `size` can build without a feature (`a-size-build-without-a-feature` (settled by the fourteenth tooling step, [its record](../../steps/tooling-14/parts/pr3-size-outlook.md))) | Met, Windows by estimate |
 | Identical behaviour on Windows | Every pull request's tests on both systems in its CI and its `try --final`; the close's in `try --final` 47298415353, its 20 breaks on both systems (47298448979), and 300 runs on both systems of `cineris-agent`, `cineris-rpc`'s MCP tests and the registry's | Met |
 
 ## What must not change
@@ -362,7 +362,7 @@ By [13-mcp.md](../../architecture/13-mcp.md)'s sections; each part's record has 
   - [legacy-mcp-http-stream-resumption-and-polling](../../outstanding/legacy-mcp-http-stream-resumption-and-polling.md): the cut in scope that point 1 agreed.
 - **A later step:** [a-proxy-for-remote-mcp-servers-that-keeps-the-address-checks](../../outstanding/a-proxy-for-remote-mcp-servers-that-keeps-the-address-checks.md).
 - **Step 34:** [the-binary-near-its-size-budget](../../outstanding/the-binary-near-its-size-budget.md), with this step's numbers; its next decision point is after step 29 and the signed approvals merge.
-- **The maintainers (tooling):** [a-size-build-without-a-feature](../../outstanding/a-size-build-without-a-feature.md), opened at the close: `size` cannot build without a feature, so Windows' size without `mcp` is an estimate.
+- **The maintainers (tooling):** `a-size-build-without-a-feature` (settled by the fourteenth tooling step, [its record](../../steps/tooling-14/parts/pr3-size-outlook.md)), opened at the close: `size` cannot build without a feature, so Windows' size without `mcp` is an estimate.
 
 ## The close's runs
 

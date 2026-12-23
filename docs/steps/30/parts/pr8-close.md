@@ -52,7 +52,7 @@ The eighth and last of step 30's pull requests ([answered.md](../answered.md), p
 
 The two plain builds keep the build machine's folders in their paths, as `size` does not; their difference is the feature's, the same method on both sides. Behind the feature is the client, the lifecycle, the remote servers' HTTP and the management; outside it, the configuration's `[mcp]`, the launcher's live input, the registry's sources and direct exposure, the pins and the question, section 6, and the commands' refusal in a build without it. **A first measure was replaced.** An earlier measure of this part on the reference machine, 18,644,224 bytes with `mcp` costing 819,328, was taken at a head that did not yet hold parts 6 and 7, and the close's first outlook, on which the owner decided, was taken from it: it left about 0.4 MB more room than there is. The figures here, at the close's head on `main`, replace it, and "The outlook" below is taken again from them.
 
-**On the runners** (once the branch is pushed): `gh workflow run try --ref <branch> -f command="size --check --against-main"` gives Linux musl's size against `main`, and the same with `-f os=windows` Windows'. **The build without `mcp` on Windows has no runner command:** `size` builds the default features only, and `try` runs `xtask` commands. The maintainers settled an estimate from Linux's ratio, above, and opened [a-size-build-without-a-feature](../../../outstanding/a-size-build-without-a-feature.md) for a `--features` option.
+**On the runners** (once the branch is pushed): `gh workflow run try --ref <branch> -f command="size --check --against-main"` gives Linux musl's size against `main`, and the same with `-f os=windows` Windows'. **The build without `mcp` on Windows has no runner command:** `size` builds the default features only, and `try` runs `xtask` commands. The maintainers settled an estimate from Linux's ratio, above, and opened `a-size-build-without-a-feature` (settled by the fourteenth tooling step, [its record](../../../steps/tooling-14/parts/pr3-size-outlook.md)) for a `--features` option.
 
 **Step 30's own, by pull request** (each against `main` just before it, from its own pull request's size check on hosted runners; the close's against #154's, from its `try` runs, as `main`'s record then still predated #154):
 
@@ -103,7 +103,7 @@ The maintainers settled all five on 2026-12-04, as recommended:
 - **The running-alone item is settled through MCP's tools.** An extension's tool reaches the same scheduling through the same `tool_call`, and its own `Exclusive` is held by `ext::tools`' unit test.
 - **The conformance scenario with a server stays a `sys_` test in `cineris-rpc`,** since a test of tier 2 may not start a process; to be watched at `try --final`.
 - **`Core::mcp_pin_entry` stays,** behind `cineris-core`'s `test-hooks` feature (the full review's L3, below).
-- **Windows' size without `mcp` is estimated** from Linux's ratio, and [a-size-build-without-a-feature](../../../outstanding/a-size-build-without-a-feature.md) is opened for a `--features` option of `size`.
+- **Windows' size without `mcp` is estimated** from Linux's ratio, and `a-size-build-without-a-feature` (settled by the fourteenth tooling step, [its record](../../../steps/tooling-14/parts/pr3-size-outlook.md)) is opened for a `--features` option of `size`.
 - **Tools exposed directly are declared from the next epoch,** as [13-mcp.md](../../../architecture/13-mcp.md) says; a refused name is told as each epoch begins.
 
 ## The full review

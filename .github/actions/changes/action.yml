@@ -72,7 +72,8 @@ runs:
                 # what the report says was measured.
                 xtask/src/shipped.rs | xtask/src/nonblocking.rs | xtask/src/steps.rs | \
                 xtask/src/workspace.rs | xtask/src/rules/home_paths.rs | \
-                xtask/src/measured.rs) code=true; binary=true ;;
+                xtask/src/measured.rs | xtask/src/size_stack.rs | \
+                xtask/src/size_symbols.rs) code=true; binary=true ;;
                 # The size job itself and this action: a change to them is run on
                 # its own pull request before it merges.
                 .github/workflows/ci.yml | .github/workflows/main.yml | \
