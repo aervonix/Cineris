@@ -255,10 +255,17 @@ pub(crate) struct Tree {
 
 impl Tree {
     pub(crate) fn read(root: &Path) -> Result<Self> {
+        Self::read_from(root, |_| true)
+    }
+
+    /// [`Tree::read`], looking for readers in the crates `of` takes alone: in
+    /// every crate it is a second or two's work in a build that is not
+    /// optimised.
+    fn read_from(root: &Path, of: impl Fn(&str) -> bool) -> Result<Self> {
         let packages = workspace::metadata(root)?.packages;
         let folders = readers::folders(&packages);
         let mut rust: Vec<(String, String, String, String)> = Vec::new();
-        for (name, folder) in &folders {
+        for (name, folder) in folders.iter().filter(|(name, _)| of(name)) {
             let mut waiting = vec![folder.clone()];
             while let Some(at) = waiting.pop() {
                 let unread = |error: std::io::Error| format!("could not read {at}: {error}");
@@ -1199,7 +1206,8 @@ mod tests {
         ignore = "starts git some forty times, seconds on a Windows runner, for a rule whose own tests run there: the nightly runs it on Windows"
     )]
     fn sys_a_final_run_is_decided_from_the_commits_and_an_ab_stands_after_a_clean_rebase() {
-        let tree = Tree::read(&workspace::root()).unwrap();
+        let small = ["cineris-stats", "cineris-rpc"];
+        let tree = Tree::read_from(&workspace::root(), |name| small.contains(&name)).unwrap();
         let repository = Repository::new("decide");
         // Names no crate's code holds: one that did would count as its reader.
         let cli = "crates/cineris-cli/src/zz_final.rs";
@@ -1225,8 +1233,7 @@ mod tests {
         let Ab::Crates { crates, .. } = &narrowed.ab else {
             panic!("{narrowed:?}");
         };
-        // xtask's rules read the CLI's sources, and nothing is built on it.
-        assert_eq!(crates, &["cineris-cli", "xtask"]);
+        assert_eq!(crates, &["cineris-cli"]);
         assert!(narrowed.tests && narrowed.size);
 
         // The main branch gains a change of another crate, and the branch is

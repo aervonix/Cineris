@@ -314,7 +314,7 @@ pub(crate) struct Compared {
 
 impl Compared {
     /// The start tier 3 is held above when it ran on a runner of its own.
-    fn own_start(&self) -> Option<f64> {
+    pub(crate) fn own_start(&self) -> Option<f64> {
         self.head
             .iter()
             .chain(&self.base)
@@ -974,24 +974,53 @@ pub(crate) fn ab_reports(run: u64, os: Os) -> Result<Option<Sides>> {
 /// The A/B in `files`, `name`'s, with `system`, the files of a final run's
 /// other half: whole, or refused ([`ab_reports`]).
 fn whole_ab(run: u64, name: &str, files: &[PathBuf], system: Option<&[PathBuf]>) -> Result<Sides> {
-    if let Some(left_out) = crate::final_run::left_out_of(files) {
+    let system = system.filter(|files| holds_ab(files));
+    if let Some(left_out) = halves_left_out(files, system) {
         return Err(format!(
             "run {run} is not an A/B of every crate: {left_out}"
         ));
     }
     let sides = sides_of(run, name, files)?;
-    match system.filter(|files| holds_ab(files)) {
+    match system {
         Some(files) => Ok(join_halves(
             sides,
             sides_of(run, Half::System.job(), files)?,
         )),
-        // A final run's half, and no other.
-        None if crate::final_run::record_in(files).is_some() => Err(format!(
-            "run {run}'s A/B has no rounds of tier 3: its `{}` kept none",
-            Half::System.job()
-        )),
         None => Ok(sides),
     }
+}
+
+/// What an A/B's tables must say that they do not hold, by the records of
+/// both its halves: each job decides for itself what it runs, so that either
+/// may have run fewer crates than the other, and either may have kept no
+/// round. `None` for a whole A/B, and for one that is of no final run.
+fn halves_left_out(tiers: &[PathBuf], system: Option<&[PathBuf]>) -> Option<String> {
+    use crate::final_run::{left_out_of, record_in};
+    let half = record_in(tiers).is_some();
+    let of_tiers = left_out_of(tiers);
+    let of_system = system.and_then(left_out_of);
+    let mut said = Vec::new();
+    if half && system.is_none() {
+        said.push(format!(
+            "HALF AN A/B: tier 3 is not compared, since `{}` kept no rounds",
+            Half::System.job()
+        ));
+    }
+    if system.is_none() || of_tiers == of_system {
+        said.extend(of_tiers);
+    } else {
+        for (what, left_out) in [
+            (Half::Tiers.what(), of_tiers),
+            (Half::System.what(), of_system),
+        ] {
+            said.push(format!(
+                "{what}: {}",
+                left_out.unwrap_or_else(|| "every crate's tests".to_owned())
+            ));
+        }
+        said.insert(0, "THE TWO HALVES ARE NOT OF THE SAME CRATES".to_owned());
+    }
+    (!said.is_empty()).then(|| said.join(". "))
 }
 
 /// The two halves of a final run's A/B as one: tiers 1 and 2 from the first,
@@ -1174,6 +1203,22 @@ pub(crate) fn read_abs(run: u64, artifacts: &[(&str, Os, Vec<PathBuf>)]) -> Resu
         }
         seen.push((*os, name));
         let mut sides = sides_of(run, name, files)?;
+        let other = artifacts
+            .iter()
+            .find(|(other, _, files)| *other == system && holds_ab(files))
+            .map(|(_, _, files)| files.as_slice());
+        let left_out = if is_half {
+            Some(format!(
+                "HALF AN A/B: tiers 1 and 2 are not compared, since `{}` kept no rounds{}",
+                Half::Tiers.job(),
+                crate::final_run::left_out_of(files)
+                    .map_or_else(String::new, |left_out| format!(". {left_out}"))
+            ))
+        } else if *name == Half::Tiers.job() {
+            halves_left_out(files, other)
+        } else {
+            None
+        };
         if is_half {
             read.passed.push(format!(
                 "run {run}'s `{name}` is tier 3's half of an A/B, and the other half kept no \
@@ -1181,10 +1226,7 @@ pub(crate) fn read_abs(run: u64, artifacts: &[(&str, Os, Vec<PathBuf>)]) -> Resu
             ));
             sides = join_halves(empty_like(&sides), sides);
         } else if *name == Half::Tiers.job() {
-            let other = artifacts
-                .iter()
-                .find(|(other, _, files)| *other == system && holds_ab(files));
-            if let Some((_, _, files)) = other {
+            if let Some(files) = other {
                 sides = join_halves(sides, sides_of(run, system, files)?);
             } else if files
                 .iter()
@@ -1196,11 +1238,11 @@ pub(crate) fn read_abs(run: u64, artifacts: &[(&str, Os, Vec<PathBuf>)]) -> Resu
                 ));
             }
         }
-        let left_out = sides.left_out.clone();
+        let rounds_left_out = sides.left_out.clone();
         match complete_rounds(sides) {
             Some(sides) => {
                 let mut one = compare(*os, &sides);
-                one.narrowed = crate::final_run::left_out_of(files);
+                one.narrowed = left_out;
                 read.compared.push(one);
                 read.jobs.push((*name).to_owned());
             }
@@ -1210,7 +1252,7 @@ pub(crate) fn read_abs(run: u64, artifacts: &[(&str, Os, Vec<PathBuf>)]) -> Resu
                     "run {run}: {} has no round that both sides finished (a test that fails \
                      ends an A/B round), so it is left out. {}",
                     os_name(*os),
-                    left_out.join("; ")
+                    rounds_left_out.join("; ")
                 ),
             )),
         }
@@ -2449,8 +2491,51 @@ mod tests {
         };
         assert!(refused(&files[0].2, Some(&files[1].2)).contains("not an A/B of every crate"));
         let whole = half_of(&root.join("whole"), Half::Tiers, &unit, None, Did::Ran);
-        assert!(refused(&whole, None).contains("has no rounds of tier 3"));
-        assert_eq!(refused(&whole, Some(&files[1].2)), "");
+        let whole_system = half_of(
+            &root.join("whole"),
+            Half::System,
+            &cases(1.004, 2.004, 3.004),
+            None,
+            Did::Ran,
+        );
+        assert!(refused(&whole, None).contains("tier 3 is not compared"));
+        assert_eq!(refused(&whole, Some(&whole_system)), "");
+        // Each job decides for itself: either half may be narrowed alone, and
+        // either may have kept no round. What is written says so.
+        let written = |tiers: Option<&Vec<PathBuf>>, system: Option<&Vec<PathBuf>>| {
+            let artifacts: Vec<(&str, Os, Vec<PathBuf>)> =
+                [(Half::Tiers.job(), tiers), (Half::System.job(), system)]
+                    .into_iter()
+                    .filter_map(|(name, files)| Some((name, Os::Windows, files?.clone())))
+                    .collect();
+            let read = read_abs(43, &artifacts).unwrap();
+            assert_eq!(read.compared.len(), 1);
+            ab_section(43, "main", &read.compared[0])
+        };
+        for (tiers, system) in [(&whole, &files[1].2), (&files[0].2, &whole_system)] {
+            assert!(refused(tiers, Some(system)).contains("NOT OF THE SAME CRATES"));
+            let text = written(Some(tiers), Some(system));
+            assert!(
+                text.starts_with("**THE TWO HALVES ARE NOT OF THE SAME CRATES"),
+                "{text}"
+            );
+            assert!(
+                text.contains("cineris-core") && text.contains("every crate's tests"),
+                "{text}"
+            );
+        }
+        let text = written(Some(&whole), None);
+        assert!(
+            text.starts_with("**HALF AN A/B: tier 3 is not compared"),
+            "{text}"
+        );
+        let text = written(None, Some(&files[1].2));
+        assert!(
+            text.starts_with("**HALF AN A/B: tiers 1 and 2 are not compared"),
+            "{text}"
+        );
+        assert!(text.contains("NARROWED A/B"), "{text}");
+        assert!(!written(Some(&whole), Some(&whole_system)).starts_with("**"));
         // And a run whose A/B stood on another's says which.
         let from = crate::final_run::Earlier {
             run: 42,
