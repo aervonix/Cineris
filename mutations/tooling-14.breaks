@@ -198,3 +198,12 @@ find: if: steps.changes.outputs.code == 'true' && github.ref != 'refs/heads/main
 replace: if: steps.changes.outputs.code == 'true'
 caught-by:
     checkout_dates::each_job_that_builds_the_tests_restores_dates_and_saves_in_that_order
+
+[break] linux-job-passes-with-a-tier-not-run
+rule: A blocking test job whose report has no test of a tier fails, on Linux as on Windows.
+file: xtask/src/tiers.rs
+in: check_ci_report_in
+find: check_tiers_ran(&junit::read(&report)?, &Tier::ALL, "the job")?;
+replace: let _ = &report;
+caught-by:
+    tiers::tests::a_job_that_ran_no_test_of_a_tier_fails_however_quick_the_others_were

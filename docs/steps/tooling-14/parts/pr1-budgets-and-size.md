@@ -28,6 +28,6 @@ Round 1 read the whole diff before the first push. It found no way for the size 
 | Windows' tier 1 is now the closest to its failure line (33.7 s of 37.5 at worst) | Said in the open item; the budget is the owner's to change |
 | `ts-client`'s comment still said that `pr-size` waits for a pass | Corrected |
 | The one open item had lost some of what step 33 needs from the two it replaced, and what became of the job's five-minute limit | Added |
-| "A tier that ran no test" skips the size on Windows alone: on Linux such a job passes, as it did before | The page says Windows' tiers. The Linux job's own result is not this pull request's to change |
+| "A tier that ran no test" skips the size on Windows alone: on Linux such a job passes, as it did before | The page said Windows' tiers, and the third pull request then made the Linux job fail as Windows' do ([its record](pr3-empty-tier.md)) |
 | Round 2: a break named a test that passes with the break made, and the open item gave a session's open two costs without dating the older | The break names the test that catches it, and the older figure is dated |
 | The size job's `needs` was not held by a test, and Windows' tier 3 budget had no break | Both added |
