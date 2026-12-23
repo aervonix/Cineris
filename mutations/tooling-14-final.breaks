@@ -340,6 +340,24 @@ replace: one.narrowed = left_out.filter(String::is_empty);
 caught-by:
     records::tests::a_narrowed_ab_says_so_in_every_table_made_of_it
 
+[break] windows-output-piped-again
+rule: `try`'s Windows step waits for the command alone: no pipe after it, which a process a test left behind would hold open.
+file: .github/workflows/try.yml
+packages: xtask
+find: @added
+replace: @added | Out-Host
+caught-by:
+    try_run::tests::the_workflows_final_matrix_is_the_final_runs_parts
+
+[break] logged-run-always-passes
+rule: A run whose output goes to a file ends with the command's own exit code.
+file: xtask/src/try_run.rs
+in: logged
+find: Some(code) => ExitCode::from(u8::try_from(code).unwrap_or(1))
+replace: Some(_) => ExitCode::SUCCESS
+caught-by:
+    try_run::tests::sys_a_logged_run_ends_with_the_commands_own_code_and_all_it_said
+
 [break] one-half-asked-what-was-left-out
 rule: Both halves' records are asked what was left out: each job decides for itself.
 file: xtask/src/records.rs

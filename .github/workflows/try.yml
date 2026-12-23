@@ -376,6 +376,10 @@ jobs:
           # A scratch test's file, as text: `try` writes it to a file of a
           # name it checks, and it never reaches a script.
           TRY_SCRATCH: ${{ inputs.scratch }}
+          # `try` puts its whole output in this file, and the next step prints
+          # it: a pipe here would hold the step until every process that has
+          # its end has closed it, one a test left behind included.
+          TRY_LOG: ${{ runner.temp }}/try-output.log
           GH_TOKEN: ${{ (startsWith(inputs.command, 'size') || inputs.command == 'final' && matrix.runner.part == 'size') && github.token || '' }}
           CINERIS_TESTKIT_PROFILE: ${{ inputs.testkit == 'profile' && inputs.against == '' && '1' || '' }}
           CINERIS_TESTKIT_PROFILE_DIR: ${{ inputs.testkit == 'profile' && inputs.against == '' && format('{0}\target\testkit-profile', github.workspace) || '' }}
@@ -383,6 +387,8 @@ jobs:
         run: |
           # A line cargo writes to its standard error is not an error here.
           $ErrorActionPreference = 'Continue'
+          # When the run began, for the step that names what it left behind.
+          "TRY_BEGAN=$((Get-Date).ToString('o'))" >> $env:GITHUB_ENV
           # As on Linux: the inputs added since a commit was made only when
           # they are not their defaults.
           $added = @()
@@ -397,9 +403,36 @@ jobs:
             --command "$env:TRY_COMMAND" --profile "$env:TRY_PROFILE" `
             --count "$env:TRY_COUNT" --load "$env:TRY_LOAD" --cores "$env:TRY_CORES" `
             --filter "$env:TRY_FILTER" --against "$env:TRY_AGAINST" `
-            @added `
-            2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath "$env:RUNNER_TEMP\try-output.log"
+            @added
           exit $LASTEXITCODE
+      # Whatever became of the step above: it may have been stopped at its
+      # limit. The output is printed whole, as it was written. Then every
+      # process begun since the run and still there, by name and command line:
+      # a test that leaves one is a test to mend, and the runner ends it at the
+      # job's end with a line nobody reads.
+      - name: Print the output, and name what the run left behind (Windows)
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          $log = "$env:RUNNER_TEMP\try-output.log"
+          if (Test-Path $log) { Get-Content -LiteralPath $log -Encoding utf8 }
+          else { Write-Output "::warning::The run left no log: a commit from before ``try`` wrote one prints its output in the step above, and keeps none." }
+          if ($env:TRY_BEGAN) {
+            $began = [datetime]::Parse($env:TRY_BEGAN, $null, 'RoundtripKind')
+            $session = (Get-Process -Id $PID).SessionId
+            # This step's own shell, and Windows' hosts of consoles and queries.
+            $own = 'pwsh.exe', 'conhost.exe', 'WmiPrvSE.exe', 'Runner.Worker.exe'
+            $left = @(Get-CimInstance Win32_Process | Where-Object {
+              $_.CreationDate -gt $began -and $_.SessionId -eq $session -and
+              ($own -notcontains $_.Name -or ($_.Name -eq 'pwsh.exe' -and $_.ProcessId -ne $PID))
+            })
+            if ($left.Count -gt 0) {
+              $lines = $left | ForEach-Object { "$($_.Name) (pid $($_.ProcessId), begun $($_.CreationDate.ToString('HH:mm:ss')), parent $($_.ParentProcessId)): $($_.CommandLine)" }
+              Write-Output "::warning title=The run left processes behind::$($left.Count) process(es) begun by the run were still there after it: $(($left | ForEach-Object { $_.Name } | Sort-Object -Unique) -join ', '). The job's summary has their command lines."
+              Write-Output $lines
+              "### $($left.Count) process(es) the run left behind`n`n``````text`n$($lines -join "`n")`n```````n" >> $env:GITHUB_STEP_SUMMARY
+            }
+          }
       - name: Put the end of the output in the summary
         if: ${{ !cancelled() }}
         shell: bash

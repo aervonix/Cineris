@@ -34,3 +34,7 @@ Round 1 was asked first for a diff that gets less than it should, and found none
 | A break named a test that passes with it made; the usage texts and two pages still said three jobs, one job or no tests | Corrected |
 | Round 2: only the tiers half's record was asked what was left out, and a missing half was said on the screen and not in the page | Both records are asked, and what is written says when the halves differ or one is missing |
 | Round 2: the test of the list missed a grouped `use` and the list's folders, and the paired tables gave one start for two runners | It reads both, over two more files, and the tables give both starts |
+
+## A run that ends when its command does
+
+The final run of pull request 188 waited 13 minutes after its report was printed, until its step's limit, for a `git` a test had left behind: `try.yml` piped the command's output on Windows, and the leftover held the pipe. The maintainers asked for the fix here. `try` now puts its whole output in the file `TRY_LOG` names, by starting itself again with that file as its output, and the step waits for it alone and ends with its exit code. The next step prints the file whatever became of the run, so the log is no longer live on Windows, and names every process begun since the run and still there, as a warning and in the summary. Linux's step is as it was. What leaves the `git` is an open item: [a-test-leaves-a-git-behind-on-windows](../../../outstanding/a-test-leaves-a-git-behind-on-windows.md).
