@@ -201,7 +201,14 @@ pub(crate) fn check_ci_report() -> Checked {
 
 /// [`check_ci_report`] for the tree at `root`, run on CI or not, with the
 /// job's summary page written or not.
+///
+/// The report must hold tests of every tier, as each part's must of its own
+/// ([`check_part_holds`]): the job's runs pass when they find no test
+/// (`checks::ci_runs`), so a tier that ran none would otherwise pass as one
+/// that took no time.
 fn check_ci_report_in(root: &Path, in_actions: bool, summary: bool) -> Checked {
+    let report = workspace::nextest_report(root, "ci");
+    check_tiers_ran(&junit::read(&report)?, &Tier::ALL, "the job")?;
     let records = stall::read_records(&stall::record_path(root));
     check_report_with(
         &workspace::nextest_report(root, "ci"),
@@ -334,14 +341,23 @@ fn check_part_holds(cases: &[TestCase], part: Part) -> Result<()> {
             Tier::of(&case.binary, &case.name).name()
         ));
     }
-    for tier in part.tiers() {
+    check_tiers_ran(
+        cases,
+        part.tiers(),
+        &format!("the job's {}", part_name(part)),
+    )
+}
+
+/// `cases`, the report of `what`, hold a test of each of `tiers`: a tier
+/// with none did not run, and is never judged as one that took no time.
+fn check_tiers_ran(cases: &[TestCase], tiers: &[Tier], what: &str) -> Result<()> {
+    for tier in tiers {
         if !cases
             .iter()
             .any(|case| Tier::of(&case.binary, &case.name) == *tier)
         {
             return Err(format!(
-                "the report of the job's {} has no test of tier {}: it did not run",
-                part_name(part),
+                "the report of {what} has no test of tier {}: it did not run",
                 tier.name()
             ));
         }
@@ -1463,7 +1479,10 @@ mod tests {
         let root = std::env::temp_dir().join(format!("xtask-tiers-{label}-{}", std::process::id()));
         let report = workspace::nextest_report(&root, "ci");
         std::fs::create_dir_all(report.parent().unwrap()).unwrap();
-        std::fs::write(&report, report_of(&unit_tests_taking(8.0))).unwrap();
+        // A quick test of tier 3, so that every tier ran.
+        let mut cases = unit_tests_taking(8.0);
+        cases.push(case("cineris-cli::system", "t::sys_quick", 0.2));
+        std::fs::write(&report, report_of(&cases)).unwrap();
         if let Some(record) = record {
             std::fs::write(stall::record_path(&root), record).unwrap();
         }
@@ -1721,6 +1740,33 @@ mod tests {
             &report[..end],
             &report[end + 2..]
         )
+    }
+
+    /// A blocking job that ran no test of a tier fails, on every system: the
+    /// whole job's report, which is Linux's, as each part's of Windows'.
+    #[test]
+    fn a_job_that_ran_no_test_of_a_tier_fails_however_quick_the_others_were() {
+        let mut every = unit_tests_taking(0.1);
+        every.extend(system_tests(3, 0.5));
+        let checked = |cases: &[TestCase]| {
+            let root = part_tree("whole-job-tiers", cases, None);
+            let checked = check_ci_report_in(&root, true, false);
+            std::fs::remove_dir_all(&root).unwrap();
+            checked
+        };
+        assert_eq!(checked(&every), Ok(()));
+        for tier in Tier::ALL {
+            let mut without = every.clone();
+            without.retain(|case| Tier::of(&case.binary, &case.name) != tier);
+            let refused = checked(&without).unwrap_err();
+            assert!(
+                refused
+                    .message
+                    .contains(&format!("has no test of tier {}", tier.name())),
+                "{refused:?}"
+            );
+            assert!(!refused.only_time, "{refused:?}");
+        }
     }
 
     /// What the binary's size waits on (`crate::ci_verdict`): a check that

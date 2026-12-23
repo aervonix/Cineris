@@ -35,7 +35,7 @@ caught-by:
 [break] part-missing-a-tier-passes
 rule: A part's report holds tests of each of its tiers: a tier with none did not run, and is never judged as a tier that took no time.
 file: xtask/src/tiers.rs
-in: check_part_holds
+in: check_tiers_ran
 find: .any(|case| Tier::of(&case.binary, &case.name) == *tier)
 replace: .any(|_| true)
 caught-by:
