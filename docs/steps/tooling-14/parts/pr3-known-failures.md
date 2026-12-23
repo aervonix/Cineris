@@ -29,7 +29,7 @@ What `try-result` and `ci-log` say is already known of a failure. One sentence a
 - GitHub stops listing an artifact some time after it expires, so a run older than 14 days that lists no report is read as expired, and not as one that made none.
 - A pull request's run from a fork's branch named `main` is listed by `gh run list --branch main` and is left out.
 
-- 18 breaks in `mutations/tooling-14-known.breaks` for the rules above; a flake matched by its name alone is `flaky-any-binary-of-the-name` in `mutations/tooling-10.breaks`.
+- 18 breaks in `mutations/tooling-14-known.breaks` for the rules above, all caught by their own tests (2026-12-23, Linux); a flake matched by its name alone is `flaky-any-binary-of-the-name` in `mutations/tooling-10.breaks`.
 
 ## Shown on real runs (2026-12-23)
 
