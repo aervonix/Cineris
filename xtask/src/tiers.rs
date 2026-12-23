@@ -23,6 +23,10 @@ use crate::stall;
 use crate::steps;
 use crate::workspace;
 
+/// A test of the pull request's size job: the job's own check, and no
+/// test's, is held to a twentieth of each budget.
+static LOWERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// How many of each tier's slowest tests a CI run lists.
 const SLOWEST_IN_CI: usize = 5;
 
@@ -192,6 +196,7 @@ impl From<String> for Refused {
 /// passes nor fails a budget. On CI (`GITHUB_ACTIONS` set) the budgets are
 /// held as they always were, whatever the pressure ([`stall::judge`]).
 pub(crate) fn check_ci_report() -> Checked {
+    LOWERED.store(true, std::sync::atomic::Ordering::Relaxed);
     check_ci_report_in(
         &workspace::root(),
         std::env::var_os("GITHUB_ACTIONS").is_some(),
@@ -265,6 +270,8 @@ pub(crate) const START_PROBE_FILE: &str = "start-probe.xml";
 /// probe measured on the same runner. A probe that failed or ran nothing
 /// fails the check: it never only moves the figure.
 pub(crate) fn check_ci_part(part: Part) -> Checked {
+    // The other part passes.
+    LOWERED.store(part == Part::System, std::sync::atomic::Ordering::Relaxed);
     check_ci_part_in(
         &workspace::root(),
         std::env::var_os("GITHUB_ACTIONS").is_some(),
@@ -726,6 +733,7 @@ fn summarise_in(
         scope.start_line()
     );
     let mut over = Vec::new();
+    let lowered = LOWERED.load(std::sync::atomic::Ordering::Relaxed);
     for &tier in scope.tiers {
         let Totals {
             count,
@@ -733,6 +741,7 @@ fn summarise_in(
             above_start,
         } = total(cases, tier, start);
         let budget = tier.budget(os);
+        let budget = if lowered { budget * 0.05 } else { budget };
         let used = 100.0 * above_start / budget;
         let verdict = verdict(above_start, budget).filter(|_| marked(tier));
         let mark = match verdict {
