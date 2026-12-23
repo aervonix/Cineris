@@ -5,7 +5,9 @@
 //! its other forms download a whole run's logs as an archive. This asks for
 //! one job's log, which GitHub serves as text, takes the escape codes out of
 //! it, and prints all of it, the end of it, or only the lines that match a
-//! pattern with a little around them. Nothing here writes to GitHub.
+//! pattern with a little around them. Below the logs it says what is already
+//! known of each failed test and each tier over its budget that it showed
+//! ([`crate::known`]). Nothing here writes to GitHub.
 //!
 //! The repository is `gh`'s own: `{owner}/{repo}` of the directory it is run
 //! in, or `GH_REPO` when that is set, which is how it works in a tree with no `.git`.
@@ -15,10 +17,12 @@ use std::fmt::Write as _;
 use serde_json::Value;
 
 use crate::Result;
+use crate::known::{self, Failures, Known};
 use crate::pattern::Pattern;
 
 const USAGE: &str = "\
 usage: cargo xtask ci-log RUN|JOB [--job NAME] [--all] [--grep RE] [--context N] [--tail N]
+                          [--no-known]
 
 Prints a CI job's log, read through gh, with its escape codes taken out.
 
@@ -34,6 +38,12 @@ N lines (--context, 2 when not given) before and after it, as grep does.
 RE is a small regular-expression dialect: literals, `.`, [classes], \\d \\w
 \\s, ( ), |, * + ? {n,m}, ^ and $, and `(?i)` first for a match that ignores
 case. --tail N prints the last N lines (of what --grep chose, when given).
+
+When a line it printed names a failed test or a tier over its budget, it ends
+with what is known of that: that the test failed on an A/B's base side too, that
+it is a known flake and of which open item, or that it already fails in one of
+main's last `ci` runs on the same system (at most 5 are read); or none of these,
+or that main could not be read. --no-known leaves it out.
 
 Where the tree has no .git, name the repository:
 `GH_REPO=OWNER/REPO cargo xtask ci-log RUN`.";
@@ -60,6 +70,8 @@ pub(crate) struct Request {
     pub(crate) grep: Option<String>,
     pub(crate) context: usize,
     pub(crate) tail: Option<usize>,
+    /// Say what is known of the failures shown.
+    pub(crate) known: bool,
 }
 
 impl Request {
@@ -73,6 +85,7 @@ impl Request {
             grep: None,
             context: CONTEXT,
             tail: None,
+            known: true,
         };
         let mut words = arguments.iter();
         while let Some(word) = words.next() {
@@ -88,6 +101,7 @@ impl Request {
             match word.as_str() {
                 "--job" => names.push(value("a job's name")?.clone()),
                 "--all" => all = true,
+                "--no-known" => request.known = false,
                 "--grep" => request.grep = Some(value("a pattern")?.clone()),
                 "--context" => request.context = number("--context", value("a number")?)?,
                 "--tail" => request.tail = Some(number("--tail", value("a number")?)?),
@@ -353,7 +367,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
     ]) {
         Ok(json) => parse_jobs(&json)?,
         Err(error) if not_found(&error) => {
-            return print_job(
+            let found = print_job(
                 &Job {
                     id,
                     name: String::new(),
@@ -363,7 +377,9 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
             )
             .map_err(|job_error| {
                 format!("{id} is not a run ({error}) and its log could not be read as a job's: {job_error}")
-            });
+            })?;
+            print_known(&request, &[found], &|| run_of_job(id));
+            return Ok(());
         }
         Err(error) => return Err(error),
     };
@@ -371,10 +387,45 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
     if let Some(note) = none_failed_note(&jobs, &request.choice, chosen.len()) {
         println!("{note}");
     }
+    let mut found = Vec::new();
     for job in chosen {
-        print_job(job, &request)?;
+        found.push(print_job(job, &request)?);
     }
+    print_known(&request, &found, &|| Ok(id));
     Ok(())
+}
+
+/// The run a job is of: asked only when something is to be compared with
+/// the main branch's runs, which that run may be one of.
+fn run_of_job(job: u64) -> Result<u64> {
+    let run = crate::runs::gh(&[
+        "api",
+        &format!("repos/{{owner}}/{{repo}}/actions/jobs/{job}"),
+        "--jq",
+        ".run_id",
+    ])?;
+    run.trim()
+        .parse()
+        .map_err(|_| format!("GitHub gave no run for job {job}: {:?}", run.trim()))
+}
+
+/// Prints what is known of the failures each job's printed log named, below
+/// every log. `itself` is the run the jobs are of.
+fn print_known(request: &Request, found: &[(String, Failures)], itself: &dyn Fn() -> Result<u64>) {
+    if !request.known || found.iter().all(|(_, failures)| failures.is_empty()) {
+        return;
+    }
+    let main = known::GitHub::default();
+    let mut known = Known::new(&main, itself);
+    println!();
+    for (whose, failures) in found {
+        print!("{}", known.say(whose, failures));
+    }
+}
+
+/// The failures that `printed`, what was printed of `log`, shows.
+fn failures_shown(log: &str, printed: &str) -> Failures {
+    known::failures_in_log(&log_lines(log), &|line| printed.contains(line))
 }
 
 /// What is said first when no job was named and none failed, so that a log
@@ -393,8 +444,9 @@ fn none_failed_note(jobs: &[Job], choice: &Choice, chosen: usize) -> Option<Stri
     })
 }
 
-/// Fetches one job's log and prints it under a heading.
-fn print_job(job: &Job, request: &Request) -> Result<()> {
+/// Fetches one job's log and prints it under a heading; returns the job, as
+/// it is named, and the failures the printed part shows.
+fn print_job(job: &Job, request: &Request) -> Result<(String, Failures)> {
     let log = crate::runs::gh(&[
         "api",
         &format!("repos/{{owner}}/{{repo}}/actions/jobs/{}/logs", job.id),
@@ -410,8 +462,14 @@ fn print_job(job: &Job, request: &Request) -> Result<()> {
         )
     };
     println!("==== {heading} ====");
-    print!("{}", render(&log, request)?);
-    Ok(())
+    let printed = render(&log, request)?;
+    print!("{printed}");
+    let whose = if job.name.is_empty() {
+        format!("job {}", job.id)
+    } else {
+        format!("`{}`", job.name)
+    };
+    Ok((whose, failures_shown(&log, &printed)))
 }
 
 #[cfg(test)]
@@ -457,7 +515,13 @@ mod tests {
                 grep: Some("FAIL".to_owned()),
                 context: 4,
                 tail: Some(30),
+                known: true,
             }
+        );
+        assert!(
+            !Request::parse(&strings(&["7", "--no-known"]))
+                .unwrap()
+                .known
         );
         let plain = Request::parse(&strings(&["7"])).unwrap();
         assert_eq!(
@@ -670,6 +734,7 @@ mod tests {
             grep: grep.map(str::to_owned),
             context: 0,
             tail,
+            known: true,
         };
         let coloured = "\u{1b}[32mone\u{1b}[0m\ntwo\nthree\n";
         assert_eq!(
@@ -688,6 +753,35 @@ mod tests {
             render(coloured, &request(Some("x"), None)).unwrap(),
             "(no line of 3 matches `x`)\n"
         );
+    }
+
+    #[test]
+    fn only_a_failure_the_printed_lines_show_is_one_to_name() {
+        let log = "\
+2026-12-05T23:34:53.0816870Z Image: ubuntu-26.04
+2026-12-05T23:44:04.0184300Z \u{1b}[31m        FAIL\u{1b}[0m [   1.266s] (2/3) demo::it a::one
+2026-12-05T23:44:05.0184300Z \u{1b}[31m        FAIL\u{1b}[0m [   1.266s] (3/3) demo::it a::two
+";
+        let shown = |grep: Option<&str>, tail: Option<usize>| {
+            let request = Request {
+                id: 1,
+                choice: Choice::All,
+                grep: grep.map(str::to_owned),
+                context: 0,
+                tail,
+                known: true,
+            };
+            let printed = render(log, &request).unwrap();
+            super::failures_shown(log, &printed)
+                .tests
+                .into_iter()
+                .map(|test| test.name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shown(None, None), ["a::one", "a::two"]);
+        assert_eq!(shown(Some("one$"), None), ["a::one"]);
+        assert_eq!(shown(None, Some(1)), ["a::two"]);
+        assert_eq!(shown(Some("Image"), None), Vec::<String>::new());
     }
 
     #[test]

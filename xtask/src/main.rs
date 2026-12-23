@@ -41,6 +41,7 @@ mod flaky;
 mod git_read;
 mod job_ab;
 mod junit;
+mod known;
 mod last_good;
 mod like_runner;
 mod load;

@@ -17,7 +17,9 @@
 //! - a `test` run's report of tiers against that OS's budgets;
 //! - a stress run's summary, as the run printed it;
 //! - every failed test with the first lines of its message; and for a job
-//!   that failed with no failed test in a report, the log's last lines.
+//!   that failed with no failed test in a report, the log's last lines;
+//! - what is already known of each failed test and of each tier over its
+//!   budget ([`crate::known`]), which changes nothing of the above.
 //!
 //! It ends as a failure, naming what failed, when the run did.
 
@@ -31,6 +33,7 @@ use crate::Result;
 use crate::ci_log;
 use crate::final_run::{self, Half};
 use crate::junit::{self, TestCase};
+use crate::known::{self, Failures, Known};
 use crate::records;
 use crate::runs;
 use crate::stress;
@@ -38,7 +41,7 @@ use crate::tiers::{self, Os};
 
 const USAGE: &str =
     "usage: cargo xtask try-result RUN [--os linux|windows|linux-22.04] [--top N] [--tail N]
-                               [--queued-warn MIN] [--output TEST]
+                               [--queued-warn MIN] [--output TEST] [--no-known]
 
 Prints what a `try` run found, from its artifacts: for each OS the run had, an
 A/B run's tables (tiers, each round, the crates and tests that moved, the rounds
@@ -47,6 +50,11 @@ run's tiers against the budgets, or a
 stress run's summary; then each failed test with the first lines of its message,
 and for a job that failed with no failed test in a report, the last lines of its
 log. It exits with an error naming what failed when the run did.
+After a job's failed tests and tiers over budget it says what is known of each:
+that it failed on the A/B's base side too, that it is a known flake and of which
+open item, or that it already fails in one of main's last `ci` runs on the same
+system (at most 5 are read, through gh); or none of these, or that main could
+not be read. It changes no verdict, and --no-known leaves it out.
 --top N is the tests a tier lists (8 when not given), --tail N the lines of a
 log (30). --output TEST prints, for each job, what each test whose name
 contains TEST printed, whole, from every report the job kept, at most 10
@@ -82,6 +90,8 @@ pub(crate) struct Request {
     /// The tables of a final run's A/B were shown, both halves together: set
     /// by [`run`], and by no flag.
     pub(crate) joined: bool,
+    /// Say what is known of each failure.
+    pub(crate) known: bool,
 }
 
 /// Whether the job `name` is a half of a final run's A/B whose tables were
@@ -101,6 +111,7 @@ impl Request {
             queued_warn: runs::QUEUED_WARN_MINUTES,
             output: None,
             joined: false,
+            known: true,
         };
         let mut rest = arguments.iter();
         while let Some(argument) = rest.next() {
@@ -131,6 +142,7 @@ impl Request {
                     request.output = Some(test.clone());
                 }
                 "--tail" => request.tail = number(value("a number")?, "--tail")?,
+                "--no-known" => request.known = false,
                 "--queued-warn" | "--queued-limit" => {
                     request.queued_warn =
                         runs::queued_warn_minutes(argument, value("a number of minutes")?)?;
@@ -317,6 +329,8 @@ pub(crate) fn skipped_block(lines: &[String]) -> Option<String> {
 #[derive(Debug, PartialEq)]
 struct Failed {
     id: String,
+    binary: String,
+    name: String,
     lines: Vec<String>,
     more: usize,
     /// `base round 2`, `head round 3`, or the report's own name.
@@ -353,10 +367,22 @@ fn failures_in(xml: &str, place: &str, found: &mut Vec<Failed>) {
             }
             None => found.push(Failed {
                 id,
+                binary: failure.binary,
+                name: failure.name,
                 lines,
                 more,
                 wheres: vec![place.to_owned()],
             }),
+        }
+    }
+}
+
+/// Adds `failed` to what something may be known of, each at every place it
+/// failed.
+fn name_failures(failures: &mut Failures, failed: &[Failed]) {
+    for each in failed {
+        for place in &each.wheres {
+            failures.add(&each.binary, &each.name, place);
         }
     }
 }
@@ -399,6 +425,10 @@ pub(crate) struct JobResult {
     /// What the run's last line must say though nothing failed: a time that
     /// was not judged.
     pub(crate) notes: Vec<String>,
+    /// Each test that failed and each tier over its budget, to say what is
+    /// known of it: apart from `problems`, which alone decide how the
+    /// command ends.
+    pub(crate) failures: Failures,
 }
 
 /// What is said of a job that ran `command` and does not judge its tiers'
@@ -565,6 +595,7 @@ pub(crate) fn job_result(
 ) -> Result<JobResult> {
     let mut result = JobResult::default();
     let name = &job.name;
+    result.failures.system = known::System::of_try_job(name);
     let ended = job.conclusion.as_deref().unwrap_or("not ended");
     if ended != "success" {
         result.problems.push(format!("`{name}` ended as {ended}"));
@@ -663,6 +694,9 @@ pub(crate) fn job_result(
                 &mut in_rounds,
             );
         }
+        // Those that failed on both sides are named by `ab`'s block and are
+        // no failure of the run: what is known of them is said all the same.
+        name_failures(&mut result.failures, &in_rounds);
         in_rounds.retain(|one| !skipped.contains(&one.id));
         failed.extend(in_rounds);
     }
@@ -703,6 +737,7 @@ pub(crate) fn job_result(
             let _ = writeln!(result.text, "{said}\n");
             result.notes.push(said);
         }
+        result.failures.add_tiers(&cases, os);
         failures_in(&read_text(path)?, "the tests", &mut failed);
     }
     if let Some(path) = &kept.stress {
@@ -712,6 +747,11 @@ pub(crate) fn job_result(
         let (summary, failing) =
             stress::report_summary(&xml, "the artifact's nextest/stress/junit.xml", seed);
         let _ = writeln!(result.text, "Stress:\n{summary}");
+        for case in junit::parse(&xml).iter().filter(|case| case.failed) {
+            result
+                .failures
+                .add(&case.binary, &case.name, "the stress run");
+        }
         if failing > 0 {
             result
                 .problems
@@ -808,6 +848,7 @@ pub(crate) fn job_result(
         let _ = writeln!(result.text, "{}", outputs_text(test, &found));
     }
 
+    name_failures(&mut result.failures, &failed);
     if !failed.is_empty() {
         let _ = writeln!(result.text, "{}", failed_text(&failed));
         let ids: Vec<&str> = failed.iter().take(3).map(|each| each.id.as_str()).collect();
@@ -830,10 +871,14 @@ pub(crate) fn job_result(
                 format!("`{name}` failed with no log of its own kept, and GitHub's could not be read: {error}")
             })?),
         };
+        let shown = tail_text(&lines, request.tail);
+        // A command that keeps no report (`scratch-test`) names its failed
+        // tests in the log: what is known of those shown is said too.
+        let named = known::failures_in_log(&lines, &|line| shown.contains(line));
+        result.failures.tests.extend(named.tests);
         let _ = writeln!(
             result.text,
-            "No failed test in a report. The log's last lines:\n\n{}",
-            tail_text(&lines, request.tail)
+            "No failed test in a report. The log's last lines:\n\n{shown}"
         );
     }
     Ok(result)
@@ -921,7 +966,7 @@ fn os_of(name: &str) -> Os {
     }
 }
 
-/// `cargo xtask try-result RUN [--os …] [--top N] [--tail N]`.
+/// `cargo xtask try-result RUN [--os …] [--top N] [--tail N] [--no-known]`.
 pub(crate) fn run(arguments: &[String]) -> Result<()> {
     let mut request = Request::parse(arguments)?;
     let run = request.run;
@@ -996,10 +1041,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
             Err(error) => println!("(no A/B tables: {error})\n"),
         }
     }
-    let mut together = Vec::new();
-    let mut notes = Vec::new();
-    let several = jobs.len() > 1;
-    for job in jobs {
+    let read = |job: &Job| {
         let directory = runs::artifact_dir(run, &job.name)?;
         let job_id = job.id;
         let fetch = move || {
@@ -1008,15 +1050,53 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
                 &format!("repos/{{owner}}/{{repo}}/actions/jobs/{job_id}/logs"),
             ])
         };
-        let result = job_result(
+        job_result(
             run,
             job,
             os_of(&job.name),
             directory.as_deref(),
             &fetch,
             &request,
-        )?;
-        print!("{}", result.text);
+        )
+    };
+    let main = known::GitHub::default();
+    let itself = || Ok(run);
+    let mut known = request.known.then(|| Known::new(&main, &itself));
+    let mut say = |text: &str| print!("{text}");
+    report_jobs(
+        run,
+        &jobs,
+        ended,
+        &read,
+        known.as_mut(),
+        &mut say,
+        problems,
+    )
+}
+
+/// Says what each of `jobs` found, as `read` reads it, and, with `known`,
+/// what is known of its failures; then ends as the run did: an error naming
+/// what failed, `ended` being how the run ended when not well. `known` has no
+/// part in how it ends. `problems` are those found before the jobs were
+/// read, which fail the command whatever the jobs say.
+fn report_jobs(
+    run: u64,
+    jobs: &[&Job],
+    ended: Option<String>,
+    read: &dyn Fn(&Job) -> Result<JobResult>,
+    mut known: Option<&mut Known<'_>>,
+    say: &mut dyn FnMut(&str),
+    mut problems: Vec<String>,
+) -> Result<()> {
+    let mut together = Vec::new();
+    let mut notes = Vec::new();
+    let several = jobs.len() > 1;
+    for job in jobs {
+        let result = read(job)?;
+        say(&result.text);
+        if let Some(known) = known.as_deref_mut() {
+            say(&known.say(&format!("`{}`", job.name), &result.failures));
+        }
         problems.extend(result.problems);
         notes.extend(result.notes);
         together.push((
@@ -1028,14 +1108,13 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
         ));
     }
     if several {
-        print!("{}", summary_text(run, &together));
-        println!();
+        say(&format!("{}\n", summary_text(run, &together)));
     }
     for note in &notes {
-        println!("{note}");
+        say(&format!("{note}\n"));
     }
     if problems.is_empty() && ended.is_none() {
-        println!("run {run}: nothing failed");
+        say(&format!("run {run}: nothing failed\n"));
         return Ok(());
     }
     if problems.is_empty()
@@ -1293,6 +1372,152 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Naming a failure is words alone: a run whose every failure is a known
+    /// flake and fails on `main` too ends as it does with nothing known.
+    #[test]
+    fn what_is_known_of_a_failure_changes_neither_the_verdict_nor_the_count() {
+        use crate::known::Known;
+        use crate::known::tests::{Fake, failed, flake};
+        let dir = scratch("known");
+        keep(
+            &dir,
+            "w/target/nextest/ci/junit.xml",
+            "<testsuites><testsuite name=\"demo::it\" tests=\"2\">\
+             <testcase name=\"a::b\" classname=\"demo::it\" time=\"0.5\">\
+             <failure message=\"no\">panicked</failure></testcase>\
+             <testcase name=\"a::c\" classname=\"demo::it\" time=\"0.5\"/>\
+             </testsuite></testsuites>",
+        );
+        let windows = job("try-windows", "failure");
+        let read = |job: &Job| {
+            job_result(
+                5,
+                job,
+                Os::Windows,
+                Some(&dir),
+                &|| Err("not asked".to_owned()),
+                &request(),
+            )
+        };
+        let end = |known: Option<&mut Known<'_>>| {
+            let mut said = String::new();
+            let ended = super::report_jobs(
+                5,
+                &[&windows],
+                Some("the run ended as failure".to_owned()),
+                &read,
+                known,
+                &mut |text| said.push_str(text),
+                Vec::new(),
+            );
+            (ended, said)
+        };
+        let (plain, without) = end(None);
+        let main = Fake::windows(vec![crate::known::Report::Read(vec![failed(
+            "demo::it", "a::b",
+        )])]);
+        let mut known = Known::with_flakes(
+            &main,
+            &|| Ok(5),
+            vec![flake("demo::it", "a::b", "a-flake")],
+            None,
+        );
+        let (named, with) = end(Some(&mut known));
+        assert_eq!(
+            plain,
+            Err(
+                "try run 5 failed: `try-windows` ended as failure; `try-windows`: 1 test(s) \
+                 failed (demo::it a::b)"
+                    .to_owned()
+            )
+        );
+        assert_eq!(named, plain);
+        // The words come after everything else that is said, whole.
+        let (before, after) = with.split_at(without.len());
+        assert_eq!(before, without);
+        assert!(
+            after.contains("a known flake: docs/outstanding/a-flake.md")
+                && after.contains("already failing on `main`, on windows"),
+            "{after}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Each side of an A/B is told from the other, and a test that failed on
+    /// both, which is no failure of the run, is known of all the same.
+    #[test]
+    fn a_failure_on_an_abs_base_side_is_kept_as_that() {
+        let dir = scratch("known-ab");
+        let failing = |xml: &str| {
+            let failing = xml.replace(
+                "<testcase name=\"replay::quick\" classname=\"cineris-llm::it\" time=\"0.520\"/>",
+                "<testcase name=\"replay::quick\" classname=\"cineris-llm::it\" time=\"0.510\"><failure message=\"boom\">boom</failure></testcase>",
+            );
+            assert_ne!(failing, xml, "the fixture changed under the test");
+            failing
+        };
+        keep(&dir, "w/target/ab/base-round-1.xml", &failing(BRANCH));
+        keep(&dir, "w/target/ab/head-round-1.xml", &failing(BRANCH));
+        let result = job_result(
+            5,
+            &job("try-windows", "success"),
+            Os::Windows,
+            Some(&dir),
+            &|| Err("not asked".to_owned()),
+            &request(),
+        )
+        .unwrap();
+        assert_eq!(result.problems, Vec::<String>::new());
+        let test = &result.failures.tests[0];
+        assert_eq!(
+            (test.binary.as_str(), test.name.as_str()),
+            ("cineris-llm::it", "replay::quick")
+        );
+        assert_eq!(test.base, ["base round 1"]);
+        assert!(test.elsewhere, "it failed on the head too");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_test_a_job_with_no_report_names_in_its_log_is_known_of_too() {
+        let dir = scratch("known-log");
+        keep(
+            &dir,
+            "tmp/try-output.log",
+            "$ cargo xtask scratch-test demo x.rs\n        \
+             FAIL [   0.030s] (1/2) demo::it scratch_x::early\n     \
+             Summary [   0.031s] 2 tests run: 0 passed, 2 failed\n        \
+             FAIL [   0.030s] (2/2) demo::it scratch_x::late\n",
+        );
+        let request = Request {
+            tail: 2,
+            ..request()
+        };
+        let result = job_result(
+            5,
+            &job("try-linux-22.04", "failure"),
+            Os::Linux,
+            Some(&dir),
+            &|| Err("not asked".to_owned()),
+            &request,
+        )
+        .unwrap();
+        let names: Vec<&str> = result
+            .failures
+            .tests
+            .iter()
+            .map(|test| test.name.as_str())
+            .collect();
+        assert_eq!(names, ["scratch_x::late"], "the one the lines show");
+        assert_eq!(
+            result.failures.system,
+            Some(crate::known::System::Linux2204),
+            "by the job's name: the kept log does not say it"
+        );
+        assert_eq!(result.problems, ["`try-linux-22.04` ended as failure"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn a_wall_times_file_that_cannot_be_read_is_a_note_and_not_a_failure() {
         let text = super::walls_text("{ not json");
@@ -1367,7 +1592,13 @@ mod tests {
                 queued_warn: 10,
                 output: None,
                 joined: false,
+                known: true,
             }
+        );
+        assert!(
+            !Request::parse(&strings(&["77", "--no-known"]))
+                .unwrap()
+                .known
         );
         assert_eq!(
             Request::parse(&strings(&["77", "--output", "first_frame"]))
