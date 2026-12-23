@@ -290,3 +290,61 @@ find: let counts = |name: &&String| !(place == Place::Docs && name.as_str() == X
 replace: let counts = |_: &&String| !(place == Place::Docs && by.built.contains(XTASK));
 caught-by:
     final_rule::tests::a_file_another_crate_reads_counts_for_that_crate_documentation_too
+
+[break] reuse-reaches-all-and-main-gained-a-crate
+rule: A branch that changes a file every crate can see has no A/B to stand on once the main branch gained any crate's file.
+file: xtask/src/final_rule.rs
+in: Reuse::check
+find: if self.now.reaches_all && !self.gained.own.is_empty() {
+replace: if false {
+caught-by:
+    final_rule::tests::an_ab_does_not_stand_when_the_main_branch_moved_under_it
+
+[break] final-list-holds-what-reads-an-ab
+rule: No file on the list of xtask's known files is one that reads the commits, the runs or the rounds of an A/B.
+file: xtask/src/final_rule.rs
+find:
+    "xtask/src/clippy.rs",
+    "xtask/src/corpus.rs"
+replace:
+    "xtask/src/clippy.rs",
+    "xtask/src/combine.rs",
+    "xtask/src/corpus.rs"
+caught-by:
+    final_rule::tests::xtasks_files_are_known_one_by_one
+
+[break] final-rust-files-by-their-ends
+rule: A crate's Rust file is not looked for by the end of its path: `src/lib.rs` is a name many tests give a file of their own.
+file: xtask/src/final_run.rs
+in: Tree::readers
+find: let by_its_end = !change.path.ends_with(".rs");
+replace: let by_its_end = true;
+caught-by:
+    final_run::tests::the_readers_of_hundreds_of_files_are_looked_up_at_once
+
+[break] readers-index-forgets-folders
+rule: A crate that names a folder reads every file in it.
+file: xtask/src/mutate/readers.rs
+in: Index::readers_of
+find: for held in cuts().map(|at| &path[..at]).chain([path]) {
+replace: for held in [path] {
+caught-by:
+    mutate::readers::tests::a_path_is_looked_up_as_each_literal_would_name_it
+
+[break] narrowed-ab-written-as-full
+rule: Every table made of a narrowed A/B says which crates it ran.
+file: xtask/src/records.rs
+in: read_abs
+find: one.narrowed = crate::final_run::left_out_of(files);
+replace: one.narrowed = None;
+caught-by:
+    records::tests::a_narrowed_ab_says_so_in_every_table_made_of_it
+
+[break] factors-from-a-narrowed-ab
+rule: Factors are measured from an A/B of every crate and every tier, or not at all.
+file: xtask/src/records.rs
+in: whole_ab
+find: if let Some(left_out) = crate::final_run::left_out_of(files) {
+replace: if let Some(left_out) = None::<String> {
+caught-by:
+    records::tests::a_narrowed_ab_says_so_in_every_table_made_of_it

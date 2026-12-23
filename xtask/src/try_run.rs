@@ -22,11 +22,12 @@ usage: cargo xtask try --command 'COMMAND [ARGUMENTS]' [--profile ci|release|dis
                        [--os OS] [--testkit none|profile|starts] [--capture yes|no]
                        [--shards N [--shard K | --gather DIR]]
        cargo xtask try --final [--against REF] [--count N] [--commit SHA]
-                       [--dry-run | --dispatch BRANCH]
+                       [--dry-run | --dispatch BRANCH [--full | --reuse RUN]]
                        the checks before a pull request, in one run: the
                        Windows A/B against REF (main when not given), the
                        tests on Linux 22.04, and the binary's size against
-                       main's; `try-result RUN` reads the three jobs
+                       main's, leaving out what the diff cannot affect;
+                       `try-result RUN` reads the four jobs
        cargo xtask try --scratch CRATE FILE [--ignored] [--profile release|dist]
                        [--against REF] [--count N] [--os OS]
                        (--dry-run | --dispatch BRANCH)
@@ -3334,6 +3335,7 @@ fn final_job(inputs: &Inputs, part: &str) -> Result<ExitCode> {
         part: half.part().to_owned(),
         head,
         base,
+        label: inputs.label_of(inputs.against.as_deref().unwrap_or(FINAL_AGAINST)),
         crates: None,
         did: Did::Began,
         said,
@@ -3355,6 +3357,12 @@ fn final_job(inputs: &Inputs, part: &str) -> Result<ExitCode> {
             return Ok(ExitCode::SUCCESS);
         }
     };
+    if half == Half::System {
+        println!(
+            "(tier 1 in this job's own tables is the start probe's tests, which measure this \
+             runner; `try-result` leaves them out)"
+        );
+    }
     record.crates.clone_from(&selected);
     record.write(&root)?;
     let ended = run_final_command(inputs, part, selected.as_deref())?;

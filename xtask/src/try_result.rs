@@ -672,7 +672,10 @@ pub(crate) fn job_result(
     // A job A/B leaves the head's last round's report where a test run
     // leaves its own: its rounds' reports are read above, and that one is not
     // the run's tiers.
-    if let Some(path) = kept.ci.as_ref().filter(|_| kept.job_ab.is_none()) {
+    // Nor is a final run's half's: it is one round of the A/B, of some tiers
+    // or with the start probe's tests in it.
+    let half = final_run::record_in(&files).is_some();
+    if let Some(path) = kept.ci.as_ref().filter(|_| kept.job_ab.is_none() && !half) {
         reported = true;
         let cases = junit::read(path)?;
         let _ = writeln!(
@@ -930,14 +933,16 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
         ));
     }
     let windows = request.os.as_deref().is_none_or(|os| os == "windows");
-    let halves =
-        final_run::halves_of(&status, &|name| runs::artifact_dir(run, name)).filter(|_| windows);
+    let halves = final_run::halves_of(&status, &|name| runs::artifact_dir(run, name));
     // A final run says first whether it was whole.
     let mut problems = Vec::new();
     if let Some(halves) = &halves {
         let (text, wrong) = final_run::report(halves, &final_run::read_halves);
         print!("{text}");
-        problems.extend(wrong);
+        // Asked of Linux's jobs alone, the A/B is said and is not judged.
+        if windows {
+            problems.extend(wrong);
+        }
     }
     println!(
         "try run {run} at {}: {}\n",
@@ -945,8 +950,9 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
         status.conclusion.as_deref().unwrap_or("no conclusion")
     );
     let ended = conclusion_read(&status, &jobs, request.os.is_some());
-    if halves.is_some() {
+    if let Some(halves) = halves.filter(|_| windows) {
         let read = records::ab_compared(run);
+        let against = final_run::against_of(&halves).unwrap_or_else(|| "base".to_owned());
         match read {
             Ok(read) => {
                 for note in &read.passed {
@@ -960,9 +966,9 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
                 for one in &read.compared {
                     request.joined = true;
                     println!(
-                        "A/B, both halves, the PR against main:\n\n{}\n{}",
-                        records::ab_section(run, "main", one),
-                        records::ab_detail_text(one, "main", request.top)
+                        "A/B, the PR against {against}:\n\n{}\n{}",
+                        records::ab_section(run, &against, one),
+                        records::ab_detail_text(one, &against, request.top)
                     );
                 }
             }

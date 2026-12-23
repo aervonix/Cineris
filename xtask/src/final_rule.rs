@@ -12,7 +12,9 @@
 //! which file made it one.
 //!
 //! The pull request's six required checks run every test on both systems
-//! whatever this says. What a final run adds is what the tests cost.
+//! whatever this says (but for a pull request of documentation alone, which
+//! runs the repository's rules and no test). What a final run adds is what
+//! the tests cost.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -37,9 +39,10 @@ const GENERATED: [(&str, &str); 2] = [
     ("docs/configuration/", "cineris-config"),
 ];
 
-/// The files and folders of `xtask` that do not build, run, choose or time
-/// the tests of an A/B, and do not hold this rule: a change to one is seen
-/// by `xtask`'s own tests. **Any other file of `xtask` is a full run,** a new
+/// The files and folders of `xtask` that do not build, run, choose, time or
+/// read the tests of an A/B, and hold no part of this rule: a change to one
+/// is seen by `xtask`'s own tests. A test holds the list to what the files
+/// that do use. **Any other file of `xtask` is a full run,** a new
 /// one included, until someone who has looked at it puts it here.
 const XTASK_KNOWN: &[&str] = &[
     "xtask/fixtures/",
@@ -54,7 +57,6 @@ const XTASK_KNOWN: &[&str] = &[
     "xtask/src/checkout_dates.rs",
     "xtask/src/ci_log.rs",
     "xtask/src/clippy.rs",
-    "xtask/src/combine.rs",
     "xtask/src/corpus.rs",
     "xtask/src/decide.rs",
     "xtask/src/decision.rs",
@@ -69,7 +71,6 @@ const XTASK_KNOWN: &[&str] = &[
     "xtask/src/owner_guard/",
     "xtask/src/pattern.rs",
     "xtask/src/perf.rs",
-    "xtask/src/perf_ab.rs",
     "xtask/src/rebase/",
     "xtask/src/regen.rs",
     "xtask/src/rename.rs",
@@ -84,7 +85,6 @@ const XTASK_KNOWN: &[&str] = &[
     "xtask/src/startup.rs",
     "xtask/src/startup/",
     "xtask/src/stress.rs",
-    "xtask/src/try_result.rs",
 ];
 
 /// The workflows that run no test of a pull request and no final run:
@@ -252,6 +252,9 @@ pub(crate) struct Touched {
     /// whose sources its rules read as text, and two changes that have only
     /// that reader in common do not touch each other.
     pub(crate) own: BTreeSet<String>,
+    /// A file changed that can reach every crate, so that whatever another
+    /// change touches, this one touches too.
+    pub(crate) reaches_all: bool,
     pub(crate) seen: Seen,
 }
 
@@ -262,8 +265,7 @@ pub(crate) struct Touched {
 /// fixture, a file of `docs/`, a data file. **`xtask` alone is not counted
 /// as a reader, and of documentation alone** ([`Place::Docs`]): its tests
 /// hold the pages, the records and the lists of breaks to the repository's
-/// rules, which cannot change what the A/B compares, and the required checks
-/// run them whole. A product crate that reads the same file counts, and
+/// rules, which cannot change what the A/B compares. A product crate that reads the same file counts, and
 /// `xtask` counts as any crate does for a file that is not documentation.
 pub(crate) fn touched(
     changes: &[Change],
@@ -315,6 +317,7 @@ pub(crate) fn touched(
         own.extend(built.into_iter().cloned());
         read_in_tests.extend(tests.into_iter().cloned());
     }
+    let reaches_all = !everything.is_empty();
     let seen = if let Some(first) = everything.first() {
         let more = everything.len() - 1;
         Seen::Everything(if more == 0 {
@@ -346,7 +349,11 @@ pub(crate) fn touched(
     if !placed.contains(XTASK) {
         own.remove(XTASK);
     }
-    Touched { own, seen }
+    Touched {
+        own,
+        reaches_all,
+        seen,
+    }
 }
 
 /// Which files can change the shipped binary, as the pull request's size job
@@ -473,6 +480,14 @@ impl Reuse<'_> {
         if let Seen::Everything(why) = &self.gained.seen {
             return Err(format!(
                 "what the main branch gained since can reach every crate: {why}"
+            ));
+        }
+        if self.now.reaches_all && !self.gained.own.is_empty() {
+            let gained: Vec<&str> = self.gained.own.iter().map(String::as_str).collect();
+            return Err(format!(
+                "the branch changes a file that can reach every crate, and the main branch has \
+                 changed one since: {}",
+                gained.join(", ")
             ));
         }
         let both: Vec<&str> = self
@@ -781,6 +796,10 @@ mod tests {
         );
     }
 
+    /// Files on the list that `records.rs` uses for another table than an
+    /// A/B's: a `ci` run's log, for the crates a diff touches.
+    const READS_NO_ROUND: [&str; 1] = ["ci_log"];
+
     /// The files that hold this rule, and those that build, run and time
     /// the tests of an A/B, are a full run; so is a file of xtask nobody has
     /// put on the list. The list names files that are there.
@@ -813,6 +832,44 @@ mod tests {
                 why_everything(&[path]).contains("a file of xtask"),
                 "{path}"
             );
+        }
+        // What reads the commits, the runs and the rounds holds the rule too.
+        for path in [
+            "xtask/src/combine.rs",
+            "xtask/src/try_result.rs",
+            "xtask/src/perf_ab.rs",
+            "xtask/src/records/paired.rs",
+        ] {
+            assert!(
+                why_everything(&[path]).contains("a file of xtask"),
+                "{path}"
+            );
+        }
+        // No file on the list is used by one that builds, runs or reads an
+        // A/B, or that holds the rule.
+        let source = crate::workspace::root().join("xtask").join("src");
+        for user in [
+            "ab.rs",
+            "final_rule.rs",
+            "final_run.rs",
+            "records.rs",
+            "records/paired.rs",
+        ] {
+            let text = std::fs::read_to_string(source.join(user)).unwrap();
+            let code = text.split("#[cfg(test)]\nmod ").next().unwrap();
+            for used in code.split("crate::").skip(1) {
+                let used = used.trim_start_matches('{');
+                let name: String = used
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                let file = format!("xtask/src/{name}.rs");
+                assert!(
+                    !XTASK_KNOWN.contains(&file.as_str())
+                        || READS_NO_ROUND.contains(&name.as_str()),
+                    "{user} uses {file}, which the list says no A/B needs"
+                );
+            }
         }
         assert_eq!(crates_of(&["xtask/src/decision.rs"]), [XTASK]);
         assert_eq!(crates_of(&["xtask/src/rules/links.rs"]), [XTASK]);
@@ -1049,6 +1106,37 @@ mod tests {
         for path in ["Cargo.lock", ".config/nextest.toml", "xtask/src/ab.rs"] {
             refused(vec![edit(path)], "can reach every crate");
         }
+        // A branch's file that can reach every crate touches whatever crate
+        // the main branch changed, its own folder's among them.
+        for (ours, theirs) in [
+            (
+                "crates/cineris-cli/Cargo.toml",
+                "crates/cineris-cli/src/main.rs",
+            ),
+            ("catalog/models.toml", "crates/cineris-core/build.rs"),
+            (
+                "examples/md-outline/main.js",
+                "crates/cineris-core/tests/it/reload.rs",
+            ),
+            ("Cargo.lock", "crates/cineris-lone/src/lib.rs"),
+            ("xtask/src/ab.rs", "xtask/src/stress.rs"),
+            (
+                "crates/cineris-testkit/src/lib.rs",
+                "crates/cineris-lone/src/lib.rs",
+            ),
+        ] {
+            let mut asked = Asked {
+                then: vec![edit(ours)],
+                now: vec![edit(ours)],
+                gained: vec![edit(theirs)],
+                ..Asked::new()
+            };
+            let why = asked.check().unwrap_err();
+            assert!(why.contains("can reach every crate"), "{ours}: {why}");
+            // What it does not touch is documentation.
+            asked.gained = vec![edit("docs/a.md")];
+            assert_eq!(asked.check(), Ok(()), "{ours}");
+        }
         // xtask reading a file of each, as its rules read sources, is
         // nothing they have in common; a change of its own is.
         let (ours, theirs) = (
@@ -1090,6 +1178,7 @@ mod tests {
         for list in [&mut asked.then, &mut asked.now] {
             list.push(edit("Cargo.lock"));
         }
+        asked.gained = vec![edit("docs/a.md")];
         asked.ran = Some(vec!["cineris-cli".to_owned()]);
         let why = asked.check().unwrap_err();
         assert!(why.contains("was narrowed, and this one is not"), "{why}");

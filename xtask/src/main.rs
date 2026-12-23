@@ -204,10 +204,12 @@ On the runners, without a pull request (the `try` workflow runs this)
                     A throwaway test file run on a runner, its text sent in the
                     workflow's `scratch` input (32,000 characters at most);
                     with --against, its ignored tests of both trees compared.
-  try --final [--against REF] [--count N] [--commit SHA] [--dry-run|--dispatch BRANCH]
-                    The checks before a pull request, as one run of three
-                    jobs: the Windows A/B against REF (main), the tests on
-                    Linux 22.04, and the binary's size against main's.
+  try --final [--against REF] [--count N] [--commit SHA]
+      [--dry-run|--dispatch BRANCH [--full|--reuse RUN]]
+                    The checks before a pull request, as one run of four
+                    jobs: the Windows A/B against REF (main) in two halves,
+                    the tests on Linux 22.04, and the binary's size against
+                    main's. It leaves out what the diff cannot affect.
                     `try-result RUN` reads them together.
   ab --base DIR [--label NAME] [--count N] [--keep-going] [-p CRATE]...
      [-- NEXTEST ARGS]

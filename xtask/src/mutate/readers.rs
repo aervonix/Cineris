@@ -39,7 +39,7 @@
 //! (`docs/`, `.github/`, a crate's own folder) is left to the rules that
 //! read those (a crate's own files choose its breaks).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use super::lex;
@@ -95,10 +95,19 @@ pub(crate) fn format_tail(text: &str) -> &str {
     }
 }
 
-/// Whether the string literal `text`, of the Rust file `source` of the
-/// crate in `crate_folder`, names `path` (a repository path): see the
-/// module's rules.
-pub(crate) fn literal_names(text: &str, source: &str, crate_folder: &str, path: &str) -> bool {
+/// What a string literal names, as a path.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Named {
+    /// Files or folders of the repository, by their whole paths.
+    whole: Vec<String>,
+    /// The end of a file's path, of two names or more.
+    end: Option<String>,
+}
+
+/// What the string literal `text`, of the Rust file `source` of the crate in
+/// `crate_folder`, names: see the module's rules.
+fn named_by(text: &str, source: &str, crate_folder: &str) -> Named {
+    let mut found = Named::default();
     // A build script's `cargo::rerun-if-changed=PATH` (or `cargo:`) is a
     // path from the crate's folder.
     let (text, crate_only) = match text.split_once("rerun-if-changed=") {
@@ -108,44 +117,32 @@ pub(crate) fn literal_names(text: &str, source: &str, crate_folder: &str, path: 
     let text = format_tail(text.trim());
     // More than one line, or a hole left, is no path.
     if text.is_empty() || text.contains(['{', '}', '\n', '\0']) {
-        return false;
+        return found;
     }
     let parts: Vec<&str> = text
         .split(['/', '\\'])
         .filter(|part| !part.is_empty() && *part != ".")
         .collect();
-    let names = parts.iter().filter(|part| **part != "..").count();
     // `..`, `../..`, `/`: a climb names no file, and would hold every file
     // above the source.
-    if names == 0 {
-        return false;
+    if parts.iter().all(|part| *part == "..") {
+        return found;
     }
     let rooted = text.starts_with(['/', '\\']);
     // `text` from `folder`, when it names something there: not the folder
     // itself or one above it (`a/../..` climbs past the name it gives).
     let from = |folder: &str| joined(folder, text).filter(|named| !names_or_holds(named, folder));
-    if let Some(named) = from(crate_folder)
-        && names_or_holds(&named, path)
-    {
-        return true;
-    }
+    found.whole.extend(from(crate_folder));
     if crate_only || rooted {
-        return false;
+        return found;
     }
-    if let Some(named) = from(folder_of(source))
-        && names_or_holds(&named, path)
-    {
-        return true;
-    }
+    found.whole.extend(from(folder_of(source)));
     // From the top, by two names or more: the file, or a folder it is in.
     // One name alone (`"AGENTS.md"`) is as common as a file's name: a crate
     // that reads a project's file of that name is no reader of this one's.
-    if let Some(named) = normalise(text)
-        && named.contains('/')
-        && names_or_holds(&named, path)
-    {
-        return true;
-    }
+    found
+        .whole
+        .extend(normalise(text).filter(|named| named.contains('/')));
     // The end of the file's path, of two names or more, its climbs taken
     // off: `../catalog/models.toml`.
     let tail: Vec<&str> = parts
@@ -153,11 +150,22 @@ pub(crate) fn literal_names(text: &str, source: &str, crate_folder: &str, path: 
         .copied()
         .skip_while(|part| *part == "..")
         .collect();
-    if tail.len() < 2 || tail.contains(&"..") {
-        return false;
+    if tail.len() >= 2 && !tail.contains(&"..") {
+        found.end = Some(tail.join("/"));
     }
-    let tail = tail.join("/");
-    path == tail || path.ends_with(&format!("/{tail}"))
+    found
+}
+
+/// Whether the string literal `text`, of the Rust file `source` of the
+/// crate in `crate_folder`, names `path` (a repository path): see the
+/// module's rules.
+#[cfg(test)]
+pub(crate) fn literal_names(text: &str, source: &str, crate_folder: &str, path: &str) -> bool {
+    let named = named_by(text, source, crate_folder);
+    named.whole.iter().any(|whole| names_or_holds(whole, path))
+        || named
+            .end
+            .is_some_and(|end| path == end || path.ends_with(&format!("/{end}")))
 }
 
 /// Each string literal of `source`: where it starts, and its text between
@@ -270,6 +278,92 @@ impl Readers {
     }
 }
 
+/// Which crates name each path, made once from every string literal of
+/// their Rust files, so that a path is looked up and not looked for: a
+/// workspace has well over a hundred thousand literals, and a diff can have
+/// hundreds of files.
+#[derive(Debug, Default)]
+pub(crate) struct Index {
+    crates: Vec<String>,
+    /// A file's or a folder's whole path, and who names it: a crate's place
+    /// in `crates`, and whether its tests alone do.
+    whole: HashMap<String, HashSet<(usize, bool)>>,
+    /// The end of a path, likewise.
+    ends: HashMap<String, HashSet<(usize, bool)>>,
+}
+
+impl Index {
+    /// `files` is each Rust file of the crates, as `(crate, crate's folder,
+    /// path, text)`.
+    pub(crate) fn new<'a>(
+        files: impl IntoIterator<Item = (&'a str, &'a str, &'a str, &'a str)>,
+    ) -> Self {
+        let mut index = Self::default();
+        for (name, folder, source, text) in files {
+            let at = index
+                .crates
+                .iter()
+                .position(|each| each == name)
+                .unwrap_or_else(|| {
+                    index.crates.push(name.to_owned());
+                    index.crates.len() - 1
+                });
+            let whole_file = tests_only_file(source, folder);
+            let modules = if whole_file {
+                Vec::new()
+            } else {
+                test_modules(text)
+            };
+            for (start, literal) in literals(text) {
+                let tests_only = whole_file || modules.iter().any(|module| module.contains(&start));
+                let named = named_by(literal, source, folder);
+                for path in named.whole {
+                    index
+                        .whole
+                        .entry(path)
+                        .or_default()
+                        .insert((at, tests_only));
+                }
+                if let Some(end) = named.end {
+                    index.ends.entry(end).or_default().insert((at, tests_only));
+                }
+            }
+        }
+        index
+    }
+
+    /// The crates that name `path`, by its whole path or a folder it is in,
+    /// or, with `by_its_end`, by its last names, two or more.
+    pub(crate) fn readers_of(&self, path: &str, by_its_end: bool) -> Readers {
+        let mut who: HashSet<(usize, bool)> = HashSet::new();
+        let cuts = || {
+            path.char_indices()
+                .filter(|(_, c)| *c == '/')
+                .map(|(at, _)| at)
+        };
+        for held in cuts().map(|at| &path[..at]).chain([path]) {
+            who.extend(self.whole.get(held).into_iter().flatten());
+        }
+        if by_its_end {
+            for end in cuts().map(|at| &path[at + 1..]).chain([path]) {
+                who.extend(self.ends.get(end).into_iter().flatten());
+            }
+        }
+        let mut readers = Readers::default();
+        for (at, tests_only) in who {
+            let names = if tests_only {
+                &mut readers.tests
+            } else {
+                &mut readers.built
+            };
+            names.insert(self.crates[at].clone());
+        }
+        let built = readers.built.clone();
+        readers.tests.retain(|name| !built.contains(name));
+        readers
+    }
+}
+
 /// For each of `wanted` (repository paths), the crates whose Rust files
 /// name it. `files` is each Rust file of the crates, as `(crate, crate's
 /// folder, path, text)`: as it is, and as it was at the reference when the
@@ -278,37 +372,11 @@ pub(crate) fn readers<'a>(
     wanted: &[String],
     files: impl IntoIterator<Item = (&'a str, &'a str, &'a str, &'a str)>,
 ) -> BTreeMap<String, Readers> {
-    let mut found: BTreeMap<String, Readers> = wanted
+    let index = Index::new(files);
+    wanted
         .iter()
-        .map(|path| (path.clone(), Readers::default()))
-        .collect();
-    for (name, folder, source, text) in files {
-        let whole_file = tests_only_file(source, folder);
-        let modules = if whole_file {
-            Vec::new()
-        } else {
-            test_modules(text)
-        };
-        for (at, literal) in literals(text) {
-            let tests_only = whole_file || modules.iter().any(|module| module.contains(&at));
-            for path in wanted {
-                if literal_names(literal, source, folder, path)
-                    && let Some(readers) = found.get_mut(path)
-                {
-                    if tests_only {
-                        readers.tests.insert(name.to_owned());
-                    } else {
-                        readers.built.insert(name.to_owned());
-                    }
-                }
-            }
-        }
-    }
-    for readers in found.values_mut() {
-        let built = readers.built.clone();
-        readers.tests.retain(|name| !built.contains(name));
-    }
-    found
+        .map(|path| (path.clone(), index.readers_of(path, true)))
+        .collect()
 }
 
 #[cfg(test)]
@@ -529,6 +597,56 @@ mod tests {
         // `pub(crate) mod` too.
         let source = "#[cfg(test)]\npub(crate) mod kit { const P: &str = \"q\"; }";
         assert_eq!(test_modules(source).len(), 1);
+    }
+
+    /// The index finds what a look at each literal finds: a file by its
+    /// whole path, by a folder it is in, and by its last names when asked.
+    #[test]
+    fn a_path_is_looked_up_as_each_literal_would_name_it() {
+        let source = "crates/a/tests/it/x.rs";
+        let literals = [
+            "../../fixtures/one.txt",
+            "../../../../data/tables",
+            "fixtures",
+            "docs/pages",
+            "tables/rates.toml",
+            "lone.txt",
+            "a/../../..",
+        ];
+        let text: String = literals
+            .iter()
+            .map(|literal| format!("fn f() {{ g(\"{literal}\"); }}\n"))
+            .collect();
+        let index = super::Index::new([("a", "crates/a", source, text.as_str())]);
+        for path in [
+            "crates/a/fixtures/one.txt",
+            "crates/a/fixtures/deep/two.txt",
+            "crates/a/fixtures-not.txt",
+            "data/tables/deep/three.txt",
+            "data/other.txt",
+            "docs/pages/four.md",
+            "docs/five.md",
+            "somewhere/tables/rates.toml",
+            "somewhere/mytables/rates.toml",
+            "lone.txt",
+            "crates/b/src/lib.rs",
+        ] {
+            let by_each = literals
+                .iter()
+                .any(|literal| literal_names(literal, source, "crates/a", path));
+            assert_eq!(!index.readers_of(path, true).is_empty(), by_each, "{path}");
+        }
+        assert!(
+            index
+                .readers_of("crates/a/fixtures/deep/two.txt", false)
+                .tests
+                .contains("a")
+        );
+        assert!(
+            index
+                .readers_of("somewhere/tables/rates.toml", false)
+                .is_empty()
+        );
     }
 
     #[test]
