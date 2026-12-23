@@ -36,7 +36,7 @@ mod list;
 mod merge;
 mod names;
 pub(crate) mod needs;
-mod readers;
+pub(crate) mod readers;
 pub(crate) mod shard;
 
 pub(crate) use drive::{BASELINE_REPORT, sync, tree_files};

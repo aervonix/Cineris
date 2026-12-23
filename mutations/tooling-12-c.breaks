@@ -10,7 +10,7 @@ find: "tests" => inputs.words = vec!["test".to_owned()],
 replace: "tests" => { inputs.words = vec!["test".to_owned()]; inputs.against = self.against.clone(); }
 caught-by:
     try_run::tests::a_final_runs_job_runs_the_part_it_is_given_and_nothing_else
-    try_run::tests::a_final_dry_run_shows_each_of_its_three_jobs_and_what_it_runs
+    try_run::tests::a_final_dry_run_shows_each_of_its_four_jobs_and_what_it_runs
 
 [break] final-ab-loses-its-count
 rule: A final run's count is the rounds of its A/B.
@@ -20,7 +20,7 @@ find: inputs.count = self.count;
 replace:
 caught-by:
     try_run::tests::a_final_runs_job_runs_the_part_it_is_given_and_nothing_else
-    try_run::tests::a_final_dry_run_shows_each_of_its_three_jobs_and_what_it_runs
+    try_run::tests::a_final_dry_run_shows_each_of_its_four_jobs_and_what_it_runs
 
 [break] final-against-not-main-by-default
 rule: A final run compares with main when --against does not say.
@@ -29,7 +29,7 @@ in: parse
 find: .get_or_insert_with(|| FINAL_AGAINST.to_owned());
 replace: .get_or_insert_with(|| "origin/main".to_owned());
 caught-by:
-    try_run::tests::a_final_dry_run_shows_each_of_its_three_jobs_and_what_it_runs
+    try_run::tests::a_final_dry_run_shows_each_of_its_four_jobs_and_what_it_runs
     try_run::tests::a_final_dispatch_sends_final_and_main_resolved_and_no_os
 
 [break] final-takes-an-os

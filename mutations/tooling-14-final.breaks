@@ -1,0 +1,292 @@
+# The fourteenth tooling step's second pull request: a lighter final run.
+
+# ------------------------------------------- a final run leaves out, reuses
+
+[break] final-docs-by-ending
+rule: Documentation is told by its place: Markdown under a crate is that crate's change, and under `examples/` a full run.
+file: xtask/src/final_rule.rs
+in: place
+find: let markdown_at_the_root = !path.contains('/') && path.ends_with(".md");
+replace: let markdown_at_the_root = path.ends_with(".md");
+caught-by:
+    final_rule::tests::documentation_is_told_by_its_place_and_not_by_its_ending
+
+[break] final-generated-docs-are-docs
+rule: The generated files under `docs/` are a change to the crate that writes them.
+file: xtask/src/final_rule.rs
+in: place
+find: if let Some((_, owner)) = GENERATED.iter().find(|(folder, _)| path.starts_with(folder)) {
+replace: if let Some((_, owner)) = GENERATED.iter().find(|(folder, _)| path == *folder) {
+caught-by:
+    final_rule::tests::a_generated_file_under_docs_is_its_crates
+
+[break] final-manifest-is-its-crates
+rule: Any manifest is a full run: it can change what is built and what depends on what.
+file: xtask/src/final_rule.rs
+in: place
+find: if path.ends_with("/Cargo.toml") || path
+replace: if path == "xtask/Cargo.toml" || path
+caught-by:
+    final_rule::tests::what_can_reach_every_crate_or_is_not_known_is_a_full_run
+
+[break] final-new-xtask-file-is-known
+rule: A file of xtask that is not on the list is a full run, a new one included.
+file: xtask/src/final_rule.rs
+in: place
+find: path == *known
+replace: path.ends_with(".rs")
+caught-by:
+    final_rule::tests::xtasks_files_are_known_one_by_one
+
+[break] final-test-kit-is-a-crate
+rule: A change to the test kit is a full run.
+file: xtask/src/final_rule.rs
+in: place
+find: Some((name, _)) if name == TEST_KIT => {
+replace: Some((name, _)) if name.is_empty() => {
+caught-by:
+    final_rule::tests::what_can_reach_every_crate_or_is_not_known_is_a_full_run
+
+[break] final-unknown-path-is-docs
+rule: A path the rule does not know is a full run.
+file: xtask/src/final_rule.rs
+in: place
+find: None => Place::Everything("in no crate, and a path the rule does not know")
+replace: None => Place::Docs
+caught-by:
+    final_rule::tests::what_can_reach_every_crate_or_is_not_known_is_a_full_run
+    final_rule::tests::documentation_is_told_by_its_place_and_not_by_its_ending
+
+[break] final-try-workflow-is-known
+rule: A change to `try.yml`, which runs the final itself, is a full run.
+file: xtask/src/final_rule.rs
+find: ".github/workflows/main.yml", ".github/workflows/nightly.yml"
+replace: ".github/workflows/try.yml", ".github/workflows/nightly.yml"
+caught-by:
+    final_rule::tests::what_can_reach_every_crate_or_is_not_known_is_a_full_run
+
+[break] final-readers-not-counted
+rule: A crate that reads a changed file by its path sees the change, documentation included.
+file: xtask/src/final_rule.rs
+in: touched
+find: read_in_tests.extend(tests.into_iter().cloned());
+replace: let _ = tests;
+caught-by:
+    final_rule::tests::a_file_another_crate_reads_counts_for_that_crate_documentation_too
+
+[break] final-link-taken-for-a-file
+rule: A link or a submodule is a full run: what it names is not in the diff.
+file: xtask/src/final_rule.rs
+in: touched
+find: if let Some(mode) = odd {
+replace: if let Some(mode) = odd.filter(|mode| mode.is_empty()) {
+caught-by:
+    final_rule::tests::a_link_a_file_not_looked_up_and_an_unknown_kind_are_a_full_run
+
+[break] final-half-read-list-taken
+rule: git's list of changed files is read whole or refused, never cut short.
+file: xtask/src/final_rule.rs
+in: parse_raw
+find: return Err("git's list of changed files has an empty entry".to_owned());
+replace: return Ok(changes);
+caught-by:
+    final_rule::tests::gits_list_is_read_whole_or_not_at_all
+
+[break] final-size-list-with-no-default
+rule: The list of files that can change the binary must end with every other file changing it.
+file: xtask/src/final_rule.rs
+in: BinaryRule::read
+find: Some((patterns, true)) if patterns == &["*"] => Ok(Self(arms))
+replace: Some(_) => Ok(Self(arms))
+caught-by:
+    final_rule::tests::the_size_follows_the_list_the_pull_requests_job_has
+
+[break] reuse-content-not-compared
+rule: An A/B stands only for the same change: every file, its content and its mode, before and after.
+file: xtask/src/final_rule.rs
+in: Reuse::check
+find: then.symmetric_difference(&now).next()
+replace: then.difference(&then).next().or(now.difference(&now).next())
+caught-by:
+    final_rule::tests::an_ab_does_not_stand_when_the_branchs_change_is_not_the_same
+    final_run::tests::sys_a_final_run_is_decided_from_the_commits_and_an_ab_stands_after_a_clean_rebase
+
+[break] reuse-crates-markdown-not-compared
+rule: The comparison leaves out documentation by its place, and not a crate's Markdown or a page a crate reads.
+file: xtask/src/final_rule.rs
+in: compared
+find: place(&change.path, self.folders) != Place::Docs
+replace: !change.path.ends_with(".md")
+caught-by:
+    final_rule::tests::an_ab_does_not_stand_when_the_branchs_change_is_not_the_same
+
+[break] reuse-main-moved-everything
+rule: An A/B does not stand when the main branch gained something every crate can see.
+file: xtask/src/final_rule.rs
+in: Reuse::check
+find: if let Seen::Everything(why) = &self.gained.seen {
+replace: if let Seen::Everything(why) = &self.gained.seen && why.is_empty() {
+caught-by:
+    final_rule::tests::an_ab_does_not_stand_when_the_main_branch_moved_under_it
+
+[break] reuse-main-moved-same-crate
+rule: An A/B does not stand when the main branch changed a crate the branch changes.
+file: xtask/src/final_rule.rs
+in: Reuse::check
+find: if !both.is_empty() {
+replace: if both.len() > 1 {
+caught-by:
+    final_rule::tests::an_ab_does_not_stand_when_the_main_branch_moved_under_it
+
+[break] reuse-narrowed-for-full
+rule: A narrowed A/B does not stand for crates it did not run.
+file: xtask/src/final_rule.rs
+in: Reuse::check
+find: if left.is_empty() {
+replace: if left.len() < crates.len() + 1 {
+caught-by:
+    final_rule::tests::a_narrowed_ab_does_not_stand_for_crates_it_did_not_run
+
+[break] reuse-branch-not-on-main
+rule: An A/B stands only for a branch that sits on the main branch of the moment.
+file: xtask/src/final_run.rs
+in: stands
+find: if !commits.holds(head, base)? {
+replace: if false {
+caught-by:
+    final_run::tests::sys_a_final_run_is_decided_from_the_commits_and_an_ab_stands_after_a_clean_rebase
+
+[break] reuse-other-line
+rule: The earlier A/B's base is a commit both its branch and the main branch were built on.
+file: xtask/src/final_run.rs
+in: stands
+find: if !commits.holds(&earlier.head, &earlier.base)? || !commits.holds(base, &earlier.base)? {
+replace: if false {
+caught-by:
+    final_run::tests::sys_a_final_run_is_decided_from_the_commits_and_an_ab_stands_after_a_clean_rebase
+
+[break] reuse-chains
+rule: An A/B that stood on another is never stood on: the comparison is with the commits one ran on.
+file: xtask/src/final_run.rs
+in: earlier_of
+find: Did::Ran => Ok(Earlier {
+replace: Did::Ran | Did::Reused(_) => Ok(Earlier {
+caught-by:
+    final_run::tests::only_an_ab_that_ran_and_passed_is_stood_on
+
+[break] ab-half-missing-passes
+rule: A half of the A/B that is not in the run makes it not passed.
+file: xtask/src/final_run.rs
+in: verdict
+find: why.push(format!("{name} is not in the run"));
+replace:
+caught-by:
+    final_run::tests::an_ab_passes_only_when_both_its_halves_did
+    final_run::tests::a_run_is_a_final_run_by_its_jobs_or_its_record
+
+[break] ab-half-failed-passes
+rule: A half of the A/B that failed or was cut off makes it not passed.
+file: xtask/src/final_run.rs
+in: verdict
+find: Some(ended) => why.push(format!("{name} ended as {ended}"))
+replace: Some(_) => {}
+caught-by:
+    final_run::tests::an_ab_passes_only_when_both_its_halves_did
+    final_run::tests::only_an_ab_that_ran_and_passed_is_stood_on
+    final_run::tests::a_report_says_first_what_kind_of_final_run_it_was
+
+[break] ab-half-unfinished-passes
+rule: A half whose record says it only began did not pass.
+file: xtask/src/final_run.rs
+in: verdict
+find: Ok(record) if record.did == Did::Began => {
+replace: Ok(record) if record.part.is_empty() => {
+caught-by:
+    final_run::tests::an_ab_passes_only_when_both_its_halves_did
+
+[break] ab-halves-of-two-runs-pass
+rule: The two halves must be of the same commits, crates and kind.
+file: xtask/src/final_run.rs
+in: verdict
+find:
+    (&one.head, &one.base, &one.crates, &one.did)
+    != (&other.head, &other.base, &other.crates, &other.did)
+replace:
+    (&one.head, &one.head, &one.crates, &one.did)
+    != (&other.head, &other.head, &other.crates, &other.did)
+caught-by:
+    final_run::tests::an_ab_passes_only_when_both_its_halves_did
+
+[break] reused-ab-not-read-again
+rule: A reused A/B is reported as passed only when the run it stands on is read again and is of the same commits.
+file: xtask/src/final_run.rs
+in: report
+find: Ok(read) if read == from => text
+replace: Ok(read) if read.run == from.run => text
+caught-by:
+    final_run::tests::a_report_says_first_what_kind_of_final_run_it_was
+
+[break] narrowed-reads-as-full
+rule: A final run that left anything out never says it was full.
+file: xtask/src/final_run.rs
+in: Decision::is_full
+find: matches!(self.ab, Ab::Full(_)) && self.tests && self.size
+replace: matches!(self.ab, Ab::Full(_))
+caught-by:
+    final_run::tests::a_decision_says_at_once_whether_the_run_is_whole
+
+[break] unread-commits-leave-out
+rule: Commits that cannot be read are a full run.
+file: xtask/src/final_run.rs
+in: decide
+find: Decision::full(&format!("what the branch changes could not be read: {why}"))
+replace: Decision { ab: Ab::Skipped, ..Decision::full(&why) }
+caught-by:
+    final_run::tests::sys_a_final_run_is_decided_from_the_commits_and_an_ab_stands_after_a_clean_rebase
+
+[break] system-half-without-its-probe
+rule: Tier 3's half runs the start probe on its own runner, whatever crates the A/B is of.
+file: xtask/src/final_run.rs
+in: Half::selection
+find: "({SYSTEM_TESTS} and ({})) or ({START_PROBE})"
+replace: "({SYSTEM_TESTS} and ({})) and ({START_PROBE})"
+caught-by:
+    final_run::tests::each_half_runs_its_own_tiers_and_the_system_half_its_start_probe
+
+[break] joined-tier-3-above-the-other-runner
+rule: Tier 3 is held above the start of the runner it ran on.
+file: xtask/src/records.rs
+in: join_halves
+find: start: Some(start)
+replace: start: None
+caught-by:
+    records::tests::a_final_runs_two_halves_are_one_ab_each_tier_from_its_own_runner
+
+[break] hand-dispatch-narrows
+rule: A final run whose dispatch says nothing of narrowing is the whole run.
+file: xtask/src/try_run.rs
+in: allowed
+find: None => Err(Decision::full(
+replace:
+    None => Ok(None),
+    Some(Narrow::Unread(why)) if why.is_empty() => Err(Decision::full(
+caught-by:
+    try_run::tests::a_final_dispatch_sends_final_and_main_resolved_and_no_os
+
+[break] unread-narrow-narrows
+rule: A `narrow` input this does not read is the whole run.
+file: xtask/src/try_run.rs
+in: Narrow::read
+find: Err(error) => Narrow::Unread(error)
+replace: Err(_) => Narrow::Diff
+caught-by:
+    try_run::tests::a_final_dispatch_sends_final_and_main_resolved_and_no_os
+
+[break] xtask-reading-a-page-hides-a-crate
+rule: A documentation file a product crate reads counts for that crate, whether xtask reads it too or not.
+file: xtask/src/final_rule.rs
+in: touched
+find: let counts = |name: &&String| !(place == Place::Docs && name.as_str() == XTASK);
+replace: let counts = |_: &&String| !(place == Place::Docs && by.built.contains(XTASK));
+caught-by:
+    final_rule::tests::a_file_another_crate_reads_counts_for_that_crate_documentation_too

@@ -35,11 +35,14 @@
 # writes nothing: `cargo xtask rules` holds a workflow that reads the input to
 # that.
 #
-# `command=final` (`cargo xtask try --final --dispatch <branch>`) is three
-# jobs in one run, whatever `os` says: the Windows A/B against `against`, the
-# tests on Linux 22.04, and the binary's size against main's. Each job is
-# given its part from its matrix entry (`--part`), and `cargo xtask try`
-# makes the part's command; `try-result RUN` reads the three together.
+# `command=final` (`cargo xtask try --final --dispatch <branch>`) is four
+# jobs in one run, whatever `os` says: the Windows A/B against `against` on
+# two runners (tiers 1 and 2 on one, tier 3 on the other), the tests on Linux
+# 22.04, and the binary's size against main's. Each job is given its part from
+# its matrix entry (`--part`), and `cargo xtask try` makes the part's command;
+# `try-result RUN` reads the four together. With `narrow`, which the command
+# above fills, each job works out from its own checkout what the branch's diff
+# cannot affect, and leaves that out; without it the run is whole.
 #
 # `commit` makes the branch's side of the run that commit (and not the
 # branch's head), so that a variant needs no branch of its own: commit each
@@ -67,7 +70,7 @@ on:
         options: [both, linux, windows, linux-22.04]
         default: both
       command:
-        description: "test [-p CRATE] [--dependents] [FILTER], test --job (with against), final (three jobs, os aside), stress -p CRATE [ARGS], startup, size [--check] [--against-main] [--breakdown] [--target T], perf [ARGS], perf -p CRATE (its ignored perf_ tests, in release), ci [ARGS], mutate BREAK... [--jobs N], scratch-test CRATE NAME.rs [--ignored] (with the scratch input; `cargo xtask try --scratch` fills both), or a nightly job: partial-landlock, advisories, unused, prompt-tests-on-windows."
+        description: "test [-p CRATE] [--dependents] [FILTER], test --job (with against), final (four jobs, os aside), stress -p CRATE [ARGS], startup, size [--check] [--against-main] [--breakdown] [--target T], perf [ARGS], perf -p CRATE (its ignored perf_ tests, in release), ci [ARGS], mutate BREAK... [--jobs N], scratch-test CRATE NAME.rs [--ignored] (with the scratch input; `cargo xtask try --scratch` fills both), or a nightly job: partial-landlock, advisories, unused, prompt-tests-on-windows."
         required: true
         default: "test"
       profile:
@@ -118,6 +121,10 @@ on:
         type: choice
         options: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]
         default: "1"
+      narrow:
+        description: "final only: yes, and each job leaves out what the branch's diff cannot affect; or an earlier final run's A/B to stand on (cargo xtask try --final --dispatch, and --reuse RUN, fill it). Empty: the full run."
+        required: false
+        default: ""
       scratch:
         description: "The text of a scratch test file, used with a scratch-test command (cargo xtask try --scratch CRATE FILE sends it). Empty: none."
         required: false
@@ -166,9 +173,9 @@ jobs:
       fail-fast: false
       matrix:
         # linux-22.04: Landlock ABI 4, the partial case no other runner has.
-        # A final run's three jobs, each with its part, whatever `os` says:
+        # A final run's four jobs, each with its part, whatever `os` says:
         # `cargo xtask try`'s FINAL_PARTS, which a test holds this list to.
-        runner: ${{ fromJSON(inputs.command == 'final' && '[{"name":"windows","os":"windows-latest","part":"ab"},{"name":"linux-22.04","os":"ubuntu-22.04","part":"tests"},{"name":"linux","os":"ubuntu-latest","part":"size"}]' || inputs.os == 'linux' && '[{"name":"linux","os":"ubuntu-latest"}]' || inputs.os == 'windows' && '[{"name":"windows","os":"windows-latest"}]' || inputs.os == 'linux-22.04' && '[{"name":"linux-22.04","os":"ubuntu-22.04"}]' || '[{"name":"linux","os":"ubuntu-latest"},{"name":"windows","os":"windows-latest"}]') }}
+        runner: ${{ fromJSON(inputs.command == 'final' && '[{"name":"windows","os":"windows-latest","part":"ab-tiers"},{"name":"windows-system","os":"windows-latest","part":"ab-system"},{"name":"linux-22.04","os":"ubuntu-22.04","part":"tests"},{"name":"linux","os":"ubuntu-latest","part":"size"}]' || inputs.os == 'linux' && '[{"name":"linux","os":"ubuntu-latest"}]' || inputs.os == 'windows' && '[{"name":"windows","os":"windows-latest"}]' || inputs.os == 'linux-22.04' && '[{"name":"linux-22.04","os":"ubuntu-22.04"}]' || '[{"name":"linux","os":"ubuntu-latest"},{"name":"windows","os":"windows-latest"}]') }}
         # The share each job runs of a `mutate` run shared out, 1 to
         # `shards`; 0, one job, for any other run. A test holds each list to
         # its number.
@@ -243,14 +250,14 @@ jobs:
       # is moved beside it: inside, the branch's .cargo/config.toml would
       # apply to its build too. In a final run only the A/B's job has one.
       - name: Check out the ref to compare with
-        if: inputs.against != '' && (inputs.command != 'final' || matrix.runner.part == 'ab')
+        if: inputs.against != '' && (inputs.command != 'final' || startsWith(matrix.runner.part, 'ab-'))
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.against }}
           path: ab-base
           persist-credentials: false
       - name: Put it beside the branch's checkout
-        if: inputs.against != '' && (inputs.command != 'final' || matrix.runner.part == 'ab')
+        if: inputs.against != '' && (inputs.command != 'final' || startsWith(matrix.runner.part, 'ab-'))
         shell: bash
         run: mv ab-base ../ab-base
       - name: Install cargo-nextest
@@ -313,6 +320,8 @@ jobs:
           TRY_LABEL: ${{ inputs.label }}
           # A final run's job is told its part; any other job, nothing.
           TRY_PART: ${{ inputs.command == 'final' && matrix.runner.part || '' }}
+          # What a final run's job may leave out, which it works out itself.
+          TRY_NARROW: ${{ inputs.narrow }}
           # A run shared out: how many shares, and which this job runs.
           TRY_SHARDS: ${{ inputs.shards }}
           TRY_SHARD: ${{ matrix.shard != 0 && matrix.shard || '' }}
@@ -336,6 +345,7 @@ jobs:
           if [ "$TRY_CAPTURE" = "no" ]; then added+=(--capture no); fi
           if [ -n "$TRY_LABEL" ]; then added+=(--label "$TRY_LABEL"); fi
           if [ -n "$TRY_PART" ]; then added+=(--part "$TRY_PART"); fi
+          if [ -n "$TRY_NARROW" ]; then added+=(--narrow "$TRY_NARROW"); fi
           if [ "$TRY_SHARDS" != "1" ]; then added+=(--shards "$TRY_SHARDS"); fi
           if [ -n "$TRY_SHARD" ]; then added+=(--shard "$TRY_SHARD"); fi
           cargo run --locked --quiet --package xtask -- try \
@@ -360,6 +370,7 @@ jobs:
           TRY_CAPTURE: ${{ inputs.capture }}
           TRY_LABEL: ${{ inputs.label }}
           TRY_PART: ${{ inputs.command == 'final' && matrix.runner.part || '' }}
+          TRY_NARROW: ${{ inputs.narrow }}
           TRY_SHARDS: ${{ inputs.shards }}
           TRY_SHARD: ${{ matrix.shard != 0 && matrix.shard || '' }}
           # A scratch test's file, as text: `try` writes it to a file of a
@@ -379,6 +390,7 @@ jobs:
           if ($env:TRY_CAPTURE -eq 'no') { $added += @('--capture', 'no') }
           if ($env:TRY_LABEL -ne '') { $added += @('--label', $env:TRY_LABEL) }
           if ($env:TRY_PART -ne '') { $added += @('--part', $env:TRY_PART) }
+          if ($env:TRY_NARROW -ne '') { $added += @('--narrow', $env:TRY_NARROW) }
           if ($env:TRY_SHARDS -ne '1') { $added += @('--shards', $env:TRY_SHARDS) }
           if ($env:TRY_SHARD -ne '') { $added += @('--shard', $env:TRY_SHARD) }
           cargo run --locked --quiet --package xtask -- try `
@@ -433,6 +445,7 @@ jobs:
             target/nextest/perf/junit.xml
             target/ab/*.xml
             target/ab/wall-times.json
+            target/ab/final.json
             target/ab/job-ab.json
             target/perf-ab/results.json
             target/size/*.json
