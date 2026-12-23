@@ -875,7 +875,16 @@ pub(crate) fn job_result(
         // A command that keeps no report (`scratch-test`) names its failed
         // tests in the log: what is known of those shown is said too.
         let named = known::failures_in_log(&lines, &|line| shown.contains(line));
-        result.failures.tests.extend(named.tests);
+        let known_of = &mut result.failures.tests;
+        for test in named.tests {
+            // One that failed on both sides of an A/B is there already.
+            if !known_of
+                .iter()
+                .any(|one| one.binary == test.binary && one.name == test.name)
+            {
+                known_of.push(test);
+            }
+        }
         let _ = writeln!(
             result.text,
             "No failed test in a report. The log's last lines:\n\n{shown}"
