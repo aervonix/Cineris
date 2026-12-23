@@ -31,8 +31,8 @@ cineris-index = { path = "../crates/cineris-index" }
 cineris-llm = { path = "../crates/cineris-llm", default-features = false }
 cineris-protocol = { path = "../crates/cineris-protocol" }
 libfuzzer-sys = "0.4.13"
-serde = { version = "1.0.229", default-features = false, features = ["derive", "std"] }
-serde_json = { version = "1.0.145", default-features = false, features = ["std"] }
+serde = { version = "1.0.230", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 
 [[bin]]
 name = "sse_parser"
