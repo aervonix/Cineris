@@ -404,29 +404,43 @@ jobs:
             --count "$env:TRY_COUNT" --load "$env:TRY_LOAD" --cores "$env:TRY_CORES" `
             --filter "$env:TRY_FILTER" --against "$env:TRY_AGAINST" `
             @added
+          # `cargo` that could not be started leaves no code, and is no pass.
+          if ($null -eq $LASTEXITCODE) { exit 1 }
           exit $LASTEXITCODE
       # Whatever became of the step above: it may have been stopped at its
       # limit. The output is printed whole, as it was written. Then every
       # process begun since the run and still there, by name and command line:
       # a test that leaves one is a test to mend, and the runner ends it at the
       # job's end with a line nobody reads.
+      #
+      # Left out are the processes something older than the run started, which
+      # is how Windows starts its services and helpers (what a test leaves has
+      # lost its parent, or has one that began in the run); the hosts of
+      # consoles, whose client is named itself; and the reporter Microsoft's
+      # linker leaves for some minutes. Looking for them never fails a job, and
+      # has a limit, so that the steps below still keep what the run left.
       - name: Print the output, and name what the run left behind (Windows)
         if: ${{ !cancelled() && runner.os == 'Windows' }}
+        timeout-minutes: 5
         shell: pwsh
         run: |
           $log = "$env:RUNNER_TEMP\try-output.log"
-          if (Test-Path $log) { Get-Content -LiteralPath $log -Encoding utf8 }
-          else { Write-Output "::warning::The run left no log: a commit from before ``try`` wrote one prints its output in the step above, and keeps none." }
-          if ($env:TRY_BEGAN) {
+          if (Test-Path $log) { Get-Content -LiteralPath $log -Encoding utf8 -ErrorAction Continue }
+          else { Write-Output "::warning::The run left no log: ``xtask`` did not build, or the commit is from before ``try`` wrote one. What there was is in the step above." }
+          # A run that was cut off may have left a group of lines open.
+          Write-Output '::endgroup::'
+          try {
             $began = [datetime]::Parse($env:TRY_BEGAN, $null, 'RoundtripKind')
             $session = (Get-Process -Id $PID).SessionId
-            # This step's own shell, what Windows starts by itself in the
-            # session (hosts of consoles, queries and services), and the
-            # linker's reporter, which a build leaves for a few minutes.
-            $own = 'pwsh.exe', 'conhost.exe', 'OpenConsole.exe', 'WmiPrvSE.exe', 'svchost.exe', 'Runner.Worker.exe', 'vctip.exe'
-            $left = @(Get-CimInstance Win32_Process | Where-Object {
+            $all = @(Get-CimInstance Win32_Process)
+            $older = @{}
+            $all | Where-Object { $_.CreationDate -le $began } | ForEach-Object { $older[$_.ProcessId] = $true }
+            $left = @($all | Where-Object {
               $_.CreationDate -gt $began -and $_.SessionId -eq $session -and
-              ($own -notcontains $_.Name -or ($_.Name -eq 'pwsh.exe' -and $_.ProcessId -ne $PID))
+              -not $older[$_.ParentProcessId] -and
+              $_.ProcessId -ne $PID -and $_.ParentProcessId -ne $PID -and
+              $_.Name -notin 'conhost.exe', 'OpenConsole.exe' -and
+              -not ($_.Name -eq 'vctip.exe' -and $_.ExecutablePath -like '*\Microsoft Visual Studio\*')
             })
             if ($left.Count -gt 0) {
               $lines = $left | ForEach-Object { "$($_.Name) (pid $($_.ProcessId), begun $($_.CreationDate.ToString('HH:mm:ss')), parent $($_.ParentProcessId)): $($_.CommandLine)" }
@@ -434,6 +448,8 @@ jobs:
               Write-Output $lines
               "### $($left.Count) process(es) the run left behind`n`n``````text`n$($lines -join "`n")`n```````n" >> $env:GITHUB_STEP_SUMMARY
             }
+          } catch {
+            Write-Output "::warning::Whether the run left processes behind could not be read: $_"
           }
       - name: Put the end of the output in the summary
         if: ${{ !cancelled() }}

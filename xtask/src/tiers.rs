@@ -528,28 +528,13 @@ fn check_report_with(
 /// were set for the runners the required jobs draw, and those jobs judge
 /// time there with [`check_ci_report`], which this shares no verdict with.
 ///
-/// It prints what [`check_report`] does, with a warning for a tier over its
-/// budget however far. It fails when there is no report, when a tier ran no
-/// test, and when a test failed.
+/// It prints the tables of [`check_report`], with a warning for a tier over
+/// its budget however far. It fails when there is no report, and, after the
+/// tables, when a tier ran no test or a test failed.
 pub(crate) fn report_unjudged(report: &Path, os: Os, slowest: usize) -> Result<()> {
     let cases = junit::read(report)?;
-    for tier in Tier::ALL {
-        if !cases
-            .iter()
-            .any(|case| Tier::of(&case.binary, &case.name) == tier)
-        {
-            return Err(format!(
-                "the run's report has no test of tier {}: it did not run",
-                tier.name()
-            ));
-        }
-    }
-    if !every_tier_ran_and_passed(&cases, &Tier::ALL) {
-        return Err("the run's report holds a test that failed".to_owned());
-    }
     print!("{}", report_text(&cases, os, slowest));
-    let over = over_time(&cases, os);
-    let said = over.as_ref().map(|over| {
+    let said = over_time(&cases, os).map(|over| {
         format!("over time (not judged here: the required test jobs judge a tier's time): {over}")
     });
     if let Some(said) = &said {
@@ -567,6 +552,20 @@ pub(crate) fn report_unjudged(report: &Path, os: Os, slowest: usize) -> Result<(
         crates_markdown(&cases, scope.start),
         slowest_markdown(&cases, slowest)
     ));
+    for tier in Tier::ALL {
+        if !cases
+            .iter()
+            .any(|case| Tier::of(&case.binary, &case.name) == tier)
+        {
+            return Err(format!(
+                "the run's report has no test of tier {}: it did not run",
+                tier.name()
+            ));
+        }
+    }
+    if cases.iter().any(|case| case.failed) {
+        return Err("the run's report holds a test that failed".to_owned());
+    }
     Ok(())
 }
 

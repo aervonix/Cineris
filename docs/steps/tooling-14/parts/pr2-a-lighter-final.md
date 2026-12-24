@@ -33,6 +33,11 @@ Round 1 was asked first for a diff that gets less than it should, and found none
 | `src/lib.rs` is a name many tests give a file of their own, so that a crate's own `lib.rs` counted nine crates as readers | A crate's Rust file is not looked for by the end of its path |
 | A break named a test that passes with it made; the usage texts and two pages still said three jobs, one job or no tests | Corrected |
 | Round 2: only the tiers half's record was asked what was left out, and a missing half was said on the screen and not in the page | Both records are asked, and what is written says when the halves differ or one is missing |
+| Round 3, of the Windows step and of 22.04's time: no way was found for a failing command to pass, nor for the unjudged time to reach a required job | - |
+| Round 3: the names left out of the leftovers could not hold, and an error or a hang in the look for them could fail a green job or lose its artifact | Told by the parent's age; the look fails nothing, and its step has a limit of 5 minutes |
+| Round 3: an `xtask` that does not build was said to be an old commit, and a `cargo` that could not be started would have passed | Said as it is; no exit code is a failure |
+| Round 3: the unjudged report showed no table when a test had failed, and `try` took the option in any command | The tables come first; `try` refuses it |
+| Round 3: that `try` reads the name of its log is held by the runs on a runner alone, and by no test | Left: the test binary is not `xtask`, so it cannot start itself as `xtask` does |
 | Round 2: the test of the list missed a grouped `use` and the list's folders, and the paired tables gave one start for two runners | It reads both, over two more files, and the tables give both starts |
 
 ## Measured on the runners
@@ -61,7 +66,7 @@ The same commit and the same 6,696 and 493 tests, all passed. The cause of tier 
 
 ## A run that ends when its command does
 
-The final run of pull request 188 waited 13 minutes after its report was printed, until its step's limit, with a `git` still running, and so did the unsplit run above for 7: `try.yml` piped the command's output on Windows, and the leftover held the pipe. The maintainers asked for the fix here. `try` now puts its whole output in the file `TRY_LOG` names, by starting itself again with that file as its output, and the step waits for it alone and ends with its exit code. The next step prints the file whatever became of the run, so the log is no longer live on Windows, and names every process begun since the run and still there, as a warning and in the summary. Linux's step is as it was.
+The final run of pull request 188 waited 13 minutes after its report was printed, until its step's limit, with a `git` still running, and so did the unsplit run above for 7: `try.yml` piped the command's output on Windows, and the leftover held the pipe. The maintainers asked for the fix here. `try` now puts its whole output in the file `TRY_LOG` names, by starting itself again with that file as its output, and the step waits for it alone, ends with its exit code, and is let go by the runner within about 5 seconds of it. The next step prints the file whatever became of the run, so the log is no longer live on Windows, and names every process begun since the run and still there, as a warning and in the summary. Linux's step is as it was.
 
 Shown on a Windows runner, on commit 027f4d569:
 
@@ -72,6 +77,8 @@ Shown on a Windows runner, on commit 027f4d569:
 | A test made to fail (51456242364) | Red, with exit code 1 and the test's message in the log |
 | `stress` cut off by a limit of 5 minutes (51456247286) | Red, with its 152 passed rounds printed and its log kept |
 
-The first of the new step's runs also named three processes no test had left: `vctip.exe`, which Microsoft's linker starts, `svchost.exe` and, in the last, `OpenConsole.exe`. They are left out of the list since.
+Those runs, and the final run after them, also named processes no test had left: `vctip.exe`, which Microsoft's linker starts, and Windows' own (`svchost.exe`, `OpenConsole.exe`, `smartscreen.exe`, `RuntimeBroker.exe` and three more). A list of names could not hold them, so a process that something older than the run started is left out since: what a test leaves has lost its parent, or has one that began in the run.
 
-What leaves the `git` is an open item: [a-test-leaves-a-git-behind-on-windows](../../../outstanding/a-test-leaves-a-git-behind-on-windows.md).
+**It has named the leftover it was built for:** the system half of the final run on commit de715fb43 (51479696746) ended green and named a `git.exe`, which is the harness's own call; the open item below has it.
+
+What leaves it is an open item: [a-test-leaves-a-git-behind-on-windows](../../../outstanding/a-test-leaves-a-git-behind-on-windows.md).

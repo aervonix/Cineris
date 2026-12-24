@@ -833,6 +833,13 @@ impl Inputs {
                 .map(|word| (*word).to_owned())
                 .collect::<Vec<_>>()
         };
+        if verb == "ci" && rest.iter().any(|word| word == "--time-not-judged") {
+            return Err(
+                "`--time-not-judged` is for a final run's tests on Linux 22.04, and no \
+                 other run's: its job is given it by its part"
+                    .to_owned(),
+            );
+        }
         if verb == "perf" {
             let (packages, others) = packages_and_others(rest)?;
             if !packages.is_empty() {
@@ -5718,6 +5725,11 @@ mod tests {
         let command = |arguments: &[&str]| planned(arguments).unwrap().0;
         assert!(!command(&["--command", "test"]).contains("not-judged"));
         assert!(!command(&["--command", "test -p cineris-base"]).contains("not-judged"));
+        let refused = planned(&["--command", "ci --tiers --time-not-judged"]).unwrap_err();
+        assert!(
+            refused.contains("a final run's tests on Linux 22.04"),
+            "{refused}"
+        );
         for part in FINAL_PARTS {
             let command = command(&[
                 "--command",
@@ -5918,7 +5930,14 @@ mod tests {
         let (windows, after) = windows.split_once("\n      - name: ").unwrap();
         assert!(!windows.contains(" | "), "{windows}");
         assert!(windows.contains("TRY_LOG: ${{ runner.temp }}/try-output.log\n"));
-        assert!(windows.contains("            @added\n          exit $LASTEXITCODE\n"));
+        assert!(
+            windows.contains("            @added\n          # `cargo` that could not be started")
+        );
+        assert!(
+            windows.contains(
+                "if ($null -eq $LASTEXITCODE) { exit 1 }\n          exit $LASTEXITCODE\n"
+            )
+        );
         assert!(after.starts_with(
             "Print the output, and name what the run left behind (Windows)\n        if: ${{ \
              !cancelled() && runner.os == 'Windows' }}\n"
