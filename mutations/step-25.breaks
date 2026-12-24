@@ -1727,10 +1727,10 @@ caught-by:
 rule: A key renamed to a name another key has takes a number after it, so nothing is written over.
 file: crates/cineris-tui/src/export.rs
 in: mask
-find: while fields.contains_key(&name) {
-replace: while false {
+find: if !fields.contains_key(&name) {
+replace: if true || !fields.contains_key(&name) {
 caught-by:
-    cineris-tui export::tests::a_key_that_holds_a_secret_is_renamed_and_counted
+    cineris-tui export::tests::keys_that_become_one_name_each_get_a_number
 
 [break] a-masked-key-is-not-counted
 rule: The export's count includes the masks in the keys of its items.

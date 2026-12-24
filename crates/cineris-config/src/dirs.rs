@@ -187,7 +187,7 @@ pub struct ProjectFiles {
     /// `<root>/.cineris/config.local.toml`, not committed.
     pub local_config: PathBuf,
     /// `<root>/.mcp.json`, the project's MCP servers in the format other
-    /// clients write (since step 30), read as its servers while
+    /// clients write (since step 30), whose servers are used while
     /// `compat.mcp` is on.
     pub mcp_json: PathBuf,
 }

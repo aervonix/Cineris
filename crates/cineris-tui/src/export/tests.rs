@@ -282,3 +282,22 @@ fn markdown_holds_no_control_character_and_nothing_that_acts_unseen() {
         "the title stays one heading: {heading}"
     );
 }
+
+/// Keys that all become one name are numbered in turn, past a name that is
+/// taken. Thousands of them take no longer than as many of any other:
+/// counting from the start for each would run out of the test's time.
+#[test]
+fn keys_that_become_one_name_each_get_a_number() {
+    let mut keys: serde_json::Map<String, Value> = (0..20_000)
+        .map(|n| (format!("sk-abcdefghijklmnop{n:06}"), json!(n)))
+        .collect();
+    keys.insert("[redacted] 2".to_owned(), json!("taken"));
+    let mut value = json!({ "payload": keys });
+    mask(&mut value, &SecretFilter::new(), false);
+    let kept = value["payload"].as_object().unwrap();
+    assert_eq!(kept.len(), 20_001);
+    assert_eq!(kept["[redacted]"], json!(0));
+    assert_eq!(kept["[redacted] 2"], json!("taken"));
+    assert_eq!(kept["[redacted] 3"], json!(1));
+    assert_eq!(kept["[redacted] 20001"], json!(19_999));
+}
