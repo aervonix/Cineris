@@ -34,7 +34,7 @@ Round 1 was asked first for a diff that gets less than it should, and found none
 | A break named a test that passes with it made; the usage texts and two pages still said three jobs, one job or no tests | Corrected |
 | Round 2: only the tiers half's record was asked what was left out, and a missing half was said on the screen and not in the page | Both records are asked, and what is written says when the halves differ or one is missing |
 | Round 3, of the Windows step and of 22.04's time: no way was found for a failing command to pass, nor for the unjudged time to reach a required job | - |
-| Round 3: the names left out of the leftovers could not hold, and an error or a hang in the look for them could fail a green job or lose its artifact | Told by the parent's age; the look fails nothing, and its step has a limit of 5 minutes |
+| Round 3: the names left out of the leftovers could not hold, and an error or a hang in the look for them could fail a green job or lose its artifact | Told by the parent's age; the look fails nothing, and its step has a limit of 5 minutes and cannot fail the job |
 | Round 3: an `xtask` that does not build was said to be an old commit, and a `cargo` that could not be started would have passed | Said as it is; no exit code is a failure |
 | Round 3: the unjudged report showed no table when a test had failed, and `try` took the option in any command | The tables come first; `try` refuses it |
 | Round 3: that `try` reads the name of its log is held by the runs on a runner alone, and by no test | Left: the test binary is not `xtask`, so it cannot start itself as `xtask` does |
@@ -64,6 +64,8 @@ All on commit 5dbab519, before its rebase onto a later `main`; 2026-12-23. The t
 
 The same commit and the same 6,696 and 493 tests, all passed. The cause of tier 2's difference was not looked for. The maintainers decided that a final run does not judge time there: `test-linux`, its budgets and the line at which a tier fails are as they were, and the job reports its tiers beside their budgets with a warning (`tiers::report_unjudged`, which shares no verdict with the required jobs' check).
 
+On commit 986a334a, rebased onto a later `main`, the full final run took 22 minutes (51483447129: tiers 1 and 2 in 22, tier 3 in 18, the other two in 5 each), and on commit de715fb43 29 (51479696746). Linux 22.04 was over its budgets in both, and passed.
+
 ## A run that ends when its command does
 
 The final run of pull request 188 waited 13 minutes after its report was printed, until its step's limit, with a `git` still running, and so did the unsplit run above for 7: `try.yml` piped the command's output on Windows, and the leftover held the pipe. The maintainers asked for the fix here. `try` now puts its whole output in the file `TRY_LOG` names, by starting itself again with that file as its output, and the step waits for it alone, ends with its exit code, and is let go by the runner within about 5 seconds of it. The next step prints the file whatever became of the run, so the log is no longer live on Windows, and names every process begun since the run and still there, as a warning and in the summary. Linux's step is as it was.
@@ -77,7 +79,7 @@ Shown on a Windows runner, on commit 027f4d569:
 | A test made to fail (51456242364) | Red, with exit code 1 and the test's message in the log |
 | `stress` cut off by a limit of 5 minutes (51456247286) | Red, with its 152 passed rounds printed and its log kept |
 
-Those runs, and the final run after them, also named processes no test had left: `vctip.exe`, which Microsoft's linker starts, and Windows' own (`svchost.exe`, `OpenConsole.exe`, `smartscreen.exe`, `RuntimeBroker.exe` and three more). A list of names could not hold them, so a process that something older than the run started is left out since: what a test leaves has lost its parent, or has one that began in the run.
+Those runs, and the final run after them, also named processes no test had left: `vctip.exe`, which Microsoft's linker starts, and Windows' own (`svchost.exe`, `OpenConsole.exe`, `smartscreen.exe`, `RuntimeBroker.exe` and three more). A list of names could not hold them, so a process that something older than the run started is left out since: what a test leaves has lost its parent, or has one that began in the run. Three are still told by name: a console's host, the linker's reporter, and Windows Defender's `DefenderSessionHelper.exe`, which has lost its parent and shows no command line; it was in every long run.
 
 **It has named the leftover it was built for:** the system half of the final run on commit de715fb43 (51479696746) ended green and named a `git.exe`, which is the harness's own call; the open item below has it.
 
