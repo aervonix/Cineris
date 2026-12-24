@@ -237,3 +237,119 @@ replace:
 packages: cineris-ext
 caught-by:
     cineris-ext registration::tests::a_schema_the_log_could_not_keep_is_refused
+
+# ------------------------------------------------------------ the engine
+
+[break] jobs-after-one-that-fails-are-not-run
+rule: A job that throws ends neither the call nor the jobs after it.
+file: crates/cineris-ext/src/engine/thread.rs
+in: Work::run_jobs
+find: if thrown.is_none() {
+replace: if true || thrown.is_none() {
+caught-by:
+    cineris-ext::it engine::an_error_no_script_can_catch_is_told_by_the_call_that_waits_for_it
+
+[break] a-limit-in-a-job-is-an-ordinary-failure
+rule: A limit hit in a job ends the runtime.
+file: crates/cineris-ext/src/engine/thread.rs
+in: Work::run_jobs
+find: limit @ Failure::Limit(_) => return Err(limit)
+replace: limit @ Failure::Limit(_) if false => return Err(limit)
+caught-by:
+    cineris-ext::it engine::the_limits_hold_inside_a_job
+
+[break] a-jobs-lost-failure-is-not-told
+rule: A call that waits for a promise a job's failure left unsettled says what the job failed with.
+file: crates/cineris-ext/src/engine/thread.rs
+in: never_comes
+find: Some(failed) => format!("{waits}. Something in it failed: {failed}"),
+replace: Some(_) => waits.to_owned(),
+caught-by:
+    cineris-ext::it engine::an_error_no_script_can_catch_is_told_by_the_call_that_waits_for_it
+
+[break] what-the-engine-tells-nobody-is-not-read
+rule: An error the engine leaves on the context, and tells nobody of, is read: a module's that fails before its first `await`.
+file: crates/cineris-ext/src/engine/thread.rs
+in: Work::run_jobs
+find: Ok(()) => left()
+replace: Ok(()) => None
+caught-by:
+    cineris-ext::it engine::what_ends_a_module_before_its_first_await_is_told
+
+[break] what-was-left-before-the-jobs-is-not-read
+rule: What the engine left on the context is read before any job runs, which may take its place.
+file: crates/cineris-ext/src/engine/thread.rs
+in: Work::run_jobs
+find: let mut thrown = left();
+replace: let mut thrown = None::<String>;
+caught-by:
+    cineris-ext::it engine::what_ends_a_module_before_its_first_await_is_told
+
+[break] what-reading-an-error-throws-is-kept
+rule: What reading an error throws is dropped, so that an error that throws itself is not read again and again.
+file: crates/cineris-ext/src/engine/thread.rs
+in: Work::run_jobs
+find: let _ = ctx.catch();
+replace:
+caught-by:
+    cineris-ext::it engine::an_error_that_throws_itself_when_it_is_read_ends_its_call
+
+[break] a-limit-hit-while-an-error-is-read-is-dropped
+rule: A limit hit while a job's error is read ends the runtime.
+file: crates/cineris-ext/src/engine/thread.rs
+in: Work::run_jobs
+find: Failure::Limit(_) => thrown,
+replace: Failure::Limit(_) if false => thrown,
+caught-by:
+    cineris-ext::it engine::a_limit_hit_while_an_error_is_read_ends_the_runtime
+
+[break] jobs-of-a-results-reading-run-in-the-next-call
+rule: What reading a call's result ran of the script may have queued jobs, which run in the call's own phase and never in the next call's.
+file: crates/cineris-ext/src/engine/thread.rs
+in: Work::call
+find: return self.ended(result);
+replace: return (result, After::Goes);
+caught-by:
+    cineris-ext::it engine::jobs_that_reading_a_result_queues_are_its_own_calls
+
+[break] a-panic-leaves-what-the-thread-keeps
+rule: What the thread keeps across calls is freed before its runtime, however the thread ends, or the engine's own check ends the process.
+file: crates/cineris-ext/src/engine/thread.rs
+in: ClearOnDrop::drop
+find: shared.clear();
+replace: let _ = &mut shared;
+caught-by:
+    cineris-ext engine::tests::a_panic_in_a_job_ends_the_runtime_and_its_callers_hear_of_it
+
+[break] a-panic-in-a-job-is-kept-for-a-later-call
+rule: A panic of the harness's own code in a job is the failure of the call the job is of, and ends the runtime.
+file: crates/cineris-ext/src/engine/thread.rs
+in: Work::run_jobs
+find: if self.panicked.get() {
+replace: if false && self.panicked.get() {
+caught-by:
+    cineris-ext engine::tests::a_panic_in_a_job_ends_the_runtime_and_its_callers_hear_of_it
+
+[break] the-stack-trace-limit-takes-anything
+rule: `Error.stackTraceLimit` passes only a number on to the engine, which never frees an object it was set to.
+file: crates/cineris-ext/src/engine/prelude.js
+find: if (typeof value === "number") apply(limit.set, this, [value]);
+replace: apply(limit.set, this, [value]);
+caught-by:
+    cineris-ext::it engine::the_stack_trace_limit_takes_a_number_and_nothing_else
+
+[break] the-stack-trace-limit-can-be-defined-again
+rule: A script cannot define `Error.stackTraceLimit` again.
+file: crates/cineris-ext/src/engine/prelude.js
+find:
+      if (typeof value === "number") apply(limit.set, this, [value]);
+    },
+    enumerable: false,
+    configurable: false
+replace:
+      if (typeof value === "number") apply(limit.set, this, [value]);
+    },
+    enumerable: false,
+    configurable: true
+caught-by:
+    cineris-ext::it engine::the_stack_trace_limit_takes_a_number_and_nothing_else
