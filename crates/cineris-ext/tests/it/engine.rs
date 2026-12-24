@@ -659,6 +659,48 @@ fn the_stack_trace_hook_cannot_be_set() {
     assert!(runtime.is_alive());
 }
 
+/// `Error.stackTraceLimit` takes a number, as libraries set it, and nothing
+/// else: the engine never frees an object it was set to, and its check as
+/// the runtime is freed then ended the process. A script that puts its own
+/// code in place of the built-ins the setter could use reaches the engine's
+/// own setter no more than another.
+#[test]
+fn the_stack_trace_limit_takes_a_number_and_nothing_else() {
+    let timer = timer();
+    let script = "\
+        let taken = 0;\n\
+        const steal = function () { taken += 1; };\n\
+        Reflect.apply = steal; Function.prototype.call = steal; Function.prototype.apply = steal;\n\
+        Object.defineProperty(Array.prototype, 0, { set: steal, configurable: true });\n\
+        const set = Object.getOwnPropertyDescriptor(Error, 'stackTraceLimit').set;\n\
+        const deeper = (n) => n ? deeper(n - 1) : new Error('x').stack.trim().split('\\n').length;\n\
+        const tried = () => { for (const kind of [Error, TypeError]) {\n\
+          for (const other of [{ any: 1 }, [2], 'text', Symbol('s'), 9n, () => 1, null, undefined]) {\n\
+            kind.stackTraceLimit = other; Reflect.set(kind, 'stackTraceLimit', other); set(other) } }\n\
+          return Error.stackTraceLimit };\n";
+    // In the first evaluation, and in a call.
+    let snapshot = extension(
+        "",
+        &format!(
+            "{script}const first = [tried()]; Error.stackTraceLimit = 3; first.push(tried(), deeper(20));\n\
+             cineris.tool({{ name: 't', description: 'a tool', run: () => {{ \
+               Error.stackTraceLimit = 5; const then = [tried(), deeper(20)]; \
+               let fixed; try {{ Object.defineProperty(Error, 'stackTraceLimit', {{ value: {{}} }}) }} \
+               catch (e) {{ fixed = e.name }} \
+               return {{ first, then, fixed, taken }} }} }});"
+        ),
+    );
+    let runtime = start(&snapshot, &timer).unwrap();
+    let result = call(&runtime, &snapshot, &FakeHost::new(), &timer, json!({})).unwrap();
+    assert_eq!(
+        result,
+        json!({"first": [10, 3, 3], "then": [5, 5], "fixed": "TypeError", "taken": 0})
+    );
+    drop(runtime);
+    // The process goes on, and another runtime starts in it.
+    assert!(start(&tool("", "() => 1"), &timer).is_ok());
+}
+
 /// The arguments of a host call are bounded before they are taken into the
 /// harness's memory, which the runtime's limit does not count.
 #[test]

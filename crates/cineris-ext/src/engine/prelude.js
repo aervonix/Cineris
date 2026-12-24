@@ -16,6 +16,21 @@
     enumerable: false,
     configurable: false,
   });
+  // The engine never frees what `Error.stackTraceLimit` held when it is set
+  // again, and an object it left ends the process when the runtime is freed
+  // (its own check). A number has nothing to free, and libraries set one:
+  // numbers go on to the engine's setter, and anything else is ignored.
+  // What the setter uses is taken here, before any script runs.
+  const { apply } = Reflect;
+  const limit = Object.getOwnPropertyDescriptor(Error, "stackTraceLimit");
+  Object.defineProperty(Error, "stackTraceLimit", {
+    get: limit.get,
+    set(value) {
+      if (typeof value === "number") apply(limit.set, this, [value]);
+    },
+    enumerable: false,
+    configurable: false,
+  });
   const host = globalThis.__cineris_host;
   const register = globalThis.__cineris_register;
   delete globalThis.__cineris_host;
