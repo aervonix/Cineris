@@ -8401,9 +8401,9 @@ caught-by:
 [break] a-calls-queued-job-runs-in-the-next-call
 rule: What a call queued and did not await (a `then` of a value it returned at once) runs before the call's end, in the call's own phase, never in the next call's.
 file: crates/cineris-ext/src/engine/thread.rs
-in: Work::call
-find: return match self.run_jobs() {
-replace: return match Ok::<(), Failure>(()) {
+in: Work::ended
+find: match self.run_jobs() {
+replace: match Ok::<(), Failure>(()) {
 caught-by:
     cineris-ext::it engine::a_calls_queued_job_runs_in_its_own_call
 
