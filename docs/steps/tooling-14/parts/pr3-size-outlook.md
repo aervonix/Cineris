@@ -35,3 +35,11 @@ Two finished pull requests waited a day because nothing had sized them together 
 | A failing git after some rows lost them; with `.` the closing hint named a command that a runner refuses | The rows are kept; no hint |
 | `ci-log` did not name a test tried again that ended on a signal or a failing leak: nextest writes those statuses short | Any status of a further try that is not a pass is a failure |
 | A desk's size is 20 KB under a runner's | Said in testing-and-ci.md |
+| Round 2: a build of this checkout after one with `--at` used that commit's folder, where the checkout's build script can be the older file and so read as unchanged | The checkout has a folder of its own |
+| Round 2: the system half of a final run's Windows A/B was placed on no system, so its failures were not compared with `main`'s | It is Windows' |
+| Round 2: `try-result`'s verdict on what it found before the jobs could be lost when this branch met pull request 2 | The part that reads the jobs is given what was found before them |
+| Round 2: a pull request of several commits that merged as one is not known again | Said in testing-and-ci.md |
+
+The breaks are in `mutations/tooling-14-size.breaks`; the 12 of the first round were all caught on a runner (run 51456451710).
+
+`combine.rs` is not on the list of files that take a pull request's size (`.github/actions/changes`): `--stack` uses it, and the size job does not run `--stack`.

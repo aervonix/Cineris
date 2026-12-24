@@ -123,7 +123,7 @@ jobs:
         if: runner.os == 'Windows'
         run: cargo test --locked -p xtask -- --ignored combine::tests::sys_
       # The git-heavy tests of tools run locally or on Linux CI (the owner
-      # guard, rebase, branch, mutate --changed, git, rename): each starts
+      # guard, rebase, branch, mutate --changed, size --stack, git, rename): each starts
       # git dozens of times, seconds of the blocking job's system tier on
       # Windows, so the blocking job runs them on Linux alone. Here they run
       # by name, and the step fails unless each one ran and passed

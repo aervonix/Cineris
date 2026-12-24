@@ -60,7 +60,8 @@ impl System {
         match name.strip_prefix("try-")? {
             "linux" => Some(System::Linux),
             "linux-22.04" => Some(System::Linux2204),
-            "windows" => Some(System::Windows),
+            // A final run's two halves of the Windows A/B.
+            "windows" | "windows-system" => Some(System::Windows),
             _ => None,
         }
     }
@@ -1249,6 +1250,10 @@ pub(crate) mod tests {
             Some(System::Linux2204)
         );
         assert_eq!(System::of_try_job("try-windows"), Some(System::Windows));
+        assert_eq!(
+            System::of_try_job("try-windows-system"),
+            Some(System::Windows)
+        );
         assert_eq!(System::of_try_job("shard-windows-1"), None);
     }
 }

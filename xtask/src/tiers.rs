@@ -535,7 +535,7 @@ fn check_report_with(
     }
     Err(Refused {
         message,
-        only_time: every_tier_ran_and_passed(&cases, scope.tiers),
+        only_time: none_failed(&cases),
     })
 }
 
@@ -568,18 +568,8 @@ pub(crate) fn report_unjudged(report: &Path, os: Os, slowest: usize) -> Result<(
         crates_markdown(&cases, scope.start),
         slowest_markdown(&cases, slowest)
     ));
-    for tier in Tier::ALL {
-        if !cases
-            .iter()
-            .any(|case| Tier::of(&case.binary, &case.name) == tier)
-        {
-            return Err(format!(
-                "the run's report has no test of tier {}: it did not run",
-                tier.name()
-            ));
-        }
-    }
-    if cases.iter().any(|case| case.failed) {
+    check_tiers_ran(&cases, &Tier::ALL, "the run")?;
+    if !none_failed(&cases) {
         return Err("the run's report holds a test that failed".to_owned());
     }
     Ok(())
@@ -604,16 +594,12 @@ pub(crate) fn over_time(cases: &[TestCase], os: Os) -> Option<String> {
     (!over.is_empty()).then(|| over.join("; "))
 }
 
-/// Whether `cases` hold tests of each of `tiers` and none that failed. The
-/// test runs before the check fail on a failed test themselves, but a run
-/// of a tier with no test in it passes (`checks::ci_runs`).
-fn every_tier_ran_and_passed(cases: &[TestCase], tiers: &[Tier]) -> bool {
-    let ran = |tier: &Tier| {
-        cases
-            .iter()
-            .any(|case| Tier::of(&case.binary, &case.name) == *tier)
-    };
-    tiers.iter().all(ran) && !cases.iter().any(|case| case.failed)
+/// Whether no test of `cases` failed. The test runs before the check fail on
+/// a failed test themselves; this keeps a tier's time from being called the
+/// only failure if one ever did not. A tier that ran no test is refused
+/// before a time is looked at ([`check_tiers_ran`]).
+fn none_failed(cases: &[TestCase]) -> bool {
+    !cases.iter().any(|case| case.failed)
 }
 
 /// What [`check_report`] prints, as text: the tiers against `os`'s budgets

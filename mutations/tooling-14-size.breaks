@@ -114,3 +114,12 @@ find: folder.join(side).join("target")
 replace: folder.join("target").join(&side[..0])
 caught-by:
     size_symbols::tests::each_side_is_built_in_a_folder_of_its_own
+
+[break] symbols-checkout-shares-a-commits-build
+rule: This checkout is built apart from a commit given with `--at`: its files may be older than that commit's build, and cargo judges a build script by its file's date.
+file: xtask/src/size_symbols.rs
+in: new_side
+find: "checkout"
+replace: "after"
+caught-by:
+    size_symbols::tests::each_side_is_built_in_a_folder_of_its_own

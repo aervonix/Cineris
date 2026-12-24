@@ -1,3 +1,5 @@
 # The fourteenth tooling step, pull request 3: a Linux tier that ran no test fails
 
 The Linux test job is two runs of nextest that pass when they find no test, so that a run narrowed by hand may leave a tier out. Its tier check then read an empty tier as one that took no time, and a required check could pass with a tier not run. Windows' two test jobs have refused such a report since they were split. The Linux job now does too (`tiers::check_ci_report_in`): it fails, and since that is no tier's time, the size job is skipped after it. The pull request 1 review found it, and the maintainers asked for it here, in a commit of its own.
+
+Its break, `linux-job-passes-with-a-tier-not-run`, was caught on a runner (run 51456451710). The same run left `only-time-said-when-a-tier-ran-no-test`, a break of pull request 1, uncaught: such a report is now refused before its time is looked at, on Linux as in each of Windows' parts, so the check it broke decided nothing. The check and its break are gone, and this rule's own break and `part-missing-a-tier-passes` hold what it held.
