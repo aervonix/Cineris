@@ -416,12 +416,15 @@ jobs:
       # Left out are the processes something older than the run started, which
       # is how Windows starts its services and helpers (what a test leaves has
       # lost its parent, or has one that began in the run); the hosts of
-      # consoles, whose client is named itself; and the reporter Microsoft's
-      # linker leaves for some minutes. Looking for them never fails a job, and
-      # has a limit, so that the steps below still keep what the run left.
+      # consoles, whose client is named itself; the reporter Microsoft's
+      # linker leaves for some minutes; and Windows Defender's helper, which
+      # has lost its parent too and shows no command line. The command's
+      # verdict is the step above's: this one never fails a job, and has a
+      # limit, so that the steps below still keep what the run left.
       - name: Print the output, and name what the run left behind (Windows)
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         timeout-minutes: 5
+        continue-on-error: true
         shell: pwsh
         run: |
           $log = "$env:RUNNER_TEMP\try-output.log"
@@ -440,7 +443,8 @@ jobs:
               -not $older[$_.ParentProcessId] -and
               $_.ProcessId -ne $PID -and $_.ParentProcessId -ne $PID -and
               $_.Name -notin 'conhost.exe', 'OpenConsole.exe' -and
-              -not ($_.Name -eq 'vctip.exe' -and $_.ExecutablePath -like '*\Microsoft Visual Studio\*')
+              -not ($_.Name -eq 'vctip.exe' -and $_.ExecutablePath -like '*\Microsoft Visual Studio\*') -and
+              -not ($_.Name -eq 'DefenderSessionHelper.exe' -and -not $_.CommandLine)
             })
             if ($left.Count -gt 0) {
               $lines = $left | ForEach-Object { "$($_.Name) (pid $($_.ProcessId), begun $($_.CreationDate.ToString('HH:mm:ss')), parent $($_.ParentProcessId)): $($_.CommandLine)" }
