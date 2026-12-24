@@ -5,9 +5,10 @@
 //! The file at the workspace's root, in the common format other clients
 //! write (`mcpServers`, each server a `command` with `args` and `env`, or a
 //! `url` with `headers`), is read at a session's start and at each reload,
-//! through the path resolver as the project's own files are, while
-//! `compat.mcp` is on. Each server becomes the table a `[mcp.servers.<name>]`
-//! entry of the project's would be, and is kept apart and judged as one: it
+//! through the path resolver as the project's own files are, whatever
+//! `compat.mcp` says, and its servers are used only while that is on. Each
+//! server becomes the table a `[mcp.servers.<name>]` entry of the project's
+//! would be, and is kept apart and judged as one: it
 //! is proposed in the trust question and runs only once the project is
 //! trusted and the entry, as it is now, approved. Nothing here runs or
 //! resolves anything.

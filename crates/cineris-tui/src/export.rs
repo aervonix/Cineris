@@ -38,6 +38,7 @@
 //! thread neither masks, renders nor waits on the disk.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -462,14 +463,22 @@ fn mask(value: &mut Value, filter: &SecretFilter, free_form: bool) {
                     }
                 }
             }
-            // After every key that stays, so that none is written over.
+            // After every key that stays, so that none is written over. The
+            // last number given to each name is kept: thousands of keys may
+            // all become one.
+            let mut given: HashMap<String, usize> = HashMap::new();
             for (masked, item) in renamed {
-                let mut name = masked.clone();
-                let mut n = 1;
-                while fields.contains_key(&name) {
-                    n += 1;
-                    name = format!("{masked} {n}");
-                }
+                let n = given.entry(masked.clone()).or_insert(0);
+                let name = loop {
+                    *n += 1;
+                    let name = match *n {
+                        1 => masked.clone(),
+                        n => format!("{masked} {n}"),
+                    };
+                    if !fields.contains_key(&name) {
+                        break name;
+                    }
+                };
                 fields.insert(name, item);
             }
         }
