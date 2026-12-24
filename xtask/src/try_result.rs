@@ -31,7 +31,7 @@ use serde_json::Value;
 
 use crate::Result;
 use crate::ci_log;
-use crate::final_run::{self, Half};
+use crate::final_run::{self, Half, HalfRead};
 use crate::junit::{self, TestCase};
 use crate::known::{self, Failures, Known};
 use crate::records;
@@ -76,7 +76,7 @@ const TOP: usize = 8;
 const TAIL: usize = 30;
 
 /// What `try-result` was asked for.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Request {
     pub(crate) run: u64,
     /// Which runner to read: `linux`, `windows` or `linux-22.04`.
@@ -88,7 +88,7 @@ pub(crate) struct Request {
     /// Print what the tests whose names contain this printed.
     pub(crate) output: Option<String>,
     /// The tables of a final run's A/B were shown, both halves together: set
-    /// by [`run`], and by no flag.
+    /// by [`report_run`], and by no flag.
     pub(crate) joined: bool,
     /// Say what is known of each failure.
     pub(crate) known: bool,
@@ -977,7 +977,7 @@ fn os_of(name: &str) -> Os {
 
 /// `cargo xtask try-result RUN [--os …] [--top N] [--tail N] [--no-known]`.
 pub(crate) fn run(arguments: &[String]) -> Result<()> {
-    let mut request = Request::parse(arguments)?;
+    let request = Request::parse(arguments)?;
     let run = request.run;
     let id = run.to_string();
     let viewed = runs::gh(&[
@@ -988,7 +988,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
         "workflowName,status,conclusion,headSha,createdAt,jobs",
     ])?;
     let status = parse_status(&viewed)?;
-    let jobs = chosen_jobs(&status, request.os.as_deref())?;
+    chosen_jobs(&status, request.os.as_deref())?;
     if status.status != "completed" && every_job_ended(&status) {
         println!(
             "run {run} is {}, but every one of its jobs has ended: read as finished (GitHub \
@@ -1006,51 +1006,8 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
             runs::queued_note(&viewed, run, runs::now_seconds(), request.queued_warn)?,
         ));
     }
-    let windows = request.os.as_deref().is_none_or(|os| os == "windows");
     let halves = final_run::halves_of(&status, &|name| runs::artifact_dir(run, name));
-    // A final run says first whether it was whole.
-    let mut problems = Vec::new();
-    if let Some(halves) = &halves {
-        let (text, wrong) = final_run::report(halves, &final_run::read_halves);
-        print!("{text}");
-        // Asked of Linux's jobs alone, the A/B is said and is not judged.
-        if windows {
-            problems.extend(wrong);
-        }
-    }
-    println!(
-        "try run {run} at {}: {}\n",
-        status.sha,
-        status.conclusion.as_deref().unwrap_or("no conclusion")
-    );
-    let ended = conclusion_read(&status, &jobs, request.os.is_some());
-    if let Some(halves) = halves.filter(|_| windows) {
-        let read = records::ab_compared(run);
-        let against = final_run::against_of(&halves).unwrap_or_else(|| "base".to_owned());
-        match read {
-            Ok(read) => {
-                for note in &read.passed {
-                    if note.contains("half") {
-                        println!("{note}");
-                    }
-                }
-                for (_, note) in &read.notes {
-                    println!("{note}");
-                }
-                for one in &read.compared {
-                    request.joined = true;
-                    println!(
-                        "A/B, the PR against {against}:\n\n{}\n{}",
-                        records::ab_section(run, &against, one),
-                        records::ab_detail_text(one, &against, request.top)
-                    );
-                }
-            }
-            // No half kept a round: said above, by the verdict.
-            Err(error) => println!("(no A/B tables: {error})\n"),
-        }
-    }
-    let read = |job: &Job| {
+    let job = |job: &Job, request: &Request| {
         let directory = runs::artifact_dir(run, &job.name)?;
         let job_id = job.id;
         let fetch = move || {
@@ -1065,22 +1022,101 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
             os_of(&job.name),
             directory.as_deref(),
             &fetch,
-            &request,
+            request,
         )
+    };
+    let asked = Asked {
+        earlier: &final_run::read_halves,
+        tables: &|halves| ab_tables(run, halves, request.top),
+        job: &job,
     };
     let main = known::GitHub::default();
     let itself = || Ok(run);
     let mut known = request.known.then(|| Known::new(&main, &itself));
-    let mut say = |text: &str| print!("{text}");
-    report_jobs(
-        run,
-        &jobs,
-        ended,
-        &read,
+    report_run(
+        &request,
+        &status,
+        halves.as_deref(),
+        &asked,
         known.as_mut(),
-        &mut say,
-        problems,
+        &mut |text| print!("{text}"),
     )
+}
+
+/// What [`report_run`] asks GitHub, or a test's own answers.
+struct Asked<'a> {
+    /// The halves of the earlier run a final run's A/B stands on.
+    earlier: &'a dyn Fn(u64) -> Result<Vec<HalfRead>>,
+    /// The tables of a final run's A/B, both halves together, and whether
+    /// there were any.
+    tables: &'a dyn Fn(&[HalfRead]) -> (String, bool),
+    /// What one job found.
+    job: &'a dyn Fn(&Job, &Request) -> Result<JobResult>,
+}
+
+/// The tables of run `run`'s A/B, or why there are none.
+fn ab_tables(run: u64, halves: &[HalfRead], top: usize) -> (String, bool) {
+    let against = final_run::against_of(halves).unwrap_or_else(|| "base".to_owned());
+    let read = match records::ab_compared(run) {
+        Ok(read) => read,
+        // No half kept a round: said above, by the verdict.
+        Err(error) => return (format!("(no A/B tables: {error})\n\n"), false),
+    };
+    let mut text = String::new();
+    for note in read.passed.iter().filter(|note| note.contains("half")) {
+        let _ = writeln!(text, "{note}");
+    }
+    for (_, note) in &read.notes {
+        let _ = writeln!(text, "{note}");
+    }
+    for one in &read.compared {
+        let _ = writeln!(
+            text,
+            "A/B, the PR against {against}:\n\n{}\n{}",
+            records::ab_section(run, &against, one),
+            records::ab_detail_text(one, &against, top)
+        );
+    }
+    (text, !read.compared.is_empty())
+}
+
+/// Says what the run `status` found, and ends as it did. A final run
+/// (`halves`) says first whether it was whole and whether its A/B passed,
+/// and an A/B that did not fails the command though every job is green.
+fn report_run(
+    request: &Request,
+    status: &Status,
+    halves: Option<&[HalfRead]>,
+    asked: &Asked<'_>,
+    known: Option<&mut Known<'_>>,
+    say: &mut dyn FnMut(&str),
+) -> Result<()> {
+    let run = request.run;
+    let jobs = chosen_jobs(status, request.os.as_deref())?;
+    let windows = request.os.as_deref().is_none_or(|os| os == "windows");
+    let mut problems = Vec::new();
+    if let Some(halves) = halves {
+        let (text, wrong) = final_run::report(halves, asked.earlier);
+        say(&text);
+        // Asked of Linux's jobs alone, the A/B is said and is not judged.
+        if windows {
+            problems.extend(wrong);
+        }
+    }
+    say(&format!(
+        "try run {run} at {}: {}\n\n",
+        status.sha,
+        status.conclusion.as_deref().unwrap_or("no conclusion")
+    ));
+    let mut request = request.clone();
+    if let Some(halves) = halves.filter(|_| windows) {
+        let (text, joined) = (asked.tables)(halves);
+        say(&text);
+        request.joined = joined;
+    }
+    let ended = conclusion_read(status, &jobs, request.os.is_some());
+    let read = |job: &Job| (asked.job)(job, &request);
+    report_jobs(run, &jobs, ended, &read, known, say, problems)
 }
 
 /// Says what each of `jobs` found, as `read` reads it, and, with `known`,
@@ -1397,6 +1433,80 @@ mod tests {
             end(vec!["the A/B did not pass".to_owned()]),
             Err("try run 5 failed: the A/B did not pass".to_owned())
         );
+    }
+
+    /// A final run whose jobs are all green and whose A/B did not pass is no
+    /// pass: the verdict on its two halves is said first and decides how the
+    /// command ends, whatever is known of a failure and whatever the jobs
+    /// say after it.
+    #[test]
+    fn a_final_runs_ab_that_did_not_pass_fails_a_run_whose_every_job_is_green() {
+        use crate::final_run::{Did, Half, HalfRead, tests as halves};
+        use crate::known::Known;
+        use crate::known::tests::Fake;
+        let status = Status {
+            workflow: "try".to_owned(),
+            status: "completed".to_owned(),
+            conclusion: Some("success".to_owned()),
+            sha: "0123456789abcdef".to_owned(),
+            jobs: crate::try_run::final_jobs()
+                .map(|name| job(&name, "success"))
+                .collect(),
+        };
+        let end = |halves: &[HalfRead], os: Option<&str>| {
+            let mut request = request();
+            request.os = os.map(str::to_owned);
+            let asked = super::Asked {
+                earlier: &|_| Err("not asked".to_owned()),
+                tables: &|_| ("the tables\n".to_owned(), true),
+                job: &|job, request| {
+                    // Its half of the tables was shown above.
+                    let half = job.name.starts_with("try-windows");
+                    assert_eq!(super::joined(request, &job.name), half, "{}", job.name);
+                    Ok(super::JobResult {
+                        text: format!("{} is green\n", job.name),
+                        ..Default::default()
+                    })
+                },
+            };
+            let main = Fake::windows(Vec::new());
+            let mut known = Known::with_flakes(&main, &|| Ok(5), Vec::new(), None);
+            let mut said = String::new();
+            let ended = super::report_run(
+                &request,
+                &status,
+                Some(halves),
+                &asked,
+                Some(&mut known),
+                &mut |text| said.push_str(text),
+            );
+            (ended, said)
+        };
+
+        let (passed, said) = end(&halves::both(&Did::Ran), None);
+        assert_eq!(passed, Ok(()), "{said}");
+        assert!(said.contains("A/B: PASSED, both halves"), "{said}");
+        assert!(said.ends_with("run 5: nothing failed\n"), "{said}");
+
+        // One half did not finish its rounds, or left no record, though its
+        // job is green.
+        let mut unfinished = halves::both(&Did::Ran);
+        unfinished[1] = halves::read(Half::System, "success", Did::Began);
+        let mut unread = halves::both(&Did::Ran);
+        unread[0].record = Err("no artifact".to_owned());
+        for halves in [&unfinished, &unread, &halves::both(&Did::Ran)[..1].to_vec()] {
+            let (ended, said) = end(halves, None);
+            let error = ended.unwrap_err();
+            assert!(
+                error.starts_with("try run 5 failed: the A/B did not pass: "),
+                "{error}"
+            );
+            let first = said.find("A/B: NOT PASSED").unwrap();
+            assert!(first < said.find("is green").unwrap(), "{said}");
+            assert!(!said.contains("nothing failed"), "{said}");
+            // Windows' jobs alone say it too; Linux's are not its judge.
+            assert!(end(halves, Some("windows")).0.is_err());
+        }
     }
 
     #[test]

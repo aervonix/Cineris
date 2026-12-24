@@ -1255,5 +1255,9 @@ pub(crate) mod tests {
             Some(System::Windows)
         );
         assert_eq!(System::of_try_job("shard-windows-1"), None);
+        // Each job a final run has, one added later included.
+        for name in crate::try_run::final_jobs() {
+            assert!(System::of_try_job(&name).is_some(), "{name}");
+        }
     }
 }

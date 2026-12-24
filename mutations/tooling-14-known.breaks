@@ -183,3 +183,21 @@ find: "windows" | "windows-system"
 replace: "windows"
 caught-by:
     known::tests::a_system_is_told_by_the_runner_and_no_other_way
+
+[break] final-runs-verdict-lost-before-the-jobs
+rule: A final run whose A/B did not pass fails `try-result`, though every one of its jobs is green.
+file: xtask/src/try_result.rs
+in: report_run
+find: problems.extend(wrong);
+replace: let _ = wrong;
+caught-by:
+    try_result::tests::a_final_runs_ab_that_did_not_pass_fails_a_run_whose_every_job_is_green
+
+[break] final-runs-verdict-not-passed-to-the-jobs
+rule: What the verdict on a final run's A/B found wrong reaches the end of the command.
+file: xtask/src/try_result.rs
+in: report_run
+find: report_jobs(run, &jobs, ended, &read, known, say, problems)
+replace: report_jobs(run, &jobs, ended, &read, known, say, problems.drain(..0).collect())
+caught-by:
+    try_result::tests::a_final_runs_ab_that_did_not_pass_fails_a_run_whose_every_job_is_green
