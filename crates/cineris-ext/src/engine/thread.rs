@@ -13,7 +13,7 @@
 //! promise's resolvers) is freed before the runtime is: the engine checks,
 //! as it is freed, that nothing is left, and that check ends the process.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -260,10 +260,11 @@ fn body(
     // do, however the thread ends: the engine checks, as the runtime is
     // freed, that nothing is left, and that check ends the process.
     let _clear = ClearOnDrop(&shared);
+    let panicked = Rc::new(Cell::new(false));
     let mut work = Work {
-        runtime: &runtime,
         context: &context,
         shared: &shared,
+        panicked: &panicked,
         stop,
         alive,
         inbox,
@@ -301,6 +302,23 @@ impl Drop for ClearOnDrop<'_> {
     }
 }
 
+/// Marks that a native function panicked, when it is dropped by the unwind.
+///
+/// The binding catches a panic at the edge of the engine's C code and
+/// resumes it where a call of ours fails. A job's has no such call: the
+/// promise it belonged to is rejected, and when nobody looks at that promise
+/// the panic stays kept, to be resumed by the next thing that fails, in
+/// whatever call that is.
+struct MarksPanic(Rc<Cell<bool>>);
+
+impl Drop for MarksPanic {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.set(true);
+        }
+    }
+}
+
 /// Where a call stands.
 enum Running {
     /// It returned a value.
@@ -318,9 +336,10 @@ enum After {
 }
 
 struct Work<'a> {
-    runtime: &'a Runtime,
     context: &'a Context,
     shared: &'a Rc<RefCell<Shared>>,
+    /// Whether a native function has panicked ([`MarksPanic`]).
+    panicked: &'a Rc<Cell<bool>>,
     stop: &'a Arc<AtomicBool>,
     alive: &'a AtomicBool,
     inbox: &'a mpsc::Receiver<ToThread>,
@@ -342,7 +361,7 @@ impl Work<'_> {
         let evaluated =
             self.context
                 .with(|ctx| -> Result<Persistent<Promise<'static>>, LoadError> {
-                    install(&ctx, self.shared)
+                    install(&ctx, self.shared, self.panicked)
                         .map_err(|error| LoadError::Engine(error.to_string()))?;
                     ctx.eval::<(), _>(PRELUDE)
                         .catch(&ctx)
@@ -355,9 +374,7 @@ impl Work<'_> {
         // A module's evaluation is a promise: top-level `await` runs as
         // jobs. No host call can be answered now, so whatever it awaits
         // must settle by the jobs alone.
-        if let Err(failure) = self.run_jobs() {
-            return Err(failure_to_load(failure));
-        }
+        let unsettled = self.run_jobs().map_err(failure_to_load)?;
         let state = self.context.with(|ctx| -> Result<(), LoadError> {
             let promise = evaluated.restore(&ctx).map_err(|error| LoadError::Engine(error.to_string()))?;
             match promise.state() {
@@ -374,11 +391,11 @@ impl Work<'_> {
                     // a top-level loop stopped at its time read as a throw).
                     Err(failure_to_load(self.classify_text(&error)))
                 }
-                PromiseState::Pending => Err(LoadError::Evaluation(
+                PromiseState::Pending => Err(failure_to_load(self.classify_text(&never_comes(
                     "the main module waits for something that never comes: a host function cannot be \
-                     called while it is first evaluated"
-                        .to_owned(),
-                )),
+                     called while it is first evaluated",
+                    unsettled,
+                )))),
             }
         });
         let mut shared = self.shared.borrow_mut();
@@ -497,27 +514,15 @@ impl Work<'_> {
             }
         });
         let promise = match started {
-            // What the call queued (a `then` it did not await) runs now, in
-            // the call's own phase, never in the next call's (the early
-            // review of the script hooks, L1).
-            Ok(Running::Value(value)) => {
-                return match self.run_jobs() {
-                    Ok(()) => (Ok(value), After::Goes),
-                    Err(failure) => (Err(failure), After::TornDown),
-                };
-            }
+            Ok(Running::Value(value)) => return self.ended(Ok(value)),
             Ok(Running::Promise(promise)) => promise,
-            Err(failure) => {
-                if let Err(limit) = self.run_jobs() {
-                    return (Err(limit), After::TornDown);
-                }
-                let after = after_failure(&failure);
-                return (Err(failure), after);
-            }
+            Err(failure) => return self.ended(Err(failure)),
         };
+        let mut unsettled = None;
         loop {
-            if let Err(failure) = self.run_jobs() {
-                return (Err(failure), After::TornDown);
+            match self.run_jobs() {
+                Ok(failed) => unsettled = unsettled.or(failed),
+                Err(failure) => return (Err(failure), After::TornDown),
             }
             let settled = self.context.with(|ctx| -> Option<Result<Json, Failure>> {
                 let promise = match promise.clone().restore(&ctx) {
@@ -541,20 +546,13 @@ impl Work<'_> {
                 }
             });
             if let Some(result) = settled {
-                let after = match &result {
-                    Err(failure) => after_failure(failure),
-                    Ok(_) => After::Goes,
-                };
-                return (result, after);
+                return self.ended(result);
             }
             if self.shared.borrow().pending.is_empty() {
-                return (
-                    Err(Failure::Thrown(
-                        "the call waits for something that never comes: it awaits no host function"
-                            .to_owned(),
-                    )),
-                    After::Goes,
-                );
+                return self.ended(Err(self.classify_text(&never_comes(
+                    "the call waits for something that never comes: it awaits no host function",
+                    unsettled,
+                ))));
             }
             // Wait for an answer; a call that arrives meanwhile waits its
             // turn.
@@ -569,6 +567,20 @@ impl Work<'_> {
                     return (Err(Failure::Limit(Limit::Time)), After::TornDown);
                 }
             }
+        }
+    }
+
+    /// How a call ends that came to `result`. What it queued runs now, in the
+    /// call's own phase, never in the next call's (the early review of the
+    /// script hooks, L1): a `then` it did not await, and what reading its
+    /// result or its error ran of the script (a `toJSON`, a getter).
+    fn ended(&self, result: Result<Json, Failure>) -> (Result<Json, Failure>, After) {
+        if let Err(Failure::Limit(_)) = result {
+            return (result, After::TornDown);
+        }
+        match self.run_jobs() {
+            Ok(_) => (result, After::Goes),
+            Err(failure) => (Err(failure), After::TornDown),
         }
     }
 
@@ -604,25 +616,70 @@ impl Work<'_> {
         })
     }
 
-    /// Runs the jobs that are ready. A limit hit in one ends the call.
-    fn run_jobs(&self) -> Result<(), Failure> {
-        loop {
-            match self.runtime.execute_pending_job() {
-                Ok(true) => {}
-                Ok(false) => return Ok(()),
-                Err(job) => {
-                    let failure = job.0.with(|ctx| {
-                        let value = ctx.catch();
-                        let text = describe_value(&value);
-                        self.classify_text(&text)
-                    });
-                    if let Failure::Limit(_) = failure {
-                        return Err(failure);
+    /// Runs the jobs that are ready, to the last. A limit hit in one ends
+    /// the call, and so does a panic of the harness's own code in one: this
+    /// call's, never a later one's.
+    ///
+    /// What a job throws settles the promise it belongs to, and that says
+    /// so. Some failures settle none, and the first of them is given back:
+    /// what a `FinalizationRegistry`'s function throws, and an
+    /// `InternalError`, which a promise's handler and an `async` function do
+    /// not turn into a rejection (since the engine of `rquickjs` 0.15). One
+    /// thrown in a module that has a top-level `await`, before it waits, is
+    /// not even told of: the engine leaves it on the context and the module's
+    /// promise as it was. It is read from there, unless other code that
+    /// throws and catches has run in between and taken its place.
+    fn run_jobs(&self) -> Result<Option<String>, Failure> {
+        self.context.with(|ctx| {
+            // Reading an error may run the script's code (a getter). A limit it
+            // hits is told in the error's place, and anything else it
+            // throws is dropped: an error that throws itself when it is read
+            // would be found again for as long as the call has.
+            let read = |value: &Value<'_>| {
+                let text = describe_value(value);
+                if !ctx.has_exception() {
+                    return text;
+                }
+                let thrown = describe_value(&ctx.catch());
+                let _ = ctx.catch();
+                match self.classify_text(&thrown) {
+                    Failure::Limit(_) => thrown,
+                    _ => text,
+                }
+            };
+            let left = || ctx.has_exception().then(|| read(&ctx.catch()));
+            let mut unsettled = None;
+            let mut thrown = left();
+            loop {
+                if let Some(text) = thrown {
+                    match self.classify_text(&text) {
+                        limit @ Failure::Limit(_) => return Err(limit),
+                        other => {
+                            unsettled.get_or_insert_with(|| other.to_string());
+                        }
                     }
-                    // Another job threw: the promise it belonged to says so.
+                }
+                // Each drain stops at the first job that throws and leaves
+                // the jobs after it in the queue.
+                thrown = match ctx.drain_jobs() {
+                    Err(failed) => Some(match failed.into_value(&ctx) {
+                        Ok(value) => read(&value),
+                        Err(error) => error.to_string(),
+                    }),
+                    Ok(()) => left(),
+                };
+                if thrown.is_none() {
+                    break;
                 }
             }
-        }
+            if self.panicked.get() {
+                return Err(Failure::Thrown(
+                    "a host function failed inside the harness, so the runtime was stopped"
+                        .to_owned(),
+                ));
+            }
+            Ok(unsettled)
+        })
     }
 
     fn classify(&self, error: &CaughtError<'_>) -> Failure {
@@ -640,18 +697,19 @@ impl Work<'_> {
     }
 }
 
-fn after_failure(failure: &Failure) -> After {
-    if let Failure::Limit(_) = failure {
-        After::TornDown
-    } else {
-        After::Goes
-    }
-}
-
 fn failure_to_load(failure: Failure) -> LoadError {
     match failure {
         Failure::Limit(limit) => LoadError::Limit(limit),
         other => LoadError::Evaluation(other.to_string()),
+    }
+}
+
+/// Why something that never settles does not: `waits`, and what a job
+/// failed with that settled no promise ([`Work::run_jobs`]).
+fn never_comes(waits: &str, unsettled: Option<String>) -> String {
+    match unsettled {
+        Some(failed) => format!("{waits}. Something in it failed: {failed}"),
+        None => waits.to_owned(),
     }
 }
 
@@ -896,19 +954,26 @@ impl Shared {
 }
 
 /// The two native entry points the prelude takes off the global object.
-fn install<'js>(ctx: &Ctx<'js>, shared: &Rc<RefCell<Shared>>) -> rquickjs::Result<()> {
+fn install<'js>(
+    ctx: &Ctx<'js>,
+    shared: &Rc<RefCell<Shared>>,
+    panicked: &Rc<Cell<bool>>,
+) -> rquickjs::Result<()> {
     let globals = ctx.globals();
     let for_host = Rc::clone(shared);
+    let marks = Rc::clone(panicked);
     globals.set(
         "__cineris_host",
         Function::new(
             ctx.clone(),
             move |ctx: Ctx<'js>, kind: String, payload: String| -> rquickjs::Result<Promise<'js>> {
+                let _marks = MarksPanic(Rc::clone(&marks));
                 host_call(&ctx, &for_host, &kind, &payload)
             },
         )?,
     )?;
     let for_register = Rc::clone(shared);
+    let marks = Rc::clone(panicked);
     globals.set(
         "__cineris_register",
         Function::new(
@@ -918,10 +983,23 @@ fn install<'js>(ctx: &Ctx<'js>, shared: &Rc<RefCell<Shared>>) -> rquickjs::Resul
                   def: Object<'js>,
                   function: Opt<Function<'js>>|
                   -> rquickjs::Result<()> {
+                let _marks = MarksPanic(Rc::clone(&marks));
                 register(&ctx, &for_register, &kind, &def, function.0)
             },
         )?,
     )?;
+    // For the test of a panic in native code, which nothing real has.
+    #[cfg(test)]
+    {
+        let marks = Rc::clone(panicked);
+        globals.set(
+            "__cineris_panics",
+            Function::new(ctx.clone(), move || -> rquickjs::Result<()> {
+                let _marks = MarksPanic(Rc::clone(&marks));
+                panic!("a native function of the tests")
+            })?,
+        )?;
+    }
     Ok(())
 }
 

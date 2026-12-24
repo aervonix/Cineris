@@ -2169,3 +2169,329 @@ fn perf_one_call_to_a_script() {
         cineris_testkit::numbers::report(&format!("script.call.{name}"), median, "us");
     }
 }
+
+/// The jobs of a call: one that throws ends nothing, and those after it
+/// run, in the same call. What it throws settles its own promise.
+#[test]
+fn a_job_that_throws_ends_neither_the_call_nor_the_jobs_after_it() {
+    let timer = timer();
+    let snapshot = tool(
+        "",
+        "async () => { const said = []; \
+           const told = [1, 2, 3].map((n) => Promise.resolve(n).then((n) => { \
+             said.push(n); if (n < 3) { throw new Error('no ' + n) } return 'yes ' + n })); \
+           const ends = await Promise.allSettled(told); \
+           return { said, ends: ends.map((end) => end.value || end.reason.message) } }",
+    );
+    let runtime = start(&snapshot, &timer).unwrap();
+    let result = call(&runtime, &snapshot, &FakeHost::new(), &timer, json!({})).unwrap();
+    assert_eq!(
+        result,
+        json!({"said": [1, 2, 3], "ends": ["no 1", "no 2", "yes 3"]})
+    );
+}
+
+/// An `InternalError` is caught by no script's code, a promise's included,
+/// so one thrown in a job settles nothing: the call that waits for it says
+/// what the job failed with, and the jobs after it ran.
+#[test]
+fn an_error_no_script_can_catch_is_told_by_the_call_that_waits_for_it() {
+    let timer = timer();
+    let snapshot = extension(
+        "",
+        "let after = 0;\n\
+         cineris.tool({ name: 't', run: (args) => { if (args.read) { return after } \
+           const lost = Promise.resolve().then(() => { throw new InternalError('the disk of it') }) \
+             .catch(() => 'caught'); \
+           Promise.resolve().then(() => { after += 1 }); \
+           return lost } });",
+    );
+    let runtime = start(&snapshot, &timer).unwrap();
+    let host = FakeHost::new();
+    let error = call(&runtime, &snapshot, &host, &timer, json!({})).unwrap_err();
+    assert!(
+        matches!(&error, CallError::Failed(Failure::Thrown(why))
+            if why.contains("never comes") && why.contains("the disk of it")),
+        "{error}"
+    );
+    // And not by the next call.
+    let read = call(&runtime, &snapshot, &host, &timer, json!({"read": true})).unwrap();
+    assert_eq!(read, json!(1));
+
+    let error = start(
+        &extension(
+            "",
+            "await Promise.resolve().then(() => { throw new InternalError('the disk of it') });",
+        ),
+        &timer,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&error, LoadError::Evaluation(why) if why.contains("the disk of it")),
+        "{error}"
+    );
+}
+
+/// The limits hold in a job as in the call's own code: its memory and its
+/// time end the runtime, and its stack ends the job.
+#[test]
+fn the_limits_hold_inside_a_job() {
+    let timer = timer();
+    let in_a_job = |body: &str| {
+        snapshot(&[
+            (
+                "extension.toml",
+                "api = 1\nname = \"probe\"\nversion = \"1\"\nmain = \"main.js\"\n[limits]\nmemory = 8\n",
+            ),
+            (
+                "main.js",
+                &format!(
+                    "function deeper(n) {{ return deeper(n + 1) + 1 }}\n\
+                     cineris.tool({{ name: 't', run: () => Promise.resolve().then(() => {{ {body} }}) }});"
+                ),
+            ),
+        ])
+    };
+
+    // Memory: not caught by the script, and the runtime is gone.
+    let bomb = in_a_job(
+        "try { const a = []; for (;;) { a.push('x'.repeat(1 << 16) + a.length) } } catch (e) { return 'caught' }",
+    );
+    let runtime = start(&bomb, &timer).unwrap();
+    let error = call(&runtime, &bomb, &FakeHost::new(), &timer, json!({})).unwrap_err();
+    assert_eq!(error, CallError::Failed(Failure::Limit(Limit::Memory)));
+    assert!(!runtime.is_alive());
+
+    // Stack: an error of the job's, and the runtime goes on.
+    let deep = in_a_job("try { return deeper(0) } catch (e) { return e.message }");
+    let runtime = start(&deep, &timer).unwrap();
+    for _ in 0..2 {
+        let told = call(&runtime, &deep, &FakeHost::new(), &timer, json!({})).unwrap();
+        assert!(told.as_str().unwrap().contains("stack"), "{told}");
+    }
+    assert!(runtime.is_alive());
+
+    // Time: a loop in a job, and a chain of jobs with no end, neither of
+    // which the script can catch.
+    for body in [
+        "try { for (;;) {} } catch (e) { return 'caught' }",
+        "const again = () => Promise.resolve().then(again); return again()",
+    ] {
+        let endless = in_a_job(body);
+        let runtime = start(&endless, &timer).unwrap();
+        assert_eq!(
+            call_out_of_time(&runtime, &endless, &timer),
+            CallError::TimedOut,
+            "{body}"
+        );
+        assert!(!runtime.is_alive(), "{body}");
+    }
+}
+
+/// The engine keeps the last failures of jobs until others push them out:
+/// they count against the runtime's memory, whose limit ends the runtime as
+/// any other use of it does, and a runtime freed while it keeps some is
+/// freed.
+#[test]
+fn the_failures_the_engine_keeps_are_within_the_runtimes_memory() {
+    let timer = timer();
+    let failing = |kib: usize| {
+        snapshot(&[
+            (
+                "extension.toml",
+                "api = 1\nname = \"probe\"\nversion = \"1\"\nmain = \"main.js\"\n[limits]\nmemory = 8\n",
+            ),
+            (
+                "main.js",
+                &format!(
+                    "cineris.tool({{ name: 't', run: () => {{ for (let i = 0; i < 100; i++) {{ \
+                       Promise.resolve().then(() => {{ const lost = new InternalError('lost ' + i); \
+                         lost.held = new Uint8Array({kib} * 1024); throw lost }}) }} return 'on' }} }});"
+                ),
+            ),
+        ])
+    };
+    // 32 of 16 KiB are kept, of a hundred.
+    let small = failing(16);
+    let runtime = start(&small, &timer).unwrap();
+    for _ in 0..3 {
+        let result = call(&runtime, &small, &FakeHost::new(), &timer, json!({}));
+        assert_eq!(result, Ok(json!("on")));
+    }
+    drop(runtime);
+    // 32 of 1 MiB would be four times the limit.
+    let large = failing(1024);
+    let runtime = start(&large, &timer).unwrap();
+    let error = call(&runtime, &large, &FakeHost::new(), &timer, json!({})).unwrap_err();
+    assert_eq!(error, CallError::Failed(Failure::Limit(Limit::Memory)));
+}
+
+/// Running out of memory is an error that a `try` directly round it does not
+/// catch (since the engine of `rquickjs` 0.15): the runtime is torn down.
+#[test]
+fn a_try_does_not_catch_running_out_of_memory() {
+    let timer = timer();
+    let snapshot = snapshot(&[
+        (
+            "extension.toml",
+            "api = 1\nname = \"probe\"\nversion = \"1\"\nmain = \"main.js\"\n[limits]\nmemory = 8\n",
+        ),
+        (
+            "main.js",
+            "cineris.tool({ name: 't', run: () => { try { return 'x'.repeat(1 << 26).length } \
+             catch (e) { return 'caught' } } });",
+        ),
+    ]);
+    let runtime = start(&snapshot, &timer).unwrap();
+    let error = call(&runtime, &snapshot, &FakeHost::new(), &timer, json!({})).unwrap_err();
+    assert_eq!(error, CallError::Failed(Failure::Limit(Limit::Memory)));
+    assert!(!runtime.is_alive());
+}
+
+/// A module with a top-level `await` that fails before it waits: the engine
+/// tells nobody when the failure is one no script's code catches, and leaves
+/// the module's promise as it was. The harness reads what was left, for the
+/// main module and for one imported in a call.
+#[test]
+fn what_ends_a_module_before_its_first_await_is_told() {
+    let small =
+        "api = 1\nname = \"probe\"\nversion = \"1\"\nmain = \"main.js\"\n[limits]\nmemory = 8\n";
+    let timer = timer();
+    let too_much = "'x'.repeat(1 << 26).length; await 1;";
+    let internal = "throw new InternalError('the reason'); await 1;";
+
+    let main = |script: &str| {
+        let snapshot = snapshot(&[("extension.toml", small), ("main.js", script)]);
+        start(&snapshot, &timer).map(|_| ()).unwrap_err()
+    };
+    assert_eq!(main(too_much), LoadError::Limit(Limit::Memory));
+    // A job that throws and catches comes after it and takes its place.
+    let and_a_job =
+        format!("Promise.resolve().then(() => {{ try {{ null.x }} catch {{}} }}); {too_much}");
+    assert_eq!(main(&and_a_job), LoadError::Limit(Limit::Memory));
+    let told = main(internal).to_string();
+    assert!(told.contains("the reason"), "{told}");
+
+    let snapshot = snapshot(&[
+        ("extension.toml", small),
+        (
+            "main.js",
+            "cineris.tool({ name: 't', run: ({ file }) => import(file).then(() => 'read') });",
+        ),
+        ("memory.js", too_much),
+        ("internal.js", internal),
+    ]);
+    let runtime = start(&snapshot, &timer).unwrap();
+    let import = |file: &str| {
+        let input = json!({ "file": file });
+        call(&runtime, &snapshot, &FakeHost::new(), &timer, input).unwrap_err()
+    };
+    let told = import("./internal.js").to_string();
+    assert!(told.contains("the reason"), "{told}");
+    assert!(runtime.is_alive());
+    assert_eq!(
+        import("./memory.js"),
+        CallError::Failed(Failure::Limit(Limit::Memory))
+    );
+    assert!(!runtime.is_alive());
+}
+
+/// An error that throws itself when it is read ends its call as any other
+/// does, thrown at once, by an `async` function or in a job.
+#[test]
+fn an_error_that_throws_itself_when_it_is_read_ends_its_call() {
+    let timer = timer();
+    let snapshot = extension(
+        "",
+        "const make = (Kind) => { const e = Object.defineProperty(new Kind('x'), 'message', { get() { throw e } }); return e };\n\
+         cineris.tool({ name: 't', run: ({ how }) => {\n\
+           if (how === 'once') throw make(Error);\n\
+           if (how === 'async') return (async () => { throw make(Error) })();\n\
+           Promise.resolve().then(() => { throw make(InternalError) });\n\
+           return 1;\n\
+         } });",
+    );
+    let runtime = start(&snapshot, &timer).unwrap();
+    for how in ["once", "async", "job"] {
+        let input = json!({ "how": how });
+        let told = call(&runtime, &snapshot, &FakeHost::new(), &timer, input);
+        assert_eq!(told.is_ok(), how == "job", "{how}: {told:?}");
+        assert!(runtime.is_alive(), "{how}");
+    }
+}
+
+/// A limit hit while an error is read ends the runtime, whether the error was
+/// thrown at once, by an `async` function or in a job.
+#[test]
+fn a_limit_hit_while_an_error_is_read_ends_the_runtime() {
+    let timer = timer();
+    let snapshot = snapshot(&[
+        (
+            "extension.toml",
+            "api = 1\nname = \"probe\"\nversion = \"1\"\nmain = \"main.js\"\n[limits]\nmemory = 8\n",
+        ),
+        (
+            "main.js",
+            "const make = (Kind) => Object.defineProperty(new Kind('x'), 'message', { get: () => 'x'.repeat(1 << 26) });\n\
+             cineris.tool({ name: 't', run: ({ how }) => {\n\
+               if (how === 'once') throw make(Error);\n\
+               if (how === 'async') return (async () => { throw make(Error) })();\n\
+               Promise.resolve().then(() => { throw make(InternalError) });\n\
+               return 1;\n\
+             } });",
+        ),
+    ]);
+    for how in ["once", "async", "job"] {
+        let runtime = start(&snapshot, &timer).unwrap();
+        let input = json!({ "how": how });
+        assert_eq!(
+            call(&runtime, &snapshot, &FakeHost::new(), &timer, input),
+            Err(CallError::Failed(Failure::Limit(Limit::Memory))),
+            "{how}"
+        );
+        assert!(!runtime.is_alive(), "{how}");
+    }
+}
+
+/// What reading a call's result or its error runs of the script (a `toJSON`,
+/// a getter) may leave jobs behind: they are that call's, and what they fail
+/// with is never said of the next.
+#[test]
+fn jobs_that_reading_a_result_queues_are_its_own_calls() {
+    let timer = timer();
+    let snapshot = snapshot(&[
+        (
+            "extension.toml",
+            "api = 1\nname = \"probe\"\nversion = \"1\"\nmain = \"main.js\"\n[limits]\nmemory = 8\n",
+        ),
+        (
+            "main.js",
+            "const later = (job) => { Promise.resolve().then(job); return 1 };\n\
+             const internal = () => { throw new InternalError('of the first call') };\n\
+             const tooMuch = () => 'x'.repeat(1 << 26).length;\n\
+             cineris.tool({ name: 't', run: async ({ how }) => {\n\
+               if (how === 'waits') return new Promise(() => {});\n\
+               if (how === 'result') return { toJSON: () => later(internal) };\n\
+               if (how === 'error') throw Object.defineProperty(new Error('no'), 'message', { get: () => { later(internal); return 'its own' } });\n\
+               return { toJSON: () => later(tooMuch) };\n\
+             } });",
+        ),
+    ]);
+    let runtime = start(&snapshot, &timer).unwrap();
+    let run = |how: &str| {
+        let input = json!({ "how": how });
+        call(&runtime, &snapshot, &FakeHost::new(), &timer, input)
+    };
+    for first in ["result", "error"] {
+        let told = run(first);
+        assert_eq!(told.is_ok(), first == "result", "{told:?}");
+        let next = run("waits").unwrap_err().to_string();
+        assert!(next.contains("never comes"), "{next}");
+        assert!(!next.contains("of the first call"), "{next}");
+    }
+    assert_eq!(
+        run("limit"),
+        Err(CallError::Failed(Failure::Limit(Limit::Memory)))
+    );
+    assert!(!runtime.is_alive());
+}
