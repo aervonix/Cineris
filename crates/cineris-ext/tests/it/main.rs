@@ -15,6 +15,7 @@
 mod capability;
 mod checks;
 mod engine;
+mod engine_memory;
 mod examples;
 mod folder;
 mod left_running;

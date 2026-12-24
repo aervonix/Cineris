@@ -71,7 +71,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["http2", "
 # Ed25519 and HKDF for the approvals key (the signed approvals step). It is
 # in every shipped build already, as `rustls`'s crypto provider.
 ring = { version = "0.17.14", default-features = false }
-rquickjs = { version = "0.14.0", default-features = false, features = ["std", "loader"] }
+rquickjs = { version = "0.15.0", default-features = false, features = ["std", "loader"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 # The system's root certificates for extensions' fetch client, read from the
 # system's own store with nothing fetched (step 28). It has no features.

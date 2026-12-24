@@ -166,6 +166,42 @@ fn sys_ext_check_runs_a_proposal_in_a_child_that_has_shed() {
     assert!(evaluation["column"].as_u64().unwrap() > 0);
 }
 
+/// Two memory errors of the script engine before `rquickjs` 0.15
+/// (RUSTSEC-2026-0709), in the child that runs code nobody has approved: a
+/// map cleared with a walker of its own held by a record, and a registry
+/// that forgets a chain of entries, each freed once. On the engine before
+/// they ended the child, or worse.
+#[test]
+fn sys_ext_check_frees_what_a_script_drops_once() {
+    let script = "const seats = new Map([['front', null], ['back', null]]);\n\
+        let walker = seats.entries(); walker.next(); walker.next();\n\
+        seats.delete('back'); seats.set('front', { walker }); walker = null;\n\
+        seats.clear();\n\
+        const registry = new FinalizationRegistry(() => {});\n\
+        const ticket = {}, anchor = {}; let link = anchor;\n\
+        for (let i = 0; i < 4; i++) {\n\
+          const next = { i }; registry.register(link, next, ticket); link = next;\n\
+        }\n\
+        link = null;\n\
+        const forgot = registry.unregister(ticket);\n\
+        cineris.tool({ name: 't', description: 'what is left', run: () => [seats.size, forgot] });\n";
+    let answered = check(&input(
+        script,
+        &json!([{
+            "name": "what is left",
+            "target": {"tool": "t"},
+            "input": {},
+            "answers": [],
+            "expect": {"result": [0, true]}
+        }]),
+    ));
+    assert!(answered.success, "{}", answered.errors);
+    let report = &answered.report;
+    assert_eq!(report["evaluation"]["outcome"], "registered", "{report:#}");
+    assert_eq!(report["tests"][0]["passed"], true, "{report:#}");
+    answered.shed.assert_shed();
+}
+
 /// `cineris ext add` evaluates the folder it is given in the checks' child,
 /// never in its own process: the script reads its time zone, which the
 /// command's own process has from `TZ` and the child, with no environment

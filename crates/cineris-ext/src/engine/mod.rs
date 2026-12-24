@@ -1530,7 +1530,103 @@ impl From<HostError> for Failure {
 
 #[cfg(test)]
 mod tests {
-    use super::{StartWatch, starts_let_go};
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+
+    use cineris_testkit::block_on;
+    use tokio::sync::{mpsc, oneshot};
+
+    use super::thread::{self, FromThread, Invocation, QUEUED, ToThread};
+    use super::{Failure, Key, STACK_BYTES, StartWatch, Target, Watched, starts_let_go};
+    use crate::folder::Snapshot;
+
+    /// Native code that panics ends its runtime and nothing else: what the
+    /// thread keeps is freed before the runtime is, whose own check would end
+    /// the process. In a job, awaited or not, it is the failure of the call
+    /// the job is of; in a call's own code the thread unwinds, and the call
+    /// hears that it is gone. The call queued behind never runs.
+    #[test]
+    fn a_panic_in_a_job_ends_the_runtime_and_its_callers_hear_of_it() {
+        for (run, told) in [
+            (
+                "() => Promise.resolve().then(() => globalThis.__cineris_panics())",
+                true,
+            ),
+            (
+                "() => { Promise.resolve().then(() => globalThis.__cineris_panics()); return 1 }",
+                true,
+            ),
+            (
+                "() => Promise.resolve().then(() => { try { globalThis.__cineris_panics() } \
+                 catch (e) {} return 1 })",
+                true,
+            ),
+            ("() => globalThis.__cineris_panics()", false),
+        ] {
+            let files = BTreeMap::from([
+                (
+                    "extension.toml".to_owned(),
+                    b"api = 1\nname = \"probe\"\nversion = \"1\"\nmain = \"main.js\"\n".to_vec(),
+                ),
+                (
+                    "main.js".to_owned(),
+                    format!("cineris.tool({{ name: 't', run: {run} }});").into_bytes(),
+                ),
+            ]);
+            let snapshot = Arc::new(Snapshot::from_files(files));
+            let key = Key {
+                hash: snapshot.hash(),
+                extension: None,
+            };
+            let alive = Arc::new(AtomicBool::new(true));
+            let (ready, readied) = oneshot::channel();
+            let inbox = thread::spawn(
+                "probe",
+                thread::Source::Snapshot(snapshot),
+                None,
+                STACK_BYTES,
+                Arc::new(AtomicBool::new(false)),
+                thread::Alive(Arc::clone(&alive), Watched::new(key)),
+                ready,
+            )
+            .unwrap();
+            block_on(readied).unwrap().unwrap();
+            let call = || {
+                let (outbox, replies) = mpsc::unbounded_channel();
+                let sent = inbox.send(ToThread::Invoke(Invocation {
+                    target: Target::Tool("t".to_owned()),
+                    input: serde_json::json!({}),
+                    outbox,
+                    claim: Arc::new(AtomicU8::new(QUEUED)),
+                }));
+                (sent.is_ok(), replies)
+            };
+            let hold = cineris_testkit::Hold::new(super::A_CALL_IS_STARTED);
+            let (_, mut first) = call();
+            hold.reach();
+            let (queued, mut second) = call();
+            assert!(queued);
+            hold.release();
+            assert!(matches!(block_on(first.recv()), Some(FromThread::Started)));
+            let end = block_on(first.recv());
+            if told {
+                assert!(
+                    matches!(&end, Some(FromThread::Done(Err(Failure::Thrown(why))))
+                        if why.contains("inside the harness")),
+                    "{run}: {end:?}"
+                );
+            } else {
+                assert!(end.is_none(), "{run}: {end:?}");
+            }
+            assert!(block_on(second.recv()).is_none(), "{run}");
+            // Its inbox goes last, when it has said it is gone.
+            while call().0 {
+                std::thread::yield_now();
+            }
+            assert!(!alive.load(Ordering::SeqCst));
+        }
+    }
 
     /// A start's count is taken and given back by its own guard alone, on
     /// every way: let go before it began, it counts nothing until it begins,
