@@ -1383,6 +1383,22 @@ mod tests {
 
     /// Naming a failure is words alone: a run whose every failure is a known
     /// flake and fails on `main` too ends as it does with nothing known.
+    /// What was wrong before the jobs were read fails the command, whatever
+    /// the jobs say: a run whose every job is green is no pass then.
+    #[test]
+    fn a_problem_found_before_the_jobs_fails_a_run_whose_jobs_are_green() {
+        let green = job("try-linux", "success");
+        let read = |_: &Job| Ok(super::JobResult::default());
+        let end = |problems: Vec<String>| {
+            super::report_jobs(5, &[&green], None, &read, None, &mut |_| {}, problems)
+        };
+        assert_eq!(end(Vec::new()), Ok(()));
+        assert_eq!(
+            end(vec!["the A/B did not pass".to_owned()]),
+            Err("try run 5 failed: the A/B did not pass".to_owned())
+        );
+    }
+
     #[test]
     fn what_is_known_of_a_failure_changes_neither_the_verdict_nor_the_count() {
         use crate::known::Known;

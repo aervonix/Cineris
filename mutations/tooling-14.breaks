@@ -123,18 +123,9 @@ caught-by:
 [break] only-time-said-of-a-report-with-a-failed-test
 rule: The tier check says that only the time failed of no report that holds a failed test.
 file: xtask/src/tiers.rs
-in: every_tier_ran_and_passed
-find: tiers.iter().all(ran) && !cases.iter().any(|case| case.failed)
-replace: tiers.iter().all(ran)
-caught-by:
-    tiers::tests::only_the_time_failed_is_said_of_a_whole_report_with_no_failed_test
-
-[break] only-time-said-when-a-tier-ran-no-test
-rule: The tier check says that only the time failed of no report in which a tier it judges has no test.
-file: xtask/src/tiers.rs
-in: every_tier_ran_and_passed
-find: tiers.iter().all(ran) && !cases
-replace: tiers.iter().any(ran) && !cases
+in: none_failed
+find: !cases.iter().any(|case| case.failed)
+replace: !cases.is_empty()
 caught-by:
     tiers::tests::only_the_time_failed_is_said_of_a_whole_report_with_no_failed_test
 

@@ -339,7 +339,7 @@ pub(crate) fn run(arguments: &[String]) -> Result<()> {
             .map_or(root.as_path(), |archive| &archive.tree),
         &folder,
         &target,
-        "after",
+        new_side(after.is_some()),
     )?;
 
     let mut text = format!(
@@ -374,9 +374,16 @@ struct Built {
 /// Where a side is built: a folder of its own. The two trees' crates have
 /// the same names from their roots, so that in one folder cargo would take
 /// the second tree's for the first's: it judges a build script by its file's
-/// date alone, and both trees' files are there before the first build.
+/// date alone, and both trees' files are there before the first build. This
+/// checkout has one too, apart from a commit's (`--at`): its files may be
+/// older than the last commit's build.
 fn build_folder(folder: &Path, side: &str) -> PathBuf {
     folder.join(side).join("target")
+}
+
+/// The name of the new side's folder: a commit's, or this checkout's.
+fn new_side(of_a_commit: bool) -> &'static str {
+    if of_a_commit { "after" } else { "checkout" }
 }
 
 /// Builds the tree at `tree` with its symbols kept, reads them, and measures
@@ -597,10 +604,11 @@ mod tests {
     #[test]
     fn each_side_is_built_in_a_folder_of_its_own() {
         let folder = Path::new("target/size-symbols");
-        assert_ne!(
-            build_folder(folder, "before"),
-            build_folder(folder, "after")
-        );
+        let of: std::collections::BTreeSet<_> = ["before", new_side(true), new_side(false)]
+            .iter()
+            .map(|side| build_folder(folder, side))
+            .collect();
+        assert_eq!(of.len(), 3, "{of:?}");
     }
 
     #[test]

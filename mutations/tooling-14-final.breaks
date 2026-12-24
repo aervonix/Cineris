@@ -381,8 +381,8 @@ caught-by:
 rule: A run whose time is not judged still fails when a tier ran no test.
 file: xtask/src/tiers.rs
 in: report_unjudged
-find: for tier in Tier::ALL {
-replace: for tier in [Tier::Unit] {
+find: check_tiers_ran(&cases, &Tier::ALL, "the run")?;
+replace: check_tiers_ran(&cases, &[Tier::Unit], "the run")?;
 caught-by:
     tiers::tests::a_time_not_judged_passes_nowhere_but_where_it_is_asked_for
 

@@ -165,3 +165,21 @@ find: joined("; ")
 replace: if no_flake.is_empty() { return facts; } else { "; " }
 caught-by:
     known::tests::a_flake_is_said_with_what_was_read_of_main_too
+
+[break] problems-before-the-jobs-are-lost
+rule: What `try-result` found wrong before it read the jobs fails the command, whatever the jobs say.
+file: xtask/src/try_result.rs
+in: report_jobs
+find: let mut together = Vec::new();
+replace: let mut together = Vec::new(); problems.clear();
+caught-by:
+    try_result::tests::a_problem_found_before_the_jobs_fails_a_run_whose_jobs_are_green
+
+[break] final-runs-system-half-on-no-system
+rule: Both halves of a final run's Windows A/B ran on Windows, so a failure in either is compared with `main`'s runs there.
+file: xtask/src/known.rs
+in: System::of_try_job
+find: "windows" | "windows-system"
+replace: "windows"
+caught-by:
+    known::tests::a_system_is_told_by_the_runner_and_no_other_way
