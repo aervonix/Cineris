@@ -857,7 +857,7 @@ pub(crate) fn report(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const HEAD: &str = "1111111111111111111111111111111111111111";
@@ -927,7 +927,7 @@ mod tests {
         assert!(Record::parse(&whole.replace("\"ran\"", "\"passed\"")).is_err());
     }
 
-    fn read(half: Half, ended: &str, did: Did) -> HalfRead {
+    pub(crate) fn read(half: Half, ended: &str, did: Did) -> HalfRead {
         HalfRead {
             half,
             ended: Some(ended.to_owned()),
@@ -935,7 +935,7 @@ mod tests {
         }
     }
 
-    fn both(did: &Did) -> Vec<HalfRead> {
+    pub(crate) fn both(did: &Did) -> Vec<HalfRead> {
         Half::BOTH
             .iter()
             .map(|half| read(*half, "success", did.clone()))

@@ -362,6 +362,12 @@ const FINAL_PARTS: [FinalPart; 4] = [
     },
 ];
 
+/// The names of a final run's jobs, as a run has them.
+#[cfg(test)]
+pub(crate) fn final_jobs() -> impl Iterator<Item = String> {
+    FINAL_PARTS.iter().map(|part| format!("try-{}", part.job))
+}
+
 /// The ref a final run's A/B compares with when `--against` does not say.
 const FINAL_AGAINST: &str = "main";
 
