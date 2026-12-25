@@ -29,11 +29,11 @@ What `try-result` and `ci-log` say is already known of a failure. One sentence a
 - GitHub stops listing an artifact some time after it expires, so a run older than 14 days that lists no report is read as expired, and not as one that made none.
 - A pull request's run from a fork's branch named `main` is listed by `gh run list --branch main` and is left out.
 
-- 18 breaks in `mutations/tooling-14-known.breaks` for the rules above, all caught by their own tests (2026-12-23, Linux); a flake matched by its name alone is `flaky-any-binary-of-the-name` in `mutations/tooling-10.breaks`.
+- `mutations/tooling-14-known.breaks` has a break for each rule above, all caught by their own tests on a runner (run 51490997378, with the step's other lists: 105 of 105); a flake matched by its name alone is `flaky-any-binary-of-the-name` in `mutations/tooling-10.breaks`.
 
 ## Shown on real runs (2026-12-23)
 
-- `ci-log 47568097939` (a run of `main` whose Windows system tests failed), with the timestamps and logs left out:
+- `ci-log 47568097939` (a run of `main` whose Windows system tests failed), with the timestamps and logs left out (the first line now begins "Known of what … shows above"):
 
 ```text
 Known of the failures of `test-windows-system`, on windows (`--no-known` leaves this out):

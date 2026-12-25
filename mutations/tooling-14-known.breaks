@@ -201,3 +201,21 @@ find: report_jobs(run, &jobs, ended, &read, known, say, problems)
 replace: report_jobs(run, &jobs, ended, &read, known, say, problems.drain(..0).collect())
 caught-by:
     try_result::tests::a_final_runs_ab_that_did_not_pass_fails_a_run_whose_every_job_is_green
+
+[break] linux-judges-a-final-runs-ab
+rule: Asked of Linux's jobs alone, `try-result` says the verdict on a final run's A/B and does not end by it.
+file: xtask/src/try_result.rs
+in: report_run
+find: if windows {
+replace: if true {
+caught-by:
+    try_result::tests::a_final_runs_ab_that_did_not_pass_fails_a_run_whose_every_job_is_green
+
+[break] unjudged-time-explained-as-a-failure
+rule: A tier's time that was not judged is no failure to say what is known of.
+file: xtask/src/try_result.rs
+in: job_result
+find: result.notes.push(said);
+replace: result.notes.push(said); result.failures.add_tiers(&cases, os);
+caught-by:
+    try_result::tests::a_time_that_was_not_judged_is_no_failure_to_explain

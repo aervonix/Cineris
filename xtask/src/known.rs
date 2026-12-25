@@ -440,7 +440,7 @@ impl<'a> Known<'a> {
         }
         let system = failures.system;
         let mut text = format!(
-            "Known of the failures of {whose}{} (`--no-known` leaves this out):\n",
+            "Known of what {whose} shows above{} (`--no-known` leaves this out):\n",
             system.map_or_else(String::new, |system| format!(", on {}", system.name()))
         );
         for test in &failures.tests {
@@ -879,7 +879,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             text,
-            "Known of the failures of `try-windows`, on windows (`--no-known` leaves this out):\n\
+            "Known of what `try-windows` shows above, on windows (`--no-known` leaves this out):\n\
              \x20 demo::it a::b\n\
              \x20   - a known flake: docs/outstanding/a-flake.md (an item names no system)\n\
              \x20   - already failing on `main`, on windows: in 1 of the 2 run(s) read, \

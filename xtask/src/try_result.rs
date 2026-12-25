@@ -733,11 +733,14 @@ pub(crate) fn job_result(
             "Tiers, against {os:?}'s budgets:\n\n{}",
             tiers::report_text(&cases, os, request.top)
         );
-        if let Some(said) = over_unjudged(result.command.as_deref(), name, &cases, os) {
-            let _ = writeln!(result.text, "{said}\n");
-            result.notes.push(said);
+        match over_unjudged(result.command.as_deref(), name, &cases, os) {
+            Some(said) => {
+                let _ = writeln!(result.text, "{said}\n");
+                result.notes.push(said);
+            }
+            // A time nobody judged is no failure to explain.
+            None => result.failures.add_tiers(&cases, os),
         }
-        result.failures.add_tiers(&cases, os);
         failures_in(&read_text(path)?, "the tests", &mut failed);
     }
     if let Some(path) = &kept.stress {
@@ -1306,6 +1309,45 @@ mod tests {
         assert!(!every_job_ended(&queued), "no job yet");
     }
 
+    /// A tier over a budget it was not held to is noted, and is no failure
+    /// that something could be known of; the same report in a job that is
+    /// judged is one.
+    #[test]
+    fn a_time_that_was_not_judged_is_no_failure_to_explain() {
+        let of = |label: &str, command: &str| {
+            let dir = scratch(label);
+            keep(
+                &dir,
+                "w/target/nextest/ci/junit.xml",
+                "<testsuites><testsuite name=\"demo::it\" tests=\"2\">\
+                 <testcase name=\"a::quick\" classname=\"demo::it\" time=\"0.0\"/>\
+                 <testcase name=\"a::far\" classname=\"demo::it\" time=\"70.0\"/>\
+                 </testsuite></testsuites>",
+            );
+            keep(
+                &dir,
+                "tmp/try-output.log",
+                &format!("$ cargo xtask {command}\n"),
+            );
+            let result = job_result(
+                5,
+                &job("try-linux-22.04", "success"),
+                Os::Linux,
+                Some(&dir),
+                &|| Err("not asked".to_owned()),
+                &request(),
+            )
+            .unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+            (result.notes.len(), result.failures.tiers.len())
+        };
+        assert_eq!(
+            of("unjudged", "ci --tiers --top 20 --time-not-judged"),
+            (1, 0)
+        );
+        assert_eq!(of("judged", "ci --tiers --top 20"), (0, 1));
+    }
+
     /// A final run's tests on 22.04 that took longer than the budgets are
     /// not read as a clean time, and a job that is judged says it itself.
     #[test]
@@ -1417,8 +1459,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Naming a failure is words alone: a run whose every failure is a known
-    /// flake and fails on `main` too ends as it does with nothing known.
     /// What was wrong before the jobs were read fails the command, whatever
     /// the jobs say: a run whose every job is green is no pass then.
     #[test]
@@ -1504,11 +1544,18 @@ mod tests {
             let first = said.find("A/B: NOT PASSED").unwrap();
             assert!(first < said.find("is green").unwrap(), "{said}");
             assert!(!said.contains("nothing failed"), "{said}");
-            // Windows' jobs alone say it too; Linux's are not its judge.
+            // Windows' jobs alone say it too; Linux's are not its judge, and
+            // show no tables.
             assert!(end(halves, Some("windows")).0.is_err());
+            let (ended, said) = end(halves, Some("linux"));
+            assert_eq!(ended, Ok(()), "{said}");
+            assert!(said.contains("A/B: NOT PASSED"), "{said}");
+            assert!(!said.contains("the tables"), "{said}");
         }
     }
 
+    /// Naming a failure is words alone: a run whose every failure is a known
+    /// flake and fails on `main` too ends as it does with nothing known.
     #[test]
     fn what_is_known_of_a_failure_changes_neither_the_verdict_nor_the_count() {
         use crate::known::Known;
