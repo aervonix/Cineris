@@ -1,0 +1,191 @@
+# The shipped build at `opt-level = "z"`, and what stays at "s" (decision
+# 0036): the rule that ties the manifest's levels to the decision's table.
+
+[break] opt-levels-any-whole-level
+rule: The whole profile is at "z": another level fails.
+file: xtask/src/rules/opt_levels.rs
+in: check
+find: != Some(WHOLE)
+replace: == Some("")
+caught-by:
+    rules::opt_levels::tests::a_profile_not_at_z_fails
+
+[break] opt-levels-row-without-override
+rule: A row whose package has no override fails: its hot path is built at "z".
+file: xtask/src/rules/opt_levels.rs
+in: check
+find: if !levels.packages.contains_key(&package) {
+replace: if false {
+caught-by:
+    rules::opt_levels::tests::an_exception_on_one_side_only_fails
+
+[break] opt-levels-override-without-row
+rule: An override with no row fails: nobody said what showed it hot.
+file: xtask/src/rules/opt_levels.rs
+in: check
+find: } else if !listed.contains(package) {
+replace: } else if false {
+caught-by:
+    rules::opt_levels::tests::an_exception_on_one_side_only_fails
+
+[break] opt-levels-exception-at-any-level
+rule: An exception is at "s": one at another level fails.
+file: xtask/src/rules/opt_levels.rs
+in: check
+find: let what = if level != KEPT {
+replace: let what = if level.is_empty() {
+caught-by:
+    rules::opt_levels::tests::an_exception_at_another_level_or_of_no_package_fails
+
+[break] opt-levels-exception-of-no-package
+rule: An override of a package that is not there fails: it changes nothing.
+file: xtask/src/rules/opt_levels.rs
+in: check
+find: !packages.contains(package.as_str())
+replace: packages.is_empty()
+caught-by:
+    rules::opt_levels::tests::an_exception_at_another_level_or_of_no_package_fails
+
+[break] opt-levels-dist-has-its-own
+rule: `dist` sets no level of its own: it ships what `release` measures.
+file: xtask/src/rules/opt_levels.rs
+in: levels
+find: ["profile", "dist", .., "opt-level"]
+replace: ["profile", "dist", "never", "opt-level"]
+caught-by:
+    rules::opt_levels::tests::a_level_of_dists_own_fails
+
+[break] opt-levels-inline-table-unread
+rule: A level in an inline table, which the rule cannot read, fails.
+file: xtask/src/rules/opt_levels.rs
+in: levels
+find: if value.starts_with('{')
+replace: if value.starts_with("{{")
+caught-by:
+    rules::opt_levels::tests::a_level_in_an_inline_table_fails
+
+[break] opt-levels-third-party-reaches-ours
+rule: The third-party crates' override does not put a crate of the workspace at "s".
+file: xtask/src/rules/opt_levels.rs
+in: Levels::at_s
+find: .get(package)
+replace: .get(package).or(self.packages.get("*"))
+caught-by:
+    rules::opt_levels::tests::the_third_party_crates_are_one_exception
+
+[break] opt-levels-unreadable-row
+rule: A row whose package cannot be read fails at its line.
+file: xtask/src/rules/opt_levels.rs
+in: check
+find: cells(row).and_then(|cells| code(cells.first()?))
+replace: cells(row).and_then(|cells| cells.first().map(|cell| cell.trim_matches('`').to_owned()))
+caught-by:
+    rules::opt_levels::tests::a_table_the_rule_cannot_read_fails
+
+[break] kept-inline-caller-at-z
+rule: A crate that calls a kept function hot is at "s" too.
+file: xtask/src/rules/kept_inline.rs
+in: check
+find: !levels.at_s(caller)
+replace: caller.is_empty()
+caught-by:
+    rules::kept_inline::tests::a_kept_function_whose_caller_is_not_at_s_fails
+
+[break] kept-inline-caller-unread
+rule: A row whose callers cannot be read fails: unread, their levels would go unchecked.
+file: xtask/src/rules/kept_inline.rs
+in: listed
+find: .collect::<Option<Vec<String>>>()
+replace: .collect::<Option<Vec<String>>>().or(Some(Vec::new()))
+caught-by:
+    rules::kept_inline::tests::a_row_the_rule_cannot_read_fails
+
+[break] opt-levels-dist-inherits-anything
+rule: `dist` inherits `release`: another profile's levels were measured by nobody.
+file: xtask/src/rules/opt_levels.rs
+in: check
+find: != Some("release")
+replace: == Some("")
+caught-by:
+    rules::opt_levels::tests::a_dist_that_inherits_another_profile_fails
+
+[break] opt-levels-level-anywhere
+rule: A level at a place the rule does not know fails.
+file: xtask/src/rules/opt_levels.rs
+in: levels
+find: ["profile", "release", .., "opt-level"]
+replace: ["profile", "release", "never", "opt-level"]
+caught-by:
+    rules::opt_levels::tests::a_level_in_an_inline_table_fails
+
+[break] opt-levels-escaped-name
+rule: A name with an escape in it, which could spell any table, fails.
+file: xtask/src/rules/opt_levels.rs
+in: levels
+find: name.contains('\\')
+replace: name.is_empty()
+caught-by:
+    rules::opt_levels::tests::a_name_with_an_escape_fails
+
+[break] opt-levels-cargos-configuration
+rule: Cargo's configuration sets no profile: it would count over the manifest's.
+file: xtask/src/rules/opt_levels.rs
+in: profiles_in
+find: name == "profile"
+replace: name == "profiles"
+caught-by:
+    rules::opt_levels::tests::a_profile_in_cargos_configuration_fails
+
+[break] opt-levels-table-in-a-fence
+rule: A table in a code fence is an example, and its rows count for nothing.
+file: xtask/src/rules/kept_inline.rs
+in: table_rows
+find: if let Some(end) = hidden
+replace: if let Some(end) = hidden.filter(|_| false)
+caught-by:
+    rules::opt_levels::tests::a_table_in_a_code_fence_is_not_the_table
+
+[break] opt-levels-configuration-names-a-file
+rule: Cargo's configuration names no other file, which could set a profile.
+file: xtask/src/rules/opt_levels.rs
+in: profiles_in
+find: name == "include"
+replace: name == "includes"
+caught-by:
+    rules::opt_levels::tests::a_profile_in_cargos_configuration_fails
+
+[break] opt-levels-level-in-the-flags
+rule: Cargo's configuration gives no level in the compiler's flags.
+file: xtask/src/rules/opt_levels.rs
+in: profiles_in
+find: line.contains("opt-level")
+replace: line.is_empty()
+caught-by:
+    rules::opt_levels::tests::a_profile_in_cargos_configuration_fails
+
+[break] opt-levels-escape-in-the-configuration
+rule: A name with an escape in it in cargo's configuration, which could spell `profile`, fails.
+file: xtask/src/rules/opt_levels.rs
+in: profiles_in
+find: name.contains('\\')
+replace: name.is_empty()
+caught-by:
+    rules::opt_levels::tests::a_profile_in_cargos_configuration_fails
+
+[break] opt-levels-second-configuration
+rule: No other configuration of cargo's is tracked: its old name is read before the one the rule reads.
+file: xtask/src/rules/opt_levels.rs
+in: check_config
+find: name.ends_with(&format!("/{config}"))
+replace: name.is_empty()
+caught-by:
+    rules::opt_levels::tests::a_second_configuration_of_cargos_fails
+
+[break] opt-levels-value-twice
+rule: A value given twice fails: one of the two is text in a string.
+file: xtask/src/rules/opt_levels.rs
+in: levels
+find: if let Some((_, first)) = twice
+replace: if let Some((_, first)) = twice.filter(|_| false)
+caught-by:
+    rules::opt_levels::tests::a_value_given_twice_fails

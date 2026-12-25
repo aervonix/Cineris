@@ -1,9 +1,11 @@
 //! A function kept inline under decision 0036: one of a crate built at
 //! `opt-level = "z"` that a hot path of another crate calls. Marked
-//! `#[inline]`, it is built in the crate that calls it, at "s". The
-//! decision's table names each, with the measurement that found it hot; the
-//! rule fails when a function the table names is gone, names two items, or
-//! has lost its `#[inline]` (`#[inline(never)]` keeps nothing inline), and
+//! `#[inline]`, it is built in the crate that calls it, at that crate's
+//! level. The decision's table names each, with the crates whose hot paths
+//! call it and the measurement that found it hot; the rule fails when a
+//! function the table names is gone, names two items, or has lost its
+//! `#[inline]` (`#[inline(never)]` keeps nothing inline), when a crate that
+//! calls it is not kept at "s" (the function would go to "z" with it), and
 //! when a row of the table cannot be read or the table names none, so that
 //! a rename or a tidy-up cannot move a hot path to "z" unmeasured (step 29's
 //! close). If no crate is built at "z" any more, the section goes, and this
@@ -13,6 +15,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use super::Violation;
+use super::opt_levels::Levels;
 use crate::mutate::lex::{self, Token};
 
 /// The page whose table lists the functions kept inline.
@@ -29,6 +32,8 @@ struct Kept {
     item: String,
     /// The file, relative to the repository root.
     file: String,
+    /// The crates whose hot paths call it, whose level it is built at.
+    callers: Vec<String>,
     /// The row's line on the page.
     line: usize,
 }
@@ -42,7 +47,7 @@ enum Row {
 }
 
 /// The cells of a table's row, or `None` for a line that is no row.
-fn cells(line: &str) -> Option<Vec<&str>> {
+pub(super) fn cells(line: &str) -> Option<Vec<&str>> {
     let row = line.trim().strip_prefix('|')?;
     let row = row.strip_suffix('|').unwrap_or(row);
     Some(row.split('|').map(str::trim).collect())
@@ -57,43 +62,79 @@ fn separator(line: &str) -> bool {
     })
 }
 
-/// The rows of the section's table, its header and separator left out: the
-/// first two cells of each are the function and its `.rs` file, each in
-/// backquotes. `None` when the section is not on the page.
-fn listed(page: &str) -> Option<Vec<Row>> {
+/// The rows of the table under `section` on `page`, each with its line's
+/// number, its header and separator left out, and what stands in a code
+/// fence, which is an example, or in a comment, which nobody reads. `None`
+/// when the section is not on the page.
+pub(super) fn table_rows<'a>(page: &'a str, section: &str) -> Option<Vec<(usize, &'a str)>> {
     let mut lines = page.lines().enumerate();
     lines
         .by_ref()
-        .find(|(_, line)| line.trim_end() == SECTION)?;
+        .find(|(_, line)| line.trim_end() == section)?;
     let section: Vec<(usize, &str)> = lines
         .take_while(|(_, line)| !line.starts_with("## "))
         .collect();
-    let code = |cell: &str| {
-        cell.strip_prefix('`')
-            .and_then(|cell| cell.strip_suffix('`'))
-            .filter(|inside| !inside.is_empty() && !inside.contains('`'))
-            .map(str::to_owned)
-    };
     let mut rows = Vec::new();
+    let mut hidden: Option<&str> = None;
     for (at, &(index, line)) in section.iter().enumerate() {
-        let Some(cells) = cells(line) else {
-            continue;
-        };
-        // The header is the row just before the separator.
-        let header = section.get(at + 1).is_some_and(|(_, next)| separator(next));
-        if header || separator(line) {
+        let start = line.trim_start();
+        if let Some(end) = hidden {
+            if start.contains(end) {
+                hidden = None;
+            }
             continue;
         }
+        hidden = [("```", "```"), ("~~~", "~~~"), ("<!--", "-->")]
+            .into_iter()
+            .find(|(open, _)| start.starts_with(open))
+            .filter(|(open, end)| !start[open.len()..].contains(end))
+            .map(|(_, end)| end);
+        if hidden.is_some() {
+            continue;
+        }
+        // The header is the row just before the separator.
+        let header = section.get(at + 1).is_some_and(|(_, next)| separator(next));
+        if cells(line).is_some() && !header && !separator(line) {
+            rows.push((index + 1, line));
+        }
+    }
+    Some(rows)
+}
+
+/// What a cell that is one piece of code, in backquotes, holds.
+pub(super) fn code(cell: &str) -> Option<String> {
+    cell.strip_prefix('`')
+        .and_then(|cell| cell.strip_suffix('`'))
+        .filter(|inside| !inside.is_empty() && !inside.contains('`'))
+        .map(str::to_owned)
+}
+
+/// The rows of the section's table: the first three cells of each are the
+/// function, its `.rs` file and the crates whose hot paths call it, each in
+/// backquotes. `None` when the section is not on the page.
+fn listed(page: &str) -> Option<Vec<Row>> {
+    let mut rows = Vec::new();
+    for (line, row) in table_rows(page, SECTION)? {
+        let cells = cells(row).unwrap_or_default();
+        let callers = cells.get(2).and_then(|cell| {
+            cell.split(',')
+                .map(|caller| code(caller.trim()))
+                .collect::<Option<Vec<String>>>()
+        });
         match (
             cells.first().and_then(|cell| code(cell)),
             cells.get(1).and_then(|cell| code(cell)),
+            callers,
         ) {
-            (Some(item), Some(file)) if file.ends_with(".rs") => rows.push(Row::Kept(Kept {
-                item,
-                file,
-                line: index + 1,
-            })),
-            _ => rows.push(Row::Unreadable(index + 1)),
+            (Some(item), Some(file), Some(callers)) if file.ends_with(".rs") => {
+                rows.push(Row::Kept(Kept {
+                    item,
+                    file,
+                    callers,
+                    line,
+                }));
+            }
+            _ => rows.push(Row::Unreadable(line)),
         }
     }
     Some(rows)
@@ -159,8 +200,13 @@ fn keeps_inline(texts: &[&str]) -> bool {
     matches!(texts, ["inline"] | ["inline", "(", "always", ")"])
 }
 
-/// Checks each function the page's table names against `sources`.
-pub(super) fn check(sources: &BTreeMap<String, String>, page: Option<&str>) -> Vec<Violation> {
+/// Checks each function the page's table names against `sources`, and the
+/// crates that call it against the manifest's `levels`.
+pub(super) fn check(
+    sources: &BTreeMap<String, String>,
+    levels: &Levels,
+    page: Option<&str>,
+) -> Vec<Violation> {
     let Some(rows) = page.and_then(listed) else {
         return vec![Violation::new(
             PAGE,
@@ -204,12 +250,27 @@ pub(super) fn check(sources: &BTreeMap<String, String>, page: Option<&str>) -> V
                     format!(
                         "a row of `{SECTION}` that the rule cannot read, whose function is then \
                          not checked: its first cell is the function in backquotes (`Type::name` \
-                         for a method), and its second the `.rs` file it is in, in backquotes."
+                         for a method), its second the `.rs` file it is in, in backquotes, and \
+                         its third the crates that call it hot, each in backquotes, with commas \
+                         between."
                     ),
                 ));
                 continue;
             }
         };
+        for caller in row.callers.iter().filter(|caller| !levels.at_s(caller)) {
+            violations.push(Violation::new(
+                PAGE,
+                Some(row.line),
+                format!(
+                    "`{}` is kept inline for `{caller}`, which is not built at \"s\": inlined \
+                     there, it is built at \"z\" all the same. Keep `{caller}` at \"s\" (`{}`), or \
+                     take it out of the row with a measurement that shows its path is not slower.",
+                    row.item,
+                    super::opt_levels::MANIFEST
+                ),
+            ));
+        }
         let Some(source) = sources.get(&row.file) else {
             violations.push(at_row(
                 row,
@@ -274,17 +335,26 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::check;
+    use crate::rules::opt_levels::levels;
 
     const FILE: &str = "crates/cineris-protocol/src/message.rs";
 
-    const PAGE: &str = "# 0036\n\n## Functions kept inline\n\n| Function | File | Why |\n|---|---|---|\n\
-                        | `write` | `crates/cineris-protocol/src/message.rs` | hot |\n\
-                        | `Framed::new` | `crates/cineris-protocol/src/message.rs` | hot |\n\
+    const PAGE: &str = "# 0036\n\n## Functions kept inline\n\n| Function | File | Called from | Why |\n|---|---|---|---|\n\
+                        | `write` | `crates/cineris-protocol/src/message.rs` | `cineris-llm` | hot |\n\
+                        | `Framed::new` | `crates/cineris-protocol/src/message.rs` | `cineris-llm`, `cineris-core` | hot |\n\
                         \n## Why\n\n| `gone` | `crates/cineris-protocol/src/message.rs` | not read |\n";
 
+    const MANIFEST: &str = "[profile.release]\nopt-level = \"z\"\n\
+                            [profile.release.package.cineris-llm]\nopt-level = \"s\"\n\
+                            [profile.release.package.cineris-core]\nopt-level = \"s\"\n";
+
     fn found(source: &str, page: Option<&str>) -> Vec<String> {
+        found_with(source, MANIFEST, page)
+    }
+
+    fn found_with(source: &str, manifest: &str, page: Option<&str>) -> Vec<String> {
         let sources = BTreeMap::from([(FILE.to_owned(), source.to_owned())]);
-        check(&sources, page)
+        check(&sources, &levels(manifest), page)
             .iter()
             .map(ToString::to_string)
             .collect()
@@ -369,7 +439,7 @@ mod tests {
             not_a_function[0].contains("is not a function"),
             "{not_a_function:#?}"
         );
-        let elsewhere = check(&BTreeMap::new(), Some(PAGE));
+        let elsewhere = check(&BTreeMap::new(), &levels(MANIFEST), Some(PAGE));
         assert_eq!(elsewhere.len(), 2, "{elsewhere:#?}");
         assert!(
             elsewhere[0].message.contains("not a tracked Rust file"),
@@ -384,6 +454,23 @@ mod tests {
         assert_eq!(found("fn write() {}\n", None).len(), 1);
     }
 
+    /// A crate that calls a kept function hot is at "s" too: one with no
+    /// override, or one at another level, builds it at "z" all the same, and
+    /// fails at the row, each such crate by its name.
+    #[test]
+    fn a_kept_function_whose_caller_is_not_at_s_fails() {
+        let source = "#[inline]\nfn write() {}\nimpl Framed {\n    #[inline]\n    fn new() {}\n}\n";
+        let without = MANIFEST.replace("cineris-core", "cineris-tui");
+        let one = found_with(source, &without, Some(PAGE));
+        assert_eq!(one.len(), 1, "{one:#?}");
+        assert!(
+            one[0].contains(":8: `Framed::new` is kept inline for `cineris-core`, which is not"),
+            "{one:#?}"
+        );
+        let all = found_with(source, "[profile.release]\nopt-level = \"z\"\n", Some(PAGE));
+        assert_eq!(all.len(), 3, "{all:#?}");
+    }
+
     /// A row the rule cannot read fails at its line, as it would otherwise
     /// go unchecked: a function or a file out of backquotes, a file that is
     /// not Rust. So does a table that names no function.
@@ -391,12 +478,15 @@ mod tests {
     fn a_row_the_rule_cannot_read_fails() {
         let source = "#[inline]\nfn write() {}\n";
         for row in [
-            "| write | `crates/cineris-protocol/src/message.rs` | hot |",
-            "| `write` | crates/cineris-protocol/src/message.rs | hot |",
-            "| `write` | `crates/cineris-protocol/src/message.r` | hot |",
+            "| write | `crates/cineris-protocol/src/message.rs` | `cineris-llm` | hot |",
+            "| `write` | crates/cineris-protocol/src/message.rs | `cineris-llm` | hot |",
+            "| `write` | `crates/cineris-protocol/src/message.r` | `cineris-llm` | hot |",
+            "| `write` | `crates/cineris-protocol/src/message.rs` | every protocol | hot |",
+            "| `write` | `crates/cineris-protocol/src/message.rs` | `cineris-llm`, others | hot |",
+            "| `write` | `crates/cineris-protocol/src/message.rs` |",
         ] {
             let page = format!(
-                "# 0036\n\n## Functions kept inline\n\n| Function | File | Why |\n|---|---|---|\n{row}\n"
+                "# 0036\n\n## Functions kept inline\n\n| Function | File | Called from | Why |\n|---|---|---|---|\n{row}\n"
             );
             let found = found(source, Some(&page));
             assert_eq!(found.len(), 1, "{row}: {found:#?}");
@@ -410,7 +500,7 @@ mod tests {
         let empty = found(
             source,
             Some(
-                "# 0036\n\n## Functions kept inline\n\n| Function | File | Why |\n|---|---|---|\n\n## Why\n",
+                "# 0036\n\n## Functions kept inline\n\n| Function | File | Called from | Why |\n|---|---|---|---|\n\n## Why\n",
             ),
         );
         assert_eq!(empty.len(), 1, "{empty:#?}");

@@ -20,6 +20,7 @@ mod kept_inline;
 mod layout;
 mod links;
 mod makers;
+mod opt_levels;
 mod pty_keys;
 mod public_words;
 mod rust_source;
@@ -79,7 +80,15 @@ pub(crate) fn check_repository(root: &Path) -> Result<Vec<Violation>> {
     let page = fs::read_to_string(root.join(rust_source::STARTS_PAGE)).ok();
     violations.extend(rust_source::process_starts(&sources, page.as_deref()));
     let decision = fs::read_to_string(root.join(kept_inline::PAGE)).ok();
-    violations.extend(kept_inline::check(&sources, decision.as_deref()));
+    let read = |file: &str| {
+        fs::read_to_string(root.join(file))
+            .map_err(|error| format!("could not read {file}: {error}"))
+    };
+    let (manifest, lock) = (read(opt_levels::MANIFEST)?, read(opt_levels::LOCK)?);
+    violations.extend(opt_levels::check(&manifest, &lock, decision.as_deref()));
+    violations.extend(opt_levels::check_config(&read(opt_levels::CONFIG)?, &files));
+    let levels = opt_levels::levels(&manifest);
+    violations.extend(kept_inline::check(&sources, &levels, decision.as_deref()));
     violations.extend(check_docs(root, &files, &names)?);
 
     let metadata = workspace::metadata(root)?;

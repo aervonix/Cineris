@@ -329,24 +329,74 @@ opt-level = 2
 opt-level = 2
 
 # Optimised for size, as the shipped binary is (decision 0036): `dist`
-# inherits the level, so every measurement made in `release` (`cargo xtask
-# perf`, the `perf_` tests, `try -f profile=release`) runs code optimised as
-# the shipped binary's is. What differs from `dist` is only the linking:
-# thin LTO over 16 units, which builds in a fraction of the time.
+# inherits the level and every override below, so each measurement made in
+# `release` (`cargo xtask perf`, the `perf_` tests, `try -f
+# profile=release`) runs code optimised as the shipped binary's is. What
+# differs from `dist` is only the linking: thin LTO over 16 units, which
+# builds in a fraction of the time.
 [profile.release]
-opt-level = "s"
+opt-level = "z"
 lto = "thin"
 codegen-units = 16
 debug = false
 
-# The protocol's types, built for size: it saves about 135 KB of the Linux
-# binary and 88 KB of Windows', and almost none of the crate's code is hot,
-# being the derived code that writes and reads its types. The few functions
-# that another crate's hot path calls are `#[inline]`, so that they are built
-# at "s" where they are called; decision 0036, "Functions kept inline", lists
-# them and `cargo xtask rules` holds them to it.
-[profile.release.package.cineris-protocol]
-opt-level = "z"
+# What stays at "s": code that a measurement showed hot, and slower at "z".
+# Decision 0036, "Kept at "s"", has a row for each with what showed it and
+# what it costs, and `cargo xtask rules` holds this list and that table to
+# each other. `cineris-cli` is not to be one of them: at "s" it makes the
+# Linux binary over 5 MB larger, past its budget.
+
+# Every third-party crate: the regex and search engines, JSON, TOML, the
+# hash, the diff, the highlighter and the text tables are under every path
+# below, and keeping only those costs 12 KB less on Linux than keeping all.
+[profile.release.package."*"]
+opt-level = "s"
+
+# The words, widths, paths and hashes every other crate's hot loop runs on:
+# at "z" the views' frame, a permission decision and the prompt's section 5
+# stay slow whatever their own crates are at.
+[profile.release.package.cineris-base]
+opt-level = "s"
+
+# Every frame's drawing.
+[profile.release.package.cineris-term]
+opt-level = "s"
+
+# The first frame, and a key's frame with many files listed.
+[profile.release.package.cineris-tui]
+opt-level = "s"
+
+# The files read and checked at each start, and looked at on a key.
+[profile.release.package.cineris-config]
+opt-level = "s"
+
+# A permission decision, on every tool call's path.
+[profile.release.package.cineris-policy]
+opt-level = "s"
+
+# A session's log: opened, listed and appended to.
+[profile.release.package.cineris-session]
+opt-level = "s"
+
+# The usage panel's report from a year of history.
+[profile.release.package.cineris-stats]
+opt-level = "s"
+
+# What is known about a project, and the look at each command.
+[profile.release.package.cineris-knowledge]
+opt-level = "s"
+
+# A provider's stream read, and a request written.
+[profile.release.package.cineris-llm]
+opt-level = "s"
+
+# The index's pass and the map.
+[profile.release.package.cineris-index]
+opt-level = "s"
+
+# The search, and a changed file's diff.
+[profile.release.package.cineris-tools]
+opt-level = "s"
 
 # Published binaries. Build them with `cargo xtask size` (or, from step 34,
 # `cargo xtask dist`), which also takes the build machine's folders out of

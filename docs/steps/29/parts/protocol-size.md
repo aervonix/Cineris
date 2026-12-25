@@ -17,7 +17,7 @@ Ten rounds taken cold, with the same side first in each, had put the session at 
 
 ## Breaks
 
-`mutations/step-29-protocol-size.breaks`: eight breaks of the rule, each caught by its tests.
+In `mutations/step-29.breaks`, under the part `protocol-size`: eight breaks of the rule, each caught by its tests.
 
 ## Left open
 
