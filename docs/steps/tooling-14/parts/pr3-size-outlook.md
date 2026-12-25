@@ -40,6 +40,8 @@ Two finished pull requests waited a day because nothing had sized them together 
 | Round 2: `try-result`'s verdict on what it found before the jobs could be lost when this branch met pull request 2 | The part that reads the jobs is given what was found before them. After the rebase the whole way from the halves to the end is one function (`try_result::report_run`), and a test walks it with a final run whose jobs are green and whose A/B did not pass |
 | Round 2: a pull request of several commits that merged as one is not known again | Said in testing-and-ci.md |
 
-The breaks are in `mutations/tooling-14-size.breaks`; the 12 of the first round were all caught on a runner (run 51456451710).
+The breaks are in `mutations/tooling-14-size.breaks`; all of them were caught on a runner (run 51490997378). The stack's test, which Windows' blocking job leaves to the nightly, passed on a Windows runner (run 51479658621).
+
+On a Linux runner, with `main` at 60a1e2e1 (run 51491000695): `main` 20,446,712 bytes, 520 under the 19.5 MiB line, and 19,566,072 with `worktree-step-size-z-sizes` on top, 880,640 fewer.
 
 `combine.rs` is not on the list of files that take a pull request's size (`.github/actions/changes`): `--stack` uses it, and the size job does not run `--stack`.
