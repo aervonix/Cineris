@@ -64,7 +64,7 @@ All on commit 5dbab519, before its rebase onto a later `main`; 2026-12-23. The t
 
 The same commit and the same 6,696 and 493 tests, all passed. The cause of tier 2's difference was not looked for. The maintainers decided that a final run does not judge time there: `test-linux`, its budgets and the line at which a tier fails are as they were, and the job reports its tiers beside their budgets with a warning (`tiers::report_unjudged`, which shares no verdict with the required jobs' check).
 
-On commit 986a334a, rebased onto a later `main`, the full final run took 22 minutes (51483447129: tiers 1 and 2 in 22, tier 3 in 18, the other two in 5 each), and on commit de715fb43 29 (51479696746). Linux 22.04 was over its budgets in both, and passed.
+On commit 986a334a, rebased onto a later `main`, the full final run took 22 minutes (51483447129: tiers 1 and 2 in 22, tier 3 in 18, the other two in 5 each), and on commit de715fb43 29 (51479696746). Linux 22.04 was over its budgets in both, and passed. The full final run of pull request 192 took 36 (51713370772), on slower runners: tier 2 read 71.8 and 72.6 s above the start on its two sides, where the first run of this table read 52.5 and 52.6. So a full final run takes 22 to 36 minutes, by the runners it draws, and its two trees agree on each.
 
 ## A run that ends when its command does
 

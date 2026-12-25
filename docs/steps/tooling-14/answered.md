@@ -10,3 +10,20 @@ This step is not a numbered step of the build plan. Three things made the last r
 
 - **What may change in `ci.yml`.** New outputs, a job's condition and steps inside existing jobs. No job is added, removed or renamed, and the six required checks keep their names and what they pass and fail on.
 - **The size job after a red run.** It runs when the only thing that failed is a tier's time, and after no other failure; `ts-client` stays as it is.
+- **What a final run leaves out.** Documentation is told by its place and not by `.md`; a change to the workflows, the actions or the rule's own files is a full run; `xtask` does not count as a reader of documentation; a dispatched run is narrow unless `--full` is given, and an A/B is reused only when `--reuse` names it. The first line always says which of the three a run was. The Linux 22.04 tests are never narrowed.
+- **Linux 22.04's time in a final run** is reported beside its budgets and not judged: a final run asks whether the tests pass on that kernel. `test-linux`, its budgets and the failure line stay as they are.
+- **A `try` run on Windows writes its output to a file,** and a log that is not live is a fair price for a job that ends when its command does. What a run leaves behind is named and never ended in silence.
+- **The Linux test job keeps the main branch's build** as Windows' does, saved by `main` alone: added to the step when a pull request that changed `Cargo.lock` was stopped at its five minutes twice.
+
+## The close (2026-12-25)
+
+| Part | Merged in | Its record |
+|---|---|---|
+| Windows' budgets, and the size after a failure on time alone | #187 | [pr1-budgets-and-size.md](parts/pr1-budgets-and-size.md) |
+| The Linux build cache | #189 | [linux-build-cache.md](parts/linux-build-cache.md) |
+| A lighter final run, 22.04's time, and a Windows run that ends | #191 | [pr2-a-lighter-final.md](parts/pr2-a-lighter-final.md) |
+| The size outlook, known failures named, and a Linux tier that ran no test | #192 | [pr3-size-outlook.md](parts/pr3-size-outlook.md), [pr3-known-failures.md](parts/pr3-known-failures.md), [pr3-empty-tier.md](parts/pr3-empty-tier.md) |
+
+Each was read by an independent reviewer, and the changes since were read again; each finding was fixed with a test, or is said in the record to be left. The CI times are in [ci.md](ci.md).
+
+**Left open:** what leaves a `git` running on Windows ([a-test-leaves-a-git-behind-on-windows](../../outstanding/a-test-leaves-a-git-behind-on-windows.md)); Windows' tier budgets, until step 33 ([the-windows-integration-tier-is-over-its-budget-on-main](../../outstanding/the-windows-integration-tier-is-over-its-budget-on-main.md)); and what remains of the build cache after a new lockfile ([rust-cache-drops-third-party-crates-a-week-old-on-a-new-lockfile](../../outstanding/rust-cache-drops-third-party-crates-a-week-old-on-a-new-lockfile.md)). `a-size-build-without-a-feature`, `windows-tier-2-at-its-budget` and `main-windows-tiers-over-budget-on-slow-runners` are settled.
