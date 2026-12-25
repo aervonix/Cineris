@@ -208,7 +208,7 @@ Ranked by bytes against risk. Each figure is Linux musl; Windows is about the sa
 
 `opt-level = "z"` for ten library crates of ours that no hot path runs through (`cineris-agent`, `-base`, `-config`, `-core`, `-knowledge`, `-policy`, `-rpc`, `-sandbox`, `-session`, `-stats`), set on `release` so that the perf tools measure it: **Linux −315,392, Windows −503,808.** It was built as a commit of its own, and dropped by the maintainers on the costs below.
 
-- **The binary's own crate must stay at "s":** `cineris-cli` alone at "z" made the binary **3.5 MB larger** (18,031,472 against 14,506,416 on the reference machine): its level is what the fat-LTO link is made at.
+- **The binary's own crate must stay at "s":** `cineris-cli` alone at "z" made the binary **3.5 MB larger** (18,031,472 against 14,506,416 on the reference machine): its level is what the fat-LTO link is made at. **No longer so** (since the size z step, below): with most crates at "z", it is at "s" that this crate makes the binary larger, by 4.4 MB on Linux over the tree before.
 - `cineris-config` alone at "z" saved 8,192 bytes; the cold third-party crates (TOML, TLS, HTTP) added to the ten saved 69,600 more.
 
 Its speed, against the tree without it:
@@ -311,3 +311,116 @@ After the signed approvals' third pull request and the first fixes of step 30's 
 **A generic can carry "z" out of the crate.** A second profile, of the shipped build with its symbol table kept, found `next_code_point` standing alone as a function (59 of about 20,900 samples) in C″ and not at "s": its caller was `str::trim_start_matches` with `char::is_whitespace`, called by the index's extraction and by `cineris-llm`'s check of a stored block, and running in its "z" form. At "s" and "z" the compiler shares generic instantiations between crates, a crate using the copy that a crate it is built on has already built, and the index and `cineris-llm` are built on the protocol (the index through `cineris-base`): they used the protocol's copy, from `Framed::new`'s `trim_start`. `Framed::new` trims through a closure of its own now, whose instantiation no other crate needs, and in the symbols that instantiation is back to its size at "s" (298 bytes). `next_code_point` still stands alone, but only the protocol's own functions call it: `ReasoningPart::new`, and the protocol's copy of `Chars::next`, which `in_backticks` and `on_one_line` call (each other crate has its own). Others of the generics the protocol builds moved in the symbols, serde_json's writer and reader of a `Value` and the nodes of a `BTreeMap` of them among them, and showed on no path measured. To look for such a case: compare the symbols of `cargo xtask size --breakdown`'s unstripped build with the tree's at "s", and find the callers of each that moved in its disassembly.
 
 **A profile of the shipped build** needs its symbol table: `CARGO_PROFILE_DIST_STRIP=none` with the `--profile dist` build, which changes no code. Under WSL 2 the profiler recorded no time off the processor, even with context switches recorded: what a thread waited on cannot be read there.
+
+## The size z step: the whole profile at "z", and "s" for what it slows (2026-12-25)
+
+The owner spent the next reserve of [decision 0039](../decisions/0039-the-binary-s-budgets-are-20-mib-on-linux-and-25-on-windows.md): `opt-level = "z"` for the whole profile, with every path that a measurement shows slower kept at "s". The exceptions, what showed each hot and what each costs are in [decision 0036](../decisions/0036-the-shipped-binary-is-optimised-for-size.md), "Kept at "s"". The step's record is [steps/size-z/answered.md](../steps/size-z/answered.md).
+
+### The sizes
+
+`cargo xtask size --check` on hosted runners.
+
+| | Linux musl | Windows |
+|---|---:|---:|
+| `main` at `53a22868` | 20,446,712 | 25,160,704 |
+| **The step** (`try` 51485228879) | **19,803,640** (18.89 MiB) | **24,132,096** (23.01 MiB) |
+| Saved | −643,072 | −1,028,608 |
+| Left under the budget | 1,167,880 of 20 MiB | 2,082,304 of 25 MiB |
+| Left under the 19.5 MiB line | 643,592 | |
+
+**The trials,** each a commit on a branch never merged, against `main` at `2171a969` (20,426,232 and 25,163,264 bytes):
+
+| Trial | Linux musl | Windows |
+|---|---:|---:|
+| A: everything at "z" | −1,654,752 | −2,572,288 |
+| B: A, `cineris-cli` at "s" | **+4,404,328** | −2,219,008 |
+| C: A, the five crates the size step found slower at "s" (`cineris-core`, `-knowledge`, `-policy`, `-session`, `-stats`) | −712,672 | −1,311,232 |
+| D: C, `cineris-cli` at "s" | +5,157,944 | −1,024,000 |
+| F: our crates at "s", third-party crates at "z" | +184,352 | −11,776 |
+| P: our crates at "z", third-party crates at "s" | −1,449,984 | −2,215,936 |
+| X4: our eleven hot crates and 29 third-party crates at "s" | −647,136 | −1,164,800 |
+| X5: X4, `cineris-core`, `-agent` and `-rpc` at "s" | −110,560 | −330,240 |
+| Y1: X4, `cineris-tui` at "z" | −888,800 | −1,485,312 |
+| Y3: Y1, every third-party crate at "s" | −876,544 | −1,351,168 |
+
+The step is Y3 with `cineris-tui` at "s".
+
+- **`cineris-cli` stays at "z".** B and D take Linux over its budget, and so do the step's own levels with this crate at "s": 25,291,072 bytes, against 19,803,640 without it (`try` 51489614974 and 51485228879). The step did not look for the cause.
+- **`cineris-core` stays at "z",** where one crate at "s" costs 630,784 bytes on Linux and 869,888 on Windows by itself. The size step had found choosing a round's checks 84% slower with ten crates at "z", the core among them; most of that is `cineris-knowledge`'s.
+- **Much of the hot code is in the crates below.** With their own crates at "s" and `cineris-base` and `cineris-term` at "z", the views' frame, a permission decision and the prompt's section 5 stayed slower: 23%, 5 to 31% and 47 to 50%. `cineris-base` costs 20 KB at "s" and `cineris-term` 4 KB.
+
+### The speed
+
+The tree before the step against the step's levels, both trees' runs taking turns on one machine, medians of five rounds or ten (three for the 200 turns on Windows); **bold** where the two sides' ranges do not overlap. "Shipped build" is `dist` for musl, whose Windows figures are a `release` build's; start-up is `dist`. The Linux runner's figures for a request's body, the server's round trip, idle memory and the 200 turns are the shipped build's too. Everything else is `release`. "All at "z"" is what the step began from, measured against the tree before it. A dash was not measured there. Each cell is one run on one machine, so compare within a cell, not across.
+
+| Path | Budget | All at "z", the reference machine | The step: the reference machine | A Linux runner | A Windows runner |
+|---|---|---:|---:|---:|---:|
+| First frame, shipped build | 20; 50; 120 ms | – | 2.34 → 2.37 ms (+1.3%) | **2.84 → 2.9 ms (+2.0%)** | 11 → 12 ms (+9.8%) |
+| A key while idle, through the terminal, shipped build | 2 ms (99th) | – | 0.112 → 0.127 ms (+13.2%) | 0.117 → 0.132 ms (+12.6%) | 15.8 → 15.8 ms (-0.1%) |
+| The same, 99th percentile | 2 ms | – | 0.327 → 0.484 ms (+48.1%) | 0.281 → 0.385 ms (+37.3%) | 23.2 → 23.1 ms (-0.2%) |
+| What a log of 10,000 entries adds to a resume, shipped build | 50 ms | – | 19 → 18.5 ms (-2.4%) | 24.8 → 24.7 ms (-0.5%) | – |
+| Start-up: `cineris --version` | 5; 15; 50 ms | – | – | – | 5.96 → 5.94 ms (-0.3%) |
+| Start-up: headless, to its request | 15; 40; 100 ms | – | – | – | 22.7 → 22.7 ms (-0.1%) |
+| A key's frame, the harness's share | 2 ms (99th) | +43.5% | – | 0.035 → 0.035 ms (-0.2%) | 0.031 → 0.031 ms (-0.3%) |
+| A key's frame, 100,000 files listed | 2 ms (99th) | +55.3% | 0.01 → 0.01 ms (+0.5%) | 0.023 → 0.023 ms (+1.8%) | 0.017 → 0.017 ms (-0.3%) |
+| A file match over 100,000 paths, a keystroke | 16.7 ms | +41.4% | – | **1.89 → 1.83 ms (-2.8%)** | 1.88 → 1.86 ms (-0.6%) |
+| The views' frame, 30 rows | 2 ms (99th) | +27.7% | – | – | 0.199 → 0.2 ms (+0.5%) |
+| A full-screen frame, idle | 2 ms (99th) | +40.4% | – | – | 0.078 → 0.077 ms (-0.6%) |
+| A full-screen frame, streaming | 2 ms (99th) | +28.6% | – | – | 0.13 → 0.129 ms (-0.8%) |
+| Highlighting 200 lines, cold | none | +43.6% | – | – | 81.6 → 81.3 ms (-0.3%) |
+| Decoding a large tool call (rate, higher is better) | 100; 80 MB/s | -17.7% | – | – | 149 → 166 MB/s (+11.4%) |
+| Decoding a long answer | as above | +34.5% | – | – | 35.5 → 36.8 ms (+3.8%) |
+| A request's body, 200 turns, dense | in 10 ms | +38.8% | – | 4.82 → 4.8 ms (-0.5%) | 3.21 → 3.08 ms (-3.9%) |
+| The same, prose | in 10 ms | +10.7% | – | 2.19 → 2.18 ms (-0.6%) | 1.44 → 1.4 ms (-3.2%) |
+| Prompt to request | 10 ms (95th) | +0.9% | – | – | 1.48 → 1.47 ms (-1.2%) |
+| The index, cold | 2 s a pass | +54.7% | – | – | 2,938 → 3,101 ms (+5.6%) |
+| A warm pass and the map, one file changed | 150 ms | +21.1% | – | – | 71.4 → 71.5 ms (+0.2%) |
+| Search, a rare literal | 100; 400; 500 ms | +7.5% | – | – | 204 → 229 ms (+12.0%) |
+| Search, a regular expression | 100; 400; 500 ms | +10.4% | – | – | 204 → 206 ms (+1.1%) |
+| A literal in 100,000 files | 1 s (desktop) | – | – | 266 → 267 ms (+0.5%) | 1,392 → 1,390 ms (-0.1%) |
+| A re-read's diff | 2; 10 ms | +21.1% | – | – | 665 → 636 µs (-4.4%) |
+| Starting a command, over the shell alone | 5; 30 ms | – | – | 3.13 → 3.13 ms (-0.0%) | – |
+| What the sandbox launcher adds | in 5 ms | – | – | **2.39 → 2.43 ms (+1.7%)** | – |
+| A look at the protected paths of `crates/` | none set | – | – | 4.3 → 4.48 ms (+4.0%) | 9.47 → 9.52 ms (+0.5%) |
+| A permission decision, one command | in 1 ms | +42.1% | – | 13.5 → 13.3 µs (-1.4%) | 24.2 → 24 µs (-0.8%) |
+| The same, five commands followed on disk | in 1 ms | +32.5% | – | 156 → 158 µs (+1.5%) | 357 → 356 µs (-0.3%) |
+| The check of the harness's own commands, long | in 1 ms | +90.7% | – | – | 207 → 202 µs (-2.2%) |
+| Opening 10,000 entries, the crate's test | 50 ms | +28.9% | – | 14.7 → 15.1 ms (+2.6%) | 21.3 → 21.3 ms (+0.1%) |
+| Listing 1,000 sessions | 10 ms | +38.7% | – | 1.05 → 1.06 ms (+1.0%) | 1.39 → 1.39 ms (+0.2%) |
+| Masking secrets (rate, higher is better) | none | +3.8% | – | 185 → 184 MiB/s (-0.5%) | 161 → 161 MiB/s (+0.1%) |
+| Loading the configuration | 1; 3; 10 ms | +9.8% | – | – | 698 → 679 µs (-2.8%) |
+| The check for changed files | 1 ms | +6.2% | – | – | 237 → 236 µs (-0.6%) |
+| Loading what is known, typical | 1 ms | +32.6% | – | – | 561 → 547 µs (-2.4%) |
+| Section 5 of the prompt, typical | 100 µs | +41.9% | – | – | 27.2 → 26.2 µs (-3.7%) |
+| The same, at the caps | 1 ms | +48.0% | – | – | **333 → 311 µs (-6.5%)** |
+| Choosing a round's checks | in 50 µs | +56.4% | – | – | 39.5 → 40.9 µs (+3.5%) |
+| The verification stage, no check | in 50 µs | +28.6% | **0.573 → 0.675 µs (+17.7%)** | – | 0.7 → 1 µs (+42.9%) |
+| A year's usage report, kept aggregates | 16 ms | – | – | – | 8.94 → 8.74 ms (-2.3%) |
+| The usage panel's own frame with it, 99th percentile | in 16 ms | – | – | 0.633 → 0.674 ms (+6.5%) | 0.828 → 0.75 ms (-9.4%) |
+| The rows of a review at the cap, off the interface's thread | none | +45.7% | – | **47.5 → 53.5 ms (+12.6%)** | 41.9 → 42.5 ms (+1.3%) |
+| The server's round trip | none | +11.4% | – | 564 → 574 µs (+1.8%) | 269 → 275 µs (+2.2%) |
+| One call to a script | 0.1 ms | – | – | – | 4.9 → 5.1 µs (+4.1%) |
+| The approvals key | none | – | – | – | **109 → 106 ms (-2.2%)** |
+| Idle memory | 25 MB | – | – | **15.2 → 14.9 MB (-1.5%)** | **14.6 → 14.9 MB (+1.9%)** |
+| Memory after 200 turns, inline | 40 MB | – | – | **38.3 → 37.8 MB (-1.2%)** | 43.8 → 43.8 MB (+0.1%) |
+| Processor time of the 200 turns | none | – | – | 18.9 → 19 s (+0.7%) | 16.7 → 16.7 s (+0.1%) |
+
+**Two slowdowns are accepted, by the maintainers:**
+
+- **The loop's verification stage when no check runs,** `cineris-agent` at "z". On the reference machine 0.57 to 0.68 µs (+0.10), on a Linux runner 0.83 to 1.05 (+0.23, `try` 51478217835), on a Windows one 0.7 to 0.9 or 1.0, where the clock steps by 0.1; the budget is 50 µs.
+- **A key while idle, through the terminal, probably about 0.015 ms slower in the shipped build.** Ten rounds each: 0.112 to 0.127 ms at the median on the reference machine (+13.2%; 0.33 to 0.48 at the 99th percentile), and on Linux runners +0.015 ms (+12.6%, `try` 51490611898) and +0.002 (+1.3%, 51489405212). In a `release` build on another, five rounds, +0.034 (+31.4%, 51483880521). The ranges overlapped in each run, but the median was above the tree's before the step in every Linux run, so it is probably real. On a Windows runner it was the same (−0.1%). The budget is 2 ms at the 99th percentile.
+
+**Recorded, and not over the rule:**
+
+- **The rows of a review at its size cap** were 12.6% slower on a Linux runner over ten rounds, apart, and 1.3% on a Windows one. They are made on a thread of their own, no frame waits for them, and there is no budget.
+- **Starting a command on Windows** is known for four rounds only (the run reached its time limit): 9.0 ms over the shell alone against 14.9. It is the difference of two figures near 240 ms, so it says only that the step is not much slower.
+- **A row under about 2 µs cannot show 5% on Windows,** whose clock steps by 0.1 µs in these tests. The reference machine and the Linux runners judge those.
+
+**Opening a session was 15 to 22% slower in one build of the tests, and is not in the program.** On Linux runners, `cineris-session`'s test of 10,000 entries was slower in every run that built it together with `cineris-base`'s tests, in `release` and in `dist` (+19.0% over ten rounds, 19.6 to 23.3 ms, `try` 51489084243), and within 5% in every run that built it alone. On the reference machine the same two `release` builds took 11.8 ms each, in five runs taking turns. Every crate in that path is at "s" on both sides, and none of the larger functions that differed between the two binaries was of `cineris-base`, `cineris-session` or `serde_json`. With functions and loops aligned on both sides (`-Cllvm-args=-align-all-functions=6 -Cllvm-args=-align-loops=64`) the same build was 0.7 to 2.0% faster in three runs of ten rounds, within noise (51490271253, 51713489718, 51713479543), where all four without it were 15 to 22% slower. That fits a slowdown from where the code lies in that one binary. What decided is the program itself in the shipped profile, which resumes such a session as fast as before the step, on a Linux runner and on the reference machine (above; `perf_resuming_a_session_of_ten_thousand_entries`, whose program is built with the tests' hooks on).
+
+### How to measure a level
+
+- **Under about 10%, a `release` build cannot tell a level from where the build placed the code.** A request's body after 200 turns of dense reasoning measured between −12% and +14% in mixes that build its code alike. In one of them, in `dist`, ten rounds gave 1.86 ms against 1.96 (+5.8%, apart), and all 376 functions of `cineris-llm`, `-protocol` and `-base` in the two test binaries had the same sizes. Compare the binaries' symbols (`CARGO_PROFILE_DIST_STRIP=none`, then `nm --print-size --demangle`) before believing a small change; ten rounds do not help, since the placement is the same in each. Force the alignment on both sides, as above, or time the shipped binary itself.
+- **A crate restored to "s" that stays slow has its hot code below it.** Try the crates it is built on before its own.
+- **Measure a mix as a whole.** The costs of the exceptions do not add up, and the level of the binary's own crate changes the whole link.
+- **QuickJS's C code is built as before:** `rquickjs-sys` is a third-party crate, at "s" as it was. At "z" the locked `cc` (1.11.1) would pass gcc `-Os` and MSVC `-O1` all the same, from its source; only clang gets `-Oz`.

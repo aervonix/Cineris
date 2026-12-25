@@ -1,6 +1,6 @@
 # 0039: The binary's budgets are 20 MiB on Linux and 25 on Windows
 
-- **Status:** Accepted by the owner on 2026-11-19: option A of the size step, with the owner's order of the reserves. It replaces decision 0036's "`panic = "abort"` is the reserve"; the rest of 0036 stands. Revisited on 2026-11-26, when step 28 merged: its measured size, above its range in the outlook, and the outlook to step 34 again. The owner's decision of 2026-11-26: the budgets and the reserves stand unchanged, and step 30's choice of its MCP client is the next point to decide ("Revisited when step 28 merged", below). The owner spent the first reserve, a client of our own, on 2026-11-27; step 30's close measured again, and the owner decided on 2026-12-04 to spend nothing yet and to measure again after step 29 and the signed approvals merge ("Revisited at step 30's close", below).
+- **Status:** Accepted by the owner on 2026-11-19: option A of the size step, with the owner's order of the reserves. It replaces decision 0036's "`panic = "abort"` is the reserve"; the rest of 0036 stands. Revisited on 2026-11-26, when step 28 merged: its measured size, above its range in the outlook, and the outlook to step 34 again. The owner's decision of 2026-11-26: the budgets and the reserves stand unchanged, and step 30's choice of its MCP client is the next point to decide ("Revisited when step 28 merged", below). The owner spent the first reserve, a client of our own, on 2026-11-27; step 30's close measured again, and the owner decided on 2026-12-04 to spend nothing yet and to measure again after step 29 and the signed approvals merge ("Revisited at step 30's close", below). **On 2026-12-23 the owner spent the second reserve, `opt-level = "z"`** ("Revisited: "z" is spent", below); `panic = "abort"` is the only one left.
 - **Date:** 2026-11-19
 
 ## Context
@@ -87,3 +87,25 @@ Written by the maintainers from the measurements at step 30's close, and decided
 
 The middle is within both budgets without a reserve, Linux's by only 0.13 MB; the high end is over both by about 0.7 MB (0.64 to 0.65 MiB), and "z" alone covers it, leaving `panic = "abort"` unspent. **The owner's decision (2026-12-04).** Spend nothing yet. Measure again after step 29 and the signed approvals merge, and spend "z" then only if the high end still crosses a budget. `panic = "abort"` stays unspent either way. The owner decided on the first outlook (the middle +0.53 and +0.95 MB, the high end over by about a quarter of a MB); the corrected one, above, has the same shape with less room, and is put to the owner with the close's pull request.
 
+
+## Revisited: "z" is spent (2026-12-23), and the owner's decision
+
+`main` had come within 21,000 bytes of 19.5 MiB on Linux, the line the owner holds below the budget, so step 32 could not land. **The owner decided on 2026-12-23 to spend the next reserve, `opt-level = "z"` for the whole profile,** with speed measured first and any hot code that is measurably slower kept at "s". **Of the reserves, only `panic = "abort"` is left, unspent.**
+
+**Measured** ([measurements/binary-size.md](../measurements/binary-size.md), "The size z step"): **Linux musl 19,803,640 bytes (18.89 MiB), −643,072, 1,167,880 left under 20 MiB and 643,592 under the 19.5 MiB line; Windows 24,132,096 bytes (23.01 MiB), −1,028,608, 2,082,304 left under 25 MiB.** Everything at "z" would have saved 1,654,752 and 2,572,288 bytes; what stays at "s" gives back about 60% of it ([decision 0036](0036-the-shipped-binary-is-optimised-for-size.md), "Kept at "s"").
+
+**Two slowdowns are accepted, the maintainers' decisions of 2026-12-24 and 2026-12-25.** The first is the loop's verification stage when no check runs, 0.57 to 0.68 µs on the reference machine, of a 50 µs budget. Keeping it would have taken `cineris-agent` at "s", 86,016 bytes on Linux and 133,120 on Windows. The second is a key's frame while idle, through the terminal, of a 2 ms budget at the 99th percentile: in the shipped build 0.112 to 0.127 ms at the median on the reference machine, and 0.002 and 0.015 ms longer in two runs on Linux runners. Its ranges overlapped in each run, but its median was above the tree's before the step in every Linux run, so it is probably real; on a Windows runner it was the same. "Any hot code that slows down stays at its level" holds for everything else, the interface included: at "z" its first frame was 42 to 45% slower, and it stays at "s".
+
+**The outlook to step 34, taken again** (in MB of 1,000,000 bytes). No step of the four has been measured: every figure is a guess, the size step's range for the step with each low end 1.6 times and each high end twice as large, as step 28's landing showed, and the middle between them. It is the range the revisit at step 30's close used, by step.
+
+| Step (all guesses) | Linux: low; middle; high | Windows: low; middle; high |
+|---|---|---|
+| 32, Hardening pass | 0.00; +0.15; +0.30 | 0.00; +0.20; +0.40 |
+| 33, Performance pass | −0.15; +0.08; +0.30 | −0.20; +0.08; +0.40 |
+| 34, Release engineering | +0.08; +0.24; +0.40 | +0.11; +0.35; +0.60 |
+| Fixes between the steps | +0.08; +0.24; +0.40 | +0.11; +0.35; +0.60 |
+| **In all** | **+0.01; +0.71; +1.40** | **+0.02; +0.98; +2.00** |
+| Left under the budget at step 34 | +1.16; +0.46; −0.23 | +2.06; +1.10; +0.08 |
+| Left under the 19.5 MiB line | +0.63; −0.07; −0.76 | (the line is Linux's) |
+
+**On Linux the budget holds in the middle, by 0.46 MB, and not at the high end, over by 0.23 MB; the 19.5 MiB line holds at the low end only,** the middle being over it by 0.07 MB and the high end by 0.76. On Windows the whole range is within the budget, by 0.08 MB at the high end. The line stands. What is left to win on Linux short of a decision is in [the open item on the interface](../outstanding/the-interface-at-z-but-for-its-first-frame.md). `panic = "abort"` would save 2.0 MB on Linux and 6.4 MB on Windows (measured on 2026-11-19), and stays the owner's to spend.
