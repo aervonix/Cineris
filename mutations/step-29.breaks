@@ -2344,7 +2344,7 @@ caught-by:
 [break] kept-inline-reads-past-the-section
 rule: The table is read to the section's end, and a row after it is not one.
 file: xtask/src/rules/kept_inline.rs
-in: listed
+in: table_rows
 find: !line.starts_with("## ")
 replace: !line.starts_with("## Nothing")
 caught-by:
@@ -2399,7 +2399,7 @@ caught-by:
 rule: A row the rule cannot read fails: unread, its function would go unchecked.
 file: xtask/src/rules/kept_inline.rs
 in: listed
-find: _ => rows.push(Row::Unreadable(index + 1))
+find: _ => rows.push(Row::Unreadable(line))
 replace: _ => {}
 caught-by:
     rules::kept_inline::tests::a_row_the_rule_cannot_read_fails
