@@ -211,6 +211,13 @@ fn perf_a_keys_frame_at_the_file_cap() {
     }
     times.sort_by(f64::total_cmp);
     let at = |share: usize| times[(times.len() * share / 100).min(times.len() - 1)];
+    for (name, share) in [("median", 50), ("p99", 99)] {
+        cineris_testkit::numbers::report(
+            &format!("key_frame.at_the_file_cap.{name}"),
+            at(share),
+            "ms",
+        );
+    }
     println!(
         "a key's frame, 100,000 paths, {} keys: median {:.3} ms   p99 {:.3} ms   most {:.3} ms",
         times.len(),
@@ -311,6 +318,13 @@ fn perf_a_keys_frame_through_the_loop() {
     assert_eq!(times.len(), keys, "a key with no frame");
     times.sort_by(f64::total_cmp);
     let at = |share: usize| times[(times.len() * share / 100).min(times.len() - 1)];
+    for (name, share) in [("median", 50), ("p99", 99)] {
+        cineris_testkit::numbers::report(
+            &format!("key_frame.through_the_loop.{name}"),
+            at(share),
+            "ms",
+        );
+    }
     println!(
         "a key to its frame through the loop, the harness's share, {} keys: median {:.3} ms   \
          p99 {:.3} ms   most {:.3} ms",

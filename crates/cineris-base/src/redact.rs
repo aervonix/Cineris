@@ -1309,10 +1309,10 @@ mod tests {
     }
 
     /// How long the filter takes on a large artifact. Run by hand:
-    /// `cargo test -p cineris-base --release -- --ignored measure_redaction`.
+    /// `cargo test -p cineris-base --release -- --ignored perf_redaction`.
     #[test]
     #[ignore = "a measurement, run by hand"]
-    fn measure_redaction_of_a_large_artifact() {
+    fn perf_redaction_of_a_large_artifact() {
         let filter = SecretFilter::new()
             .with_value(&Secret::new(OWN))
             .with_value(&Secret::new("another-provider-key-0123456789abcdef"));
@@ -1347,6 +1347,12 @@ mod tests {
         }
         let elapsed = started.elapsed();
         let mib = bytes as f64 / f64::from(1 << 20);
+        // The line `cineris_testkit::numbers::report` prints, for `perf-ab`:
+        // the test kit is built on this crate, so it cannot be used here.
+        println!(
+            "perf: redact.a_64_mib_log {:.3} MiB/s",
+            mib / elapsed.as_secs_f64()
+        );
         eprintln!(
             "{what}: redacted {mib:.0} MiB in {lines} lines ({masked} masked) in {elapsed:?}: {:.0} MiB/s, {:.0} ns a line",
             mib / elapsed.as_secs_f64(),

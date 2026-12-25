@@ -173,6 +173,12 @@ fn perf_usage_month() {
     let aggregates = fs::metadata(stats_dir(&machine).join("aggregates.json"))
         .unwrap()
         .len();
+    for (name, took) in [
+        ("usage_month.first_run", first),
+        ("usage_month.median", runs[runs.len() / 2]),
+    ] {
+        cineris_testkit::numbers::report(name, took.as_secs_f64() * 1e3, "ms");
+    }
     let mut out = String::new();
     let _ = writeln!(
         out,

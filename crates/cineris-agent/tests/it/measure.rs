@@ -96,8 +96,8 @@ fn long_history() -> Vec<Item> {
 
 #[test]
 #[ignore = "a measurement, run by hand in a release build"]
-fn measure_prompt_to_request_with_a_long_history() {
-    let world = World::new("measure_prompt", []);
+fn perf_prompt_to_request_with_a_long_history() {
+    let world = World::new("perf_prompt", []);
     let mut setup = Setup::new(&world);
     setup.memory = MemorySessionStore::with_items(&TurnId::new("t_1"), long_history());
     let rig = setup.start(&world);
@@ -131,6 +131,16 @@ fn measure_prompt_to_request_with_a_long_history() {
         .map(|message| serde_json::to_string(message).unwrap().len())
         .sum();
     times.sort();
+    cineris_testkit::numbers::report(
+        "agent.prompt_to_request.median",
+        times[times.len() / 2].as_secs_f64() * 1e3,
+        "ms",
+    );
+    cineris_testkit::numbers::report(
+        "agent.prompt_to_request.slowest",
+        times[times.len() - 1].as_secs_f64() * 1e3,
+        "ms",
+    );
     println!(
         "prompt → request with {} messages ({} KB of messages): median {:?}, slowest {:?}",
         request.messages.len(),

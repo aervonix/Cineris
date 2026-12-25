@@ -38,18 +38,29 @@ fn perf_a_look_at_the_protected_paths_of_a_workspace() {
     .iter()
     .map(|name| workspace.join(name))
     .collect();
-    for (name, limits) in [
-        ("the standard bounds", Limits::default()),
+    // The last is for `perf-ab`: the root holds each tree's build output, and
+    // on a runner the other tree too, where this folder is the same in both.
+    let sources = workspace.join("crates");
+    for (name, subject, folder, limits) in [
+        ("the standard bounds", None, &workspace, Limits::default()),
         (
             "no bound",
+            None,
+            &workspace,
             Limits {
                 directories: usize::MAX,
                 time: std::time::Duration::from_secs(600),
                 ..Limits::default()
             },
         ),
+        (
+            "`crates` alone",
+            Some("protect.look.crates"),
+            &sources,
+            Limits::default(),
+        ),
     ] {
-        let watch = Watch::new(&workspace, fixed.clone()).with_limits(limits);
+        let watch = Watch::new(folder, fixed.clone()).with_limits(limits);
         let _ = watch.take();
         let mut times: Vec<f64> = (0..10)
             .map(|_| {
@@ -66,6 +77,9 @@ fn perf_a_look_at_the_protected_paths_of_a_workspace() {
             snapshot.len(),
             snapshot.is_complete()
         );
+        if let Some(subject) = subject {
+            cineris_testkit::numbers::report(subject, times[times.len() / 2], "ms");
+        }
     }
 }
 

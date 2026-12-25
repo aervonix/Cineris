@@ -2104,3 +2104,68 @@ fn what_a_script_gives_that_could_not_be_kept_is_an_error_that_says_why() {
         json!("kept")
     );
 }
+
+/// What one `tool_call` to a script costs on a runtime already started: the
+/// arguments handed to the engine's thread, the script run and its result
+/// handed back. The budget is 0.1 ms (`docs/performance-budgets.md`, "Data
+/// paths"). Three scripts: one that gives nothing, the call's own cost; one
+/// that looks at its arguments and gives a small object; and one given and
+/// giving a list of 200 records, whose cost is JSON's both ways. Run by
+/// hand, in a release build: `cargo xtask perf -p cineris-ext`.
+#[test]
+#[ignore = "a measurement, run by hand in a release build"]
+fn perf_one_call_to_a_script() {
+    let timer = timer();
+    let host = FakeHost::new();
+    let records: Vec<Json> = (0..200)
+        .map(|n| json!({"id": n, "title": format!("Issue {n}"), "open": n % 2 == 0}))
+        .collect();
+    for (name, body, input) in [
+        ("nothing", "() => null", json!({})),
+        (
+            "typical",
+            "(args) => ({ title: args.title.trim(), words: args.title.split(' ').length, \
+             ok: args.tags.includes('bug') })",
+            json!({"title": "The parser drops a trailing underscore", "tags": ["bug", "parser"]}),
+        ),
+        (
+            "records",
+            "(args) => args.records.filter((r) => r.open)",
+            json!({"records": records}),
+        ),
+    ] {
+        let snapshot = tool("", body);
+        let runtime = start(&snapshot, &timer).unwrap();
+        let capabilities = capabilities(&snapshot);
+        let cancel = CancelToken::new();
+        let mut times: Vec<f64> = (0..2_000)
+            .map(|_| {
+                let input = input.clone();
+                let began = std::time::Instant::now();
+                let result = block_on(runtime.call(
+                    Target::Tool("t".to_owned()),
+                    input,
+                    CallContext {
+                        host: &host,
+                        capabilities: &capabilities,
+                        time: TIME,
+                        timer: &timer,
+                        clock: timer.clock(),
+                        cancel: &cancel,
+                        asked: None,
+                    },
+                ));
+                let took = began.elapsed().as_secs_f64() * 1e6;
+                assert!(result.is_ok(), "{name}: {result:?}");
+                took
+            })
+            .collect();
+        times.sort_by(f64::total_cmp);
+        let median = times[times.len() / 2];
+        println!(
+            "a call to a script, {name}: median {median:.1} us, 99th {:.1} us",
+            times[times.len() * 99 / 100]
+        );
+        cineris_testkit::numbers::report(&format!("script.call.{name}"), median, "us");
+    }
+}

@@ -330,6 +330,11 @@ mod tests {
         }
         assert_eq!(purse.spent().requests, 2_000);
         times.sort();
+        cineris_testkit::numbers::report(
+            "day.catch_up_before_a_request",
+            times[times.len() / 2].as_secs_f64() * 1e6,
+            "us",
+        );
         println!(
             "catching a day's purse up before a request: median {:?}, 95th {:?}, 99th {:?}, most {:?}",
             times[times.len() / 2],

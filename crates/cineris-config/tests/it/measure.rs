@@ -3,7 +3,7 @@
 //! performance tier checks them. This prints the numbers that page records.
 //!
 //! ```text
-//! cargo test --release -p cineris-config --test it -- --ignored --nocapture measure
+//! cargo test --release -p cineris-config --test it -- --ignored --nocapture perf_
 //! ```
 
 use std::sync::Arc;
@@ -139,15 +139,22 @@ fn typical(test: &str) -> Machine {
 
 #[test]
 #[ignore = "a measurement, run by hand in a release build"]
-fn measure_loading() {
+fn perf_loading() {
     const RUNS: usize = 2000;
 
-    let nothing = Machine::new("measure_nothing");
+    let nothing = Machine::new("perf_nothing");
     let (none_median, none_max) = time(RUNS, || drop(nothing.load()));
 
-    let typical = typical("measure_typical");
+    let typical = typical("perf_typical");
     let (typical_median, typical_max) = time(RUNS, || drop(typical.load()));
 
+    for (name, median) in [("no_files", none_median), ("typical", typical_median)] {
+        cineris_testkit::numbers::report(
+            &format!("config.load.{name}"),
+            median.as_secs_f64() * 1e6,
+            "us",
+        );
+    }
     println!("loading configuration, release build, {RUNS} runs each:");
     println!("  no files (four are looked for):     median {none_median:?}, slowest {none_max:?}");
     println!(
@@ -166,23 +173,33 @@ fn measure_loading() {
 /// found again through the path resolver.
 #[test]
 #[ignore = "a measurement, run by hand in a release build"]
-fn measure_the_change_check() {
+fn perf_the_change_check() {
     const RUNS: usize = 2000;
     // A clock long after the files were written, so that they count as
     // settled and a check finds nothing to reload.
     let clock = || Arc::new(FakeClock::starting_at("2099-01-01T00:00:00Z").unwrap());
 
-    let with_project = typical("measure_check_project");
+    let with_project = typical("perf_check_project");
     let mut live = LiveConfig::start(with_project.options.clone(), clock()).unwrap();
     assert!(live.check().is_none());
     let (project_median, project_max) = time(RUNS, || assert!(live.check().is_none()));
 
-    let mut without = typical("measure_check_no_project");
+    let mut without = typical("perf_check_no_project");
     without.options.workspace = None;
     let mut live = LiveConfig::start(without.options.clone(), clock()).unwrap();
     assert!(live.check().is_none());
     let (bare_median, bare_max) = time(RUNS, || assert!(live.check().is_none()));
 
+    for (name, median) in [
+        ("with_a_project", project_median),
+        ("no_project", bare_median),
+    ] {
+        cineris_testkit::numbers::report(
+            &format!("config.change_check.{name}"),
+            median.as_secs_f64() * 1e6,
+            "us",
+        );
+    }
     println!("the change check, release build, {RUNS} runs each:");
     println!(
         "  four files, the project's found again: median {project_median:?}, slowest \

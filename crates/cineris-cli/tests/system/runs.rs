@@ -466,3 +466,89 @@ fn sys_continue_resumes_the_latest_session_and_no_session_keeps_none() {
 pub fn toml_string(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
+
+/// What a log of 10,000 entries adds when the program itself resumes a
+/// session (`docs/performance-budgets.md`, "Data paths"): a run that resumes
+/// it, less the same run of a session of one turn. Most of it is opening the
+/// log, and it is all that grows with one. The other entries are a branch
+/// beside the one resumed, so that the request is the same. Run by hand, in
+/// the shipped profile (the program is built with the tests' hooks on): the
+/// tests of `cineris-session` time the same code in a binary of their own,
+/// where it lies elsewhere.
+#[test]
+#[ignore = "a measurement, run by hand in the build that ships"]
+fn perf_resuming_a_session_of_ten_thousand_entries() {
+    let median = |entries: usize| {
+        let machine = Machine::new(&format!("perf_resuming_{entries}"));
+        let line = "    let value = table.get(key).ok_or(Error::Missing)?;\n";
+        std::fs::write(machine.workspace.join("notes.txt"), line.repeat(30)).unwrap();
+        machine.reply_tool("toolu_1", "read", &json!({"path": "notes.txt"}));
+        machine.reply_text(&"The function reads the configuration and checks it. ".repeat(12));
+        let first = machine.run(&["-p", "read the notes", "--output", "json"]);
+        let session = first.expect_code(0).json()["session_id"].clone();
+        let session = session.as_str().unwrap();
+        let log = session_log(&machine.home, session).expect("the session's log");
+        let text = std::fs::read_to_string(&log).unwrap();
+        let (header, turn) = text.split_once('\n').unwrap();
+        let root: serde_json::Value = serde_json::from_str(header).unwrap();
+        let entries_of_a_turn: Vec<serde_json::Value> = turn
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .filter(|entry: &serde_json::Value| entry.get("item").is_some())
+            .collect();
+        let mut long = format!("{header}\n");
+        let mut parent = root["id"].clone();
+        for n in 0..entries {
+            let mut entry = entries_of_a_turn[n % entries_of_a_turn.len()].clone();
+            let id = json!(format!("beside_{n}"));
+            entry["item"]["id"] = json!(format!("beside_item_{n}"));
+            entry["parent"] = std::mem::replace(&mut parent, id.clone());
+            entry["id"] = id;
+            long.push_str(&entry.to_string());
+            long.push('\n');
+        }
+        long.push_str(turn);
+        let mut times: Vec<f64> = (0..41)
+            .map(|_| {
+                // On the disk before the clock starts: the run flushes what
+                // it appends, and would wait for these bytes too.
+                let mut file = std::fs::File::create(&log).unwrap();
+                std::io::Write::write_all(&mut file, long.as_bytes()).unwrap();
+                file.sync_all().unwrap();
+                drop(file);
+                machine.reply_text("Yes.");
+                let started = std::time::Instant::now();
+                let run = machine.run(&["-p", "go on", "--resume", session, "--output", "json"]);
+                let took = started.elapsed().as_secs_f64() * 1e3;
+                run.expect_code(0);
+                took
+            })
+            .collect();
+        times.sort_by(f64::total_cmp);
+        println!(
+            "resuming with {entries} entries beside ({:.1} MB): median {:.2} ms, least {:.2} ms",
+            long.len() as f64 / 1e6,
+            times[times.len() / 2],
+            times[0]
+        );
+        times[times.len() / 2]
+    };
+    let (short, long) = (median(0), median(10_000));
+    cineris_testkit::numbers::report("resume.of_one_turn", short, "ms");
+    cineris_testkit::numbers::report("resume.of_ten_thousand_entries", long, "ms");
+    cineris_testkit::numbers::report("resume.the_long_log_adds", long - short, "ms");
+}
+
+/// The log of `session` somewhere under `folder`: the file whose first line
+/// is the session's.
+fn session_log(folder: &std::path::Path, session: &str) -> Option<std::path::PathBuf> {
+    std::fs::read_dir(folder).ok()?.flatten().find_map(|entry| {
+        let path = entry.path();
+        if entry.file_type().ok()?.is_dir() {
+            return session_log(&path, session);
+        }
+        let text = std::fs::read_to_string(&path).ok()?;
+        let first: serde_json::Value = serde_json::from_str(text.lines().next()?).ok()?;
+        (first["kind"] == "session" && first["session"] == session).then_some(path)
+    })
+}

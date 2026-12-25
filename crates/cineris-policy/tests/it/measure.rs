@@ -4,7 +4,7 @@
 //! records.
 //!
 //! ```text
-//! cargo test --release -p cineris-policy --test it -- --ignored --nocapture measure
+//! cargo test --release -p cineris-policy --test it -- --ignored --nocapture perf_
 //! ```
 
 use std::sync::Arc;
@@ -68,7 +68,7 @@ fn rules() -> Vec<cineris_policy::SourcedRule> {
 
 #[test]
 #[ignore = "a measurement, run by hand in a release build"]
-fn measure_deciding() {
+fn perf_deciding() {
     const RUNS: usize = 20_000;
     let engine = engine_with(|parts| parts.rules = rules());
 
@@ -90,7 +90,7 @@ fn measure_deciding() {
     });
 
     // The same line with what it names followed on a real file system.
-    let scratch = cineris_testkit::scratch!("measure_deciding");
+    let scratch = cineris_testkit::scratch!("perf_deciding");
     scratch.file("crates/cineris-policy/src/engine.rs", "fn decide() {}");
     // A directory of a thousand files, the most a pattern is expanded
     // against.
@@ -139,6 +139,21 @@ fn measure_deciding() {
         drop(engine_with(|parts| parts.rules = rules()));
     });
 
+    for (name, median) in [
+        ("read_in_the_workspace", read_median),
+        ("one_command_allowed", one_median),
+        ("five_commands_as_text", line_median),
+        ("five_commands_on_disk", real_median),
+        ("a_line_not_modelled", refused_median),
+        ("a_pattern_of_1000_files", pattern_median),
+        ("making_the_engine", start_median),
+    ] {
+        cineris_testkit::numbers::report(
+            &format!("deciding.{name}"),
+            median.as_secs_f64() * 1e6,
+            "us",
+        );
+    }
     println!("deciding a planned call, release build, 20 rules, {RUNS} runs each:");
     println!(
         "  a read of a file in the workspace:        median {read_median:?}, slowest {read_max:?}"
@@ -210,4 +225,26 @@ fn perf_the_check_of_the_harnesss_own_commands() {
             "us",
         );
     }
+}
+
+/// The approvals key made from the password at the standard cost, which a
+/// person waits for at each unlock and each yes: Argon2id over 64 MiB in
+/// three passes, then the key's own derivation.
+#[test]
+#[ignore = "a measurement, run by hand in a release build"]
+fn perf_making_the_approvals_key() {
+    use cineris_policy::signed::{Cost, KeyFile, PersonKey, Salt};
+    let password = b"correct horse battery staple";
+    let (file, _) = KeyFile::make(
+        password,
+        Salt::from_bytes([7; Salt::LEN]),
+        Cost::STANDARD,
+        cineris_protocol::Timestamp::new("2026-12-23T09:00:00Z"),
+    )
+    .unwrap();
+    let (derived, slowest) = time(15, || {
+        assert!(file.opens(&PersonKey::derive(password, &file).unwrap()));
+    });
+    println!("the approvals key from its password: median {derived:?}, slowest {slowest:?}");
+    cineris_testkit::numbers::report("approvals.key_derived", derived.as_secs_f64() * 1e3, "ms");
 }

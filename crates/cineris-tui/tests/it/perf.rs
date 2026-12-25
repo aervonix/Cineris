@@ -1,6 +1,6 @@
 //! Measurements, ignored in ordinary runs: run by hand, optimised, with
 //! `cargo nextest run -p cineris-tui --release --run-ignored only -E
-//! 'test(/measure_/)' --no-capture`. The numbers are in
+//! 'test(/perf_fuzzy/)' --no-capture`. The numbers are in
 //! `docs/performance-budgets.md`.
 
 use std::time::{Duration, Instant};
@@ -44,7 +44,7 @@ fn percentile(sorted: &[Duration], p: f64) -> Duration {
 
 #[test]
 #[ignore = "a measurement: run by hand, optimised"]
-fn measure_fuzzy_matching_on_100k_paths() {
+fn perf_fuzzy_matching_on_100k_paths() {
     let paths = workspace(100_000);
     let started = Instant::now();
     let candidates = Candidates::new(paths);
@@ -77,6 +77,18 @@ fn measure_fuzzy_matching_on_100k_paths() {
     keystrokes.sort();
     first.sort();
     whole.sort();
+    for (name, took) in [
+        ("prepared", prepared),
+        ("keystroke_median", percentile(&keystrokes, 0.5)),
+        ("keystroke_p99", percentile(&keystrokes, 0.99)),
+        ("first_character", percentile(&first, 0.5)),
+    ] {
+        cineris_testkit::numbers::report(
+            &format!("fuzzy.100k_paths.{name}"),
+            took.as_secs_f64() * 1e3,
+            "ms",
+        );
+    }
     println!(
         "100,000 paths: prepared in {prepared:?}; a keystroke median {:?}, 99th percentile {:?}, \
          most {:?}; the first character median {:?}, most {:?}; a whole query from nothing most {:?}",

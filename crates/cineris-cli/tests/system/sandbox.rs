@@ -188,4 +188,5 @@ fn perf_starting_a_command_through_the_launcher() {
         "the launcher adds {:.3} ms (Landlock {landlock})",
         launched - direct
     );
+    cineris_testkit::numbers::report("launcher.added", launched - direct, "ms");
 }
