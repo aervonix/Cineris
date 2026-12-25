@@ -117,6 +117,17 @@ fn perf_open_a_session_of_ten_thousand_entries() {
         resume.push(started.elapsed());
         drop(session);
     }
+    for (name, times) in [
+        ("open", &open),
+        ("resume", &resume),
+        ("branch_items", &branch),
+    ] {
+        cineris_testkit::numbers::report(
+            &format!("session.ten_thousand_entries.{name}"),
+            median(times.clone()).as_secs_f64() * 1e3,
+            "ms",
+        );
+    }
     println!(
         "open 10,000 entries ({:.1} MB): open {:?}, resume {:?}, then read the active branch's items {:?} (medians of 15)",
         bytes as f64 / 1e6,
@@ -152,6 +163,11 @@ fn perf_list_a_thousand_sessions() {
         times.push(started.elapsed());
         assert_eq!(listed.len(), 1000);
     }
+    cineris_testkit::numbers::report(
+        "session.list_a_thousand",
+        median(times.clone()).as_secs_f64() * 1e3,
+        "ms",
+    );
     println!(
         "list 1,000 sessions: median {:?}, slowest {:?}",
         median(times.clone()),
@@ -184,6 +200,11 @@ fn perf_append_one_entry_with_its_flush() {
             session.append(None, body).unwrap();
             times.push(started.elapsed());
         }
+        cineris_testkit::numbers::report(
+            &format!("session.append.{}", durability.as_str()),
+            median(times.clone()).as_secs_f64() * 1e6,
+            "us",
+        );
         println!(
             "append one entry, durability `{}`: median {:?}, 95th percentile {:?}",
             durability.as_str(),

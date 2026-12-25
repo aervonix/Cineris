@@ -491,10 +491,10 @@ fn perf_editing_and_undoing_a_file() {
     }
     let millis = |start: Instant| start.elapsed().as_secs_f64() * 1000.0;
 
-    for (label, bytes, runs) in [
-        ("10 KiB", 10 * 1024, 40),
-        ("1 MiB", 1024 * 1024, 20),
-        ("16 MiB (the limit)", 16 * 1024 * 1024, 7),
+    for (label, key, bytes, runs) in [
+        ("10 KiB", "10_kib", 10 * 1024, 40),
+        ("1 MiB", "1_mib", 1024 * 1024, 20),
+        ("16 MiB (the limit)", "16_mib", 16 * 1024 * 1024, 7),
     ] {
         let mut world = World::new("perf_edit");
         // Lines of 64 bytes, with one marked line in the middle.
@@ -526,6 +526,13 @@ fn perf_editing_and_undoing_a_file() {
             let done = world.undo();
             undos.push(millis(start));
             assert_eq!(done.restored, ["big.txt"]);
+        }
+        for (what, times) in [("read", &reads), ("edit", &edits), ("undo", &undos)] {
+            cineris_testkit::numbers::report(
+                &format!("editing.{key}.{what}"),
+                median(times.clone()),
+                "ms",
+            );
         }
         println!(
             "{label}: read {:.2} ms, edit {:.2} ms, end of round {:.3} ms, undo {:.2} ms \

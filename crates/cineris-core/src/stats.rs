@@ -351,6 +351,11 @@ mod tests {
             }
         }
         times.sort();
+        cineris_testkit::numbers::report(
+            "stats.record_one_event",
+            times[times.len() / 2].as_secs_f64() * 1e6,
+            "us",
+        );
         println!(
             "recording one request's event, back to back: median {:?}, 99th {:?}, most {:?}; dropped {}",
             times[times.len() / 2],

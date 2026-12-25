@@ -50,6 +50,16 @@ fn fill(world: &World, entries: usize, shared: usize) {
     world.write_shared(&team);
 }
 
+/// A median as a line `perf-ab` reads, in microseconds: `name` is the
+/// store's (`typical`, `at the caps`).
+fn numbered(what: &str, name: &str, median: Duration) {
+    cineris_testkit::numbers::report(
+        &format!("knowledge.{what}.{}", name.replace(' ', "_")),
+        median.as_secs_f64() * 1e6,
+        "us",
+    );
+}
+
 fn timed<T>(runs: usize, mut run: impl FnMut() -> T) -> (Duration, Duration) {
     let mut times: Vec<Duration> = (0..runs)
         .map(|_| {
@@ -75,17 +85,20 @@ fn perf_loading_looking_and_rendering() {
         let bytes = world.store_text().len() + world.shared_text().len();
 
         let (median, high) = timed(200, || project.load(None));
+        numbered("load", name, median);
         println!(
             "{name}: load both files ({} KB, {} entries): median {median:?}, 95th {high:?}",
             bytes / 1024,
             entries + shared
         );
         let (median, high) = timed(2_000, || project.is_current(&snapshot));
+        numbered("look", name, median);
         println!(
             "{name}: the look for a change, nothing changed: median {median:?}, 95th {high:?}"
         );
         let now = world.now();
         let (median, high) = timed(2_000, || render(&snapshot, now, 1_500));
+        numbered("render_section", name, median);
         let section = render(&snapshot, now, 1_500);
         println!(
             "{name}: render section 5 at 1,500 tokens ({} bytes, {} shown, {} left out): median {median:?}, 95th {high:?}",
@@ -135,20 +148,24 @@ fn perf_observing_a_command() {
             read_only: false,
             outside: false,
         };
-        for (what, line) in [
+        for (key, what, line) in [
             (
+                "not_a_check",
                 "a line that is not a build, test or check",
                 "git status --short",
             ),
             (
+                "not_taken",
                 "a line the observer does not take",
                 "grep -rn \"fn main\" src | head -5",
             ),
             (
+                "known",
                 "a command the store knows and confirmed today",
                 "cargo nextest run -p part-0 --no-fail-fast",
             ),
             (
+                "unknown",
                 "a command the store does not know",
                 "cargo clippy --workspace --all-targets",
             ),
@@ -162,6 +179,7 @@ fn perf_observing_a_command() {
                     .filter(|learnt| snapshot.wants(learnt, now))
                     .count()
             });
+            numbered(&format!("observe.{key}"), name, median);
             println!("{name}: observe {what}: median {median:?}, 95th {high:?}");
         }
     }
@@ -193,6 +211,7 @@ fn perf_a_store_at_the_size_cap() {
     let project = world.project();
     assert_eq!(project.load(None).entries().len(), count);
     let (median, high) = timed(100, || project.load(None));
+    numbered("load", "at the size cap", median);
     println!(
         "a store of {} KB ({count} entries of the longest text): load median {median:?}, 95th {high:?}",
         store.len() / 1024

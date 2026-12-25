@@ -96,6 +96,7 @@ fn perf_search_of_a_large_tree() {
         runs[runs.len() / 2],
         runs[runs.len() - 1]
     );
+    cineris_testkit::numbers::report("search.large_tree.literal", runs[runs.len() / 2], "ms");
 
     // The same tree, three other ways: a pattern that matches every line, a
     // regular expression with no literal in it, and a miss.
@@ -304,6 +305,18 @@ fn perf_starting_a_command() {
         &format!("the tool, looking for changes, {files} files, a repository"),
         &looking,
     );
+    for (name, over) in [
+        ("runner", runner),
+        ("runner_with_guard", with_guard),
+        ("tool", tool),
+        ("tool_with_the_look", with_changes),
+    ] {
+        cineris_testkit::numbers::report(
+            &format!("command.over_the_shell.{name}"),
+            over - floor,
+            "ms",
+        );
+    }
     println!(
         "the look for changes adds {:.3} ms without a repository",
         with_walk - tool

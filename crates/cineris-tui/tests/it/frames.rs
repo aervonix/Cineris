@@ -166,6 +166,13 @@ fn perf_frames_of_the_views_with_a_30_row_live_region() {
     }
     times.sort_unstable();
     bytes.sort_unstable();
+    for (name, share) in [("median", 0.5), ("p99", 0.99)] {
+        cineris_testkit::numbers::report(
+            &format!("views.frame_30_rows.{name}"),
+            percentile(&times, share).as_secs_f64() * 1e3,
+            "ms",
+        );
+    }
     println!(
         "frames of the views, a 30-row live region, {} frames:",
         times.len()
@@ -206,6 +213,13 @@ fn perf_frames_of_the_views_with_a_30_row_live_region() {
     }
     assert!(highlighter.settle(Duration::from_secs(30)));
     let warm = started.elapsed();
+    for (name, took) in [("cold", cold), ("warm", warm)] {
+        cineris_testkit::numbers::report(
+            &format!("highlight.200_lines_{name}"),
+            took.as_secs_f64() * 1e3,
+            "ms",
+        );
+    }
     println!(
         "highlighting on its own thread: 200 lines from cold {:.1} ms (grammars loaded and patterns compiled on first use), 200 more {:.1} ms",
         cold.as_secs_f64() * 1e3,

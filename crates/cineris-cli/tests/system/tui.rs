@@ -1439,9 +1439,13 @@ fn sys_the_console_closing_stops_a_running_command() {
 }
 
 #[expect(clippy::print_stdout, reason = "a measurement prints what it measured")]
-fn percentiles(name: &str, mut times: Vec<f64>) {
+fn percentiles(name: &str, key: &str, mut times: Vec<f64>) {
     times.sort_by(f64::total_cmp);
     let at = |share: usize| times[(times.len() * share / 100).min(times.len() - 1)];
+    // As lines `perf-ab` reads too, under `key`.
+    for (which, share) in [("median", 50), ("p95", 95), ("p99", 99)] {
+        cineris_testkit::numbers::report(&format!("{key}.{which}"), at(share), "ms");
+    }
     println!(
         "{name:<34} {} samples: median {:>7.2} ms   p95 {:>7.2} ms   p99 {:>7.2} ms   most {:>7.2} ms",
         times.len(),
@@ -1473,7 +1477,10 @@ fn perf_idle_memory_and_a_keys_time_to_its_frame() {
     });
     session.wait_for(LIMIT, "the session's header", |t| t.shows(HEADER));
     settle(&mut session);
-    report(&format!("idle with a new session: {}", memory(&session)));
+    report(&format!(
+        "idle with a new session: {}",
+        memory(&session, "idle_empty")
+    ));
     let mut times = Vec::with_capacity(keys);
     for n in 0..keys {
         let started = Instant::now();
@@ -1488,7 +1495,7 @@ fn perf_idle_memory_and_a_keys_time_to_its_frame() {
         }
         times.push(started.elapsed().as_secs_f64() * 1000.0);
     }
-    percentiles("a key to its frame, idle", times);
+    percentiles("a key to its frame, idle", "key.idle", times);
     session.send(b"\x04");
     session.wait_exit(LIMIT);
 }
@@ -1562,8 +1569,8 @@ fn perf_a_streamed_piece_to_its_frame() {
         whole.push(millis(shown.saturating_duration_since(opened)));
         beyond.push(millis(shown.saturating_duration_since(due)));
     }
-    percentiles("a streamed piece to its frame", whole);
-    percentiles("  beyond the frame that was due", beyond);
+    percentiles("a streamed piece to its frame", "piece.whole", whole);
+    percentiles("  beyond the frame that was due", "piece.beyond", beyond);
     session.wait_for(LIMIT, "the turn's end", |t| t.shows(READY[0]));
     session.send(b"\x04");
     session.wait_exit(LIMIT);
@@ -1656,7 +1663,7 @@ fn perf_a_key_while_an_answer_streams() {
         typing.as_secs_f64(),
         released as f64 / typing.as_secs_f64()
     ));
-    percentiles("a key to its frame, streaming", times);
+    percentiles("a key to its frame, streaming", "key.streaming", times);
     session.wait_for(LIMIT, "the turn's end", |t| t.shows(READY[0]));
     session.send(b"\x04");
     session.wait_exit(LIMIT);
@@ -1822,9 +1829,16 @@ fn settle(session: &mut Session) {
     }
 }
 
-/// The binary's resident memory and its peak, as a measurement prints them.
-fn memory(session: &Session) -> String {
-    usage(session).map_or_else(
+/// The binary's resident memory and its peak, as a measurement prints them;
+/// and, where they can be read, as lines `perf-ab` reads, under `key`.
+fn memory(session: &Session, key: &str) -> String {
+    let used = usage(session);
+    if let Some(used) = used {
+        for (which, value) in [("resident", used.resident), ("peak", used.peak)] {
+            cineris_testkit::numbers::report(&format!("memory.{key}.{which}"), value, "MB");
+        }
+    }
+    used.map_or_else(
         || "resident memory not read on this system".to_owned(),
         |usage| {
             format!(
@@ -1920,7 +1934,10 @@ fn perf_idle_memory_in_a_workspace_of_real_code() {
         });
         session.wait_for(LIMIT, "the session's header", |t| t.shows(HEADER));
         settle(&mut session);
-        report(&format!("idle, {count} files: {}", memory(&session)));
+        report(&format!(
+            "idle, {count} files: {}",
+            memory(&session, &format!("idle_{count}_files"))
+        ));
         session.send(b"@");
         session.wait_for(LIMIT, "the workspace's files in the menu", |t| {
             t.shows(".rs") && typed(t, "@")
@@ -1928,7 +1945,7 @@ fn perf_idle_memory_in_a_workspace_of_real_code() {
         settle(&mut session);
         report(&format!(
             "after the first `@`, {count} files: {}",
-            memory(&session)
+            memory(&session, &format!("after_at_{count}_files"))
         ));
         session.send(b"\x7f");
         session.wait_for(LIMIT, "the `@` taken back", |t| t.shows(READY[0]));
@@ -2085,7 +2102,7 @@ fn perf_two_hundred_turns_in_each_presenter() {
         settle(&mut session);
         report(&format!(
             "{presenter}: idle before the turns, {}",
-            memory(&session)
+            memory(&session, &format!("{presenter}.before"))
         ));
         let began = Instant::now();
         let cpu_before = usage(&session).map(|usage| usage.cpu);
@@ -2112,29 +2129,22 @@ fn perf_two_hundred_turns_in_each_presenter() {
         }
         // The binary's own CPU time over the turns: clock ticks of 10 ms
         // on Linux, milliseconds on Windows.
+        let took = began.elapsed().as_secs_f64();
+        let a_second = if cfg!(windows) { 1000.0 } else { 100.0 };
         let cpu = match (cpu_before, usage(&session).map(|usage| usage.cpu)) {
-            (Some(before), Some(after)) if cfg!(windows) => {
-                format!(
-                    ", the binary's CPU {:.1} s",
-                    (after - before) as f64 / 1000.0
-                )
-            }
             (Some(before), Some(after)) => {
-                format!(
-                    ", the binary's CPU {:.1} s",
-                    (after - before) as f64 / 100.0
-                )
+                let cpu = (after - before) as f64 / a_second;
+                cineris_testkit::numbers::report(&format!("turns.{presenter}.cpu"), cpu, "s");
+                format!(", the binary's CPU {cpu:.1} s")
             }
             _ => String::new(),
         };
-        report(&format!(
-            "{presenter}: {turns} turns in {:.1} s{cpu}",
-            began.elapsed().as_secs_f64()
-        ));
+        cineris_testkit::numbers::report(&format!("turns.{presenter}.took"), took, "s");
+        report(&format!("{presenter}: {turns} turns in {took:.1} s{cpu}"));
         settle(&mut session);
         report(&format!(
             "{presenter}: after {turns} turns, {}",
-            memory(&session)
+            memory(&session, &format!("{presenter}.after_turns"))
         ));
         if presenter == "fullscreen" {
             // To the top and back, two resizes, and a search. The pages go
@@ -2173,7 +2183,7 @@ fn perf_two_hundred_turns_in_each_presenter() {
             settle(&mut session);
             report(&format!(
                 "{presenter}: scrolled, resized and searched, {}",
-                memory(&session)
+                memory(&session, &format!("{presenter}.after_scrolling"))
             ));
         }
         session.send(b"\x04");

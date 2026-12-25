@@ -801,6 +801,7 @@ fn perf_a_years_report_for_the_usage_panel() {
         at(99),
         times[times.len() - 1]
     );
+    cineris_testkit::numbers::report("usage_panel.core_report_median", at(50), "ms");
     cineris_testkit::numbers::report("usage_panel.core_report_p99", at(99), "ms");
 
     // As the core reports since step 24's third part: the aggregates kept
@@ -839,5 +840,6 @@ fn perf_a_years_report_for_the_usage_panel() {
         kept_at(99),
         kept_times[kept_times.len() - 1]
     );
+    cineris_testkit::numbers::report("usage_panel.core_report_kept_median", kept_at(50), "ms");
     cineris_testkit::numbers::report("usage_panel.core_report_kept_p99", kept_at(99), "ms");
 }
